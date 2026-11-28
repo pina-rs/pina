@@ -826,7 +826,7 @@ mod tests {
 	}
 
 	#[test]
-	fn origin_name_resolution_stops_after_eight_links() {
+	fn origin_name_resolution_stops_after_eight_links() -> Result<(), ProfileError> {
 		use gimli::write::Address;
 		use gimli::write::AttributeValue as Value;
 		use gimli::write::Dwarf as WriteDwarf;
@@ -865,11 +865,12 @@ mod tests {
 		}
 
 		let elf = elf_with_sections(&dwarf_sections(&mut dwarf));
-		let symbolizer = Symbolizer::new(&elf, Path::new("origin-chain.so"))
-			.unwrap_or_else(|error| panic!("read DWARF: {error}"));
+		let symbolizer = Symbolizer::new(&elf, Path::new("origin-chain.so"))?;
 
 		assert_eq!(symbolizer.frames(0)[0].function, "original");
 		assert_eq!(symbolizer.frames(1)[0].function, "<unknown+0x8>");
+
+		Ok(())
 	}
 
 	#[test]
