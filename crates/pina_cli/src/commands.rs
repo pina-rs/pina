@@ -818,10 +818,7 @@ fn run_tools(command: ToolsCommands) {
 	}
 }
 
-fn write_os_str_line(
-	writer: &mut impl Write,
-	value: &std::ffi::OsStr,
-) -> std::io::Result<()> {
+fn write_os_str_line(writer: &mut impl Write, value: &std::ffi::OsStr) -> std::io::Result<()> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::ffi::OsStrExt;
