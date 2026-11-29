@@ -37,6 +37,7 @@ pub use solana_pubkey::Pubkey;
 pub use solana_rent::Rent;
 use solana_rpc_client::api::client_error::Error as ClientError;
 use solana_rpc_client::api::request::RpcRequest;
+use solana_rpc_client::rpc_client::RpcClient;
 use solana_rpc_client::rpc_client::SerializableTransaction;
 pub use solana_signature::Signature;
 pub use solana_signer::Signer;
@@ -58,9 +59,10 @@ pub const DEFAULT_COMPUTE_UNIT_LIMIT: u32 = 200_000;
 /// 64 MiB.
 pub const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT: u32 = 64 * 1024 * 1024;
 
-/// Maximum bytecode chunk size accepted per `surfnet_writeProgram` JSON-RPC
-/// request (15 MiB), matching `surfpool-sdk`.
-const PROGRAM_CHUNK_BYTES: usize = 15 * 1024 * 1024;
+/// Maximum bytecode chunk size per `surfnet_writeProgram` JSON-RPC request
+/// (1 MiB; hex encoding doubles it to 2 MiB, staying well within Surfpool's
+/// HTTP payload limit and matching `pina_cli`'s `WRITE_CHUNK_BYTES`).
+const PROGRAM_CHUNK_BYTES: usize = 1024 * 1024;
 
 /// The compute budget a transaction needs to behave like a legacy one.
 ///
@@ -1104,21 +1106,7 @@ impl OfflineSurfnet {
 			));
 		}
 
-		let rpc = self.inner.rpc_client();
-		let program = program_id.to_string();
-
-		for (index, chunk) in bytes.chunks(PROGRAM_CHUNK_BYTES).enumerate() {
-			let offset = index * PROGRAM_CHUNK_BYTES;
-			rpc.send::<serde_json::Value>(
-				RpcRequest::Custom {
-					method: "surfnet_writeProgram",
-				},
-				serde_json::json!([program, hex_encode(chunk), offset]),
-			)
-			.map_err(|error| test_error("deploy SBF program", error))?;
-		}
-
-		Ok(())
+		write_program_chunks(&self.inner.rpc_client(), program_id, &bytes)
 	}
 
 	/// Move the Surfnet clock forward to an absolute slot.
@@ -1587,6 +1575,28 @@ impl OfflineSurfnet {
 			.stop()
 			.map_err(|error| test_error("stop offline Surfpool", error))
 	}
+}
+
+/// Stream program bytecode to `surfnet_writeProgram` in bounded chunks.
+fn write_program_chunks(
+	rpc: &RpcClient,
+	program_id: Pubkey,
+	bytes: &[u8],
+) -> Result<(), TestError> {
+	let program = program_id.to_string();
+
+	for (index, chunk) in bytes.chunks(PROGRAM_CHUNK_BYTES).enumerate() {
+		let offset = index * PROGRAM_CHUNK_BYTES;
+		rpc.send::<serde_json::Value>(
+			RpcRequest::Custom {
+				method: "surfnet_writeProgram",
+			},
+			serde_json::json!([program, hex_encode(chunk), offset]),
+		)
+		.map_err(|error| test_error("deploy SBF program", error))?;
+	}
+
+	Ok(())
 }
 
 /// Encode bytes as lowercase hex for Surfpool JSON-RPC cheatcodes.
@@ -2678,5 +2688,172 @@ mod tests {
 
 		assert!(benchmark_artifact_from_manifest(&manifest, &program_id).is_none());
 		assert!(benchmark_artifact_from_manifest("{ not json", &program_id).is_none());
+	}
+
+	#[test]
+	fn program_write_chunks_stream_expected_offsets_and_bounded_sizes() {
+		use std::io::Read as _;
+		use std::io::Write as _;
+		use std::net::TcpListener;
+		use std::net::TcpStream;
+		use std::sync::Arc;
+		use std::sync::atomic::AtomicBool;
+		use std::sync::atomic::Ordering;
+
+		assert_eq!(PROGRAM_CHUNK_BYTES, 1_048_576);
+
+		let listener = TcpListener::bind("127.0.0.1:0")
+			.unwrap_or_else(|error| panic!("bind mock writeProgram rpc: {error}"));
+		let address = listener
+			.local_addr()
+			.unwrap_or_else(|error| panic!("mock writeProgram addr: {error}"));
+		let stop = Arc::new(AtomicBool::new(false));
+		let stop_flag = Arc::clone(&stop);
+
+		let server = std::thread::spawn(move || -> Vec<(String, usize, u64)> {
+			let mut recorded = Vec::new();
+			while !stop_flag.load(Ordering::Relaxed) {
+				let Ok((mut stream, _)) = listener.accept() else {
+					break;
+				};
+				if stop_flag.load(Ordering::Relaxed) {
+					break;
+				}
+				let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+				let mut raw = Vec::new();
+				let mut header_end = None;
+				let mut content_length = 0_usize;
+				let mut chunk = vec![0_u8; 65536];
+				while let Ok(read) = stream.read(&mut chunk) {
+					if read == 0 {
+						break;
+					}
+					raw.extend_from_slice(&chunk[..read]);
+					if header_end.is_none()
+						&& let Some(pos) = raw.windows(4).position(|window| window == b"\r\n\r\n")
+					{
+						let end = pos + 4;
+						header_end = Some(end);
+						let headers = String::from_utf8_lossy(&raw[..end]);
+						for line in headers.lines() {
+							if let Some((name, value)) = line.split_once(':')
+								&& name.eq_ignore_ascii_case("content-length")
+							{
+								content_length = value.trim().parse().unwrap_or(0);
+							}
+						}
+					}
+					if let Some(end) = header_end
+						&& raw.len() >= end + content_length
+					{
+						break;
+					}
+				}
+				let Some(body_start) = header_end else {
+					continue;
+				};
+				let body = &raw[body_start..body_start + content_length];
+				let payload: serde_json::Value = serde_json::from_slice(body)
+					.unwrap_or_else(|error| panic!("parse json-rpc body: {error}"));
+				let params = payload["params"]
+					.as_array()
+					.unwrap_or_else(|| panic!("missing params array: {payload}"));
+				let program = params[0].as_str().unwrap_or_default().to_owned();
+				let hex_len = params[1].as_str().unwrap_or_default().len();
+				let offset = params[2].as_u64().unwrap_or(u64::MAX);
+				recorded.push((program, hex_len, offset));
+
+				let reply = r#"{"jsonrpc":"2.0","result":null,"id":1}"#;
+				let response = format!(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+					 {}\r\nConnection: close\r\n\r\n{reply}",
+					reply.len()
+				);
+				let _ = stream.write_all(response.as_bytes());
+				let _ = stream.flush();
+			}
+			recorded
+		});
+
+		let program_id = Pubkey::new_from_array([9; 32]);
+		let rpc = RpcClient::new(format!("http://{address}"));
+		let bytes = vec![0xab_u8; PROGRAM_CHUNK_BYTES + 16];
+		let write_result = write_program_chunks(&rpc, program_id, &bytes);
+		stop.store(true, Ordering::Relaxed);
+		let _ = TcpStream::connect(address);
+		let recorded = server
+			.join()
+			.unwrap_or_else(|_| panic!("mock writeProgram server panicked"));
+		write_result.unwrap_or_else(|error| panic!("write_program_chunks failed: {error}"));
+		assert_eq!(
+			recorded,
+			vec![
+				(program_id.to_string(), PROGRAM_CHUNK_BYTES * 2, 0),
+				(program_id.to_string(), 32, PROGRAM_CHUNK_BYTES as u64),
+			]
+		);
+	}
+
+	#[test]
+	fn offline_surfnet_rejects_empty_artifact_time_travels_by_timestamp_and_stops_cleanly() {
+		run(async {
+			let mut surfnet = OfflineSurfnet::start()
+				.await
+				.unwrap_or_else(|error| panic!("start offline Surfpool test instance: {error}"));
+			let rpc_url = surfnet.inner.rpc_url().to_owned();
+
+			// Empty artifact is rejected before touching RPC.
+			let temp = tempfile::tempdir()
+				.unwrap_or_else(|error| panic!("create temp dir for empty artifact: {error}"));
+			let empty_so = temp.path().join("empty.so");
+			std::fs::write(&empty_so, b"")
+				.unwrap_or_else(|error| panic!("write empty artifact: {error}"));
+			let empty_err = surfnet
+				.deploy_program(Pubkey::new_from_array([5; 32]), &empty_so)
+				.expect_err("empty artifact must be rejected");
+			assert_eq!(empty_err.operation(), "deploy SBF program");
+			assert!(empty_err.to_string().contains("empty"), "{empty_err}");
+
+			// Timestamp time-travel advances beyond the current slot.
+			let slot = surfnet
+				.time_travel_to_slot(250)
+				.unwrap_or_else(|error| panic!("time travel to slot: {error}"));
+			assert!(slot >= 250, "expected slot >= 250, got {slot}");
+			let ts_slot = surfnet
+				.time_travel_to_timestamp_millis(2_500_000_000_000)
+				.unwrap_or_else(|error| panic!("time travel to timestamp: {error}"));
+			assert!(
+				ts_slot > slot,
+				"expected timestamp slot > {slot}, got {ts_slot}"
+			);
+
+			// Explicit stop closes the RPC listener BEFORE OfflineSurfnet is dropped.
+			assert!(!crate::surfnet::rpc_listener_is_closed(&rpc_url));
+			surfnet
+				.stop()
+				.unwrap_or_else(|error| panic!("stop offline Surfpool test instance: {error}"));
+			assert!(
+				crate::surfnet::rpc_listener_is_closed(&rpc_url),
+				"explicit stop must close RPC listener before Drop"
+			);
+		});
+	}
+
+	#[test]
+	fn dropping_offline_surfnet_without_stop_closes_its_listener() {
+		run(async {
+			let rpc_url = {
+				let surfnet = OfflineSurfnet::start().await.unwrap_or_else(|error| {
+					panic!("start offline Surfpool test instance: {error}")
+				});
+				let url = surfnet.inner.rpc_url().to_owned();
+				assert!(!crate::surfnet::rpc_listener_is_closed(&url));
+				url
+			};
+			assert!(
+				crate::surfnet::rpc_listener_is_closed(&rpc_url),
+				"dropping OfflineSurfnet must stop Surfpool and close its RPC listener"
+			);
+		});
 	}
 }

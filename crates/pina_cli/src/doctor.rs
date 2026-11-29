@@ -372,7 +372,6 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 		});
 	}
 
-	let has_failures = checks.iter().any(|check| check.status == CheckStatus::Fail);
 	let missing_required_tools = tools.iter().any(|tool| tool.required && !tool.available);
 	let missing_optional_tools = tools
 		.iter()
@@ -392,13 +391,7 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 		);
 	}
 
-	let status = if project.is_none() || has_failures {
-		DoctorStatus::Error
-	} else if !findings.is_empty() {
-		DoctorStatus::Warning
-	} else {
-		DoctorStatus::Ok
-	};
+	let status = aggregate_doctor_status(project.is_some(), &checks, &findings);
 
 	DoctorReport {
 		schema_version: DOCTOR_SCHEMA_VERSION,
@@ -409,6 +402,23 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 		tools,
 		checks,
 		findings,
+	}
+}
+
+fn aggregate_doctor_status(
+	has_project: bool,
+	checks: &[DoctorCheck],
+	findings: &[String],
+) -> DoctorStatus {
+	let has_failures = checks.iter().any(|check| check.status == CheckStatus::Fail);
+	let has_warnings = checks.iter().any(|check| check.status == CheckStatus::Warn);
+
+	if !has_project || has_failures {
+		DoctorStatus::Error
+	} else if !findings.is_empty() || has_warnings {
+		DoctorStatus::Warning
+	} else {
+		DoctorStatus::Ok
 	}
 }
 
@@ -875,6 +885,17 @@ fn surfpool_tool_check(
 			(
 				CheckStatus::Pass,
 				format!("available via {} ({version})", origin.label()),
+			)
+		}
+		(false, Some(crate::tools::ToolOrigin::EnvOverride)) => {
+			(
+				CheckStatus::Warn,
+				format!(
+					"`{}` is set, but running it failed; verify `{}` points to a working \
+					 Surfpool executable or unset it to use Pina's managed cache",
+					crate::tools::PINA_SURFPOOL_ENV,
+					crate::tools::PINA_SURFPOOL_ENV,
+				),
 			)
 		}
 		_ => {
@@ -2097,5 +2118,53 @@ mod tests {
 		);
 		assert_eq!(env_check.status, CheckStatus::Pass);
 		assert!(env_check.message.contains("PINA_SURFPOOL"));
+
+		let broken_env_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: false,
+				version: None,
+			},
+			Some(crate::tools::ToolOrigin::EnvOverride),
+		);
+		assert_eq!(broken_env_check.status, CheckStatus::Warn);
+		assert!(broken_env_check.message.contains("PINA_SURFPOOL"));
+		assert!(!broken_env_check.message.contains("pina tools install"));
+
+		let pass_check = DoctorCheck {
+			id: "tool.cargo".to_owned(),
+			status: CheckStatus::Pass,
+			message: "ok".to_owned(),
+		};
+		let fail_check = DoctorCheck {
+			id: "tool.cargo".to_owned(),
+			status: CheckStatus::Fail,
+			message: "missing".to_owned(),
+		};
+		assert_eq!(
+			aggregate_doctor_status(false, std::slice::from_ref(&pass_check), &[]),
+			DoctorStatus::Error
+		);
+		assert_eq!(
+			aggregate_doctor_status(true, std::slice::from_ref(&fail_check), &[]),
+			DoctorStatus::Error
+		);
+		assert_eq!(
+			aggregate_doctor_status(
+				true,
+				std::slice::from_ref(&pass_check),
+				&["advisory".to_owned()]
+			),
+			DoctorStatus::Warning
+		);
+		assert_eq!(
+			aggregate_doctor_status(true, &[pass_check.clone(), path_check], &[]),
+			DoctorStatus::Warning
+		);
+		assert_eq!(
+			aggregate_doctor_status(true, &[pass_check], &[]),
+			DoctorStatus::Ok
+		);
 	}
 }

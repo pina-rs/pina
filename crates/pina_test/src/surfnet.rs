@@ -58,10 +58,10 @@ const READY_PROBE_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Maximum time to wait for a newly spawned Surfpool instance to answer RPC
 /// requests and expose the pre-funded payer balance.
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long [`ManagedSurfnet::stop`] waits for RPC listeners to close.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Delay between listener probes while a stopped Surfpool drains.
 const SHUTDOWN_PROBE_INTERVAL: Duration = Duration::from_millis(50);
@@ -198,22 +198,24 @@ pub(crate) struct ManagedSurfnet {
 	studio_url: String,
 	payer: Keypair,
 	temp_dir: Option<TempDir>,
-}
-
-impl Drop for ManagedSurfnet {
-	fn drop(&mut self) {
-		let _ = self.stop();
-	}
+	stopped: bool,
+	wait_for_listeners_on_stop: bool,
 }
 
 impl ManagedSurfnet {
 	/// Start an offline Surfpool CLI subprocess pre-funded for `payer`.
 	pub(crate) fn start_offline(payer: Keypair) -> Result<Self, StartupError> {
 		let resolved = resolve_surfpool()?;
-		if resolved.origin == SurfpoolOrigin::Path {
-			warn_path_fallback_once(&resolved.executable);
-		}
-		let executable = resolved.executable;
+		maybe_warn_path_fallback(
+			&PATH_FALLBACK_WARNING,
+			&mut io::stderr(),
+			resolved.origin,
+			&resolved.executable,
+		);
+		let executable = resolve_relative_executable(
+			&resolved.executable,
+			std::env::current_dir().ok().as_deref(),
+		);
 		let capabilities = probe_capabilities(&executable)?;
 		let _guard = STARTUP_LOCK
 			.lock()
@@ -242,24 +244,19 @@ impl ManagedSurfnet {
 		payer: Keypair,
 		temp_dir: Option<TempDir>,
 	) -> Result<Self, StartupError> {
+		let executable =
+			resolve_relative_executable(launch.executable, std::env::current_dir().ok().as_deref());
 		let log = launch.directory.join("surfpool.log");
 		let stdout = File::create(&log).map_err(StartupError::WorkDirectory)?;
 		let stderr = stdout.try_clone().map_err(StartupError::WorkDirectory)?;
-		let child = supervised(launch.executable)
+		let child = supervised(&executable)
+			.env_remove("SURFPOOL_NETWORK_HOST")
 			.current_dir(launch.directory)
 			.args(arguments(launch))
 			.stdout(stdout)
 			.stderr(stderr)
 			.spawn()
-			.map_err(|error| {
-				if error.kind() == io::ErrorKind::NotFound {
-					StartupError::MissingExecutable {
-						executable: launch.executable.to_string_lossy().into_owned(),
-					}
-				} else {
-					StartupError::Spawn(error)
-				}
-			})?;
+			.map_err(|error| classify_spawn_error(&executable, error))?;
 		let rpc_url = format!("http://127.0.0.1:{}", launch.ports.rpc);
 		let ws_url = format!("ws://127.0.0.1:{}", launch.ports.ws);
 		let studio_url = format!("http://127.0.0.1:{}", launch.ports.studio);
@@ -270,16 +267,28 @@ impl ManagedSurfnet {
 			studio_url,
 			payer,
 			temp_dir,
+			stopped: false,
+			wait_for_listeners_on_stop: true,
 		};
-		surfnet.wait_until_ready(
+		if let Err(error) = surfnet.wait_until_ready(
 			launch.ports.rpc,
 			launch.genesis_hash,
 			launch.airdrop_lamports,
 			launch.ready_timeout,
 			&log,
-		)?;
+		) {
+			surfnet.wait_for_listeners_on_stop = false;
+			let _ = surfnet.stop();
+			return Err(error);
+		}
 
 		Ok(surfnet)
+	}
+
+	/// Loopback RPC URL for this instance.
+	#[cfg(test)]
+	pub(crate) fn rpc_url(&self) -> &str {
+		&self.rpc_url
 	}
 
 	/// Create a fresh RPC client pointed at this instance's loopback endpoint.
@@ -295,6 +304,10 @@ impl ManagedSurfnet {
 	/// Stop the child process, wait for all listeners to close, and delete the
 	/// scratch directory. Safe to call multiple times.
 	pub(crate) fn stop(&mut self) -> Result<(), String> {
+		if self.stopped {
+			return Ok(());
+		}
+
 		if let Some(mut child) = self.child.take() {
 			// On Unix, closing the lifeline pipe causes the supervisor to
 			// `kill -KILL` Surfpool and exit only after reaping it.
@@ -306,24 +319,33 @@ impl ManagedSurfnet {
 			let _ = child.wait();
 		}
 
-		let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-		let result = loop {
+		let result = if self.wait_for_listeners_on_stop {
+			self.wait_for_listeners_closed(SHUTDOWN_TIMEOUT)
+		} else {
+			Ok(())
+		};
+
+		drop(self.temp_dir.take());
+		self.stopped = true;
+		result
+	}
+
+	fn wait_for_listeners_closed(&self, timeout: Duration) -> Result<(), String> {
+		let deadline = Instant::now() + timeout;
+		loop {
 			if self.rpc_listeners_are_closed() {
-				break Ok(());
+				return Ok(());
 			}
 
 			if Instant::now() >= deadline {
-				break Err(format!(
-					"Surfpool listeners ({}, {}, {}) did not close within {SHUTDOWN_TIMEOUT:?}",
+				return Err(format!(
+					"Surfpool listeners ({}, {}, {}) did not close within {timeout:?}",
 					self.rpc_url, self.ws_url, self.studio_url,
 				));
 			}
 
 			std::thread::sleep(SHUTDOWN_PROBE_INTERVAL);
-		};
-
-		drop(self.temp_dir.take());
-		result
+		}
 	}
 
 	fn rpc_listeners_are_closed(&self) -> bool {
@@ -441,7 +463,7 @@ pub(crate) struct ResolvedSurfpool {
 /// 2. Pina's managed per-user cache (`<cache>/pina/surfpool/<version>/surfpool`).
 /// 3. `PATH` fallback (caller should warn the user).
 pub(crate) fn resolve_surfpool() -> Result<ResolvedSurfpool, StartupError> {
-	let env_override = std::env::var_os(PINA_SURFPOOL_ENV).filter(|value| !value.is_empty());
+	let env_override = std::env::var_os(PINA_SURFPOOL_ENV);
 	let cache_root = surfpool_cache_root();
 	let path_env = std::env::var_os("PATH");
 
@@ -492,6 +514,30 @@ pub(crate) fn resolve_surfpool_from(
 	Err(StartupError::MissingSurfpool { cache_path })
 }
 
+/// Resolve an explicit relative executable path (such as `./tools/surfpool`)
+/// against `cwd` before launching Surfpool inside a temporary working
+/// directory, while preserving bare executable names for `PATH` lookup.
+pub(crate) fn resolve_relative_executable(executable: &OsStr, cwd: Option<&Path>) -> OsString {
+	let path = Path::new(executable);
+	if path.components().count() > 1
+		&& let Some(base) = cwd
+	{
+		return base.join(path).into_os_string();
+	}
+
+	executable.to_os_string()
+}
+
+fn classify_spawn_error(executable: &OsStr, error: io::Error) -> StartupError {
+	if error.kind() == io::ErrorKind::NotFound {
+		StartupError::MissingExecutable {
+			executable: executable.to_string_lossy().into_owned(),
+		}
+	} else {
+		StartupError::Spawn(error)
+	}
+}
+
 /// Format the warning emitted when Surfpool is resolved from `PATH` instead of
 /// `PINA_SURFPOOL` or Pina's managed cache.
 pub(crate) fn path_fallback_warning(executable: &OsStr) -> String {
@@ -504,22 +550,35 @@ pub(crate) fn path_fallback_warning(executable: &OsStr) -> String {
 	)
 }
 
-/// Emit the `PATH`-fallback warning to stderr once per test process.
-fn warn_path_fallback_once(executable: &OsStr) {
-	PATH_FALLBACK_WARNING.call_once(|| {
-		eprintln!("{}", path_fallback_warning(executable));
-	});
+/// Emit the `PATH`-fallback warning at most once per `once` guard.
+fn maybe_warn_path_fallback(
+	once: &Once,
+	writer: &mut impl io::Write,
+	origin: SurfpoolOrigin,
+	executable: &OsStr,
+) {
+	if origin == SurfpoolOrigin::Path {
+		once.call_once(|| {
+			let _ = writeln!(writer, "{}", path_fallback_warning(executable));
+		});
+	}
 }
 
 /// Return Pina's managed Surfpool cache root directory.
 pub(crate) fn surfpool_cache_root() -> Option<PathBuf> {
-	if let Some(directory) =
-		std::env::var_os(PINA_SURFPOOL_CACHE_DIR).filter(|value| !value.is_empty())
-	{
+	let env_override = std::env::var_os(PINA_SURFPOOL_CACHE_DIR);
+	surfpool_cache_root_from(env_override.as_deref(), platform_cache_directory())
+}
+
+fn surfpool_cache_root_from(
+	env_override: Option<&OsStr>,
+	platform_cache: Option<PathBuf>,
+) -> Option<PathBuf> {
+	if let Some(directory) = env_override.filter(|value| !value.is_empty()) {
 		return Some(PathBuf::from(directory));
 	}
 
-	platform_cache_directory().map(|directory| directory.join("pina").join("surfpool"))
+	platform_cache.map(|directory| directory.join("pina").join("surfpool"))
 }
 
 /// Return the managed Surfpool binary path under `cache_root`.
@@ -558,49 +617,64 @@ pub(crate) fn find_in_path(path_env: &OsStr, binary_name: &str) -> Option<PathBu
 }
 
 /// Return whether `path` is an executable regular file.
-#[cfg(unix)]
 pub(crate) fn is_executable_file(path: &Path) -> bool {
-	use std::os::unix::fs::PermissionsExt;
-
-	path.is_file()
-		&& std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
-}
-
-/// Return whether `path` is an executable regular file.
-#[cfg(not(unix))]
-pub(crate) fn is_executable_file(path: &Path) -> bool {
-	path.is_file()
-}
-
-/// Return the per-user cache directory for the current platform, matching
-/// `pina_cli`'s managed cache layout.
-#[cfg(windows)]
-fn platform_cache_directory() -> Option<PathBuf> {
-	std::env::var_os("LOCALAPPDATA")
-		.filter(|value| !value.is_empty())
-		.map(PathBuf::from)
-}
-
-/// Return the per-user cache directory for the current platform, matching
-/// `pina_cli`'s managed cache layout.
-#[cfg(target_os = "macos")]
-fn platform_cache_directory() -> Option<PathBuf> {
-	std::env::var_os("HOME")
-		.filter(|value| !value.is_empty())
-		.map(|home| PathBuf::from(home).join("Library").join("Caches"))
-}
-
-/// Return the per-user cache directory for the current platform, matching
-/// `pina_cli`'s managed cache layout.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn platform_cache_directory() -> Option<PathBuf> {
-	if let Some(directory) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
-		return Some(PathBuf::from(directory));
+	if !path.is_file() {
+		return false;
 	}
 
-	std::env::var_os("HOME")
-		.filter(|value| !value.is_empty())
-		.map(|home| PathBuf::from(home).join(".cache"))
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+
+		std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+	}
+
+	#[cfg(not(unix))]
+	{
+		true
+	}
+}
+
+/// Return the per-user cache directory for the current platform, matching
+/// `pina_cli`'s managed cache layout.
+fn platform_cache_directory() -> Option<PathBuf> {
+	let local_app_data = std::env::var_os("LOCALAPPDATA");
+	let xdg_cache_home = std::env::var_os("XDG_CACHE_HOME");
+	let home = std::env::var_os("HOME");
+
+	platform_cache_directory_for(
+		std::env::consts::OS,
+		local_app_data.as_deref(),
+		xdg_cache_home.as_deref(),
+		home.as_deref(),
+	)
+}
+
+fn platform_cache_directory_for(
+	os: &str,
+	local_app_data: Option<&OsStr>,
+	xdg_cache_home: Option<&OsStr>,
+	home: Option<&OsStr>,
+) -> Option<PathBuf> {
+	match os {
+		"windows" => {
+			local_app_data
+				.filter(|value| !value.is_empty())
+				.map(PathBuf::from)
+		}
+		"macos" => {
+			home.filter(|value| !value.is_empty())
+				.map(|home| PathBuf::from(home).join("Library").join("Caches"))
+		}
+		_ => {
+			if let Some(directory) = xdg_cache_home.filter(|value| !value.is_empty()) {
+				return Some(PathBuf::from(directory));
+			}
+
+			home.filter(|value| !value.is_empty())
+				.map(|home| PathBuf::from(home).join(".cache"))
+		}
+	}
 }
 
 /// Probe `surfpool start --help` to detect optional CLI flags and verify that
@@ -610,15 +684,7 @@ pub(crate) fn probe_capabilities(executable: &OsStr) -> Result<SurfpoolCapabilit
 		.args(["start", "--help"])
 		.stdin(Stdio::null())
 		.output()
-		.map_err(|error| {
-			if error.kind() == io::ErrorKind::NotFound {
-				StartupError::MissingExecutable {
-					executable: executable.to_string_lossy().into_owned(),
-				}
-			} else {
-				StartupError::Spawn(error)
-			}
-		})?;
+		.map_err(|error| classify_spawn_error(executable, error))?;
 	let stdout = String::from_utf8_lossy(&output.stdout);
 	let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -697,22 +763,24 @@ pub(crate) fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 }
 
 /// The command that runs Surfpool, under the lifeline supervisor on Unix.
-#[cfg(unix)]
 fn supervised(executable: &OsStr) -> Command {
-	let mut command = Command::new("/bin/sh");
-	command
-		.arg("-c")
-		.arg(SUPERVISOR)
-		.arg(executable)
-		.stdin(Stdio::piped());
-	command
-}
+	#[cfg(unix)]
+	{
+		let mut command = Command::new("/bin/sh");
+		command
+			.arg("-c")
+			.arg(SUPERVISOR)
+			.arg(executable)
+			.stdin(Stdio::piped());
+		command
+	}
 
-#[cfg(not(unix))]
-fn supervised(executable: &OsStr) -> Command {
-	let mut command = Command::new(executable);
-	command.stdin(Stdio::null());
-	command
+	#[cfg(not(unix))]
+	{
+		let mut command = Command::new(executable);
+		command.stdin(Stdio::null());
+		command
+	}
 }
 
 /// Return whether the listener behind a `scheme://host:port` URL is gone.
@@ -749,7 +817,7 @@ fn read_tail(path: &Path) -> io::Result<String> {
 	let length = file.metadata()?.len();
 	file.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL_BYTES)))?;
 	let mut bytes = Vec::new();
-	file.read_to_end(&mut bytes)?;
+	file.take(LOG_TAIL_BYTES).read_to_end(&mut bytes)?;
 
 	Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -781,4 +849,489 @@ fn clean_log_line(line: &str) -> String {
 	}
 
 	cleaned
+}
+
+#[cfg(test)]
+mod tests {
+	use std::io::Write as _;
+	use std::sync::Arc;
+	use std::sync::atomic::AtomicBool;
+	use std::sync::atomic::AtomicUsize;
+	use std::sync::atomic::Ordering;
+
+	use super::*;
+
+	fn fake_rpc_server(
+		genesis_hash: Hash,
+		balances: Vec<Option<u64>>,
+	) -> (u16, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+		let listener = TcpListener::bind("127.0.0.1:0")
+			.unwrap_or_else(|error| panic!("bind mock rpc: {error}"));
+		let port = listener
+			.local_addr()
+			.unwrap_or_else(|error| panic!("mock rpc addr: {error}"))
+			.port();
+		let stop = Arc::new(AtomicBool::new(false));
+		let stop_flag = Arc::clone(&stop);
+		let balance_calls = AtomicUsize::new(0);
+		let handle = std::thread::spawn(move || {
+			while !stop_flag.load(Ordering::Relaxed) {
+				let Ok((mut stream, _)) = listener.accept() else {
+					break;
+				};
+				if stop_flag.load(Ordering::Relaxed) {
+					break;
+				}
+				let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+				let mut buffer = [0_u8; 4096];
+				let read = stream.read(&mut buffer).unwrap_or(0);
+				let request = String::from_utf8_lossy(&buffer[..read]);
+				let body = if request.contains("getGenesisHash") {
+					serde_json::json!({
+						"jsonrpc": "2.0",
+						"result": genesis_hash.to_string(),
+						"id": 1
+					})
+					.to_string()
+				} else if request.contains("getHealth") {
+					serde_json::json!({
+						"jsonrpc": "2.0",
+						"result": "ok",
+						"id": 1
+					})
+					.to_string()
+				} else if request.contains("getBalance") {
+					let index = balance_calls.fetch_add(1, Ordering::Relaxed);
+					let entry = balances
+						.get(index)
+						.copied()
+						.or_else(|| balances.last().copied())
+						.flatten();
+					match entry {
+						Some(lamports) => {
+							serde_json::json!({
+								"jsonrpc": "2.0",
+								"result": {
+									"context": { "slot": 1 },
+									"value": lamports
+								},
+								"id": 1
+							})
+							.to_string()
+						}
+						None => {
+							serde_json::json!({
+								"jsonrpc": "2.0",
+								"error": { "code": -32000, "message": "balance unavailable" },
+								"id": 1
+							})
+							.to_string()
+						}
+					}
+				} else {
+					serde_json::json!({
+						"jsonrpc": "2.0",
+						"error": { "code": -32601, "message": "method not found" },
+						"id": 1
+					})
+					.to_string()
+				};
+				let response = format!(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+					 {}\r\nConnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				let _ = stream.write_all(response.as_bytes());
+				let _ = stream.flush();
+			}
+		});
+		(port, stop, handle)
+	}
+
+	fn stop_fake_server(port: u16, stop: &AtomicBool, handle: std::thread::JoinHandle<()>) {
+		stop.store(true, Ordering::Relaxed);
+		let _ = TcpStream::connect(("127.0.0.1", port));
+		let _ = handle.join();
+	}
+
+	#[test]
+	fn spawn_errors_relative_paths_and_path_warning_are_handled() {
+		assert!(matches!(
+			classify_spawn_error(
+				OsStr::new("missing-bin"),
+				io::Error::new(io::ErrorKind::NotFound, "not found")
+			),
+			StartupError::MissingExecutable { executable } if executable == "missing-bin"
+		));
+		assert!(matches!(
+			classify_spawn_error(
+				OsStr::new("denied-bin"),
+				io::Error::new(io::ErrorKind::PermissionDenied, "denied")
+			),
+			StartupError::Spawn(_)
+		));
+
+		assert_eq!(
+			resolve_relative_executable(OsStr::new("surfpool"), Some(Path::new("/work"))),
+			OsString::from("surfpool")
+		);
+		assert_eq!(
+			resolve_relative_executable(OsStr::new("./bin/surfpool"), Some(Path::new("/work"))),
+			OsString::from("/work/./bin/surfpool")
+		);
+		assert_eq!(
+			resolve_relative_executable(OsStr::new("/abs/surfpool"), Some(Path::new("/work"))),
+			OsString::from("/abs/surfpool")
+		);
+		assert_eq!(
+			resolve_relative_executable(OsStr::new("./bin/surfpool"), None),
+			OsString::from("./bin/surfpool")
+		);
+
+		let once = Once::new();
+		let mut buffer = Vec::new();
+		maybe_warn_path_fallback(
+			&once,
+			&mut buffer,
+			SurfpoolOrigin::EnvOverride,
+			OsStr::new("/custom/surfpool"),
+		);
+		maybe_warn_path_fallback(
+			&once,
+			&mut buffer,
+			SurfpoolOrigin::ManagedCache,
+			OsStr::new("/cache/surfpool"),
+		);
+		assert_eq!(buffer, Vec::<u8>::new());
+
+		maybe_warn_path_fallback(
+			&once,
+			&mut buffer,
+			SurfpoolOrigin::Path,
+			OsStr::new("/usr/bin/surfpool"),
+		);
+		let first_len = buffer.len();
+		assert!(String::from_utf8_lossy(&buffer).contains("warning: using Surfpool from PATH"));
+
+		maybe_warn_path_fallback(
+			&once,
+			&mut buffer,
+			SurfpoolOrigin::Path,
+			OsStr::new("/usr/bin/surfpool"),
+		);
+		assert_eq!(buffer.len(), first_len, "PATH warning must emit once");
+	}
+
+	#[test]
+	fn cache_root_platform_dirs_and_executable_checks_work() {
+		assert_eq!(
+			surfpool_cache_root_from(Some(OsStr::new("/custom")), None),
+			Some(PathBuf::from("/custom"))
+		);
+		assert_eq!(
+			surfpool_cache_root_from(Some(OsStr::new("")), Some(PathBuf::from("/base"))),
+			Some(PathBuf::from("/base/pina/surfpool"))
+		);
+		assert_eq!(surfpool_cache_root_from(None, None), None);
+		assert!(
+			surfpool_cache_root().is_some_and(|root| !root.as_os_str().is_empty()),
+			"active host environment should expose a non-empty Surfpool cache root"
+		);
+
+		assert_eq!(
+			platform_cache_directory_for(
+				"windows",
+				Some(OsStr::new("C:\\Users\\dev\\AppData\\Local")),
+				None,
+				None,
+			),
+			Some(PathBuf::from("C:\\Users\\dev\\AppData\\Local"))
+		);
+		assert_eq!(
+			platform_cache_directory_for("windows", Some(OsStr::new("")), None, None),
+			None
+		);
+		assert_eq!(
+			platform_cache_directory_for("macos", None, None, Some(OsStr::new("/Users/dev"))),
+			Some(PathBuf::from("/Users/dev/Library/Caches"))
+		);
+		assert_eq!(
+			platform_cache_directory_for("macos", None, None, Some(OsStr::new(""))),
+			None
+		);
+		assert_eq!(
+			platform_cache_directory_for(
+				"linux",
+				None,
+				Some(OsStr::new("/xdg-cache")),
+				Some(OsStr::new("/home/dev")),
+			),
+			Some(PathBuf::from("/xdg-cache"))
+		);
+		assert_eq!(
+			platform_cache_directory_for(
+				"linux",
+				None,
+				Some(OsStr::new("")),
+				Some(OsStr::new("/home/dev")),
+			),
+			Some(PathBuf::from("/home/dev/.cache"))
+		);
+		assert_eq!(
+			platform_cache_directory_for("linux", None, None, Some(OsStr::new(""))),
+			None
+		);
+		assert!(
+			platform_cache_directory().is_some_and(|dir| !dir.as_os_str().is_empty()),
+			"active host environment should resolve a non-empty platform cache directory"
+		);
+
+		let temp = TempDir::new().unwrap_or_else(|error| panic!("tempdir: {error}"));
+		assert!(!is_executable_file(&temp.path().join("missing")));
+		assert!(!is_executable_file(temp.path()));
+
+		let file_path = temp.path().join("tool");
+		std::fs::write(&file_path, b"#!/bin/sh\n")
+			.unwrap_or_else(|error| panic!("write file: {error}"));
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+
+			std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o644))
+				.unwrap_or_else(|error| panic!("chmod 644: {error}"));
+			assert!(!is_executable_file(&file_path));
+
+			std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o755))
+				.unwrap_or_else(|error| panic!("chmod 755: {error}"));
+			assert!(is_executable_file(&file_path));
+		}
+	}
+
+	#[test]
+	fn log_tail_read_tail_and_clean_log_line_handle_ansi_controls_and_caps() {
+		let temp = TempDir::new().unwrap_or_else(|error| panic!("tempdir: {error}"));
+		let missing = temp.path().join("missing.log");
+		assert_eq!(log_tail(&missing), "(Surfpool wrote no readable log)");
+		assert!(read_tail(&missing).is_err());
+
+		assert_eq!(clean_log_line("plain [ok]"), "plain [ok]");
+		assert_eq!(clean_log_line("\u{1b}[31merr\u{1b}[0m"), "err");
+		assert_eq!(clean_log_line("\u{1b}x\t\r"), "\\u{1b}x\\t\\r");
+
+		let log_path = temp.path().join("surfpool.log");
+		let lines = (0..25)
+			.map(|index| format!("\u{1b}[32mline-{index}\u{1b}[0m"))
+			.collect::<Vec<_>>()
+			.join("\n");
+		std::fs::write(&log_path, &lines).unwrap_or_else(|error| panic!("write log: {error}"));
+		let tail = log_tail(&log_path);
+		assert!(!tail.contains("line-4"), "{tail}");
+		assert!(tail.contains("line-5"), "{tail}");
+		assert!(tail.contains("line-24"), "{tail}");
+
+		let tail_bytes = usize::try_from(LOG_TAIL_BYTES)
+			.unwrap_or_else(|error| panic!("convert tail limit: {error}"));
+		let big_path = temp.path().join("big.log");
+		let big = format!("{}END", "a".repeat(tail_bytes + 500));
+		std::fs::write(&big_path, &big).unwrap_or_else(|error| panic!("write big log: {error}"));
+		let tailed = read_tail(&big_path).unwrap_or_else(|error| panic!("read tail: {error}"));
+		assert_eq!(tailed.len(), tail_bytes);
+		assert!(tailed.ends_with("END"));
+	}
+
+	#[test]
+	fn listener_close_probes_and_wait_timeout_behave_accurately() {
+		assert!(!rpc_listener_is_closed("not-a-url"));
+		assert!(!rpc_listener_is_closed("http://not-an-ip:8899"));
+
+		let listener = TcpListener::bind("127.0.0.1:0")
+			.unwrap_or_else(|error| panic!("bind test listener: {error}"));
+		let port = listener
+			.local_addr()
+			.unwrap_or_else(|error| panic!("listener addr: {error}"))
+			.port();
+		let url = format!("http://127.0.0.1:{port}");
+		assert!(!rpc_listener_is_closed(&url));
+
+		let free_ports = SurfnetPorts::allocate().unwrap_or_else(|error| panic!("ports: {error}"));
+		let surfnet = ManagedSurfnet {
+			child: None,
+			rpc_url: url.clone(),
+			ws_url: format!("ws://127.0.0.1:{}", free_ports.ws),
+			studio_url: format!("http://127.0.0.1:{}", free_ports.studio),
+			payer: Keypair::new(),
+			temp_dir: None,
+			stopped: false,
+			wait_for_listeners_on_stop: true,
+		};
+
+		// Active listener times out when it never closes.
+		let err = surfnet
+			.wait_for_listeners_closed(Duration::from_millis(80))
+			.expect_err("open listener must time out");
+		assert!(err.contains("did not close"), "{err}");
+
+		// Closing the listener shortly after waiting starts succeeds within deadline.
+		let closer = std::thread::spawn(move || {
+			std::thread::sleep(Duration::from_millis(30));
+			drop(listener);
+		});
+		assert!(
+			surfnet
+				.wait_for_listeners_closed(Duration::from_millis(500))
+				.is_ok()
+		);
+		let _ = closer.join();
+		assert!(rpc_listener_is_closed(&url));
+	}
+
+	#[cfg(unix)]
+	fn write_test_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+		use std::os::unix::fs::PermissionsExt;
+
+		let path = dir.join(name);
+		std::fs::write(&path, body).unwrap_or_else(|error| panic!("write script: {error}"));
+		std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+			.unwrap_or_else(|error| panic!("chmod script: {error}"));
+		path
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn spawn_and_wait_reports_early_exit_and_genesis_conflict() {
+		let temp = TempDir::new().unwrap_or_else(|error| panic!("tempdir: {error}"));
+		let exit_script = write_test_script(
+			temp.path(),
+			"exit.sh",
+			"#!/bin/sh\necho early-boom\nexit 7\n",
+		);
+		let sleep_script = write_test_script(temp.path(), "sleep.sh", "#!/bin/sh\nsleep 10\n");
+
+		// 1. Child exiting before readiness reports StartupError::Exited with log tail.
+		let ports = SurfnetPorts::allocate().unwrap_or_else(|error| panic!("ports: {error}"));
+		let launch = SurfnetLaunch {
+			executable: exit_script.as_os_str(),
+			ports,
+			payer_pubkey: Pubkey::new_unique(),
+			airdrop_lamports: 100,
+			genesis_hash: Some(Hash::new_unique()),
+			tpu_quic_port_ephemeral: false,
+			directory: temp.path(),
+			ready_timeout: Duration::from_secs(2),
+		};
+		let exited = ManagedSurfnet::spawn_and_wait(&launch, Keypair::new(), None)
+			.err()
+			.unwrap_or_else(|| panic!("early exit must fail"));
+		assert!(
+			matches!(&exited, StartupError::Exited { log, .. } if log.contains("early-boom")),
+			"unexpected error: {exited}"
+		);
+
+		// 2. Wrong genesis hash reports StartupError::PortConflict and does not block on cleanup.
+		let expected_genesis = Hash::new_unique();
+		let wrong_genesis = Hash::new_unique();
+		let (rpc_port, stop_flag, server) = fake_rpc_server(wrong_genesis, vec![Some(100)]);
+		let ws_and_studio =
+			SurfnetPorts::allocate().unwrap_or_else(|error| panic!("ports: {error}"));
+		let conflict_launch = SurfnetLaunch {
+			executable: sleep_script.as_os_str(),
+			ports: SurfnetPorts {
+				rpc: rpc_port,
+				ws: ws_and_studio.ws,
+				studio: ws_and_studio.studio,
+			},
+			payer_pubkey: Pubkey::new_unique(),
+			airdrop_lamports: 100,
+			genesis_hash: Some(expected_genesis),
+			tpu_quic_port_ephemeral: false,
+			directory: temp.path(),
+			ready_timeout: Duration::from_secs(2),
+		};
+		let started = Instant::now();
+		let conflict = ManagedSurfnet::spawn_and_wait(&conflict_launch, Keypair::new(), None)
+			.err()
+			.unwrap_or_else(|| panic!("wrong genesis must fail"));
+		assert!(matches!(conflict, StartupError::PortConflict { port } if port == rpc_port));
+		assert!(
+			started.elapsed() < Duration::from_secs(3),
+			"PortConflict cleanup must not wait for foreign listener"
+		);
+		stop_fake_server(rpc_port, &stop_flag, server);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn spawn_and_wait_enforces_airdrop_funding() {
+		let temp = TempDir::new().unwrap_or_else(|error| panic!("tempdir: {error}"));
+		let sleep_script = write_test_script(temp.path(), "sleep.sh", "#!/bin/sh\nsleep 10\n");
+		let expected_genesis = Hash::new_unique();
+		let ws_and_studio =
+			SurfnetPorts::allocate().unwrap_or_else(|error| panic!("ports: {error}"));
+
+		// 1. Matching genesis waits until balance >= airdrop_lamports.
+		let (rpc_port, stop_flag, server) =
+			fake_rpc_server(expected_genesis, vec![Some(50), Some(100)]);
+		let ok_launch = SurfnetLaunch {
+			executable: sleep_script.as_os_str(),
+			ports: SurfnetPorts {
+				rpc: rpc_port,
+				ws: ws_and_studio.ws,
+				studio: ws_and_studio.studio,
+			},
+			payer_pubkey: Pubkey::new_unique(),
+			airdrop_lamports: 100,
+			genesis_hash: Some(expected_genesis),
+			tpu_quic_port_ephemeral: false,
+			directory: temp.path(),
+			ready_timeout: Duration::from_secs(2),
+		};
+		let mut funded = ManagedSurfnet::spawn_and_wait(&ok_launch, Keypair::new(), None)
+			.unwrap_or_else(|error| panic!("matching genesis + balance must succeed: {error}"));
+		stop_fake_server(rpc_port, &stop_flag, server);
+		assert!(funded.stop().is_ok());
+
+		// 2. Zero airdrop skips balance check even when getBalance returns an error.
+		let (rpc_port, stop_flag, server) = fake_rpc_server(expected_genesis, vec![None]);
+		let zero_launch = SurfnetLaunch {
+			executable: sleep_script.as_os_str(),
+			ports: SurfnetPorts {
+				rpc: rpc_port,
+				ws: ws_and_studio.ws,
+				studio: ws_and_studio.studio,
+			},
+			payer_pubkey: Pubkey::new_unique(),
+			airdrop_lamports: 0,
+			genesis_hash: Some(expected_genesis),
+			tpu_quic_port_ephemeral: false,
+			directory: temp.path(),
+			ready_timeout: Duration::from_secs(2),
+		};
+		let mut zero_airdrop = ManagedSurfnet::spawn_and_wait(&zero_launch, Keypair::new(), None)
+			.unwrap_or_else(|error| panic!("zero airdrop must succeed: {error}"));
+		stop_fake_server(rpc_port, &stop_flag, server);
+		assert!(zero_airdrop.stop().is_ok());
+
+		// 3. Insufficient balance times out with StartupError::NotReady.
+		let (rpc_port, stop_flag, server) = fake_rpc_server(expected_genesis, vec![Some(50)]);
+		let underfunded_launch = SurfnetLaunch {
+			executable: sleep_script.as_os_str(),
+			ports: SurfnetPorts {
+				rpc: rpc_port,
+				ws: ws_and_studio.ws,
+				studio: ws_and_studio.studio,
+			},
+			payer_pubkey: Pubkey::new_unique(),
+			airdrop_lamports: 100,
+			genesis_hash: Some(expected_genesis),
+			tpu_quic_port_ephemeral: false,
+			directory: temp.path(),
+			ready_timeout: Duration::from_millis(120),
+		};
+		let not_ready = ManagedSurfnet::spawn_and_wait(&underfunded_launch, Keypair::new(), None)
+			.err()
+			.unwrap_or_else(|| panic!("underfunded instance must time out"));
+		assert!(matches!(not_ready, StartupError::NotReady { .. }));
+		stop_fake_server(rpc_port, &stop_flag, server);
+	}
 }

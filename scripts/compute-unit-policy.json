@@ -222,10 +222,76 @@
 			"reason": "Approved by @ifiokjr on 2026-10-29 for https://github.com/pina-rs/pina/pull/672: bind withdrawal proofs to their payout recipient; base includes the approved migration funding budget change."
 		},
 		"vesting_program/initialize": {
-			"baseRevision": "b013436ab66604e780db825855034333d6271248",
-			"base": 25884,
-			"head": 25885,
-			"reason": "Maintainer-approved on 2026-10-29 for https://github.com/pina-rs/pina/pull/683: accept the measured 25884-to-25885 CU vesting initialization trade-off for runtime validation of the actual stored bump. Approval requires this exact base and preserves all generic limits."
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 19828,
+			"head": 19830,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"vesting_program/cancel": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 15326,
+			"head": 15328,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"vesting_program/claim": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 17194,
+			"head": 17195,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"escrow_program/make": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 23738,
+			"head": 23741,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"escrow_program/take": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 15223,
+			"head": 15226,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"privacy_pool_program/depositToken": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 21019,
+			"head": 21021,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"privacy_pool_program/registerAsset": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 2416,
+			"head": 2417,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"staking_rewards_program/deposit": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 19637,
+			"head": 19639,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"staking_rewards_program/setRewardIndex": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 944,
+			"head": 945,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"token_loader_cu_program/legacy_account_wrong_owner": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 56,
+			"head": 58,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"token_loader_cu_program/legacy_ata_success": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 1887,
+			"head": 1888,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
+		},
+		"token_loader_cu_program/legacy_ata_wrong_stored_authority": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 1861,
+			"head": 1862,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId, preventing LLVM from merging length-check and owner-check error blocks."
 		},
 		"multisig_program/configInitialize": {
 			"baseRevision": "b7c3c8af51c66bceb9cb7a5e8333718f414a4578",
@@ -248,22 +314,28 @@
 			"reason": "Approved by @ifiokjr on 2026-10-29 for https://github.com/pina-rs/pina/pull/671: authenticate multisig configuration bootstrap. Measurements confirmed against this base in https://github.com/pina-rs/pina/actions/runs/41304167830."
 		},
 		"privacy_pool_program": {
-			"baseRevision": "83914bad9fbbc6f2b2795ef5e47dd47a0f20e719",
-			"base": 120960,
-			"head": 121424,
-			"reason": "Approved by @ifiokjr on 2026-10-29 for https://github.com/pina-rs/pina/pull/672: bind withdrawal proofs to their payout recipient; base includes the approved migration funding budget change."
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 136448,
+			"head": 136456,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId (+8 B)."
 		},
 		"escrow_program": {
-			"baseRevision": "25981d44c6b3f13092d0f18b4b9c87bcacb38231",
-			"base": 38912,
-			"head": 39808,
-			"reason": "Approved by @ifiokjr on 2026-10-28 for https://github.com/pina-rs/pina/pull/684: recover already-funded legacy Token-2022 escrows, including the original 122-byte state. Exact approved totals must be confirmed against this refreshed base."
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 37952,
+			"head": 37960,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId (+8 B)."
 		},
 		"staking_rewards_program": {
-			"baseRevision": "f3db1d9cdc73c651530b23fa35d80c03890ebf9c",
-			"base": 50192,
-			"head": 50224,
-			"reason": "Approved by @ifiokjr on 2026-10-29 for https://github.com/pina-rs/pina/pull/666: accept 32 bytes to require the validated reward mint authority to sign before pool or vault creation."
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 48064,
+			"head": 48112,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId (+48 B)."
+		},
+		"vesting_program": {
+			"baseRevision": "bd486e58b303f4c1194a714afdadb489677888b7",
+			"base": 38464,
+			"head": 38512,
+			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId (+48 B)."
 		}
 	}
 }

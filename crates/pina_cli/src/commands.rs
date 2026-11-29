@@ -810,8 +810,29 @@ fn run_tools(command: ToolsCommands) {
 					pina_cli::tools::path_fallback_warning(&resolved.executable)
 				);
 			}
-			println!("{}", Path::new(&resolved.executable).display());
+			unwrap_or_exit(write_os_str_line(
+				&mut std::io::stdout().lock(),
+				&resolved.executable,
+			));
 		}
+	}
+}
+
+fn write_os_str_line(
+	writer: &mut impl Write,
+	value: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+	#[cfg(unix)]
+	{
+		use std::os::unix::ffi::OsStrExt;
+
+		writer.write_all(value.as_bytes())?;
+		writer.write_all(b"\n")
+	}
+
+	#[cfg(not(unix))]
+	{
+		writeln!(writer, "{}", Path::new(value).display())
 	}
 }
 
@@ -3360,37 +3381,54 @@ mod tools_command_render_tests {
 		assert!(rendered_install.contains("Installed surfpool"));
 		assert!(rendered_install.contains("already installed"));
 
-		let rendered_statuses = render_tool_statuses(&[
-			pina_cli::tools::ToolStatus {
-				name: "surfpool",
-				pinned_version: pina_cli::tools::SURFPOOL_VERSION,
-				managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
-				installed: true,
-				active_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
-				origin: Some(pina_cli::tools::ToolOrigin::ManagedCache),
-			},
-			pina_cli::tools::ToolStatus {
-				name: "surfpool",
-				pinned_version: pina_cli::tools::SURFPOOL_VERSION,
-				managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
-				installed: false,
-				active_path: Some(PathBuf::from("/usr/bin/surfpool")),
-				origin: Some(pina_cli::tools::ToolOrigin::Path),
-			},
-			pina_cli::tools::ToolStatus {
-				name: "surfpool",
-				pinned_version: pina_cli::tools::SURFPOOL_VERSION,
-				managed_path: None,
-				installed: false,
-				active_path: None,
-				origin: None,
-			},
-		]);
-		assert!(rendered_statuses.contains("installed"));
-		assert!(rendered_statuses.contains("managed cache"));
-		assert!(rendered_statuses.contains("not installed"));
-		assert!(rendered_statuses.contains("PATH"));
-		assert!(rendered_statuses.contains("pina tools install surfpool"));
-		assert!(rendered_statuses.contains("unavailable"));
+		let managed_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
+			name: "surfpool",
+			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
+			managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			installed: true,
+			active_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			origin: Some(pina_cli::tools::ToolOrigin::ManagedCache),
+		}]);
+		assert!(managed_rendered.contains("installed"));
+		assert!(managed_rendered.contains("managed cache"));
+		assert!(!managed_rendered.contains("note:"));
+
+		let path_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
+			name: "surfpool",
+			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
+			managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			installed: false,
+			active_path: Some(PathBuf::from("/usr/bin/surfpool")),
+			origin: Some(pina_cli::tools::ToolOrigin::Path),
+		}]);
+		assert!(path_rendered.contains("not installed"));
+		assert!(path_rendered.contains("PATH"));
+		assert!(path_rendered.contains("note:"));
+		assert!(path_rendered.contains("pina tools install surfpool"));
+
+		let missing_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
+			name: "surfpool",
+			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
+			managed_path: None,
+			installed: false,
+			active_path: None,
+			origin: None,
+		}]);
+		assert!(missing_rendered.contains("unavailable"));
+		assert!(missing_rendered.contains("missing (run `pina tools install surfpool`)"));
+
+		let mut buffer = Vec::new();
+		assert!(write_os_str_line(&mut buffer, std::ffi::OsStr::new("/tmp/surfpool")).is_ok());
+		assert_eq!(buffer, b"/tmp/surfpool\n");
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::ffi::OsStringExt;
+
+			let mut raw = Vec::new();
+			let non_utf8 = std::ffi::OsString::from_vec(vec![b'/', b't', b'm', b'p', b'/', 0xff]);
+			assert!(write_os_str_line(&mut raw, &non_utf8).is_ok());
+			assert_eq!(raw, b"/tmp/\xff\n");
+		}
 	}
 }

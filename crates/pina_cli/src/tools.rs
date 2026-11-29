@@ -20,10 +20,13 @@ use std::io;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use serde::Serialize;
+use serde::Serializer;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -123,6 +126,22 @@ pub struct ResolvedTool {
 	pub origin: ToolOrigin,
 }
 
+/// Serialize an optional diagnostic path as UTF-8, replacing non-UTF-8 bytes
+/// lossily so `pina tools status --json` never fails on non-UTF-8 Unix paths.
+#[allow(clippy::ref_option)]
+fn serialize_optional_path_lossy<S>(
+	path: &Option<PathBuf>,
+	serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+	S: Serializer,
+{
+	match path {
+		Some(path) => serializer.serialize_str(&path.to_string_lossy()),
+		None => serializer.serialize_none(),
+	}
+}
+
 /// Diagnostic status of one managed tool reported by `pina tools status`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,10 +151,16 @@ pub struct ToolStatus {
 	/// Pinned release version managed by Pina.
 	pub pinned_version: &'static str,
 	/// Path inside Pina's managed per-user cache, when a cache directory exists.
+	///
+	/// Serialized as UTF-8 (replacing any non-UTF-8 bytes with `U+FFFD`) in JSON output.
+	#[serde(serialize_with = "serialize_optional_path_lossy")]
 	pub managed_path: Option<PathBuf>,
 	/// Whether the pinned binary is installed and executable in Pina's managed cache.
 	pub installed: bool,
 	/// Executable currently resolved by Pina's lookup precedence, if any.
+	///
+	/// Serialized as UTF-8 (replacing any non-UTF-8 bytes with `U+FFFD`) in JSON output.
+	#[serde(serialize_with = "serialize_optional_path_lossy")]
 	pub active_path: Option<PathBuf>,
 	/// Resolution origin of [`Self::active_path`], if any.
 	pub origin: Option<ToolOrigin>,
@@ -348,7 +373,7 @@ pub const fn surfpool_binary_name() -> &'static str {
 /// Returns [`ToolError::MissingSurfpool`] with CLI install instructions when
 /// Surfpool is absent from all three locations.
 pub fn resolve_surfpool() -> Result<ResolvedTool, ToolError> {
-	let env_override = std::env::var_os(PINA_SURFPOOL_ENV).filter(|value| !value.is_empty());
+	let env_override = std::env::var_os(PINA_SURFPOOL_ENV);
 	let cache_root = surfpool_cache_root();
 	let path_env = std::env::var_os("PATH");
 
@@ -372,6 +397,24 @@ pub fn resolve_surfpool_with_warning() -> Result<OsString, ToolError> {
 	Ok(resolved.executable)
 }
 
+/// Resolve a relative filesystem candidate against the current working
+/// directory so downstream commands that spawn Surfpool in a different
+/// `--project` directory still launch the validated binary.
+fn absolutize_path(path: PathBuf) -> PathBuf {
+	absolutize_path_from(path, std::env::current_dir().ok().as_deref())
+}
+
+fn absolutize_path_from(path: PathBuf, cwd: Option<&Path>) -> PathBuf {
+	if path.is_absolute() {
+		return path;
+	}
+
+	match cwd {
+		Some(base) => base.join(path),
+		None => path,
+	}
+}
+
 /// Pure lookup helper for [`resolve_surfpool`].
 pub(crate) fn resolve_surfpool_from(
 	env_override: Option<&OsStr>,
@@ -391,14 +434,14 @@ pub(crate) fn resolve_surfpool_from(
 		.filter(|path| crate::lint_driver::is_executable(path))
 	{
 		return Ok(ResolvedTool {
-			executable: path.as_os_str().to_os_string(),
+			executable: absolutize_path(path.clone()).into_os_string(),
 			origin: ToolOrigin::ManagedCache,
 		});
 	}
 
 	if let Some(path) = path_env.and_then(|value| find_in_path(value, surfpool_binary_name())) {
 		return Ok(ResolvedTool {
-			executable: path.into_os_string(),
+			executable: absolutize_path(path).into_os_string(),
 			origin: ToolOrigin::Path,
 		});
 	}
@@ -426,7 +469,7 @@ pub fn path_fallback_warning(executable: &OsStr) -> String {
 /// Inspect the status of every managed tool without performing network calls.
 #[must_use]
 pub fn managed_tool_statuses() -> Vec<ToolStatus> {
-	let env_override = std::env::var_os(PINA_SURFPOOL_ENV).filter(|value| !value.is_empty());
+	let env_override = std::env::var_os(PINA_SURFPOOL_ENV);
 	let cache_root = surfpool_cache_root();
 	let path_env = std::env::var_os("PATH");
 
@@ -745,11 +788,10 @@ fn extract_binary_from_tar_gz(
 fn read_tar_block(reader: &mut impl Read, block: &mut [u8; TAR_BLOCK_SIZE]) -> io::Result<usize> {
 	let mut total = 0;
 	while total < TAR_BLOCK_SIZE {
-		let read = reader.read(&mut block[total..])?;
-		if read == 0 {
-			break;
+		match reader.read(&mut block[total..])? {
+			0 => break,
+			read => total += read,
 		}
-		total += read;
 	}
 	Ok(total)
 }
@@ -867,6 +909,17 @@ fn is_safe_target_match(
 	Ok(normalized == expected_name)
 }
 
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn unique_staging_path(directory: &Path) -> PathBuf {
+	let sequence = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+	directory.join(format!(
+		".{}.{}.{sequence}.staging",
+		surfpool_binary_name(),
+		std::process::id()
+	))
+}
+
 fn write_binary_atomically(destination: &Path, binary: &[u8]) -> Result<(), ToolError> {
 	let directory = destination.parent().ok_or_else(|| {
 		ToolError::InstallIo {
@@ -883,17 +936,25 @@ fn write_binary_atomically(destination: &Path, binary: &[u8]) -> Result<(), Tool
 		}
 	})?;
 
-	let staging = directory.join(format!("{}.staging", surfpool_binary_name()));
-	fs::write(&staging, binary).map_err(|source| {
+	let staging = unique_staging_path(directory);
+	write_binary_with_staging(destination, &staging, binary)
+}
+
+fn write_binary_with_staging(
+	destination: &Path,
+	staging: &Path,
+	binary: &[u8],
+) -> Result<(), ToolError> {
+	fs::write(staging, binary).map_err(|source| {
 		ToolError::InstallIo {
 			tool: ManagedTool::Surfpool,
-			path: staging.clone(),
+			path: staging.to_path_buf(),
 			source,
 		}
 	})?;
-	set_executable(&staging)?;
-	fs::rename(&staging, destination).map_err(|source| {
-		let _ = fs::remove_file(&staging);
+	set_executable(staging)?;
+	fs::rename(staging, destination).map_err(|source| {
+		let _ = fs::remove_file(staging);
 		ToolError::InstallIo {
 			tool: ManagedTool::Surfpool,
 			path: destination.to_path_buf(),
@@ -998,15 +1059,25 @@ mod tests {
 		encoder.finish()
 	}
 
-	fn serve_once(
-		status: &str,
-		body: Vec<u8>,
-	) -> io::Result<(String, thread::JoinHandle<io::Result<()>>)> {
+	struct TestServer {
+		address: std::net::SocketAddr,
+		handle: Option<thread::JoinHandle<io::Result<()>>>,
+	}
+
+	impl Drop for TestServer {
+		fn drop(&mut self) {
+			let _ = std::net::TcpStream::connect(self.address);
+			let _ = self.handle.take().map(thread::JoinHandle::join);
+		}
+	}
+
+	fn serve_once(status: &str, body: Vec<u8>) -> io::Result<(String, TestServer)> {
 		let listener = TcpListener::bind("127.0.0.1:0")?;
 		let address = listener.local_addr()?;
 		let status = status.to_owned();
 		let handle = thread::spawn(move || -> io::Result<()> {
 			let (mut stream, _) = listener.accept()?;
+			let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
 			let mut request = [0_u8; 1024];
 			let _ = stream.read(&mut request);
 			let header = format!(
@@ -1018,7 +1089,13 @@ mod tests {
 			let _ = stream.flush();
 			Ok(())
 		});
-		Ok((format!("http://{address}/surfpool.tar.gz"), handle))
+		Ok((
+			format!("http://{address}/surfpool.tar.gz"),
+			TestServer {
+				address,
+				handle: Some(handle),
+			},
+		))
 	}
 
 	fn write_exec(
@@ -1035,6 +1112,17 @@ mod tests {
 
 	#[test]
 	fn managed_tool_metadata_and_selection_deduplicate() {
+		assert_eq!(MAX_ARCHIVE_BYTES, 134_217_728);
+		assert_eq!(MAX_BINARY_BYTES, 268_435_456);
+		assert_eq!(
+			sha256_hex(b""),
+			"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		);
+		assert_eq!(
+			sha256_hex(b"abc"),
+			"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+		);
+
 		assert_eq!(ManagedTool::Surfpool.name(), "surfpool");
 		assert_eq!(ManagedTool::Surfpool.pinned_version(), SURFPOOL_VERSION);
 		assert_eq!(ManagedTool::Surfpool.to_string(), "surfpool");
@@ -1150,6 +1238,53 @@ mod tests {
 		assert!(!empty_status.installed);
 		assert_eq!(empty_status.origin, None);
 
+		// 6. Relative path absolutization handles both present and missing cwd.
+		assert_eq!(
+			absolutize_path_from(PathBuf::from("/abs/surfpool"), Some(Path::new("/base"))),
+			PathBuf::from("/abs/surfpool")
+		);
+		assert_eq!(
+			absolutize_path_from(PathBuf::from("rel/surfpool"), Some(Path::new("/base"))),
+			PathBuf::from("/base/rel/surfpool")
+		);
+		assert_eq!(
+			absolutize_path_from(PathBuf::from("rel/surfpool"), None),
+			PathBuf::from("rel/surfpool")
+		);
+
+		// 7. ToolStatus JSON serialization preserves UTF-8 strings, nulls, and non-UTF-8 Unix paths.
+		let utf8_json = serde_json::to_value(&cache_status)?;
+		assert_eq!(
+			utf8_json["managedPath"],
+			serde_json::Value::String(managed.to_string_lossy().into_owned())
+		);
+		assert_eq!(
+			utf8_json["activePath"],
+			serde_json::Value::String(managed.to_string_lossy().into_owned())
+		);
+		let none_json = serde_json::to_value(&empty_status)?;
+		assert_eq!(none_json["managedPath"], serde_json::Value::Null);
+		assert_eq!(none_json["activePath"], serde_json::Value::Null);
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::ffi::OsStringExt;
+
+			let non_utf8 =
+				PathBuf::from(OsString::from_vec(vec![b'/', b't', b'm', b'p', b'/', 0xff]));
+			let status = ToolStatus {
+				name: "surfpool",
+				pinned_version: SURFPOOL_VERSION,
+				managed_path: Some(non_utf8.clone()),
+				installed: false,
+				active_path: Some(non_utf8),
+				origin: Some(ToolOrigin::EnvOverride),
+			};
+			let serialized = serde_json::to_value(&status)?;
+			assert_eq!(serialized["managedPath"], "/tmp/\u{fffd}");
+			assert_eq!(serialized["activePath"], "/tmp/\u{fffd}");
+		}
+
 		Ok(())
 	}
 
@@ -1172,8 +1307,8 @@ mod tests {
 		};
 
 		let outcome = install_surfpool_with(&destination, &spec, false, 1024 * 1024, 1024 * 1024)?;
-		assert!(server.join().is_ok());
 		assert_eq!(outcome.status, InstallStatus::Installed);
+		drop(server);
 		assert_eq!(outcome.path, destination);
 		assert_eq!(fs::read(&destination)?, payload);
 		assert!(crate::lint_driver::is_executable(&destination));
@@ -1199,8 +1334,8 @@ mod tests {
 			binary_name: "surfpool",
 		};
 		let forced = install_surfpool_with(&destination, &spec2, true, 1024 * 1024, 1024 * 1024)?;
-		assert!(server2.join().is_ok());
 		assert_eq!(forced.status, InstallStatus::Installed);
+		drop(server2);
 		assert_eq!(fs::read(&destination)?, updated_payload);
 
 		Ok(())
@@ -1212,6 +1347,14 @@ mod tests {
 		let temp = tempfile::tempdir()?;
 		let destination = managed_surfpool_path(temp.path());
 
+		// Exact archive limit succeeds.
+		let exact = read_bounded_archive(
+			io::Cursor::new(vec![b'a'; 16]),
+			"https://example.invalid",
+			16,
+		)?;
+		assert_eq!(exact.len(), 16);
+
 		// HTTP 404.
 		let (url404, s404) = serve_once("404 Not Found", b"not found".to_vec())?;
 		let spec404 = DownloadSpec {
@@ -1221,7 +1364,7 @@ mod tests {
 		};
 		let err404 = install_surfpool_with(&destination, &spec404, true, 1024, 1024)
 			.expect_err("404 must fail");
-		assert!(s404.join().is_ok());
+		drop(s404);
 		assert!(matches!(err404, ToolError::Download { .. }), "{err404}");
 
 		// Download over safety cap.
@@ -1233,7 +1376,7 @@ mod tests {
 		};
 		let err_big = install_surfpool_with(&destination, &spec_big, true, 16, 1024)
 			.expect_err("oversize archive must fail");
-		assert!(s_big.join().is_ok());
+		drop(s_big);
 		assert!(err_big.to_string().contains("safety limit"), "{err_big}");
 
 		// SHA-256 mismatch.
@@ -1245,7 +1388,7 @@ mod tests {
 		};
 		let err_bad = install_surfpool_with(&destination, &spec_bad, true, 1024, 1024)
 			.expect_err("checksum mismatch must fail");
-		assert!(s_bad.join().is_ok());
+		drop(s_bad);
 		assert!(
 			matches!(err_bad, ToolError::ChecksumMismatch { .. }),
 			"{err_bad}"
@@ -1292,11 +1435,16 @@ mod tests {
 				.contains("invalid tar header checksum")
 		);
 
-		// Path traversal.
-		let traversal = VerifiedArchive(build_tar_gz(&[("../surfpool", "", b'0', b"evil")])?);
-		let trav_err =
-			extract_binary_from_tar_gz(&traversal, url, "surfpool", 1024).expect_err("traversal");
-		assert!(trav_err.to_string().contains("unsafe path"));
+		// Path traversal and rooted paths (Unix and Windows separators).
+		for unsafe_path in ["../surfpool", "/surfpool", "\\surfpool"] {
+			let archive = VerifiedArchive(build_tar_gz(&[(unsafe_path, "", b'0', b"evil")])?);
+			let err = extract_binary_from_tar_gz(&archive, url, "surfpool", 1024)
+				.expect_err("unsafe path must be rejected");
+			assert!(
+				err.to_string().contains("unsafe path"),
+				"{unsafe_path}: {err}"
+			);
+		}
 
 		// Non-regular entry matching target name (symlink).
 		let symlink = VerifiedArchive(build_tar_gz(&[("surfpool", "", b'2', b"")])?);
@@ -1343,6 +1491,32 @@ mod tests {
 		assert_eq!(tar_padded_size(1, url)?, 512);
 		assert!(tar_padded_size(u64::MAX, url).is_err());
 
+		// `read_tar_block` stops as soon as TAR_BLOCK_SIZE is filled without requesting 0 bytes.
+		struct ChunkedReader<'a> {
+			chunks: std::collections::VecDeque<&'a [u8]>,
+		}
+		impl Read for ChunkedReader<'_> {
+			fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+				assert!(!buf.is_empty(), "read_tar_block must not issue empty reads");
+				let Some(chunk) = self.chunks.pop_front() else {
+					return Ok(0);
+				};
+				let count = buf.len().min(chunk.len());
+				buf[..count].copy_from_slice(&chunk[..count]);
+				Ok(count)
+			}
+		}
+		let first = [b'a'; 200];
+		let second = [b'b'; 312];
+		let mut chunked = ChunkedReader {
+			chunks: std::collections::VecDeque::from([first.as_slice(), second.as_slice()]),
+		};
+		let mut block = [0_u8; TAR_BLOCK_SIZE];
+		assert_eq!(read_tar_block(&mut chunked, &mut block)?, TAR_BLOCK_SIZE);
+		assert_eq!(&block[..200], &first);
+		assert_eq!(&block[200..], &second);
+		assert_eq!(read_tar_block(&mut chunked, &mut block)?, 0);
+
 		Ok(())
 	}
 
@@ -1352,6 +1526,11 @@ mod tests {
 		assert!(matches!(no_parent, ToolError::InstallIo { .. }));
 
 		let temp = tempfile::tempdir()?;
+		assert_ne!(
+			unique_staging_path(temp.path()),
+			unique_staging_path(temp.path())
+		);
+
 		let blocking_file = temp.path().join("not-a-dir");
 		fs::write(&blocking_file, b"x")?;
 		let blocked = write_binary_atomically(&blocking_file.join("surfpool"), b"bin")
@@ -1363,21 +1542,19 @@ mod tests {
 		fs::create_dir_all(&dir_dest)?;
 		let rename_err = write_binary_atomically(&dir_dest, b"bin").expect_err("rename onto dir");
 		assert!(matches!(rename_err, ToolError::InstallIo { .. }));
+		let leftover_staging = fs::read_dir(temp.path())?
+			.filter_map(Result::ok)
+			.any(|entry| entry.file_name().to_string_lossy().ends_with(".staging"));
 		assert!(
-			!temp
-				.path()
-				.join(format!("{}.staging", surfpool_binary_name()))
-				.exists()
+			!leftover_staging,
+			"staging file must be removed after failed rename"
 		);
 
 		// Staging path is an existing directory so writing the staging file fails.
-		let staging_dir = temp
-			.path()
-			.join("staging-blocked")
-			.join(format!("{}.staging", surfpool_binary_name()));
+		let staging_dir = temp.path().join("staging-blocked");
 		fs::create_dir_all(&staging_dir)?;
 		let write_err =
-			write_binary_atomically(&temp.path().join("staging-blocked/surfpool"), b"bin")
+			write_binary_with_staging(&temp.path().join("surfpool"), &staging_dir, b"bin")
 				.expect_err("write staging onto dir");
 		assert!(matches!(write_err, ToolError::InstallIo { .. }));
 
