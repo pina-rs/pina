@@ -5,7 +5,7 @@ pina_cli: docs
 pina_skill: docs
 ---
 
-# Decouple `pina_test` from `litesvm` and upgrade Pinocchio to 0.12
+# Decouple `pina_test` and upgrade Pinocchio to 0.12
 
 Decouple `pina_test` from in-process `surfpool-sdk` / `litesvm` by driving the `surfpool` CLI as a subprocess over JSON-RPC, and upgrade the Pinocchio crate suite to `0.12.0` (`pinocchio 0.12.0`, `pinocchio-system 0.7.1`, `pinocchio-token 0.8.0`, `pinocchio-token-2022 0.5.1`, `pinocchio-associated-token-account 0.5.0`, `pinocchio-memo 0.5.0`, unified `solana-address 2.9.1`).
 
