@@ -32,7 +32,7 @@ The GitHub CI workflow verifies:
 
 Separate PR workflows also verify:
 
-- `surfpool` builds each example SBF program and exercises its runtime guards through the Surfpool SDK
+- `surfpool` builds each example SBF program and exercises its runtime guards through isolated Surfpool instances
 - `performance` for instruction compute units, every example program's build size and static CU estimate, CLI timings, and core host timings against the PR base
 - `mutants-pr` mutates the lines a pull request changes in each changed crate (`mutants:crate <crate> --in-diff <diff>`); surviving mutants, timeouts, and baseline or setup failures all fail the job and upload the report so new misses are caught before merge
 
@@ -44,7 +44,7 @@ This keeps code quality, behavior, documentation build health, feature-flag comp
 
 ## Surfpool example security checks
 
-`test:surfpool` builds every current example program and starts a fresh SDK-managed Surfpool instance for each one. Fresh instances are required because several Anchor-parity fixtures intentionally share a program ID. The harness has an explicit inventory assertion: adding an example crate or generated IDL without adding it to the test matrix fails immediately. A missing `.so` artifact also fails immediately; there are no best-effort skips.
+`test:surfpool` builds every current example program and starts a fresh isolated Surfpool instance for each one. Fresh instances are required because several Anchor-parity fixtures intentionally share a program ID. The harness has an explicit inventory assertion: adding an example crate or generated IDL without adding it to the test matrix fails immediately. A missing `.so` artifact also fails immediately; there are no best-effort skips.
 
 Every program is deployed at its declared ID and is exercised with a malformed discriminator and an otherwise-valid instruction sent at a different deployment address. Every program also has an explicit expected entrypoint result: either a successful invocation or its exact expected `ProgramError` after dispatch (for example, `NotEnoughAccountKeys` or a documented custom error). Stateful examples additionally receive attacker-controlled readonly account metadata and must return their expected runtime guard error. Negative assertions use Surfpool simulation logs and a returned `InstructionError`, so an RPC, build, or deployment failure cannot satisfy them.
 

@@ -19,7 +19,7 @@ pina generate
 
 The order matters. Every scaffold starts with the same placeholder address, `Fg6PaFpoGXkYsidMpWxTWqkZkkM8NufCHCX9ddLKBqd7`, which nobody can deploy (`pina doctor` warns about it). The scaffold records no migration policy: the policy lives only in `migrations/manifest.json`, which `pina migrations create --auto true` writes. Until that run nothing is tracked, so `pina build` and `pina generate` produce a program and clients without version envelopes; record the baseline before generating clients anyone keeps. Snapshot after `pina keys new`: an unpublished history rebinds to a new address on the next `create`, but it is cleaner to record it once. Add `--version-type u16` (or `u32`) to that first run only if one contract may need more than 255 versions.
 
-SBF compilation delegates to the Agave CLI's `cargo-build-sbf`; install the Agave CLI before the first SBF build. `pina lint` downloads the `pina_lint_driver` binary built for the active nightly on first use, below Cargo home; the driver statically links Pina's official lint catalog. The scaffold's `rust-toolchain.toml` pins the nightly the matching Pina release publishes drivers for, so keep that pin unless you are prepared to build the driver with `pina lint --build-driver` (which needs the `rustc-dev` component, and a nightly whose compiler internals the lint source still compiles against). TypeScript and Dart client generation also require Node.js with npm and `npx`. Keep the generated `pina.toml` as the project-local discovery and client-selection contract.
+SBF compilation delegates to the Agave CLI's `cargo-build-sbf`; install the Agave CLI before the first SBF build. For Surfpool-backed commands (`pina test`, `pina dev`, `pina rehearse`), install Pina's pinned Surfpool binary explicitly into Pina's managed cache with `pina tools install surfpool` (or `pina tools install --all`); Pina resolves `PINA_SURFPOOL`, then its managed cache, then `PATH` (with a warning) and never auto-downloads Surfpool. `pina lint` downloads the `pina_lint_driver` binary built for the active nightly on first use, below Cargo home; the driver statically links Pina's official lint catalog. The scaffold's `rust-toolchain.toml` pins the nightly the matching Pina release publishes drivers for, so keep that pin unless you are prepared to build the driver with `pina lint --build-driver` (which needs the `rustc-dev` component, and a nightly whose compiler internals the lint source still compiles against). TypeScript and Dart client generation also require Node.js with npm and `npx`. Keep the generated `pina.toml` as the project-local discovery and client-selection contract.
 
 ## Configuration blocks
 
@@ -63,7 +63,7 @@ A Pina program should keep these concerns separate:
 - on-chain instruction processing and account types in a `no_std`-compatible library;
 - the SBF entrypoint behind the project's `bpf-entrypoint` feature;
 - host tests and VM fixtures in test-only modules or integration tests;
-- embedded Surfpool RPC tests in the isolated `tests/surfpool` Cargo package, separate from the fast native loop and SBF dependency graph;
+- isolated Surfpool RPC tests in the `tests/surfpool` Cargo package, separate from the fast native loop and SBF dependency graph;
 - IDL and generated clients outside hand-written program source.
 
 Do not add a general application framework, async runtime, serializer, or allocator to the on-chain path unless the program's requirements justify it.

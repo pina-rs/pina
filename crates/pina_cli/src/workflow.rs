@@ -36,6 +36,9 @@ pub enum WorkflowError {
 	#[error(transparent)]
 	Build(#[from] BuildError),
 
+	#[error(transparent)]
+	Tool(#[from] crate::tools::ToolError),
+
 	#[error("failed to run `{program}`: {source}")]
 	RunCommand { program: String, source: io::Error },
 
@@ -239,7 +242,7 @@ pub fn dev_project(options: &DevOptions) -> Result<(), WorkflowError> {
 		return Err(WorkflowError::MissingSurfpoolRunbook { path: runbook });
 	}
 
-	let surfpool = executable("PINA_SURFPOOL", "surfpool");
+	let surfpool = crate::tools::resolve_surfpool_with_warning()?;
 	ensure_surfpool_version(&surfpool)?;
 	let output = build_project(&options.project)?;
 

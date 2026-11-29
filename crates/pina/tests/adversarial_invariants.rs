@@ -1198,19 +1198,19 @@ fn token_loaders_reject_spoofed_program_owners() {
 
 	assert!(matches!(
 		account_views[0].as_token_mint(),
-		Err(ProgramError::InvalidAccountOwner)
+		Err(ProgramError::IncorrectProgramId)
 	));
 	assert!(matches!(
 		account_views[1].as_token_account(),
-		Err(ProgramError::InvalidAccountData)
+		Err(ProgramError::IncorrectProgramId)
 	));
 	assert!(matches!(
 		account_views[2].as_token_2022_mint(),
-		Err(ProgramError::InvalidAccountOwner)
+		Err(ProgramError::IncorrectProgramId)
 	));
 	assert!(matches!(
 		account_views[3].as_token_2022_account(),
-		Err(ProgramError::InvalidAccountOwner)
+		Err(ProgramError::IncorrectProgramId)
 	));
 }
 
@@ -1239,11 +1239,11 @@ fn upstream_account_view_token_parsers_reject_spoofed_owners() {
 
 	assert!(matches!(
 		token::state::Mint::from_account_view(&account_views[0]),
-		Err(ProgramError::InvalidAccountOwner)
+		Err(ProgramError::IncorrectProgramId)
 	));
 	assert!(matches!(
 		token::state::TokenAccount::from_account_view(&account_views[1]),
-		Err(ProgramError::InvalidAccountData)
+		Err(ProgramError::IncorrectProgramId)
 	));
 }
 
@@ -1283,7 +1283,7 @@ fn associated_token_loader_rejects_spoofed_program_owner() {
 	let account_views = initialized_account_views(&mut accounts, count);
 	let result = account_views[0].as_associated_token_account(&wallet, &mint, &token::ID);
 
-	assert!(matches!(result, Err(ProgramError::InvalidAccountData)));
+	assert!(matches!(result, Err(ProgramError::IncorrectProgramId)));
 }
 
 #[cfg(feature = "token")]

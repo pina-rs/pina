@@ -2876,7 +2876,7 @@ impl<'a> ProcessAccountInfos<'a> for VaultExecuteAccounts<'a> {
 				// mutation of a spending limit through a CPI. The vault and
 				// ephemeral signers are program-owned too, but they are
 				// signer accounts by construction and excluded here.
-				if !message.is_signer_index(account_index) && view.owner() == &ID {
+				if !message.is_signer_index(account_index) && view.owned_by(&ID) {
 					return Err(MultisigError::ProtectedAccount.into());
 				}
 			}

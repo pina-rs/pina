@@ -22,7 +22,7 @@ Host-side Surfpool integration test support for Pina programs.
 
 <!-- {/crateReadmeBadgeRow} -->
 
-`ProgramTest` is the high-level fixture used by projects created with `pina init`. It reads the SBF artifact supplied by `pina test`, starts an embedded Surfpool instance on dynamic ports with upstream RPC access disabled, deploys the program at its declared address, and owns deterministic shutdown.
+`ProgramTest` is the high-level fixture used by projects created with `pina init`. It reads the SBF artifact supplied by `pina test`, starts an isolated offline Surfpool CLI subprocess on dynamic loopback ports with upstream RPC access disabled, deploys the program at its declared address, and owns deterministic shutdown.
 
 Tests can then focus on program behavior:
 
@@ -133,16 +133,22 @@ program.expect_historical_rejection_with_rollback(
 
 The assertion accepts only an error from program execution. Signing and RPC failures do not satisfy it. After rejection, the assertion compares the protected accounts byte-for-byte, including lamports, ownership, the executable flag, and the rent epoch.
 
-Generated programs keep `pina_test` in a dedicated `tests/surfpool` Cargo package with its own workspace boundary. Native tests therefore do not resolve, compile, or link Surfpool, and SBF builds cannot enable the host dependency.
+Generated programs keep `pina_test` in a dedicated `tests/surfpool` Cargo package with its own workspace boundary. Native tests therefore do not resolve, compile, or link the RPC client stack, and SBF builds cannot enable the host dependency.
 
 This crate is for host tests only. Do not enable it in an SBF build.
 
-`pina_test` lives in Pina's main Cargo workspace. Its dependencies are declared as ranges, so the resolver unifies Surfpool's host runtime with the workspace's Mollusk-based tests on a single Agave train — no exact version pins, no separate workspace.
+`pina_test` lives in Pina's main Cargo workspace and drives the external `surfpool` CLI over JSON-RPC rather than linking `surfpool-sdk` or `litesvm`. That keeps downstream test packages completely decoupled from Surfpool's internal SVM dependency graph and lets the workspace upgrade `pinocchio` and Solana interface crates independently.
+
+When a test starts `OfflineSurfnet`, `pina_test` resolves the `surfpool` CLI explicitly (without auto-downloading) in order:
+
+1. `PINA_SURFPOOL` environment variable override.
+2. Pina's managed per-user cache (`$PINA_SURFPOOL_CACHE_DIR/1.7.0/surfpool[.exe]` or `<platform_cache_dir>/pina/surfpool/1.7.0/surfpool[.exe]`), installed with `pina tools install surfpool` (or `pina tools install --all`).
+3. `PATH` fallback, which emits a stderr warning recommending `pina tools install surfpool`.
 
 See [security.md](security.md) for the offline-only trust boundary, dependency audit exceptions, and package-specific license policy.
 
 ## Runtime behavior
 
-`OfflineSurfnet` starts the embedded Surfnet with the SDK's default `BlockProductionMode::Transaction`, so a block is produced when a transaction arrives instead of on a timer. Surfpool 1.6.0 never confirmed on that path, and the crate forced `BlockProductionMode::Clock` until Surfpool 1.7.0 restored it ([surfpool#814](https://github.com/solana-foundation/surfpool/issues/814)); tests that assert on slots now see only the slots their own transactions produce.
+`OfflineSurfnet` launches `surfpool start --offline --no-tui --no-studio --no-deploy --block-production-mode transaction` in a private temporary directory with freshly allocated loopback ports and an in-memory database, so blocks are produced only when transactions arrive and tests that assert on slots see only the slots their own transactions produce. On Unix, a small `/bin/sh` lifeline supervisor owns the child process so even `SIGKILL` or Ctrl-C terminates Surfpool without leaking bound ports.
 
-The SDK also picks each RPC port by binding `127.0.0.1:0` and releasing the listener before its runloop rebinds it, so a start can occasionally lose its port and abort with `AddrInUse`. `OfflineSurfnet::start` retries once when the SDK reports an aborted runloop or a port-allocation failure, both of which leave no running instance behind, and prints the first failure to stderr. Other startup errors, a second failure, and anything after startup, such as deployment or transactions, are never retried.
+Because loopback ports are allocated by binding `127.0.0.1:0` and dropping the listeners before Surfpool rebinds them, a parallel start can occasionally lose a port (`AddrInUse` or a mismatched per-instance `--genesis-hash`). `OfflineSurfnet::start` serializes startup handshakes within a process and retries once on a port-allocation error, detected port conflict, or early exit before readiness, printing the first failure to stderr. Missing executables, readiness timeouts, a second failure, and anything after startup, such as deployment or transactions, are never retried.
