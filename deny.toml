@@ -16,15 +16,13 @@ unused-ignored-advisory = "deny"
 #
 # Except for crypto-bigint's additional host CLI paths documented below,
 # every entry is reachable only from the host-side dev/test stack
-# (surfpool, litesvm, mollusk, solana-runtime, and the Agave precompile host
-# crates) pulled in through `pina_test` and the `*/tests/surfpool` harnesses.
-# Those dev/test-only dependencies do not appear in the graph of a runtime crate
-# (`pina`, `pina_abi`, `pina_macros`, `pina_cli`, `pina_profile`), and none is
-# compiled into an on-chain program. `pina_test` is published too, as a
-# host-side test harness, so its dependents do pull in this stack. Verify the
+# (mollusk, the Agave precompile/RPC host crates, and the privacy pool's
+# arkworks prover). Those dev/test-only dependencies do not appear in the
+# graph of a runtime crate (`pina`, `pina_abi`, `pina_macros`, `pina_cli`,
+# `pina_profile`), and none is compiled into an on-chain program. Verify the
 # runtime crates with, for example:
 #
-#   cargo tree -i unsafe-libyaml@0.2.11 -p pina -p pina_abi -p pina_macros -p pina_cli
+#   cargo tree -i bincode -p pina -p pina_abi -p pina_macros -p pina_cli
 #
 # `cargo-deny` cannot see these crates under its default roots (a virtual
 # manifest roots the graph at the workspace members' normal dependencies, so
@@ -32,105 +30,44 @@ unused-ignored-advisory = "deny"
 # claims above were verified against `cargo tree -i <spec> --workspace
 # --all-features --target all`, which does include dev edges.
 #
-# Review date: 2026-10-28. Re-check on each dependency-train bump; each
+# Review date: 2026-11-28. Re-check on each dependency-train bump; each
 # suppression below should become an upstream upgrade rather than accumulate.
 # Each entry also needs a tracking issue filed on the repository (see the
 # accompanying changeset); this file cannot open one itself.
 ignore = [
-	# RUSTSEC-2021-0139: ansi_term is unmaintained. Reached via
-	# surfpool-core → hiro-system-kit → ansi_term. Host/test stack only
-	# (via surfpool/litesvm, not in any runtime crate graph).
-	"RUSTSEC-2021-0139",
-	# RUSTSEC-2024-0375: atty is unmaintained. Reached via
-	# surfpool-core → hiro-system-kit → atty. Host/test stack only
-	# (via surfpool/litesvm, not in any runtime crate graph).
-	"RUSTSEC-2024-0375",
 	# RUSTSEC-2025-0141: bincode is unmaintained. Reached via
-	# litesvm/solana-runtime → agave-precompiles → bincode. Host/test stack
-	# only (via surfpool/litesvm, not in any runtime crate graph).
+	# mollusk-svm and solana-rpc-client. Host/test stack only (not in any
+	# runtime crate graph).
 	"RUSTSEC-2025-0141",
 	# RUSTSEC-2024-0388: derivative is unmaintained. Reached via
-	# solana-poseidon → ark-bn254 → ark-ec → derivative. Host/test stack only
-	# (via surfpool/litesvm, not in any runtime crate graph).
+	# solana-poseidon / ark-groth16 → ark-bn254 → ark-ec → derivative.
+	# Host/test stack only (not in any runtime crate graph).
 	"RUSTSEC-2024-0388",
 	# RUSTSEC-2025-0161: libsecp256k1 is unmaintained. Reached via
-	# litesvm → agave-precompiles → libsecp256k1 and solana-program →
-	# solana-secp256k1-recover. Host/test stack only (via surfpool/litesvm,
-	# not in any runtime crate graph).
+	# mollusk-svm → solana-syscalls → libsecp256k1. Host/test stack only
+	# (not in any runtime crate graph).
 	"RUSTSEC-2025-0161",
 	# RUSTSEC-2024-0436: paste is no longer maintained. Reached via
-	# solana-poseidon → ark-bn254 → ark-ff → paste. Host/test stack only
-	# (via surfpool/litesvm, not in any runtime crate graph).
+	# solana-poseidon / ark-groth16 → ark-bn254 → ark-ff → paste. Host/test
+	# stack only (not in any runtime crate graph).
 	"RUSTSEC-2024-0436",
-	# RUSTSEC-2024-0384: instant is unmaintained. Reached via
-	# surfpool-core → jsonrpc-http-server → parking_lot 0.11 → instant.
-	# Host/test stack only (via surfpool/litesvm, not in any runtime crate
-	# graph).
-	"RUSTSEC-2024-0384",
-	# RUSTSEC-2020-0016: net2 is deprecated. Reached via
-	# surfpool-core → jsonrpc-http-server → net2. Host/test stack only
-	# (via surfpool/litesvm, not in any runtime crate graph).
-	"RUSTSEC-2020-0016",
-	# RUSTSEC-2022-0093: ed25519-dalek double-public-key signing oracle.
-	# Reached via litesvm → agave-precompiles → ed25519-dalek 1.0.1.
-	# Host/test stack only (via surfpool/litesvm, not in any runtime crate
-	# graph). The workspace's own ed25519-dalek is 3.0.0.
-	"RUSTSEC-2022-0093",
-	# RUSTSEC-2024-0344: curve25519-dalek Scalar sub timing variability.
-	# Reached via ed25519-dalek 1.0.1 → curve25519-dalek 3.2.0 in the
-	# host/test stack only. The workspace's own curve25519-dalek is 4.1.3.
-	"RUSTSEC-2024-0344",
-	# RUSTSEC-2024-0421: idna accepts non-decoding Punycode labels. Reached
-	# via surfpool-core → jsonrpc-client-transports → url 1.7.2 → idna 0.1.5.
-	# Host/test stack only (via surfpool/litesvm, not in any runtime crate
-	# graph).
-	"RUSTSEC-2024-0421",
 	# RUSTSEC-2025-0055: tracing-subscriber logs user input without escaping
 	# ANSI sequences. Reached via ark-relations → ark-groth16 → the privacy
 	# pool's Surfpool harness. Host/test stack only (the proving stack never
 	# compiles into an on-chain program; `not(target_os = "solana")` gates
 	# the module).
 	"RUSTSEC-2025-0055",
-	# RUSTSEC-2024-0449: unsafe-libyaml is unmaintained (archived upstream,
-	# no safe upgrade). Reached via pina_test → surfpool-sdk → surfpool-core →
-	# serde_yaml (deprecated) → unsafe-libyaml 0.2.11. Host/test stack only
-	# (via surfpool, not in any runtime crate graph). Removable once surfpool
-	# drops serde_yaml — tracked in #619.
-	"RUSTSEC-2024-0449",
 	# RUSTSEC-2026-0387: crypto-bigint 0.5.5 has variable-time arithmetic.
-	# Reached through elliptic-curve 0.13 → k256 0.13 from both Surfpool's
-	# txtx-addon-kit → bip32 test-key derivation and Solana's host-side
-	# secp256k1 recovery. The latter also reaches generated CLI applications
-	# through solana-sdk → solana-program → solana-secp256k1-recover; it is
+	# Reached through elliptic-curve 0.13 → k256 0.13 from Solana's host-side
+	# secp256k1 recovery. It also reaches generated CLI applications through
+	# solana-sdk → solana-program → solana-secp256k1-recover; it is
 	# public-input signature recovery, not secret-key arithmetic. No on-chain
 	# program includes this dependency. This exception accepts the remaining
 	# timing risk in the host test stack; it does not claim the crate is fixed.
 	# Patched releases start at 0.7.6, incompatible with elliptic-curve 0.13.
-	# Reviewed 2026-10-24. Remove when the Surfpool/BIP32 and Solana recovery
-	# dependency trains both resolve crypto-bigint >=0.7.6 — tracked in #654.
+	# Reviewed 2026-11-28. Remove when Solana's recovery dependency train
+	# resolves crypto-bigint >=0.7.6 — tracked in #654.
 	"RUSTSEC-2026-0387",
-	# RUSTSEC-2026-0543: chrono is unmaintained, and the advisory lists no
-	# patched release. Reached through `pina_test` → surfpool (`surfpool-db` →
-	# diesel, plus `surfpool-core`, `surfpool-sdk`, and `surfpool-types`) and
-	# through surfpool → `solana-runtime` → `agave-snapshots` →
-	# `solana-genesis-config`. Host/test stack only: `pina`, `pina_abi`,
-	# `pina_macros`, `pina_cli`, and `pina_profile` do not depend on it, and
-	# normal or build edges of the on-chain examples do not either (the only
-	# example edge is a dev-dependency on `pina_test`). Reviewed 2026-11-18.
-	# Remove when Surfpool and Solana stop pulling chrono. A tracking issue
-	# still needs to be filed.
-	"RUSTSEC-2026-0543",
-	# RUSTSEC-2026-0592: `url` < 2.5.9 has a stack overflow in `Url::origin()`
-	# on nested `blob:` URLs. The workspace's `url 2.5.x` line (used by
-	# `pina_cli`, `reqwest`, and `solana-rpc-client`) is upgraded to 2.5.9.
-	# The remaining `url 1.7.2` is reached only through `pina_test` →
-	# `surfpool-sdk 1.7.0` → `surfpool-core 1.7.0` → `jsonrpc-core-client 18.0.0`
-	# → `jsonrpc-client-transports 18.0.0` and `surfpool-types 1.7.0`.
-	# Host/test stack only: `pina`, `pina_abi`, `pina_macros`, `pina_cli`, and
-	# `pina_profile` do not depend on `url 1.7.2`, and no on-chain program
-	# includes it. Reviewed 2026-11-23. Remove once Surfpool drops `url 1.7` —
-	# tracked in #722.
-	"RUSTSEC-2026-0592",
 ]
 
 [licenses]
@@ -143,10 +80,8 @@ allow = [
 	"BSD-3-Clause",
 	# webpki-roots distributes Mozilla's public certificate trust-store data.
 	"CDLA-Permissive-2.0",
-	# tiny-keccak (surfpool's keccak256 precompile stack).
+	# tiny-keccak (Agave host keccak256 stack).
 	"CC0-1.0",
-	# libbz2-rs-sys (surfpool's snapshot archives).
-	"bzip2-1.0.6",
 	"ISC",
 	"MIT",
 	"MPL-2.0",
@@ -164,12 +99,6 @@ ignore = true
 multiple-versions = "warn"
 wildcards = "deny"
 highlight = "all"
-deny = [
-	# Guard against RUSTSEC-2026-0592 regressing on the 2.x line while the
-	# advisory ignore remains in place solely for Surfpool's host/test url 1.7.2
-	# dependency (#722).
-	{ crate = "url:>=2.0.0, <2.5.9", reason = "RUSTSEC-2026-0592: url 2.x must stay >= 2.5.9; only host/test Surfpool url 1.7.2 is excepted (#722)" },
-]
 
 [sources]
 unknown-registry = "deny"

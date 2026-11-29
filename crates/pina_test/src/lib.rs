@@ -1,26 +1,24 @@
 //! Focused, host-side Surfpool integration test support for Pina programs.
 //!
-//! [`OfflineSurfnet`] always starts with upstream RPC access disabled, owns its
-//! dynamically allocated ports, and requests synchronous shutdown. Its inner
-//! Surfnet also requests shutdown from `Drop`, including during a panic.
+//! [`OfflineSurfnet`] drives the `surfpool` CLI as an isolated offline
+//! subprocess with upstream RPC access disabled, owns its dynamically allocated
+//! loopback ports, and stops deterministically on [`OfflineSurfnet::stop`] or
+//! `Drop` (including during a panic).
+
+mod surfnet;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::future::Future;
 use std::io::Write as _;
-use std::net::SocketAddr;
-use std::net::TcpStream;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
-use std::time::Instant;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 pub use solana_account::Account;
-use solana_client::client_error::ClientError;
 pub use solana_instruction::AccountMeta;
 pub use solana_instruction::Instruction;
 pub use solana_instruction::error::InstructionError;
@@ -37,6 +35,7 @@ use solana_message::v1;
 pub use solana_message::v1::TransactionConfig;
 pub use solana_pubkey::Pubkey;
 pub use solana_rent::Rent;
+use solana_rpc_client::api::client_error::Error as ClientError;
 use solana_rpc_client::api::request::RpcRequest;
 use solana_rpc_client::rpc_client::SerializableTransaction;
 pub use solana_signature::Signature;
@@ -44,10 +43,10 @@ pub use solana_signer::Signer;
 use solana_transaction::Transaction;
 use solana_transaction::versioned::VersionedTransaction;
 pub use solana_transaction_error::TransactionError;
-use surfpool_sdk::Surfnet;
-use surfpool_sdk::SurfnetError;
-use surfpool_sdk::cheatcodes::builders::DeployProgram;
-use surfpool_sdk::cheatcodes::builders::SetAccount;
+
+use crate::surfnet::ManagedSurfnet;
+use crate::surfnet::StartupError;
+use crate::surfnet::is_retryable_startup_failure;
 
 /// Compute unit limit that matches the runtime's legacy default.
 pub const DEFAULT_COMPUTE_UNIT_LIMIT: u32 = 200_000;
@@ -55,6 +54,10 @@ pub const DEFAULT_COMPUTE_UNIT_LIMIT: u32 = 200_000;
 /// Loaded accounts data size limit matching the runtime's legacy default of
 /// 64 MiB.
 pub const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT: u32 = 64 * 1024 * 1024;
+
+/// Maximum bytecode chunk size accepted per `surfnet_writeProgram` JSON-RPC
+/// request (15 MiB), matching `surfpool-sdk`.
+const PROGRAM_CHUNK_BYTES: usize = 15 * 1024 * 1024;
 
 /// The compute budget a transaction needs to behave like a legacy one.
 ///
@@ -93,18 +96,6 @@ pub enum TransactionFormat {
 
 static BENCHMARK_RECORD_LOCK: Mutex<()> = Mutex::new(());
 const TEST_PAYER_SEED: [u8; 32] = [0xA5; 32];
-
-/// How long [`OfflineSurfnet::stop`] waits for both RPC listeners to close.
-///
-/// `Surfnet::stop` only confirms shutdown within five seconds, which shared CI
-/// runners exceed while several benchmark processes drain at once.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Delay between RPC listener probes while a Surfpool instance drains.
-const SHUTDOWN_PROBE_INTERVAL: Duration = Duration::from_millis(250);
-
-/// How long a single probe waits for a connection attempt to resolve.
-const SHUTDOWN_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Run an async integration-test body on a dedicated Tokio runtime.
 ///
@@ -834,15 +825,11 @@ impl ProgramTest {
 
 /// A dynamically ported Surfpool instance with upstream network access off.
 pub struct OfflineSurfnet {
-	inner: Surfnet,
+	inner: ManagedSurfnet,
 }
 
 impl Drop for OfflineSurfnet {
 	fn drop(&mut self) {
-		// Dropping `Surfnet` hands a Terminate command to a runtime that may
-		// already be gone, which aborts the whole test process when a test
-		// panics. Drain synchronously here before the unwinder continues, with
-		// the same retry budget tests get so a panic cannot leak bound ports.
 		let _ = self.stop();
 	}
 }
@@ -869,18 +856,17 @@ impl OfflineSurfnet {
 	///
 	/// # Errors
 	///
-	/// Returns an error when Surfpool cannot allocate ports or start its runtime.
+	/// Returns an error when Surfpool cannot be found, cannot allocate ports,
+	/// or fails to become ready.
 	pub async fn start() -> Result<Self, TestError> {
-		// Surfpool's SDK default is `BlockProductionMode::Transaction`, which
-		// produces a block when a transaction arrives rather than on a timer.
-		// Surfpool 1.6.0 never confirmed on that path; 1.7.0 restores it, so the
-		// embedded instance uses the default and keeps timer-driven slot growth
-		// out of tests that assert on timing.
 		let inner = start_with_one_retry(|| {
-			Surfnet::builder()
-				.offline(true)
-				.payer(Keypair::new_from_array(TEST_PAYER_SEED))
-				.start()
+			async {
+				tokio::task::spawn_blocking(|| {
+					ManagedSurfnet::start_offline(Keypair::new_from_array(TEST_PAYER_SEED))
+				})
+				.await
+				.map_err(|error| StartupError::Spawn(std::io::Error::other(error)))?
+			}
 		})
 		.await
 		.map_err(|error| test_error("start offline Surfpool", error))?;
@@ -1106,11 +1092,30 @@ impl OfflineSurfnet {
 	///
 	/// Returns an error when the artifact cannot be read or deployed.
 	pub fn deploy_program(&self, program_id: Pubkey, artifact: &Path) -> Result<(), TestError> {
-		self.inner
-			.cheatcodes()
-			.deploy(DeployProgram::new(program_id).so_path(artifact))
-			.map(|_| ())
-			.map_err(|error| test_error("deploy SBF program", error))
+		let bytes =
+			std::fs::read(artifact).map_err(|error| test_error("deploy SBF program", error))?;
+		if bytes.is_empty() {
+			return Err(test_error(
+				"deploy SBF program",
+				format_args!("program artifact is empty: {}", artifact.display()),
+			));
+		}
+
+		let rpc = self.inner.rpc_client();
+		let program = program_id.to_string();
+
+		for (index, chunk) in bytes.chunks(PROGRAM_CHUNK_BYTES).enumerate() {
+			let offset = index * PROGRAM_CHUNK_BYTES;
+			rpc.send::<serde_json::Value>(
+				RpcRequest::Custom {
+					method: "surfnet_writeProgram",
+				},
+				serde_json::json!([program, hex_encode(chunk), offset]),
+			)
+			.map_err(|error| test_error("deploy SBF program", error))?;
+		}
+
+		Ok(())
 	}
 
 	/// Move the Surfnet clock forward to an absolute slot.
@@ -1119,11 +1124,10 @@ impl OfflineSurfnet {
 	///
 	/// Returns an error when the local RPC rejects the request.
 	pub fn time_travel_to_slot(&self, slot: u64) -> Result<u64, TestError> {
-		self.inner
-			.cheatcodes()
-			.time_travel_to_slot(slot)
-			.map(|info| info.absolute_slot)
-			.map_err(|error| test_error("time travel to slot", error))
+		self.time_travel(
+			"time travel to slot",
+			serde_json::json!([{ "absoluteSlot": slot }]),
+		)
 	}
 
 	/// Move the Surfnet clock forward to an absolute Unix timestamp.
@@ -1135,11 +1139,34 @@ impl OfflineSurfnet {
 	///
 	/// Returns an error when the local RPC rejects the request.
 	pub fn time_travel_to_timestamp_millis(&self, timestamp_millis: u64) -> Result<u64, TestError> {
-		self.inner
-			.cheatcodes()
-			.time_travel_to_timestamp(timestamp_millis)
-			.map(|info| info.absolute_slot)
-			.map_err(|error| test_error("time travel to timestamp", error))
+		self.time_travel(
+			"time travel to timestamp",
+			serde_json::json!([{ "absoluteTimestamp": timestamp_millis }]),
+		)
+	}
+
+	fn time_travel(
+		&self,
+		operation: &'static str,
+		params: serde_json::Value,
+	) -> Result<u64, TestError> {
+		let response: serde_json::Value = self
+			.inner
+			.rpc_client()
+			.send(
+				RpcRequest::Custom {
+					method: "surfnet_timeTravel",
+				},
+				params,
+			)
+			.map_err(|error| test_error(operation, error))?;
+
+		parse_time_travel_slot(&response).ok_or_else(|| {
+			test_error(
+				operation,
+				format_args!("surfnet_timeTravel omitted absoluteSlot: {response}"),
+			)
+		})
 	}
 
 	/// Install one exact historical account fixture without running a transaction.
@@ -1155,15 +1182,23 @@ impl OfflineSurfnet {
 		};
 
 		self.inner
-			.cheatcodes()
-			.execute(
-				SetAccount::new(fixture.address)
-					.lamports(lamports)
-					.owner(fixture.account.owner)
-					.data(fixture.account.data.clone())
-					.rent_epoch(fixture.account.rent_epoch)
-					.executable(fixture.account.executable),
+			.rpc_client()
+			.send::<serde_json::Value>(
+				RpcRequest::Custom {
+					method: "surfnet_setAccount",
+				},
+				serde_json::json!([
+					fixture.address.to_string(),
+					{
+						"lamports": lamports,
+						"data": hex_encode(&fixture.account.data),
+						"owner": fixture.account.owner.to_string(),
+						"rentEpoch": fixture.account.rent_epoch,
+						"executable": fixture.account.executable,
+					}
+				]),
 			)
+			.map(|_| ())
 			.map_err(|error| test_error("install historical account", error))
 	}
 
@@ -1539,78 +1574,35 @@ impl OfflineSurfnet {
 			.map_err(|error| test_error("fetch test account balance", error))
 	}
 
-	/// Synchronously stop the owned Surfpool RPC servers and release their ports.
-	///
-	/// The SDK waits five seconds for both RPC servers to acknowledge the
-	/// terminate command. A loaded CI runner can exceed that window while the
-	/// server threads drain, so retry until the SDK confirms shutdown or both
-	/// listener ports stop accepting connections.
+	/// Synchronously stop the owned Surfpool process and release its ports.
 	///
 	/// # Errors
 	///
-	/// Returns an error when both RPC servers do not confirm shutdown in time.
+	/// Returns an error when the owned RPC listeners do not close in time.
 	pub fn stop(&mut self) -> Result<(), TestError> {
-		let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-		// Each attempt reports how many servers acknowledged shutdown, so the
-		// first failure carries the most diagnostic context.
-		let mut first_error = None;
-
-		loop {
-			match self.inner.stop() {
-				Ok(()) => return Ok(()),
-				Err(error) => {
-					first_error.get_or_insert_with(|| error.to_string());
-				}
-			}
-
-			if self.rpc_listeners_are_closed() {
-				return Ok(());
-			}
-
-			if Instant::now() >= deadline {
-				let message =
-					first_error.unwrap_or_else(|| "shutdown was not confirmed".to_owned());
-
-				return Err(test_error("stop offline Surfpool", message));
-			}
-
-			std::thread::sleep(SHUTDOWN_PROBE_INTERVAL);
-		}
-	}
-
-	/// Return whether neither RPC listener accepts connections any more.
-	fn rpc_listeners_are_closed(&self) -> bool {
-		[self.inner.rpc_url(), self.inner.ws_url()]
-			.into_iter()
-			.all(rpc_listener_is_closed)
+		self.inner
+			.stop()
+			.map_err(|error| test_error("stop offline Surfpool", error))
 	}
 }
 
-/// Return whether the listener behind a `scheme://host:port` URL is gone.
-///
-/// A refused connection proves the port stopped accepting connections. Parsing
-/// failures and timeouts stay pessimistic so `stop` keeps waiting.
-fn rpc_listener_is_closed(url: &str) -> bool {
-	let Some(address) = url
-		.rsplit_once("://")
-		.and_then(|(_, address)| address.parse::<SocketAddr>().ok())
-	else {
-		return false;
-	};
-
-	match TcpStream::connect_timeout(&address, SHUTDOWN_PROBE_TIMEOUT) {
-		Ok(_) => false,
-		Err(error) => error.kind() == std::io::ErrorKind::ConnectionRefused,
+/// Encode bytes as lowercase hex for Surfpool JSON-RPC cheatcodes.
+fn hex_encode(bytes: &[u8]) -> String {
+	let mut hex = String::with_capacity(bytes.len() * 2);
+	for byte in bytes {
+		let _ = write!(hex, "{byte:02x}");
 	}
+	hex
 }
 
-/// Encode a signed v1 transaction in the format the runtime deserializes.
-///
-/// A v1 message has no serde representation — the serialization contract is
-/// `wincode`, so the RPC client's `Serialize`-based transport would send bytes
-/// no node can parse. Encoding the message and appending the header-sized
-/// signature array produces the wire form, which callers then submit
-/// base64-encoded.
+/// Extract `absoluteSlot` from a `surfnet_timeTravel` JSON-RPC response.
+fn parse_time_travel_slot(response: &serde_json::Value) -> Option<u64> {
+	response
+		.get("absoluteSlot")
+		.and_then(serde_json::Value::as_u64)
+}
+
+/// Extract program log lines from a raw `simulateTransaction` JSON response.
 fn logs(response: &serde_json::Value) -> Vec<String> {
 	response
 		.pointer("/value/logs")
@@ -1691,13 +1683,7 @@ impl ComputeUnitSample<'_> {
 	/// enough of the data to identify a discriminator of any width.
 	fn record(&self) -> serde_json::Value {
 		let prefix = &self.data[..self.data.len().min(RECORDED_DISCRIMINATOR_BYTES)];
-		let discriminator_bytes =
-			prefix
-				.iter()
-				.fold(String::with_capacity(prefix.len() * 2), |mut hex, byte| {
-					let _ = write!(hex, "{byte:02x}");
-					hex
-				});
+		let discriminator_bytes = hex_encode(prefix);
 
 		serde_json::json!({
 			"program": self.program,
@@ -1760,34 +1746,17 @@ fn write_compute_units(sample: &ComputeUnitSample<'_>) -> Result<(), TestError> 
 	Ok(())
 }
 
-/// Whether a failed Surfnet start is worth one more attempt.
+/// Run a Surfpool start, retrying once after a retryable startup failure.
 ///
-/// Surfpool's SDK picks each RPC port by binding `127.0.0.1:0` and dropping the
-/// listener before its runloop rebinds it, so a start can lose that port to
-/// another socket and abort with `AddrInUse`. A fresh attempt draws fresh
-/// ports. Only failures that leave no running instance behind qualify: an
-/// aborted runloop has already exited, and a port-allocation failure started
-/// nothing. `Startup` is excluded because its airdrop-visibility timeout can
-/// leave a live runloop the SDK returns no handle to stop, and `Runtime` covers
-/// deterministic SVM initialization and thread-spawn failures.
-const fn is_retryable_startup_failure(error: &SurfnetError) -> bool {
-	matches!(
-		error,
-		SurfnetError::Aborted(_) | SurfnetError::PortAllocation(_)
-	)
-}
-
-/// Run a Surfnet start, retrying once after a retryable startup failure.
-///
-/// The first failure is logged to stderr so a flaky start stays visible in
+/// The first failure is logged to stderr so a flaky port race stays visible in
 /// test output. The retry is bounded to a single extra attempt, and a second
-/// failure is returned as-is. A failed start returns no `Surfnet` handle: the
-/// SDK has already dropped its side of the instance, so there is nothing left
-/// to stop before the next attempt.
-async fn start_with_one_retry<T, F, Fut>(mut start: F) -> Result<T, SurfnetError>
+/// failure is returned as-is. A failed start drops its [`ManagedSurfnet`]
+/// before returning, so its subprocess has already been stopped and reaped
+/// before the next attempt allocates fresh ports.
+async fn start_with_one_retry<T, F, Fut>(mut start: F) -> Result<T, StartupError>
 where
 	F: FnMut() -> Fut,
-	Fut: Future<Output = Result<T, SurfnetError>>,
+	Fut: Future<Output = Result<T, StartupError>>,
 {
 	match start().await {
 		Err(error) if is_retryable_startup_failure(&error) => {
@@ -2117,12 +2086,123 @@ mod tests {
 			.unwrap_or_else(|error| panic!("read probe listener address: {error}"));
 		let url = format!("http://{address}");
 
-		assert!(!rpc_listener_is_closed(&url));
+		assert!(!crate::surfnet::rpc_listener_is_closed(&url));
 
 		drop(listener);
 
-		assert!(rpc_listener_is_closed(&url));
-		assert!(!rpc_listener_is_closed("not-a-url"));
+		assert!(crate::surfnet::rpc_listener_is_closed(&url));
+		assert!(!crate::surfnet::rpc_listener_is_closed("not-a-url"));
+	}
+
+	#[test]
+	fn builds_offline_surfpool_cli_arguments() {
+		let payer = Keypair::new_from_array(TEST_PAYER_SEED).pubkey();
+		let genesis = solana_hash::Hash::new_from_array([9; 32]);
+		let directory = Path::new("scratch");
+		let launch = crate::surfnet::SurfnetLaunch {
+			executable: std::ffi::OsStr::new("surfpool"),
+			ports: crate::surfnet::SurfnetPorts {
+				rpc: 18899,
+				ws: 18900,
+				studio: 18488,
+			},
+			payer_pubkey: payer,
+			airdrop_lamports: crate::surfnet::TEST_PAYER_AIRDROP_LAMPORTS,
+			genesis_hash: Some(genesis),
+			tpu_quic_port_ephemeral: true,
+			directory,
+			ready_timeout: std::time::Duration::from_secs(5),
+		};
+
+		let args = crate::surfnet::arguments(&launch)
+			.into_iter()
+			.map(|arg| arg.to_string_lossy().into_owned())
+			.collect::<Vec<_>>();
+
+		assert_eq!(
+			args,
+			[
+				"start",
+				"--offline",
+				"--host",
+				"127.0.0.1",
+				"--no-tui",
+				"--no-studio",
+				"--no-deploy",
+				"--disable-instruction-profiling",
+				"--block-production-mode",
+				"transaction",
+				"--slot-time",
+				"1",
+				"--db",
+				":memory:",
+				"--airdrop",
+				&payer.to_string(),
+				"--airdrop-amount",
+				&crate::surfnet::TEST_PAYER_AIRDROP_LAMPORTS.to_string(),
+				"--port",
+				"18899",
+				"--ws-port",
+				"18900",
+				"--studio-port",
+				"18488",
+				"--tpu-quic-port",
+				"0",
+				"--genesis-hash",
+				&genesis.to_string(),
+				"--log-path",
+				&directory.join("logs").to_string_lossy(),
+			]
+		);
+	}
+
+	#[test]
+	fn parses_surfpool_help_capabilities_and_missing_executable() {
+		assert_eq!(
+			crate::surfnet::parse_capabilities("--genesis-hash <HASH>", ""),
+			crate::surfnet::SurfpoolCapabilities {
+				genesis_hash: true,
+				tpu_quic_port: false,
+			}
+		);
+		assert_eq!(
+			crate::surfnet::parse_capabilities("--genesis-hash --tpu-quic-port", ""),
+			crate::surfnet::SurfpoolCapabilities {
+				genesis_hash: true,
+				tpu_quic_port: true,
+			}
+		);
+		assert_eq!(
+			crate::surfnet::parse_capabilities("usage: surfpool start", ""),
+			crate::surfnet::SurfpoolCapabilities::default()
+		);
+
+		let missing = std::ffi::OsStr::new("pina-test-nonexistent-surfpool-binary");
+		assert!(matches!(
+			crate::surfnet::probe_capabilities(missing),
+			Err(StartupError::MissingExecutable { .. })
+		));
+	}
+
+	#[test]
+	fn allocates_distinct_loopback_ports() {
+		let ports = crate::surfnet::SurfnetPorts::allocate()
+			.unwrap_or_else(|error| panic!("allocate loopback ports: {error}"));
+
+		assert_ne!(ports.rpc, ports.ws);
+		assert_ne!(ports.ws, ports.studio);
+		assert_ne!(ports.rpc, ports.studio);
+	}
+
+	#[test]
+	fn encodes_hex_and_parses_time_travel_slot() {
+		assert_eq!(hex_encode(&[]), "");
+		assert_eq!(hex_encode(&[0x00, 0x0a, 0xff]), "000aff");
+		assert_eq!(
+			parse_time_travel_slot(&serde_json::json!({ "absoluteSlot": 42 })),
+			Some(42)
+		);
+		assert_eq!(parse_time_travel_slot(&serde_json::json!({})), None);
 	}
 
 	#[test]
@@ -2140,6 +2220,11 @@ mod tests {
 			let program_id = Pubkey::new_unique();
 			assert!(surfnet.deploy_program(program_id, &missing).is_err());
 			assert!(surfnet.program_is_executable(&program_id).is_err());
+
+			let slot = surfnet
+				.time_travel_to_slot(250)
+				.unwrap_or_else(|error| panic!("time travel to slot: {error}"));
+			assert!(slot >= 250, "expected slot >= 250, got {slot}");
 
 			let invalid_instruction = Instruction::new_with_bytes(program_id, &[], Vec::new());
 			assert!(surfnet.send_instruction(invalid_instruction).is_err());
@@ -2364,8 +2449,8 @@ mod tests {
 
 	/// Replay scripted start outcomes and count how many attempts ran.
 	fn scripted_start(
-		outcomes: Vec<Result<u8, SurfnetError>>,
-	) -> (Result<u8, SurfnetError>, usize) {
+		outcomes: Vec<Result<u8, StartupError>>,
+	) -> (Result<u8, StartupError>, usize) {
 		let outcomes = std::cell::RefCell::new(outcomes.into_iter());
 		let attempts = std::cell::Cell::new(0);
 		let result = run(start_with_one_retry(|| {
@@ -2380,25 +2465,35 @@ mod tests {
 		(result, attempts.get())
 	}
 
-	/// Aborted runloops and failed port allocations leave nothing running and
-	/// draw fresh ports on the next attempt; every other failure is final.
+	/// Port-race failures leave no running instance behind and draw fresh ports
+	/// on the next attempt; every other failure is final.
 	#[test]
 	fn only_instance_free_startup_failures_are_retryable() {
-		assert!(is_retryable_startup_failure(&SurfnetError::Aborted(
-			"Failed to start WebSocket RPC server: AddrInUse".into()
+		assert!(is_retryable_startup_failure(&StartupError::Exited {
+			status: "exit status: 1".into(),
+			log: "AddrInUse".into(),
+		}));
+		assert!(is_retryable_startup_failure(&StartupError::PortAllocation(
+			std::io::Error::other("bind"),
 		)));
-		assert!(is_retryable_startup_failure(&SurfnetError::PortAllocation(
-			"bind".into()
+		assert!(is_retryable_startup_failure(&StartupError::PortConflict {
+			port: 18899,
+		}));
+		assert!(!is_retryable_startup_failure(
+			&StartupError::MissingExecutable {
+				executable: "surfpool".into(),
+			}
+		));
+		assert!(!is_retryable_startup_failure(&StartupError::WorkDirectory(
+			std::io::Error::other("tempdir"),
 		)));
-		assert!(!is_retryable_startup_failure(&SurfnetError::Startup(
-			"startup balances not visible".into()
+		assert!(!is_retryable_startup_failure(&StartupError::Spawn(
+			std::io::Error::other("spawn"),
 		)));
-		assert!(!is_retryable_startup_failure(&SurfnetError::Runtime(
-			"failed to initialize Surfnet SVM".into()
-		)));
-		assert!(!is_retryable_startup_failure(&SurfnetError::Cheatcode(
-			"rpc".into()
-		)));
+		assert!(!is_retryable_startup_failure(&StartupError::NotReady {
+			timeout: std::time::Duration::from_secs(30),
+			log: "timed out".into(),
+		}));
 	}
 
 	/// A successful first start runs exactly once.
@@ -2413,8 +2508,13 @@ mod tests {
 	/// The port race observed in CI recovers on the second attempt.
 	#[test]
 	fn an_aborted_start_is_retried_once() {
-		let (result, attempts) =
-			scripted_start(vec![Err(SurfnetError::Aborted("AddrInUse".into())), Ok(2)]);
+		let (result, attempts) = scripted_start(vec![
+			Err(StartupError::Exited {
+				status: "exit status: 1".into(),
+				log: "AddrInUse".into(),
+			}),
+			Ok(2),
+		]);
 
 		assert!(matches!(result, Ok(2)));
 		assert_eq!(attempts, 2);
@@ -2424,12 +2524,14 @@ mod tests {
 	#[test]
 	fn a_second_startup_failure_is_returned() {
 		let (result, attempts) = scripted_start(vec![
-			Err(SurfnetError::Aborted("first".into())),
-			Err(SurfnetError::PortAllocation("second".into())),
+			Err(StartupError::PortConflict { port: 18899 }),
+			Err(StartupError::PortAllocation(std::io::Error::other(
+				"second",
+			))),
 		]);
 
 		assert!(
-			matches!(result, Err(SurfnetError::PortAllocation(message)) if message == "second")
+			matches!(result, Err(StartupError::PortAllocation(error)) if error.to_string() == "second")
 		);
 		assert_eq!(attempts, 2);
 	}
@@ -2437,11 +2539,12 @@ mod tests {
 	/// A non-retryable failure is returned from the first attempt.
 	#[test]
 	fn a_non_retryable_failure_is_not_retried() {
-		let (result, attempts) = scripted_start(vec![Err(SurfnetError::Startup(
-			"startup balances not visible".into(),
-		))]);
+		let (result, attempts) = scripted_start(vec![Err(StartupError::NotReady {
+			timeout: std::time::Duration::from_secs(5),
+			log: "timed out".into(),
+		})]);
 
-		assert!(matches!(result, Err(SurfnetError::Startup(_))));
+		assert!(matches!(result, Err(StartupError::NotReady { .. })));
 		assert_eq!(attempts, 1);
 	}
 

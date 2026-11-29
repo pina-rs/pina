@@ -304,9 +304,7 @@ fn validate_owner(account: AccountView, owner: &Address) -> ProgramResult {
 
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn owner_matches(account: AccountView, owner: &Address) -> bool {
-	let account_owner = account.owner();
-
-	if pinocchio::hint::likely(account_owner == owner) {
+	if pinocchio::hint::likely(account.owned_by(owner)) {
 		return true;
 	}
 
@@ -314,7 +312,7 @@ fn owner_matches(account: AccountView, owner: &Address) -> bool {
 		"account has an invalid owner",
 		"address: {} has invalid owner: {}, required: {}",
 		account.address().as_ref(),
-		account_owner.as_ref(),
+		account.owner().as_ref(),
 		owner.as_ref()
 	);
 	log_caller();
@@ -334,9 +332,7 @@ fn validate_owners(account: AccountView, owners: &[Address]) -> ProgramResult {
 
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn owners_match(account: AccountView, owners: &[Address]) -> bool {
-	let account_owner = account.owner();
-
-	if owners.contains(account_owner) {
+	if owners.iter().any(|owner| account.owned_by(owner)) {
 		return true;
 	}
 
@@ -344,7 +340,7 @@ fn owners_match(account: AccountView, owners: &[Address]) -> bool {
 		"account has an invalid owner",
 		"address: {} has invalid owner: {}",
 		account.address().as_ref(),
-		account_owner.as_ref(),
+		account.owner().as_ref(),
 	);
 	log_caller();
 

@@ -7,7 +7,7 @@ To write your own program you need the `pina` CLI and the external tools it driv
 - [rustup](https://rustup.rs/): the scaffold's `rust-toolchain.toml` selects the pinned nightly.
 - The [Agave CLI](https://docs.anza.xyz/cli/install), which provides `cargo-build-sbf` for `pina build` and `solana` for `pina deploy`.
 - Node.js with `npx` when you generate TypeScript or Dart clients.
-- The [Surfpool CLI](https://docs.surfpool.run/toolchain/cli) for `pina dev`; `pina test` embeds Surfpool's SDK in the generated test package.
+- The [Surfpool CLI](https://docs.surfpool.run/toolchain/cli) for `pina test`, `pina dev`, and `pina rehearse`.
 
 ```bash
 npm install --global @pina-rs/cli
