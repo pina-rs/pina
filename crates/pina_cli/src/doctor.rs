@@ -372,6 +372,24 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 		});
 	}
 
+	findings.extend(tool_findings(&tools));
+
+	let status = aggregate_doctor_status(project.is_some(), &checks, &findings);
+
+	DoctorReport {
+		schema_version: DOCTOR_SCHEMA_VERSION,
+		cli_version: env!("CARGO_PKG_VERSION"),
+		status,
+		project,
+		lint_driver,
+		tools,
+		checks,
+		findings,
+	}
+}
+
+fn tool_findings(tools: &[ToolDiagnostic]) -> Vec<String> {
+	let mut findings = Vec::new();
 	let missing_required_tools = tools.iter().any(|tool| tool.required && !tool.available);
 	let missing_optional_tools = tools
 		.iter()
@@ -391,18 +409,7 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 		);
 	}
 
-	let status = aggregate_doctor_status(project.is_some(), &checks, &findings);
-
-	DoctorReport {
-		schema_version: DOCTOR_SCHEMA_VERSION,
-		cli_version: env!("CARGO_PKG_VERSION"),
-		status,
-		project,
-		lint_driver,
-		tools,
-		checks,
-		findings,
-	}
+	findings
 }
 
 fn aggregate_doctor_status(
@@ -2166,5 +2173,43 @@ mod tests {
 			aggregate_doctor_status(true, &[pass_check], &[]),
 			DoctorStatus::Ok
 		);
+	}
+
+	#[test]
+	fn tool_findings_distinguishes_missing_required_and_optional_tools() {
+		let tool = |name: &'static str, required: bool, available: bool| {
+			ToolDiagnostic {
+				name,
+				required,
+				available,
+				version: None,
+			}
+		};
+
+		// All required and non-renderer optional tools available: no findings even if
+		// client renderers (npx/pnpm) are absent.
+		assert!(
+			tool_findings(&[
+				tool("cargo", true, true),
+				tool("surfpool", false, true),
+				tool("npx", false, false),
+				tool("pnpm", false, false),
+			])
+			.is_empty()
+		);
+
+		// Missing required tool emits only the required-prerequisites finding.
+		let req_only = tool_findings(&[tool("cargo", true, false), tool("surfpool", false, true)]);
+		assert_eq!(req_only.len(), 1);
+		assert!(req_only[0].contains("missing Rust/SBF prerequisites"));
+
+		// Missing non-renderer optional tool emits only the optional-tools finding.
+		let opt_only = tool_findings(&[tool("cargo", true, true), tool("surfpool", false, false)]);
+		assert_eq!(opt_only.len(), 1);
+		assert!(opt_only[0].contains("optional Solana, Surfpool"));
+
+		// Missing both emits both findings.
+		let both = tool_findings(&[tool("cargo", true, false), tool("surfpool", false, false)]);
+		assert_eq!(both.len(), 2);
 	}
 }
