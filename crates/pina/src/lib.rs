@@ -77,7 +77,11 @@ mod verification;
 #[doc(hidden)]
 pub use entry::__dispatch_entrypoint;
 #[doc(hidden)]
+pub use entry::__error_to_u64;
+#[doc(hidden)]
 pub use entry::__process_entrypoint;
+#[doc(hidden)]
+pub use entry::__result_to_u64;
 #[doc(hidden)]
 pub use entry::EntrypointInput;
 #[doc(hidden)]

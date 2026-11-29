@@ -95,27 +95,59 @@ const _: () = if !(::core::mem::size_of::<CounterInstruction>()
     {
         ::core::panicking::panic_fmt(
             format_args!(
-                "The size of the enum `CounterInstruction` must match the size of its primitive representation\n\t\t\t\t`u8`.",
+                "The size of the enum `CounterInstruction` must match the size of its primitive representation `u8`.",
             ),
         );
     }
 };
 impl ::pina::IntoDiscriminator for CounterInstruction {
+    #[inline(always)]
     fn discriminator_from_bytes(
         bytes: &[u8],
     ) -> ::core::result::Result<Self, ::pina::ProgramError> {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
+    fn __parse_for_instruction(
+        bytes: &[u8],
+    ) -> ::core::result::Result<Self, ::pina::ProgramError> {
+        #![allow(non_upper_case_globals)]
+        const __INITIALIZE: u8 = 0;
+        const __INCREMENT: u8 = 1;
+        let primitive = <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
+            bytes,
+        )?;
+        let parsed = match primitive {
+            __INITIALIZE => ::core::option::Option::Some(Self::Initialize),
+            __INCREMENT => ::core::option::Option::Some(Self::Increment),
+            #[allow(unreachable_patterns)]
+            _ => ::core::option::Option::None,
+        };
+        match parsed {
+            ::core::option::Option::Some(discriminator) => {
+                ::core::result::Result::Ok(discriminator)
+            }
+            ::core::option::Option::None => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::core::result::Result::Err(::pina::ProgramError::InvalidInstructionData)
+            }
+        }
+    }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }
@@ -247,13 +279,16 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
         accounts: &mut [::pina::AccountView],
         data: &[u8],
     ) -> ::pina::ProgramResult {
-        let instruction: CounterInstruction = ::pina::parse_instruction(
-            program_id,
-            &ID,
+        if ::pina::pinocchio::hint::unlikely(program_id.ne(&ID)) {
+            return ::core::result::Result::Err(::pina::ProgramError::IncorrectProgramId);
+        }
+        let __pina_disc = <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
             data,
         )?;
-        match instruction {
-            CounterInstruction::Initialize => {
+        const __PINA_DISC_0: u8 = CounterInstruction::Initialize as u8;
+        const __PINA_DISC_1: u8 = CounterInstruction::Increment as u8;
+        match __pina_disc {
+            __PINA_DISC_0 => {
                 let __pina_accounts = <InitializeAccounts as ::core::convert::TryFrom<
                     (&::pina::Address, &mut [::pina::AccountView]),
                 >>::try_from((program_id, accounts))?;
@@ -262,7 +297,7 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
                     data,
                 )
             }
-            CounterInstruction::Increment => {
+            __PINA_DISC_1 => {
                 let __pina_accounts = <IncrementAccounts as ::core::convert::TryFrom<
                     (&::pina::Address, &mut [::pina::AccountView]),
                 >>::try_from((program_id, accounts))?;
@@ -270,6 +305,12 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
                     __pina_accounts,
                     data,
                 )
+            }
+            _ => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::core::result::Result::Err(::pina::ProgramError::InvalidInstructionData)
             }
         }
     }
@@ -282,15 +323,22 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
         input: ::pina::EntrypointInput,
         program_id: &::pina::Address,
         data: &[u8],
-    ) -> ::pina::ProgramResult {
+    ) -> u64 {
         const SHARED_WALK: bool = false;
-        let instruction: CounterInstruction = ::pina::parse_instruction(
-            program_id,
-            &ID,
+        const SHARED_ERROR: bool = false;
+        if ::pina::pinocchio::hint::unlikely(program_id.ne(&ID)) {
+            return ::pina::__error_to_u64(::pina::ProgramError::IncorrectProgramId);
+        }
+        let __pina_disc = match <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
             data,
-        )?;
-        match instruction {
-            CounterInstruction::Initialize => {
+        ) {
+            ::core::result::Result::Ok(disc) => disc,
+            ::core::result::Result::Err(err) => return ::pina::__error_to_u64(err),
+        };
+        const __PINA_DISC_0: u8 = CounterInstruction::Initialize as u8;
+        const __PINA_DISC_1: u8 = CounterInstruction::Increment as u8;
+        match __pina_disc {
+            __PINA_DISC_0 => {
                 const LIMIT: usize = {
                     const fn __pina_account_limit<'a, T>() -> usize
                     where
@@ -321,28 +369,93 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
                 } else {
                     ::pina::ROUTE_BOUNDED
                 };
+                const USE_PRECHECKED: bool = SHARED_WALK && MODE == ::pina::ROUTE_EXACT
+                    && SLOTS <= 64
+                    && <InitializeAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, InitializeAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, InitializeAccounts>()
+                } else {
+                    0
+                };
                 let mut slots = [const {
                     ::core::mem::MaybeUninit::<::pina::AccountView>::uninit()
                 }; SLOTS];
-                let route = input.parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)?;
-                let __pina_accounts = if const {
-                    <InitializeAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
-                } {
-                    <InitializeAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    match <InitializeAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
                         program_id,
                         route,
-                    )?
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 } else {
-                    <InitializeAccounts as ::core::convert::TryFrom<
-                        (&::pina::Address, &mut [::pina::AccountView]),
-                    >>::try_from((program_id, route.into_accounts()))?
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <InitializeAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <InitializeAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <InitializeAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 };
-                <InitializeAccounts as ::pina::ProcessAccountInfos>::process(
-                    __pina_accounts,
-                    data,
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <InitializeAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
                 )
             }
-            CounterInstruction::Increment => {
+            __PINA_DISC_1 => {
                 const LIMIT: usize = {
                     const fn __pina_account_limit<'a, T>() -> usize
                     where
@@ -373,26 +486,97 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
                 } else {
                     ::pina::ROUTE_BOUNDED
                 };
+                const USE_PRECHECKED: bool = SHARED_WALK && MODE == ::pina::ROUTE_EXACT
+                    && SLOTS <= 64
+                    && <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, IncrementAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, IncrementAccounts>()
+                } else {
+                    0
+                };
                 let mut slots = [const {
                     ::core::mem::MaybeUninit::<::pina::AccountView>::uninit()
                 }; SLOTS];
-                let route = input.parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)?;
-                let __pina_accounts = if const {
-                    <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
-                } {
-                    <IncrementAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    match <IncrementAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
                         program_id,
                         route,
-                    )?
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 } else {
-                    <IncrementAccounts as ::core::convert::TryFrom<
-                        (&::pina::Address, &mut [::pina::AccountView]),
-                    >>::try_from((program_id, route.into_accounts()))?
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <IncrementAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 };
-                <IncrementAccounts as ::pina::ProcessAccountInfos>::process(
-                    __pina_accounts,
-                    data,
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <IncrementAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
                 )
+            }
+            _ => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::pina::__error_to_u64(::pina::ProgramError::InvalidInstructionData)
             }
         }
     }
@@ -493,27 +677,59 @@ const _: () = if !(::core::mem::size_of::<OverrideInstruction>()
     {
         ::core::panicking::panic_fmt(
             format_args!(
-                "The size of the enum `OverrideInstruction` must match the size of its primitive representation\n\t\t\t\t`u8`.",
+                "The size of the enum `OverrideInstruction` must match the size of its primitive representation `u8`.",
             ),
         );
     }
 };
 impl ::pina::IntoDiscriminator for OverrideInstruction {
+    #[inline(always)]
     fn discriminator_from_bytes(
         bytes: &[u8],
     ) -> ::core::result::Result<Self, ::pina::ProgramError> {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
+    fn __parse_for_instruction(
+        bytes: &[u8],
+    ) -> ::core::result::Result<Self, ::pina::ProgramError> {
+        #![allow(non_upper_case_globals)]
+        const __ROUTED: u8 = 0;
+        const __UNTOUCHED: u8 = 1;
+        let primitive = <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
+            bytes,
+        )?;
+        let parsed = match primitive {
+            __ROUTED => ::core::option::Option::Some(Self::Routed),
+            __UNTOUCHED => ::core::option::Option::Some(Self::Untouched),
+            #[allow(unreachable_patterns)]
+            _ => ::core::option::Option::None,
+        };
+        match parsed {
+            ::core::option::Option::Some(discriminator) => {
+                ::core::result::Result::Ok(discriminator)
+            }
+            ::core::option::Option::None => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::core::result::Result::Err(::pina::ProgramError::InvalidInstructionData)
+            }
+        }
+    }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }
@@ -645,13 +861,16 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
         accounts: &mut [::pina::AccountView],
         data: &[u8],
     ) -> ::pina::ProgramResult {
-        let instruction: OverrideInstruction = ::pina::parse_instruction(
-            program_id,
-            &ID,
+        if ::pina::pinocchio::hint::unlikely(program_id.ne(&ID)) {
+            return ::core::result::Result::Err(::pina::ProgramError::IncorrectProgramId);
+        }
+        let __pina_disc = <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
             data,
         )?;
-        match instruction {
-            OverrideInstruction::Routed => {
+        const __PINA_DISC_0: u8 = OverrideInstruction::Routed as u8;
+        const __PINA_DISC_1: u8 = OverrideInstruction::Untouched as u8;
+        match __pina_disc {
+            __PINA_DISC_0 => {
                 let __pina_accounts = <IncrementAccounts as ::core::convert::TryFrom<
                     (&::pina::Address, &mut [::pina::AccountView]),
                 >>::try_from((program_id, accounts))?;
@@ -660,7 +879,7 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
                     data,
                 )
             }
-            OverrideInstruction::Untouched => {
+            __PINA_DISC_1 => {
                 let __pina_accounts = <UntouchedAccounts as ::core::convert::TryFrom<
                     (&::pina::Address, &mut [::pina::AccountView]),
                 >>::try_from((program_id, accounts))?;
@@ -668,6 +887,12 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
                     __pina_accounts,
                     data,
                 )
+            }
+            _ => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::core::result::Result::Err(::pina::ProgramError::InvalidInstructionData)
             }
         }
     }
@@ -680,15 +905,22 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
         input: ::pina::EntrypointInput,
         program_id: &::pina::Address,
         data: &[u8],
-    ) -> ::pina::ProgramResult {
+    ) -> u64 {
         const SHARED_WALK: bool = false;
-        let instruction: OverrideInstruction = ::pina::parse_instruction(
-            program_id,
-            &ID,
+        const SHARED_ERROR: bool = false;
+        if ::pina::pinocchio::hint::unlikely(program_id.ne(&ID)) {
+            return ::pina::__error_to_u64(::pina::ProgramError::IncorrectProgramId);
+        }
+        let __pina_disc = match <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
             data,
-        )?;
-        match instruction {
-            OverrideInstruction::Routed => {
+        ) {
+            ::core::result::Result::Ok(disc) => disc,
+            ::core::result::Result::Err(err) => return ::pina::__error_to_u64(err),
+        };
+        const __PINA_DISC_0: u8 = OverrideInstruction::Routed as u8;
+        const __PINA_DISC_1: u8 = OverrideInstruction::Untouched as u8;
+        match __pina_disc {
+            __PINA_DISC_0 => {
                 const LIMIT: usize = {
                     const fn __pina_account_limit<'a, T>() -> usize
                     where
@@ -719,28 +951,93 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
                 } else {
                     ::pina::ROUTE_BOUNDED
                 };
+                const USE_PRECHECKED: bool = SHARED_WALK && MODE == ::pina::ROUTE_EXACT
+                    && SLOTS <= 64
+                    && <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, IncrementAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, IncrementAccounts>()
+                } else {
+                    0
+                };
                 let mut slots = [const {
                     ::core::mem::MaybeUninit::<::pina::AccountView>::uninit()
                 }; SLOTS];
-                let route = input.parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)?;
-                let __pina_accounts = if const {
-                    <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
-                } {
-                    <IncrementAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    match <IncrementAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
                         program_id,
                         route,
-                    )?
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 } else {
-                    <IncrementAccounts as ::core::convert::TryFrom<
-                        (&::pina::Address, &mut [::pina::AccountView]),
-                    >>::try_from((program_id, route.into_accounts()))?
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <IncrementAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 };
-                <IncrementAccounts as ::pina::ProcessAccountInfos>::process(
-                    __pina_accounts,
-                    data,
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <IncrementAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
                 )
             }
-            OverrideInstruction::Untouched => {
+            __PINA_DISC_1 => {
                 const LIMIT: usize = {
                     const fn __pina_account_limit<'a, T>() -> usize
                     where
@@ -771,26 +1068,97 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
                 } else {
                     ::pina::ROUTE_BOUNDED
                 };
+                const USE_PRECHECKED: bool = SHARED_WALK && MODE == ::pina::ROUTE_EXACT
+                    && SLOTS <= 64
+                    && <UntouchedAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, UntouchedAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, UntouchedAccounts>()
+                } else {
+                    0
+                };
                 let mut slots = [const {
                     ::core::mem::MaybeUninit::<::pina::AccountView>::uninit()
                 }; SLOTS];
-                let route = input.parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)?;
-                let __pina_accounts = if const {
-                    <UntouchedAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
-                } {
-                    <UntouchedAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    match <UntouchedAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
                         program_id,
                         route,
-                    )?
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 } else {
-                    <UntouchedAccounts as ::core::convert::TryFrom<
-                        (&::pina::Address, &mut [::pina::AccountView]),
-                    >>::try_from((program_id, route.into_accounts()))?
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <UntouchedAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <UntouchedAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <UntouchedAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
                 };
-                <UntouchedAccounts as ::pina::ProcessAccountInfos>::process(
-                    __pina_accounts,
-                    data,
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <UntouchedAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
                 )
+            }
+            _ => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::pina::__error_to_u64(::pina::ProgramError::InvalidInstructionData)
             }
         }
     }
@@ -885,6 +1253,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for InitializeAccounts<'a> {
         route: pina::RouteAccounts<'a>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route::<Self, true>(program_id, route)?;
+        <InitializeAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            true,
+        >(program_id, route)?;
         <InitializeAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
@@ -1000,6 +1380,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for IncrementAccounts<'a> {
         route: pina::RouteAccounts<'a>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route::<Self, true>(program_id, route)?;
+        <IncrementAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            true,
+        >(program_id, route)?;
         <IncrementAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }

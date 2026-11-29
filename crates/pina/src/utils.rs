@@ -49,57 +49,51 @@ use crate::log_verbose;
 /// let err = parse_instruction::<u8>(&program_id, &other_id, &data).unwrap_err();
 /// assert_eq!(err, ProgramError::IncorrectProgramId);
 /// ```
+#[inline(always)]
 pub fn parse_instruction<'a, T: IntoDiscriminator>(
 	api_id: &'a Address,
 	program_id: &'a Address,
 	data: &'a [u8],
 ) -> Result<T, ProgramError> {
 	// Validate the program id is valid.
-	if program_id.ne(api_id) {
+	if pinocchio::hint::unlikely(program_id.ne(api_id)) {
 		return Err(ProgramError::IncorrectProgramId);
 	}
 
 	// Defense-in-depth: reject data that is too short for the discriminator.
-	if data.len() < T::BYTES {
+	if pinocchio::hint::unlikely(data.len() < T::BYTES) {
 		return Err(ProgramError::InvalidInstructionData);
 	}
 
 	// Get instruction for discriminator.
-	T::discriminator_from_bytes(data).map_err(|error| {
-		match error {
-			ProgramError::Custom(code) => remap_custom_error(code),
-			error => error,
-		}
-	})
+	T::__parse_for_instruction(data)
 }
 
-/// Maps a custom discriminator-parse error to `InvalidInstructionData`.
+/// Logs the original custom discriminator error code before [`parse_instruction`]
+/// remaps it to `InvalidInstructionData`.
 ///
-/// This path only sees the discriminator's own error, which is deliberately
-/// generic: `InvalidDiscriminator` becomes `InvalidInstructionData` so callers
-/// get one uniform "bad instruction data" failure. Migration-envelope errors
-/// (`MigrationRequired`, `InvalidMigrationVersion`) never reach this function —
-/// generated readers propagate them with `?` before the remap applies.
-///
-/// Outlined with `#[cold]` and `#[inline(never)]` deliberately. Inlining this
-/// error path changed how the compiler laid out the surrounding dispatch code
-/// and cost a measured 7 CU on `pina_bpf_program/hello`, even though the arm
-/// never runs for a valid discriminator. Keeping it as a separate cold
-/// function holds the hot path at its previous cost.
+/// Kept `#[cold]` and `#[inline(never)]` while returning `()` rather than
+/// `ProgramError` so the caller still returns a compile-time constant error.
+/// Returning `ProgramError` across an opaque `#[inline(never)]` boundary
+/// prevented LLVM from folding the error code and forced `Result` tag packing
+/// onto the hot dispatch path.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __log_remap_custom_error(code: u32) {
+	#[cfg(feature = "verbose-logs")]
+	log_remap_custom_error(code);
+	#[cfg(not(feature = "verbose-logs"))]
+	let _ = code;
+}
+
+#[cfg(feature = "verbose-logs")]
 #[cold]
 #[inline(never)]
-fn remap_custom_error(code: u32) -> ProgramError {
-	// The formatted detail stays behind `verbose-logs`, so the default build
-	// does not link `core::fmt` for this path.
-	#[cfg(feature = "verbose-logs")]
-	{
-		log!(
-			"parse_instruction: remapping ProgramError::Custom({}) to InvalidInstructionData",
-			code
-		);
-	}
-	let _ = code;
-	ProgramError::InvalidInstructionData
+fn log_remap_custom_error(code: u32) {
+	log_verbose!(
+		"parse_instruction: remapping ProgramError::Custom({}) to InvalidInstructionData",
+		code
+	);
 }
 
 /// Asserts a boolean condition, logging `msg` and returning `err` on failure.

@@ -136,27 +136,63 @@ const _: () = if !(::core::mem::size_of::<EventDisc>() == ::core::mem::size_of::
     {
         ::core::panicking::panic_fmt(
             format_args!(
-                "The size of the enum `EventDisc` must match the size of its primitive representation\n\t\t\t\t`u8`.",
+                "The size of the enum `EventDisc` must match the size of its primitive representation `u8`.",
             ),
         );
     }
 };
 impl ::pina::IntoDiscriminator for EventDisc {
+    #[inline(always)]
     fn discriminator_from_bytes(
         bytes: &[u8],
     ) -> ::core::result::Result<Self, ::pina::ProgramError> {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
+    fn __parse_for_instruction(
+        bytes: &[u8],
+    ) -> ::core::result::Result<Self, ::pina::ProgramError> {
+        #![allow(non_upper_case_globals)]
+        const __TRANSFER_EVENT: u8 = 1;
+        const __INITIALIZE_EVENT: u8 = 2;
+        const __EMPTY_EVENT: u8 = 3;
+        const __AUDIT_EVENT: u8 = 4;
+        let primitive = <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
+            bytes,
+        )?;
+        let parsed = match primitive {
+            __TRANSFER_EVENT => ::core::option::Option::Some(Self::TransferEvent),
+            __INITIALIZE_EVENT => ::core::option::Option::Some(Self::InitializeEvent),
+            __EMPTY_EVENT => ::core::option::Option::Some(Self::EmptyEvent),
+            __AUDIT_EVENT => ::core::option::Option::Some(Self::AuditEvent),
+            #[allow(unreachable_patterns)]
+            _ => ::core::option::Option::None,
+        };
+        match parsed {
+            ::core::option::Option::Some(discriminator) => {
+                ::core::result::Result::Ok(discriminator)
+            }
+            ::core::option::Option::None => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::core::result::Result::Err(::pina::ProgramError::InvalidInstructionData)
+            }
+        }
+    }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }

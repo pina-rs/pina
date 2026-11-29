@@ -48,6 +48,6 @@ pub struct Increment {
 	// signer. Every other fixture declares it the same way, which keeps the
 	// four frameworks on identical accounts.
 	pub authority: Signer,
-	#[account(mut, seeds = [b"counter", authority.address().as_ref()], bump)]
+	#[account(mut, seeds = [b"counter", authority.address().as_ref()], bump = counter.bump)]
 	pub counter: Account<CounterState>,
 }

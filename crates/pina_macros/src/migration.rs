@@ -2545,6 +2545,26 @@ mod tests {
 			rendered.contains("InvalidMigrationVersion"),
 			"rendered: {rendered}"
 		);
+
+		let item_enum: syn::ItemEnum = syn::parse_quote! {
+			pub enum Instruction {
+				Ping = 0,
+			}
+		};
+		let expanded = crate::discriminator::expand_with_envelope_gate(
+			quote::quote!(entrypoint),
+			item_enum,
+			Some(&gate),
+		)
+		.to_string();
+		assert!(
+			expanded.contains("__pina_instruction_envelope_current"),
+			"expanded: {expanded}"
+		);
+		assert!(
+			expanded.contains("parse_instruction"),
+			"expanded: {expanded}"
+		);
 	}
 
 	#[test]

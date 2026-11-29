@@ -353,7 +353,7 @@ pub(crate) fn expand(
 					#crate_path::Ref<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_address = *account.address();
+					let account_view = *account;
 					let state = #crate_path::AsAccount::as_account::<Self>(account, program_id)?;
 					let seeds = Self::seeds(#(#seed_param_names,)*);
 					let Some((expected_address, canonical_bump)) = #crate_path::try_find_program_address(
@@ -362,7 +362,7 @@ pub(crate) fn expand(
 					) else {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					};
-					if account_address != expected_address || state.#bump_field != canonical_bump {
+					if account_view.address() != &expected_address || state.#bump_field != canonical_bump {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					}
 
@@ -379,7 +379,7 @@ pub(crate) fn expand(
 					#crate_path::RefMut<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_address = *account.address();
+					let account_view = *account;
 					let state = #crate_path::AsAccount::as_account_mut::<Self>(account, program_id)?;
 					let seeds = Self::seeds(#(#seed_param_names,)*);
 					let Some((expected_address, canonical_bump)) = #crate_path::try_find_program_address(
@@ -388,7 +388,7 @@ pub(crate) fn expand(
 					) else {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					};
-					if account_address != expected_address || state.#bump_field != canonical_bump {
+					if account_view.address() != &expected_address || state.#bump_field != canonical_bump {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					}
 

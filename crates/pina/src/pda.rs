@@ -67,7 +67,7 @@ fn sha256_matches_address(inputs: &[&[u8]], address: &Address) -> bool {
 /// `seeds_ptr` must point to at least `count` initialized `Seed` entries whose
 /// backing byte slices remain valid for the duration of the syscall.
 #[cfg(any(target_os = "solana", target_arch = "bpf"))]
-#[inline(always)]
+#[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) unsafe fn sha256_seed_slices_matches_address(
 	seeds_ptr: *const pinocchio::cpi::Seed<'_>,
@@ -91,6 +91,167 @@ pub(crate) unsafe fn sha256_seed_slices_matches_address(
 	}
 }
 
+/// Hashes `[prefix, program_id, PDA_MARKER]` via `sol_sha256` and compares the
+/// 32-byte digest against `address`.
+///
+/// Outlined with `#[inline(never)]` so every [`is_derived_address`] call site
+/// shares one copy of the descriptor setup, `sol_sha256` syscall, and 32-byte
+/// digest comparison (~216 B saved per call site) while taking only 4 SBF
+/// argument registers (`prefix_ptr`, `prefix_len`, `program_id`, `address`).
+///
+/// # Safety
+///
+/// `prefix_ptr` must be valid for reads of `prefix_len` bytes.
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) unsafe fn sbf_verify_pda_3(
+	prefix_ptr: *const u8,
+	prefix_len: u64,
+	program_id: &Address,
+	address: &Address,
+) -> bool {
+	let descriptors = [
+		SolBytes {
+			addr: prefix_ptr,
+			len: prefix_len,
+		},
+		SolBytes {
+			addr: program_id.as_ref().as_ptr(),
+			len: crate::ADDRESS_BYTES as u64,
+		},
+		SolBytes {
+			addr: solana_address::PDA_MARKER.as_ptr(),
+			len: solana_address::PDA_MARKER.len() as u64,
+		},
+	];
+	let mut derived = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
+	// SAFETY: `descriptors` holds 3 initialized `SolBytes` entries valid for
+	// the syscall, and `sol_sha256` initializes all 32 bytes of `derived`.
+	unsafe {
+		solana_sha256_hasher::sol_sha256(
+			descriptors.as_ptr().cast::<u8>(),
+			descriptors.len() as u64,
+			derived.as_mut_ptr().cast::<u8>(),
+		);
+		derived.assume_init_ref() == address.as_array()
+	}
+}
+
+/// Out-of-line verifier for the common two-seed `[short prefix (<= 7 B),
+/// 32-byte address]` PDA shape (e.g. `b"vault"`, `b"counter"`, `b"escrow"`).
+///
+/// Packs the `<= 7`-byte prefix in bits `0..56` and `prefix_len` (`0..=7`) in
+/// bits `56..64` of `prefix_and_len` while keeping runtime `bump` in its own
+/// register. When all call sites pass the same constant seed prefix, LLVM's
+/// IPSCCP constant-folds both the prefix bytes and `prefix_len` completely —
+/// removing the argument register, every shift/mask/add, and ~96 B per call
+/// site with zero extra CU.
+///
+/// # Safety
+///
+/// `(prefix_and_len >> 56)` must be `<= 7`, and `seed_addr` must be valid for
+/// reads of [`crate::ADDRESS_BYTES`] (32) bytes.
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn sbf_verify_pda_short_prefix_addr(
+	prefix_and_len: u64,
+	seed_addr: *const u8,
+	bump: u8,
+	program_id: &Address,
+	address: &Address,
+) -> bool {
+	let prefix_len = (prefix_and_len >> 56) as usize;
+	let total_len = prefix_len + crate::ADDRESS_BYTES + 1;
+	let mut buf = core::mem::MaybeUninit::<[u8; 8 + crate::ADDRESS_BYTES + 1]>::uninit();
+	let base = buf.as_mut_ptr().cast::<u8>();
+
+	// SAFETY: Caller guarantees `prefix_len <= 7`, so `base..base+8` lies inside
+	// `buf`, `base+prefix_len..base+prefix_len+32` overwrites the top length
+	// byte and any unused padding bytes, and `base+prefix_len+32` (`<= 39`)
+	// lies inside `buf`. Every byte in `0..total_len` is initialized before
+	// `sol_sha256`, which initializes all 32 bytes of `derived`.
+	unsafe {
+		base.cast::<[u8; 8]>().write(prefix_and_len.to_le_bytes());
+		core::ptr::copy_nonoverlapping(seed_addr, base.add(prefix_len), crate::ADDRESS_BYTES);
+		*base.add(prefix_len + crate::ADDRESS_BYTES) = bump;
+
+		let descriptors = [
+			SolBytes {
+				addr: base.cast_const(),
+				len: total_len as u64,
+			},
+			SolBytes {
+				addr: program_id.as_ref().as_ptr(),
+				len: crate::ADDRESS_BYTES as u64,
+			},
+			SolBytes {
+				addr: solana_address::PDA_MARKER.as_ptr(),
+				len: solana_address::PDA_MARKER.len() as u64,
+			},
+		];
+		let mut derived = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
+		solana_sha256_hasher::sol_sha256(
+			descriptors.as_ptr().cast::<u8>(),
+			descriptors.len() as u64,
+			derived.as_mut_ptr().cast::<u8>(),
+		);
+		derived.assume_init_ref() == address.as_array()
+	}
+}
+
+/// Out-of-line verifier for the two-seed `[8-byte prefix, 32-byte address]`
+/// PDA shape (e.g. `b"treasury"`, `b"proposal"`).
+///
+/// # Safety
+///
+/// `seed_addr` must be valid for reads of [`crate::ADDRESS_BYTES`] (32) bytes.
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn sbf_verify_pda_prefix8_addr(
+	prefix_word: u64,
+	seed_addr: *const u8,
+	bump: u8,
+	program_id: &Address,
+	address: &Address,
+) -> bool {
+	const TOTAL_LEN: usize = 8 + crate::ADDRESS_BYTES + 1;
+	let mut buf = core::mem::MaybeUninit::<[u8; TOTAL_LEN]>::uninit();
+	let base = buf.as_mut_ptr().cast::<u8>();
+
+	// SAFETY: Writes bytes `0..8`, `8..40`, and `40` of the 41-byte `buf`,
+	// initializing all `TOTAL_LEN` bytes before `sol_sha256`.
+	unsafe {
+		base.cast::<[u8; 8]>().write(prefix_word.to_le_bytes());
+		core::ptr::copy_nonoverlapping(seed_addr, base.add(8), crate::ADDRESS_BYTES);
+		*base.add(8 + crate::ADDRESS_BYTES) = bump;
+
+		let descriptors = [
+			SolBytes {
+				addr: base.cast_const(),
+				len: TOTAL_LEN as u64,
+			},
+			SolBytes {
+				addr: program_id.as_ref().as_ptr(),
+				len: crate::ADDRESS_BYTES as u64,
+			},
+			SolBytes {
+				addr: solana_address::PDA_MARKER.as_ptr(),
+				len: solana_address::PDA_MARKER.len() as u64,
+			},
+		];
+		let mut derived = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
+		solana_sha256_hasher::sol_sha256(
+			descriptors.as_ptr().cast::<u8>(),
+			descriptors.len() as u64,
+			derived.as_mut_ptr().cast::<u8>(),
+		);
+		derived.assume_init_ref() == address.as_array()
+	}
+}
+
 /// Shared SBF PDA derivation kernel for [`try_find_program_address`]
 /// (`search_bump = true`) and [`create_program_address`] (`search_bump = false`).
 ///
@@ -98,6 +259,10 @@ pub(crate) unsafe fn sha256_seed_slices_matches_address(
 /// `sol_sha256` + `bytes_are_curve_point` loop in programs that call both APIs,
 /// and raw-pointer writes inside the already-bounds-checked `MAX_SEEDS + 2`
 /// stack buffer avoid emitting per-index panic stubs.
+///
+/// When `search_bump` is true, `[bump (1 B) || program_id (32 B)]` is coalesced
+/// into a single 33-byte slice so `sol_sha256` charges `max(10, 33 / 2) = 16`
+/// CU instead of `10 + 16 = 26` CU on every bump iteration (-10 CU/bump).
 #[cfg(any(target_os = "solana", target_arch = "bpf"))]
 #[inline(never)]
 #[allow(unsafe_code)]
@@ -121,13 +286,15 @@ fn sbf_derive_pda(
 	// a single hash with zero extra branch inside the hot loop. Keeping `bump`
 	// as `u64` avoids zero-extending `u8` on every bump iteration.
 	let mut bump = if search_bump { u8::MAX as u64 } else { 1_u64 };
-	let mut bump_seed = [bump as u8];
-	let bump_ptr = bump_seed.as_mut_ptr();
+	let mut tail = [0_u8; 1 + crate::ADDRESS_BYTES];
+	tail[0] = bump as u8;
+	tail[1..].copy_from_slice(program_id.as_ref());
+	let bump_ptr = tail.as_mut_ptr();
 	let mut inputs = [const { core::mem::MaybeUninit::<SolBytes>::uninit() }; crate::MAX_SEEDS + 2];
 
 	// SAFETY: `seeds_len <= MAX_SEEDS` (and `<= MAX_SEEDS - 1` when
 	// `search_bump` is true), so every write at `0..count` stays strictly
-	// within `inputs[0..MAX_SEEDS + 2]`. `bump_seed` is updated exclusively
+	// within `inputs[0..MAX_SEEDS + 2]`. `tail[0]` is updated exclusively
 	// through `bump_ptr` to preserve strict provenance across loop iterations,
 	// and `sol_sha256` initializes all 32 bytes of `out`.
 	unsafe {
@@ -149,15 +316,14 @@ fn sbf_derive_pda(
 		if search_bump {
 			(*dst.add(i)).write(SolBytes {
 				addr: bump_ptr.cast_const(),
-				len: 1,
+				len: (1 + crate::ADDRESS_BYTES) as u64,
 			});
-			i += 1;
+		} else {
+			(*dst.add(i)).write(SolBytes {
+				addr: program_id.as_ref().as_ptr(),
+				len: crate::ADDRESS_BYTES as u64,
+			});
 		}
-
-		(*dst.add(i)).write(SolBytes {
-			addr: program_id.as_ref().as_ptr(),
-			len: crate::ADDRESS_BYTES as u64,
-		});
 		(*dst.add(i + 1)).write(SolBytes {
 			addr: solana_address::PDA_MARKER.as_ptr(),
 			len: solana_address::PDA_MARKER.len() as u64,
@@ -465,6 +631,102 @@ pub fn is_derived_address<const N: usize>(
 			N < crate::MAX_SEEDS,
 			"number of seeds must be less than MAX_SEEDS"
 		);
+	}
+
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		if N == 2 && seeds[1].len() == crate::ADDRESS_BYTES && seeds[0].len() <= 8 {
+			let prefix = seeds[0];
+			let prefix_len = prefix.len();
+			let mut prefix_word = 0_u64;
+			let mut k = prefix_len;
+			while k > 0 {
+				k -= 1;
+				prefix_word = (prefix_word << 8) | u64::from(prefix[k]);
+			}
+			// SAFETY: `seeds[1].len() == ADDRESS_BYTES` (32), and the branch
+			// enforces `prefix_len <= 7` or `prefix_len == 8`.
+			return unsafe {
+				if prefix_len == 8 {
+					sbf_verify_pda_prefix8_addr(
+						prefix_word,
+						seeds[1].as_ptr(),
+						bump,
+						program_id,
+						address,
+					)
+				} else {
+					let prefix_and_len = prefix_word | ((prefix_len as u64) << 56);
+					sbf_verify_pda_short_prefix_addr(
+						prefix_and_len,
+						seeds[1].as_ptr(),
+						bump,
+						program_id,
+						address,
+					)
+				}
+			};
+		}
+
+		// Coalesce `[seed_0 || ... || seed_{N-1} || bump]` into one stack slice
+		// whenever total length fits in a small stack buffer (guaranteed for
+		// every `N <= 4` since each seed is `<= 32` bytes). Sizing the buffer
+		// tightly (`N * 32 + 1` for `N <= 4`) keeps large multi-route
+		// entrypoints well inside SBF's 4096-byte stack frame.
+		let mut total_len = 1_usize;
+		let mut i = 0;
+		while i < N {
+			let len = seeds[i].len();
+			if pinocchio::hint::unlikely(len > crate::MAX_SEED_LEN) {
+				return false;
+			}
+			total_len += len;
+			i += 1;
+		}
+
+		#[inline(always)]
+		#[allow(unsafe_code)]
+		unsafe fn coalesce_and_verify<const BUF: usize, const N: usize>(
+			seeds: &[&[u8]; N],
+			total_len: usize,
+			bump: u8,
+			program_id: &Address,
+			address: &Address,
+		) -> bool {
+			let mut buf = core::mem::MaybeUninit::<[u8; BUF]>::uninit();
+			// SAFETY: Caller guarantees `total_len <= BUF` and every seed fits
+			// inside `buf`, so all `total_len` bytes are initialized before
+			// calling `sbf_verify_pda_3`.
+			unsafe {
+				let base = buf.as_mut_ptr().cast::<u8>();
+				let mut offset = 0_usize;
+				let mut j = 0;
+				while j < N {
+					let seed = seeds[j];
+					let len = seed.len();
+					core::ptr::copy_nonoverlapping(seed.as_ptr(), base.add(offset), len);
+					offset += len;
+					j += 1;
+				}
+				*base.add(offset) = bump;
+				sbf_verify_pda_3(base, total_len as u64, program_id, address)
+			}
+		}
+
+		if N <= 4 || total_len <= 160 {
+			// SAFETY: Every seed has `len <= MAX_SEED_LEN` (32), so `N <= 4`
+			// guarantees `total_len <= N * 32 + 1`; otherwise `total_len <= 160`.
+			return unsafe {
+				match N {
+					0 => coalesce_and_verify::<1, N>(seeds, total_len, bump, program_id, address),
+					1 => coalesce_and_verify::<33, N>(seeds, total_len, bump, program_id, address),
+					2 => coalesce_and_verify::<65, N>(seeds, total_len, bump, program_id, address),
+					3 => coalesce_and_verify::<97, N>(seeds, total_len, bump, program_id, address),
+					4 => coalesce_and_verify::<129, N>(seeds, total_len, bump, program_id, address),
+					_ => coalesce_and_verify::<160, N>(seeds, total_len, bump, program_id, address),
+				}
+			};
+		}
 	}
 
 	// A seed of constant or fixed-size length folds this check away.

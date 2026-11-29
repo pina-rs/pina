@@ -12,5 +12,5 @@ crate-type = ["cdylib"]
 [dependencies]
 # Pinned to the `0.2.0-release` branch head the published numbers were
 # measured at; Quasar publishes no versioned crate.
-quasar-lang = { git = "https://github.com/blueshift-gg/quasar", rev = "863ee777a4520dba165f15bb1037bed1f2f739b8" }
+quasar-lang = { git = "https://github.com/blueshift-gg/quasar", rev = "5d6adbbe9866f31b031300065dc4551c6f3f251c" }
 solana-program-log = { version = "1.2.0", default-features = false }

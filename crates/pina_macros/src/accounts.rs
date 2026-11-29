@@ -566,6 +566,20 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 
 				Ok(parsed)
 			}
+
+			#[inline(always)]
+			fn __try_from_prechecked_route(
+				program_id: &#crate_path::Address,
+				route: #crate_path::RouteAccounts<#lifetime>,
+			) -> ::core::result::Result<Self, #crate_path::ProgramError> {
+				let parsed = #crate_path::__parse_derived_route_prechecked::<
+					Self,
+					#finish_exact_const,
+				>(program_id, route)?;
+				#validate_parsed
+
+				Ok(parsed)
+			}
 		}
 
 		impl #impl_generics ::core::convert::TryFrom<(& #lifetime #crate_path::Address, & #lifetime mut [#crate_path::AccountView])> for #struct_name #ty_generics #where_clause {

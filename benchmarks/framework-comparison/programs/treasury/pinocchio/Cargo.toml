@@ -1,0 +1,14 @@
+[package]
+name = "treasury_pinocchio"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pinocchio = { version = "=0.12.0", default-features = false, features = ["cpi"] }
+pinocchio-system = { version = "=0.7.1", default-features = false }

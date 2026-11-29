@@ -153,27 +153,67 @@ const _: () = if !(::core::mem::size_of::<InstructionDisc>()
     {
         ::core::panicking::panic_fmt(
             format_args!(
-                "The size of the enum `InstructionDisc` must match the size of its primitive representation\n\t\t\t\t`u8`.",
+                "The size of the enum `InstructionDisc` must match the size of its primitive representation `u8`.",
             ),
         );
     }
 };
 impl ::pina::IntoDiscriminator for InstructionDisc {
+    #[inline(always)]
     fn discriminator_from_bytes(
         bytes: &[u8],
     ) -> ::core::result::Result<Self, ::pina::ProgramError> {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
+    fn __parse_for_instruction(
+        bytes: &[u8],
+    ) -> ::core::result::Result<Self, ::pina::ProgramError> {
+        #![allow(non_upper_case_globals)]
+        const __INITIALIZE: u8 = 0;
+        const __FLIP_BIT: u8 = 1;
+        const __TRANSFER: u8 = 2;
+        const __TRANSFER_DATA: u8 = 3;
+        const __COMPLEX_INSTRUCTION: u8 = 4;
+        let primitive = <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
+            bytes,
+        )?;
+        let parsed = match primitive {
+            __INITIALIZE => ::core::option::Option::Some(Self::Initialize),
+            __FLIP_BIT => ::core::option::Option::Some(Self::FlipBit),
+            __TRANSFER => ::core::option::Option::Some(Self::Transfer),
+            __TRANSFER_DATA => ::core::option::Option::Some(Self::TransferData),
+            __COMPLEX_INSTRUCTION => {
+                ::core::option::Option::Some(Self::ComplexInstruction)
+            }
+            #[allow(unreachable_patterns)]
+            _ => ::core::option::Option::None,
+        };
+        match parsed {
+            ::core::option::Option::Some(discriminator) => {
+                ::core::result::Result::Ok(discriminator)
+            }
+            ::core::option::Option::None => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::core::result::Result::Err(::pina::ProgramError::InvalidInstructionData)
+            }
+        }
+    }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }

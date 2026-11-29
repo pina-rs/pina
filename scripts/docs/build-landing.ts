@@ -155,7 +155,8 @@ export function parseBenchmarks(
 
 	lines.forEach((line, index) => {
 		const heading = line.match(/^#{2,4}\s+(.+)$/);
-		const program = heading ? programs[heading[1].trim()] : undefined;
+		const title = heading ? heading[1].trim().replace(/\s*\([^)]*\)$/, "") : "";
+		const program = programs[title];
 		if (!program) {
 			return;
 		}

@@ -137,27 +137,63 @@ const _: () = if !(::core::mem::size_of::<PdaDisc>() == ::core::mem::size_of::<u
     {
         ::core::panicking::panic_fmt(
             format_args!(
-                "The size of the enum `PdaDisc` must match the size of its primitive representation\n\t\t\t\t`u8`.",
+                "The size of the enum `PdaDisc` must match the size of its primitive representation `u8`.",
             ),
         );
     }
 };
 impl ::pina::IntoDiscriminator for PdaDisc {
+    #[inline(always)]
     fn discriminator_from_bytes(
         bytes: &[u8],
     ) -> ::core::result::Result<Self, ::pina::ProgramError> {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
+    fn __parse_for_instruction(
+        bytes: &[u8],
+    ) -> ::core::result::Result<Self, ::pina::ProgramError> {
+        #![allow(non_upper_case_globals)]
+        const __COUNTER_STATE: u8 = 1;
+        const __ALL_SEED_STATE: u8 = 2;
+        const __TODO_STATE: u8 = 3;
+        const __COMPACT: u8 = 4;
+        let primitive = <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
+            bytes,
+        )?;
+        let parsed = match primitive {
+            __COUNTER_STATE => ::core::option::Option::Some(Self::CounterState),
+            __ALL_SEED_STATE => ::core::option::Option::Some(Self::AllSeedState),
+            __TODO_STATE => ::core::option::Option::Some(Self::TodoState),
+            __COMPACT => ::core::option::Option::Some(Self::Compact),
+            #[allow(unreachable_patterns)]
+            _ => ::core::option::Option::None,
+        };
+        match parsed {
+            ::core::option::Option::Some(discriminator) => {
+                ::core::result::Result::Ok(discriminator)
+            }
+            ::core::option::Option::None => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::core::result::Result::Err(::pina::ProgramError::InvalidInstructionData)
+            }
+        }
+    }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }
@@ -608,7 +644,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         pina::Ref<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = pina::AsAccount::as_account::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority);
         let Some((expected_address, canonical_bump)) = pina::try_find_program_address(
@@ -617,7 +653,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -636,7 +672,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         pina::RefMut<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority);
         let Some((expected_address, canonical_bump)) = pina::try_find_program_address(
@@ -645,7 +681,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -1637,7 +1673,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority, amount, side, tag, width, height);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -1646,7 +1682,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -1670,7 +1706,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority, amount, side, tag, width, height);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -1679,7 +1715,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -2601,7 +2637,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
         let seeds = Self::seeds(owner);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -2610,7 +2646,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -2629,7 +2665,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
         let seeds = Self::seeds(owner);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -2638,7 +2674,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)

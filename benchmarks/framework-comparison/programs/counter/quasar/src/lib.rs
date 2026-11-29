@@ -25,7 +25,7 @@ pub struct Initialize {
 #[derive(Accounts)]
 pub struct Increment {
 	pub authority: Signer,
-	#[account(mut, seeds(authority))]
+	#[account(mut, seeds(authority, bump = counter.bump()))]
 	pub counter: Pda<Account<CounterState>>,
 }
 
