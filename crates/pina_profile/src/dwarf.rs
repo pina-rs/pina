@@ -725,12 +725,10 @@ mod tests {
 		use gimli::write::AttributeValue as Value;
 		use gimli::write::DebugInfoRef;
 		use gimli::write::Dwarf as WriteDwarf;
-		use gimli::write::EndianVec;
 		use gimli::write::LineProgram;
 		use gimli::write::LineString;
 		use gimli::write::Range as WriteRange;
 		use gimli::write::RangeList;
-		use gimli::write::Sections;
 		use gimli::write::Unit as WriteUnit;
 
 		let encoding = gimli::Encoding {
@@ -808,7 +806,12 @@ mod tests {
 		cross_entry.set(gimli::DW_AT_low_pc, Value::Address(Address::Constant(0x40)));
 		cross_entry.set(gimli::DW_AT_high_pc, Value::Udata(0x10));
 
-		let mut sections = Sections::new(EndianVec::new(gimli::LittleEndian));
+		dwarf_sections(&mut dwarf)
+	}
+
+	/// Serialize a synthetic DWARF fixture for embedding in an ELF.
+	fn dwarf_sections(dwarf: &mut gimli::write::Dwarf) -> Vec<(&'static str, Vec<u8>, bool)> {
+		let mut sections = gimli::write::Sections::new(gimli::write::EndianVec::new(LittleEndian));
 		let written = dwarf.write(&mut sections);
 		assert!(written.is_ok(), "{written:?}");
 		let mut debug = Vec::new();
@@ -820,6 +823,54 @@ mod tests {
 		});
 		assert!(collected.is_ok(), "{collected:?}");
 		debug
+	}
+
+	#[test]
+	fn origin_name_resolution_stops_after_eight_links() -> Result<(), ProfileError> {
+		use gimli::write::Address;
+		use gimli::write::AttributeValue as Value;
+		use gimli::write::Dwarf as WriteDwarf;
+		use gimli::write::LineProgram;
+		use gimli::write::Unit as WriteUnit;
+
+		let encoding = gimli::Encoding {
+			format: gimli::Format::Dwarf32,
+			version: 4,
+			address_size: 8,
+		};
+		let mut dwarf = WriteDwarf::new();
+		let id = dwarf
+			.units
+			.add(WriteUnit::new(encoding, LineProgram::none()));
+		let unit = dwarf.units.get_mut(id);
+		let root = unit.root();
+		let mut origin = unit.add(root, gimli::DW_TAG_subprogram);
+		unit.get_mut(origin)
+			.set(gimli::DW_AT_name, Value::String(b"original".to_vec()));
+
+		for links in 1..=9 {
+			let entry = unit.add(root, gimli::DW_TAG_subprogram);
+			let scope = unit.get_mut(entry);
+			scope.set(gimli::DW_AT_abstract_origin, Value::UnitRef(origin));
+			origin = entry;
+
+			if links >= 8 {
+				let address = (links - 8) * 8;
+				scope.set(
+					gimli::DW_AT_low_pc,
+					Value::Address(Address::Constant(address)),
+				);
+				scope.set(gimli::DW_AT_high_pc, Value::Udata(8));
+			}
+		}
+
+		let elf = elf_with_sections(&dwarf_sections(&mut dwarf));
+		let symbolizer = Symbolizer::new(&elf, Path::new("origin-chain.so"))?;
+
+		assert_eq!(symbolizer.frames(0)[0].function, "original");
+		assert_eq!(symbolizer.frames(1)[0].function, "<unknown+0x8>");
+
+		Ok(())
 	}
 
 	#[test]

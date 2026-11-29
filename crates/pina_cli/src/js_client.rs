@@ -13,6 +13,9 @@ use crate::compact_capacity::CompactCapacityKind;
 use crate::error::CodamaError;
 use crate::js_events::emit_js_event_log_module;
 
+#[cfg(test)]
+mod event_decoder_tests;
+
 /// The opening of the first import statement, as rendered by `@codama/renderers-js`.
 ///
 /// The renderer emits either a single-line `import { a, b } from "..."` or a
@@ -1124,6 +1127,57 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn selects_generated_typescript_codec_sources() {
+		let generated = Path::new("src").join("generated");
+
+		for (directory, file) in [
+			("accounts", "journal.ts"),
+			("instructions", "initialize.ts"),
+			("types", "index.ts"),
+			("events", "myEvent.ts"),
+		] {
+			let path = generated.join(directory).join(file);
+			assert!(is_codec_source(&path), "expected to select {path:?}");
+		}
+	}
+
+	#[test]
+	fn skips_paths_outside_codec_directories() {
+		let generated = Path::new("src").join("generated");
+
+		for path in [
+			generated.join("programs").join("eventsProgram.ts"),
+			generated.join("accountsBackup").join("journal.ts"),
+			generated.join("old-accounts").join("journal.ts"),
+			generated.join("Accounts").join("journal.ts"),
+			generated
+				.join("accounts")
+				.join("archive")
+				.join("journal.ts"),
+			generated.join("pinaPodCodecs.ts"),
+			Path::new("journal.ts").to_path_buf(),
+		] {
+			assert!(!is_codec_source(&path), "expected to skip {path:?}");
+		}
+	}
+
+	#[test]
+	fn skips_codec_paths_without_the_ts_extension() {
+		let accounts = Path::new("src").join("generated").join("accounts");
+
+		for file in [
+			"journal",
+			".ts",
+			"journal.TS",
+			"journal.mts",
+			"journal.ts.bak",
+		] {
+			let path = accounts.join(file);
+			assert!(!is_codec_source(&path), "expected to skip {path:?}");
+		}
+	}
+
+	#[test]
 	fn event_log_emission_failures_propagate() {
 		let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 		let idl = workspace.join("codama/idls/events_program.json");
@@ -1397,6 +1451,7 @@ const decoder = getStructDecoder([
 			.path()
 			.join("compact_accounts_program/src/generated");
 		for relative in [
+			"accounts/index.ts",
 			"index.ts",
 			"instructions/index.ts",
 			"programs/compactAccountsProgram.ts",
@@ -1412,12 +1467,74 @@ const decoder = getStructDecoder([
 				.expect("generated fixture should be copied");
 		}
 
+		let marker = "pinaPodV1CompactCapacityA7JournalF5Title";
+		let marker_export = format!("export * from \"./{marker}\";\n");
+		let types = fixture_generated.join("types");
+		std::fs::create_dir(&types).expect("types directory should be created");
+		let marker_module = types.join(format!("{marker}.ts"));
+		std::fs::write(&marker_module, "export type CapacityMarker = Uint8Array;\n")
+			.expect("rendered marker should be written");
+
+		let types_index = types.join("index.ts");
+		std::fs::write(&types_index, format!("// Generated types\n{marker_export}"))
+			.expect("marker-only barrel should be written");
+		let accounts_index = fixture_generated.join("accounts/index.ts");
+		let account_exports = std::fs::read_to_string(&accounts_index)
+			.expect("account barrel should read")
+			.replace("\r\n", "\n");
+		std::fs::write(
+			&accounts_index,
+			format!("{account_exports}export * from \"../types/{marker}\";\n"),
+		)
+		.expect("mixed barrel should be written");
+
+		let retained_files = [
+			(
+				types.join("journalEntry.ts"),
+				"export type JournalEntry = bigint;",
+			),
+			(types.join(format!("{marker}.json")), "{}"),
+			(types.join("index"), "Type index for tooling"),
+		];
+		for (path, source) in &retained_files {
+			std::fs::write(path, source).expect("retained file should be written");
+		}
+		let index_directory = types.join("archive/index.ts");
+		std::fs::create_dir_all(&index_directory).expect("archive directory should be created");
+
 		harden_generated_clients(
 			temporary.path(),
 			&["compact_accounts_program".to_owned()],
 			&[idl],
 		)
 		.expect("generated tree should harden");
+
+		assert!(
+			!marker_module.exists(),
+			"capacity marker module must be removed"
+		);
+		assert_eq!(
+			std::fs::read_to_string(&types_index).expect("types barrel should read"),
+			"// Generated types\n\nexport {};\n",
+			"an empty types barrel must still be a TypeScript module",
+		);
+		assert_eq!(
+			std::fs::read_to_string(&accounts_index).expect("account barrel should read"),
+			account_exports,
+			"the account barrel must keep its public exports",
+		);
+		for (path, source) in retained_files {
+			assert_eq!(
+				std::fs::read_to_string(&path).expect("retained file should read"),
+				source,
+				"{path:?} should be unchanged",
+			);
+		}
+		assert!(
+			index_directory.is_dir(),
+			"the archive directory must remain"
+		);
+
 		let hardened = std::fs::read_to_string(output).expect("hardened fixture should read");
 		assert_eq!(
 			hardened.matches("getPinaPodBoundedArrayEncoder(").count(),
@@ -1471,6 +1588,141 @@ const decoder = getStructDecoder([
 			"\t\tTAccountProfileState\n",
 			"\t>,"
 		)));
+	}
+
+	#[test]
+	fn program_plugin_patch_registers_migrate_for_single_and_double_quoted_imports() {
+		let raw_single_quoted = concat!(
+			"import { getInitializeInstruction, type InitializeInput } from '../instructions';\n",
+			"import { findStatePda } from '../pdas';\n",
+			"\n",
+			"export function demoProgram() {\n",
+			"\treturn extendClient(client, {\n",
+			"\t\tdemo: {\n",
+			"\t\t\taccounts: { state: addSelfFetchFunctions(client, getStateCodec()) },\n",
+			"\t\t\tinstructions: { initialize: (input: InitializeInput) => \
+			 addSelfPlanAndSendFunctions(client, getInitializeInstruction(input)) },\n",
+			"\t\t},\n",
+			"\t});\n",
+			"}\n",
+		);
+		let formatted_double_quoted = concat!(
+			"import {\n",
+			"\tgetInitializeInstructionAsync,\n",
+			"\ttype InitializeAsyncInput,\n",
+			"} from \"../instructions\";\n",
+			"import { findJournalPda } from \"../pdas\";\n",
+			"\n",
+			"export function demoProgram() {\n",
+			"\treturn extendClient(client, {\n",
+			"\t\tdemo: {\n",
+			"\t\t\taccounts: { journal: addSelfFetchFunctions(client, getJournalCodec()) },\n",
+			"\t\t\tinstructions: {\n",
+			"\t\t\t\tinitialize: (input: InitializeAsyncInput) =>\n",
+			"\t\t\t\t\taddSelfPlanAndSendFunctions(client, getInitializeInstructionAsync(input)),\n",
+			"\t\t\t},\n",
+			"\t\t},\n",
+			"\t});\n",
+			"}\n",
+		);
+
+		let cases = [
+			(
+				raw_single_quoted,
+				"import { getInitializeInstruction, type InitializeInput } from '../instructions';",
+				"import { findStatePda } from '../pdas';",
+				"accounts: { state: addSelfFetchFunctions(client, getStateCodec()) },",
+				"getMigrateInstruction(input)), initialize: (input: InitializeInput) =>",
+			),
+			(
+				formatted_double_quoted,
+				"} from \"../instructions\";",
+				"import { findJournalPda } from \"../pdas\";",
+				"accounts: { journal: addSelfFetchFunctions(client, getJournalCodec()) },",
+				"getMigrateInstruction(input)),\n\t\t\t\tinitialize: (input: InitializeAsyncInput) =>",
+			),
+		];
+
+		for (
+			source,
+			retained_import,
+			retained_following_import,
+			retained_accounts,
+			retained_instruction_boundary,
+		) in cases
+		{
+			let patched = patch_js_program_plugin(source)
+				.expect("unpatched program plugin should be patched");
+
+			assert!(
+				patched.contains(&format!(
+					"{retained_import}\nimport {{ getMigrateInstruction, type MigrateInput }} from \
+					 \"../instructions\";\n\n{retained_following_import}"
+				)),
+				"expected retained instructions import followed by Migrate import:\n{patched}"
+			);
+			assert!(
+				patched.contains(retained_accounts),
+				"expected accounts block to remain intact:\n{patched}"
+			);
+			assert!(
+				patched.contains(concat!(
+					"instructions: {\n",
+					"\t\t\tmigrate: (input: MigrateInput) =>\n",
+					"\t\t\t\taddSelfPlanAndSendFunctions(client, getMigrateInstruction(input)),",
+				)),
+				"expected migrate arm directly inside instructions map:\n{patched}"
+			);
+			assert!(
+				patched.contains(retained_instruction_boundary),
+				"expected existing instruction retained cleanly after migrate arm:\n{patched}"
+			);
+
+			let instructions_open = patched
+				.find("instructions: {")
+				.expect("instructions map must remain present");
+			let migrate_arm = patched
+				.find("migrate: (input: MigrateInput) =>")
+				.expect("migrate arm must be registered");
+			let existing_arm = patched
+				.find("initialize:")
+				.expect("existing instruction must remain registered");
+			assert!(instructions_open < migrate_arm && migrate_arm < existing_arm);
+
+			// Repeat application is idempotent and returns None.
+			assert_eq!(patch_js_program_plugin(&patched), None);
+		}
+	}
+
+	#[test]
+	fn program_plugin_patch_handles_empty_instruction_map_and_non_matching_plugins() {
+		let empty_instructions = concat!(
+			"import { type Unused } from \"../instructions\";\n",
+			"export const plugin = { instructions: {} };\n",
+		);
+		let patched = patch_js_program_plugin(empty_instructions)
+			.expect("empty instructions map should still register migrate inside braces");
+		let migrate_arm = patched
+			.find("getMigrateInstruction(input)),")
+			.expect("migrate arm must be inserted");
+		let closing_brace = patched[migrate_arm..]
+			.find('}')
+			.expect("closing brace must follow migrate arm");
+		assert!(closing_brace > 0);
+		assert_eq!(patch_js_program_plugin(&patched), None);
+
+		let without_instructions_import = "export const plugin = { instructions: {} };\n";
+		assert_eq!(patch_js_program_plugin(without_instructions_import), None);
+
+		let without_semicolon = "import { getInit } from \"../instructions\"\nexport const plugin = { instructions: {} }\n";
+		assert_eq!(patch_js_program_plugin(without_semicolon), None);
+
+		let semicolon_after_instructions = "import { getInit } from \"../instructions\"\nexport const plugin = { instructions: {} };\n";
+		assert_eq!(patch_js_program_plugin(semicolon_after_instructions), None);
+
+		let without_instructions_map =
+			"import { getInit } from \"../instructions\";\nexport const x = 1;\n";
+		assert_eq!(patch_js_program_plugin(without_instructions_map), None);
 	}
 
 	#[test]
@@ -1719,7 +1971,8 @@ fn patch_js_program_plugin(plugin: &str) -> Option<String> {
 	let import = "\nimport { getMigrateInstruction, type MigrateInput } from \"../instructions\";";
 
 	let marker = plugin.find("instructions: {")?;
-	let brace = marker + "instructions: {".len();
+	let after_brace = marker + "instructions: {".len();
+	let between = plugin.get(statement_end..after_brace)?;
 	// Fixed relative indentation: the raw generator output places
 	// `instructions: {` mid-line, so the arm carries its own leading newline
 	// and the formatter normalizes the result.
@@ -1730,9 +1983,9 @@ fn patch_js_program_plugin(plugin: &str) -> Option<String> {
 	patched.push_str(&plugin[..statement_end]);
 	patched.push_str(import);
 	patched.push('\n');
-	patched.push_str(&plugin[statement_end..=brace]);
+	patched.push_str(between);
 	patched.push_str(arm);
-	patched.push_str(&plugin[brace + 1..]);
+	patched.push_str(&plugin[after_brace..]);
 	Some(patched)
 }
 
@@ -1818,6 +2071,39 @@ fn js_le_read(offset: usize, width: usize) -> String {
 		}
 	}
 	terms.join(" + ")
+}
+
+#[cfg(test)]
+mod migration_version_tests;
+
+#[cfg(test)]
+fn run_typescript_test(script: &str) -> std::io::Result<()> {
+	let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let kit_installed = workspace.join("node_modules/@solana/kit").is_dir();
+
+	// Coverage, full tests, and mutations install JS dependencies with Node 24.
+	// The Windows portability job runs Cargo without that setup.
+	assert!(
+		kit_installed || !cfg!(coverage),
+		"TypeScript runtime coverage requires pnpm install --frozen-lockfile"
+	);
+	eprintln!("TypeScript runtime enabled: {kit_installed} (requires workspace @solana/kit)");
+
+	let result = kit_installed.then(|| {
+		let output = std::process::Command::new("node")
+			.current_dir(workspace)
+			.args(["--input-type=module-typescript", "--eval", script])
+			.output()?;
+
+		assert!(
+			output.status.success(),
+			"generated TypeScript failed:\n{}",
+			String::from_utf8_lossy(&output.stderr),
+		);
+		Ok(())
+	});
+
+	result.unwrap_or(Ok(()))
 }
 
 /// Address of the system program, the only account `Migrate` accepts in slot 1.
@@ -2116,6 +2402,9 @@ export function getMigrateInstruction<
 	)
 }
 
+#[cfg(test)]
+mod generated_contract_tests;
+
 /// Fix the generated event decoders' discriminator guard.
 ///
 /// The upstream Codama JavaScript renderer emits
@@ -2192,44 +2481,40 @@ fn harden_js_event_decoders(generated: &Path, root: &RootNode) -> Result<(), Cod
 	Ok(())
 }
 
+#[cfg(test)]
+mod event_bytes_tests;
+
 /// Rewrite every scalar `containsBytes(data, <CONST>, <offset>)` guard to
 /// encode the constant with `encoder`, and import that encoder.
 fn harden_event_contains_bytes(source: &str, encoder: &str) -> String {
+	const CALL: &str = "containsBytes(data, ";
+
+	let Some((prefix, calls)) = source.split_once(CALL) else {
+		return source.to_owned();
+	};
+
 	let mut hardened = String::with_capacity(source.len());
-	let mut rest = source;
-	while let Some(position) = rest.find("containsBytes(data, ") {
-		let after = &rest[position + "containsBytes(data, ".len()..];
-		let Some(comma) = after.find(", ") else {
-			hardened.push_str(&rest[..position + "containsBytes(data, ".len()]);
-			rest = after;
+	hardened.push_str(prefix);
+
+	for call in calls.split(CALL) {
+		hardened.push_str(CALL);
+		let Some((constant, tail)) = call.split_once(", ") else {
+			hardened.push_str(call);
 			continue;
 		};
-		let constant = &after[..comma];
 		// Only rewrite scalar constants: identifiers (or numbers) that are
 		// not already encoded byte arrays.
 		let scalar = !constant.starts_with("get")
 			&& !constant.starts_with('"')
 			&& !constant.contains("Encoder()");
-		if !scalar {
-			hardened.push_str(&rest[..position + "containsBytes(data, ".len() + comma + 2]);
-			rest = &after[comma + 2..];
+
+		if !scalar || !tail.contains(')') {
+			hardened.push_str(call);
 			continue;
 		}
-		let Some(close) = after[comma + 2..].find(')') else {
-			break;
-		};
-		let offset = &after[comma + 2..comma + 2 + close];
-		hardened.push_str(&rest[..position]);
-		hardened.push_str("containsBytes(data, ");
-		hardened.push_str(encoder);
-		hardened.push_str("().encode(");
-		hardened.push_str(constant);
-		hardened.push_str("), ");
-		hardened.push_str(offset);
-		hardened.push(')');
-		rest = &after[comma + 2 + close + 1..];
+
+		let _ = write!(hardened, "{encoder}().encode({constant}), {tail}");
 	}
-	hardened.push_str(rest);
 
 	if hardened != source {
 		hardened = ensure_kit_import(&hardened, encoder);

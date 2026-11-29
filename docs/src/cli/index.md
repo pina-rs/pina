@@ -46,6 +46,7 @@ The shortcut runs `cargo run -p pina_cli -- ...` against the checked-out source.
 | [`pina docs`](./docs.md)               | List or render bundled terminal docs                           | Terminal text                             |
 | [`pina keys`](./keys.md)               | Inspect or explicitly change program identity                  | Text or JSON                              |
 | [`pina doctor`](./doctor.md)           | Diagnose project and toolchain readiness                       | Text or JSON                              |
+| [`pina tools`](./tools.md)             | Install and inspect Pina-managed external tools                | Text, JSON, or resolved path              |
 | [`pina explain`](./explain.md)         | Explain which account check failed in a transaction            | Text or JSON                              |
 | [`pina completions`](./completions.md) | Generate a shell completion script                             | Shell script                              |
 | [`pina profile`](./profile.md)         | Estimate SBF compute cost, or trace it per line from tests     | Text, JSON, folded stacks, or HTML        |
@@ -75,6 +76,7 @@ pina locks --help
 pina map --help
 pina keys --help
 pina doctor --help
+pina tools --help
 pina explain --help
 pina completions --help
 pina profile --help
@@ -103,6 +105,7 @@ Long help includes the input contract, output behavior, defaults, and copyable e
 | `dev`             | Surfpool UI and logs              | Build output and errors                                 |
 | `keys`            | Identity report or change summary | Errors                                                  |
 | `doctor`          | Diagnostic report                 | Errors                                                  |
+| `tools`           | Install summary, status, or path  | PATH fallback warnings and errors                       |
 | `explain`         | Explanation report                | Errors                                                  |
 | `completions`     | Completion script                 | Errors                                                  |
 | `profile`         | Report when `--output` is omitted | Errors; `trace` adds build and test output and warnings |
@@ -122,10 +125,11 @@ Relative paths are resolved from the process working directory. Project-aware co
 
 Project-aware commands read `pina.toml` and respect standard Cargo variables such as `CARGO_TARGET_DIR` and `CARGO`. The CLI also reads these Pina-specific optional environment variables:
 
-| Variable             | Used by                     | Meaning                                          |
-| -------------------- | --------------------------- | ------------------------------------------------ |
-| `PINA_TEMPLATES_DIR` | `pina docs`                 | Directory containing custom `<topic>.t.md` files |
-| `PINA_SURFPOOL`      | `pina dev`, `pina rehearse` | Surfpool executable to run instead of `surfpool` |
+| Variable                  | Used by                                                        | Meaning                                                                   |
+| ------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `PINA_TEMPLATES_DIR`      | `pina docs`                                                    | Directory containing custom `<topic>.t.md` files                          |
+| `PINA_SURFPOOL`           | `pina test`, `pina dev`, `pina rehearse`, `pina doctor/tools`  | Surfpool executable override (checked before managed cache and `PATH`)    |
+| `PINA_SURFPOOL_CACHE_DIR` | `pina tools`, `pina test`, `pina dev`, `pina rehearse`, doctor | Managed cache root for pinned Surfpool binaries installed by `pina tools` |
 
 No configuration file is required for an unambiguous Cargo package. `pina init` creates a small `pina.toml` so every tool and agent discovers the same program and client choices.
 

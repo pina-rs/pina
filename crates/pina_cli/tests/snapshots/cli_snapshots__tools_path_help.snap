@@ -1,0 +1,33 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - tools
+    - path
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Print the resolved executable path for a managed tool.
+
+Resolves in order: `PINA_SURFPOOL`, Pina's managed cache, then `PATH`. Emits a warning on stderr when falling back to `PATH`, and exits non-zero with install instructions when the tool is absent everywhere.
+
+Usage: pina tools path <TOOL>
+
+Arguments:
+  <TOOL>
+          Managed tool to resolve
+
+          Possible values:
+          - surfpool: Surfpool local Solana validator / Surfnet CLI
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  pina tools path surfpool
+
+----- stderr -----

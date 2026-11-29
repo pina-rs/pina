@@ -10,7 +10,7 @@ exit_code: 0
 ----- stdout -----
 Build, test, inspect, and generate artifacts for Pina Solana programs.
 
-Use 'pina init' to start a program, 'pina lint' for the official security lint set, 'pina build' for its SBF binary and IDL, 'pina test' for SBF integration, 'pina test --unit' for the fast native/Mollusk loop, 'pina dev' for a persistent Surfpool network, 'pina generate' for selected client ecosystems, 'pina rehearse' to replay real traffic against an upgrade, 'pina deploy' for explicit cluster deployment, and 'pina verify' for deployed-program verification. Use 'pina cpi' for standalone CPI crates, 'pina import' to adopt another program's IDL as one, 'pina doctor' for agent-readable diagnostics, 'pina keys' for program identity, and 'pina completions' for shell integration. Low-level IDL, profiling, and terminal documentation remain available.
+Use 'pina init' to start a program, 'pina lint' for the official security lint set, 'pina build' for its SBF binary and IDL, 'pina test' for SBF integration, 'pina test --unit' for the fast native/Mollusk loop, 'pina dev' for a persistent Surfpool network, 'pina generate' for selected client ecosystems, 'pina rehearse' to replay real traffic against an upgrade, 'pina deploy' for explicit cluster deployment, and 'pina verify' for deployed-program verification. Use 'pina cpi' for standalone CPI crates, 'pina import' to adopt another program's IDL as one, 'pina doctor' for agent-readable diagnostics, 'pina tools' for managed external tools such as Surfpool, 'pina keys' for program identity, and 'pina completions' for shell integration. Low-level IDL, profiling, and terminal documentation remain available.
 
 Usage: pina <COMMAND>
 
@@ -47,6 +47,8 @@ Commands:
           Inspect or synchronize the current program's identity
   doctor
           Diagnose the current project and development toolchain
+  tools
+          Install and inspect external tools managed in Pina's per-user cache
   explain
           Explain why a transaction to the current program failed
   completions
@@ -77,6 +79,7 @@ Examples:
   pina init counter_program
   cd counter_program && pina build
   pina lint
+  pina tools install surfpool
   pina test
   pina test --unit
   pina dev --yes

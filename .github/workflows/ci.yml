@@ -353,10 +353,11 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: install cargo-expand
+      - name: install cargo-expand and surfpool CLI
         uses: $/.github/actions/install-tools
         with:
           cargo-expand: "true"
+          surfpool: "true"
 
       - name: run tests
         run: |
@@ -420,6 +421,11 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+
+      - name: install surfpool CLI
+        uses: $/.github/actions/install-tools
+        with:
+          surfpool: "true"
 
       - name: verify isolated Surfpool test support
         run: node scripts/ci-tasks.ts verify:pina-test

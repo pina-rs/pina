@@ -3,7 +3,7 @@
 	"kind": "cli-surface",
 	"tool": {
 		"name": "pina",
-		"version": "0.24.0"
+		"version": "0.25.1"
 	},
 	"provenance": {
 		"extractor": "clap",
@@ -2682,6 +2682,172 @@
 		},
 		{
 			"path": [
+				"tools"
+			],
+			"hidden": false,
+			"max_bump": "major",
+			"summary": "Install and inspect external tools managed in Pina's per-user cache",
+			"description": "Install and inspect external tools managed in Pina's per-user cache.\n\nManaged binaries are stored outside `PATH` and downloaded only when you run `pina tools install`. Pina resolves Surfpool in order: `PINA_SURFPOOL`, Pina's managed cache, then `PATH` (with a warning).",
+			"parser": {
+				"flags_are_posix_noncompliant": false,
+				"options_must_precede_arguments": false,
+				"option_arg_separators": [
+					" ",
+					"="
+				]
+			},
+			"commands": [
+				{
+					"path": [
+						"tools",
+						"install"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Download, verify, and install managed tools into Pina's per-user cache",
+					"description": "Download, verify, and install managed tools into Pina's per-user cache.\n\nOmit TOOL (or pass `--all`) to install every tool managed by Pina. Binaries are verified by SHA-256 against Pina's pinned release manifest and stored outside `PATH`.",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--all"
+							],
+							"canonical_name": "--all",
+							"hidden": false,
+							"global": false,
+							"summary": "Install every tool managed by Pina (the default when no TOOL is listed)",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--force"
+							],
+							"canonical_name": "--force",
+							"hidden": false,
+							"global": false,
+							"summary": "Re-download and overwrite binaries already present in Pina's managed cache",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					],
+					"positionals": [
+						{
+							"name": "tools",
+							"hidden": false,
+							"summary": "Tools to install. Omit (or pass `--all`) to install every managed tool",
+							"value": {
+								"kind": "enum",
+								"required": false,
+								"repeatable": true,
+								"variadic": true,
+								"enum_values": [
+									"surfpool"
+								]
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"tools",
+						"status"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Report installation status and active resolution for every managed tool",
+					"description": "Report installation status and active resolution for every managed tool.\n\nNever downloads tools or modifies the cache.",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit a stable machine-readable JSON document",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"tools",
+						"path"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Print the resolved executable path for a managed tool",
+					"description": "Print the resolved executable path for a managed tool.\n\nResolves in order: `PINA_SURFPOOL`, Pina's managed cache, then `PATH`. Emits a warning on stderr when falling back to `PATH`, and exits non-zero with install instructions when the tool is absent everywhere.",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"positionals": [
+						{
+							"name": "tool",
+							"hidden": false,
+							"summary": "Managed tool to resolve",
+							"value": {
+								"kind": "enum",
+								"required": true,
+								"repeatable": true,
+								"variadic": false,
+								"enum_values": [
+									"surfpool"
+								]
+							}
+						}
+					]
+				}
+			]
+		},
+		{
+			"path": [
 				"explain"
 			],
 			"hidden": false,
@@ -3919,7 +4085,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Deploy a compiled Pina program through the Solana CLI",
-			"description": "Deploy a compiled Pina program through the Solana CLI.\n\nResolves the program artifact from a Cargo program crate or an explicit --program path, validates every keypair, prints the complete plan, and invokes `solana program deploy`. A cluster or RPC URL is always required. Remote writes require confirmation or --yes; mainnet also requires --allow-mainnet. Custom remote URLs require the same acknowledgement because their cluster identity cannot be proven.",
+			"description": "Deploy a compiled Pina program through the Solana CLI.\n\nResolves the program artifact from a Cargo program crate or an explicit --program path, validates every keypair, prints the complete plan, and invokes `solana program deploy`. A cluster or RPC URL is always required. Remote writes require confirmation or --yes; mainnet also requires --allow-mainnet. Custom remote URLs require the same acknowledgement because their cluster identity cannot be proven. A loopback endpoint, localnet included, is asked for its genesis hash and is local only when it identifies as a local validator or Surfpool.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -4123,7 +4289,7 @@
 					"canonical_name": "--allow-mainnet",
 					"hidden": false,
 					"global": false,
-					"summary": "Acknowledge that mainnet-beta or a custom remote endpoint can affect real assets",
+					"summary": "Acknowledge that mainnet-beta, a custom remote endpoint, or a loopback endpoint that reports mainnet-beta or cannot be identified can affect real assets",
 					"value": {
 						"kind": "flag",
 						"required": false,
@@ -4142,7 +4308,7 @@
 					"canonical_name": "--record-publication",
 					"hidden": false,
 					"global": false,
-					"summary": "Record migration publication receipts even for loopback targets. Useful for exercising the full publication lifecycle against a local network such as Surfpool",
+					"summary": "Record migration publication receipts even for local targets. Useful for exercising the full publication lifecycle against a local network such as Surfpool",
 					"value": {
 						"kind": "flag",
 						"required": false,

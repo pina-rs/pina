@@ -322,23 +322,35 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 			)
 		})
 	});
-	let tools = tool_specs(needs_node)
-		.iter()
-		.map(|spec| diagnose_tool(*spec))
-		.collect::<Vec<_>>();
+	let mut tools = Vec::new();
+	let mut surfpool_origin = None;
+	for spec in tool_specs(needs_node) {
+		if spec.name == "surfpool" {
+			let resolved = crate::tools::resolve_surfpool().ok();
+			let (diagnostic, origin) = diagnose_surfpool_tool(spec, resolved.as_ref());
+			surfpool_origin = origin;
+			tools.push(diagnostic);
+		} else {
+			tools.push(diagnose_tool(spec));
+		}
+	}
 
 	for tool in &tools {
-		checks.push(DoctorCheck {
-			id: format!("tool.{}", tool.name),
-			status: if tool.available {
-				CheckStatus::Pass
-			} else if tool.required {
-				CheckStatus::Fail
-			} else {
-				CheckStatus::Warn
-			},
-			message: tool_message(tool),
-		});
+		if tool.name == "surfpool" {
+			checks.push(surfpool_tool_check(tool, surfpool_origin));
+		} else {
+			checks.push(DoctorCheck {
+				id: format!("tool.{}", tool.name),
+				status: if tool.available {
+					CheckStatus::Pass
+				} else if tool.required {
+					CheckStatus::Fail
+				} else {
+					CheckStatus::Warn
+				},
+				message: tool_message(tool),
+			});
+		}
 	}
 
 	if needs_node {
@@ -360,7 +372,24 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 		});
 	}
 
-	let has_failures = checks.iter().any(|check| check.status == CheckStatus::Fail);
+	findings.extend(tool_findings(&tools));
+
+	let status = aggregate_doctor_status(project.is_some(), &checks, &findings);
+
+	DoctorReport {
+		schema_version: DOCTOR_SCHEMA_VERSION,
+		cli_version: env!("CARGO_PKG_VERSION"),
+		status,
+		project,
+		lint_driver,
+		tools,
+		checks,
+		findings,
+	}
+}
+
+fn tool_findings(tools: &[ToolDiagnostic]) -> Vec<String> {
+	let mut findings = Vec::new();
 	let missing_required_tools = tools.iter().any(|tool| tool.required && !tool.available);
 	let missing_optional_tools = tools
 		.iter()
@@ -380,23 +409,23 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 		);
 	}
 
-	let status = if project.is_none() || has_failures {
+	findings
+}
+
+fn aggregate_doctor_status(
+	has_project: bool,
+	checks: &[DoctorCheck],
+	findings: &[String],
+) -> DoctorStatus {
+	let has_failures = checks.iter().any(|check| check.status == CheckStatus::Fail);
+	let has_warnings = checks.iter().any(|check| check.status == CheckStatus::Warn);
+
+	if !has_project || has_failures {
 		DoctorStatus::Error
-	} else if !findings.is_empty() {
+	} else if !findings.is_empty() || has_warnings {
 		DoctorStatus::Warning
 	} else {
 		DoctorStatus::Ok
-	};
-
-	DoctorReport {
-		schema_version: DOCTOR_SCHEMA_VERSION,
-		cli_version: env!("CARGO_PKG_VERSION"),
-		status,
-		project,
-		lint_driver,
-		tools,
-		checks,
-		findings,
 	}
 }
 
@@ -820,8 +849,87 @@ fn keypair_check(
 	}
 }
 
+fn diagnose_surfpool_tool(
+	spec: ToolSpec,
+	resolved: Option<&crate::tools::ResolvedTool>,
+) -> (ToolDiagnostic, Option<crate::tools::ToolOrigin>) {
+	let Some(resolved) = resolved else {
+		return (
+			ToolDiagnostic {
+				name: spec.name,
+				required: spec.required,
+				available: false,
+				version: None,
+			},
+			None,
+		);
+	};
+
+	(
+		diagnose_tool_executable(spec, &resolved.executable),
+		Some(resolved.origin),
+	)
+}
+
+fn surfpool_tool_check(
+	tool: &ToolDiagnostic,
+	origin: Option<crate::tools::ToolOrigin>,
+) -> DoctorCheck {
+	let (status, message) = match (tool.available, origin) {
+		(true, Some(crate::tools::ToolOrigin::Path)) => {
+			let version = tool.version.as_deref().unwrap_or("version not reported");
+			(
+				CheckStatus::Warn,
+				format!(
+					"available on PATH ({version}); run `pina tools install surfpool` to install \
+					 Pina's managed Surfpool {}",
+					crate::tools::SURFPOOL_RELEASE_TAG
+				),
+			)
+		}
+		(true, Some(origin)) => {
+			let version = tool.version.as_deref().unwrap_or("version not reported");
+			(
+				CheckStatus::Pass,
+				format!("available via {} ({version})", origin.label()),
+			)
+		}
+		(false, Some(crate::tools::ToolOrigin::EnvOverride)) => {
+			(
+				CheckStatus::Warn,
+				format!(
+					"`{}` is set, but running it failed; verify `{}` points to a working \
+					 Surfpool executable or unset it to use Pina's managed cache",
+					crate::tools::PINA_SURFPOOL_ENV,
+					crate::tools::PINA_SURFPOOL_ENV,
+				),
+			)
+		}
+		_ => {
+			(
+				CheckStatus::Warn,
+				format!(
+					"not installed; run `pina tools install surfpool` (or `pina tools install \
+					 --all`) to install Surfpool {}",
+					crate::tools::SURFPOOL_RELEASE_TAG
+				),
+			)
+		}
+	};
+
+	DoctorCheck {
+		id: format!("tool.{}", tool.name),
+		status,
+		message,
+	}
+}
+
 fn diagnose_tool(spec: ToolSpec) -> ToolDiagnostic {
-	let output = capture_command(Command::new(spec.name).args(spec.version_args));
+	diagnose_tool_executable(spec, std::ffi::OsStr::new(spec.name))
+}
+
+fn diagnose_tool_executable(spec: ToolSpec, executable: &std::ffi::OsStr) -> ToolDiagnostic {
+	let output = capture_command(Command::new(executable).args(spec.version_args));
 	let Ok(output) = output else {
 		return ToolDiagnostic {
 			name: spec.name,
@@ -1959,5 +2067,149 @@ mod tests {
 			keypair_check(path, &Ok(None), true, true).status,
 			CheckStatus::Pass
 		);
+	}
+
+	#[test]
+	fn surfpool_doctor_checks_reflect_origin_and_install_remedy() {
+		let spec = ToolSpec {
+			name: "surfpool",
+			required: false,
+			version_args: &["--version"],
+			accept_nonzero: false,
+		};
+		let (missing, origin) = diagnose_surfpool_tool(spec, None);
+		assert!(!missing.available);
+		assert_eq!(origin, None);
+
+		let missing_check = surfpool_tool_check(&missing, origin);
+		assert_eq!(missing_check.status, CheckStatus::Warn);
+		assert!(
+			missing_check
+				.message
+				.contains("pina tools install surfpool")
+		);
+
+		let path_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: true,
+				version: Some("surfpool 1.7.0".to_owned()),
+			},
+			Some(crate::tools::ToolOrigin::Path),
+		);
+		assert_eq!(path_check.status, CheckStatus::Warn);
+		assert!(path_check.message.contains("PATH"));
+		assert!(path_check.message.contains("pina tools install surfpool"));
+
+		let managed_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: true,
+				version: Some("surfpool 1.7.0".to_owned()),
+			},
+			Some(crate::tools::ToolOrigin::ManagedCache),
+		);
+		assert_eq!(managed_check.status, CheckStatus::Pass);
+		assert!(managed_check.message.contains("managed cache"));
+
+		let env_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: true,
+				version: None,
+			},
+			Some(crate::tools::ToolOrigin::EnvOverride),
+		);
+		assert_eq!(env_check.status, CheckStatus::Pass);
+		assert!(env_check.message.contains("PINA_SURFPOOL"));
+
+		let broken_env_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: false,
+				version: None,
+			},
+			Some(crate::tools::ToolOrigin::EnvOverride),
+		);
+		assert_eq!(broken_env_check.status, CheckStatus::Warn);
+		assert!(broken_env_check.message.contains("PINA_SURFPOOL"));
+		assert!(!broken_env_check.message.contains("pina tools install"));
+
+		let pass_check = DoctorCheck {
+			id: "tool.cargo".to_owned(),
+			status: CheckStatus::Pass,
+			message: "ok".to_owned(),
+		};
+		let fail_check = DoctorCheck {
+			id: "tool.cargo".to_owned(),
+			status: CheckStatus::Fail,
+			message: "missing".to_owned(),
+		};
+		assert_eq!(
+			aggregate_doctor_status(false, std::slice::from_ref(&pass_check), &[]),
+			DoctorStatus::Error
+		);
+		assert_eq!(
+			aggregate_doctor_status(true, std::slice::from_ref(&fail_check), &[]),
+			DoctorStatus::Error
+		);
+		assert_eq!(
+			aggregate_doctor_status(
+				true,
+				std::slice::from_ref(&pass_check),
+				&["advisory".to_owned()]
+			),
+			DoctorStatus::Warning
+		);
+		assert_eq!(
+			aggregate_doctor_status(true, &[pass_check.clone(), path_check], &[]),
+			DoctorStatus::Warning
+		);
+		assert_eq!(
+			aggregate_doctor_status(true, &[pass_check], &[]),
+			DoctorStatus::Ok
+		);
+	}
+
+	#[test]
+	fn tool_findings_distinguishes_missing_required_and_optional_tools() {
+		let tool = |name: &'static str, required: bool, available: bool| {
+			ToolDiagnostic {
+				name,
+				required,
+				available,
+				version: None,
+			}
+		};
+
+		// All required and non-renderer optional tools available: no findings even if
+		// client renderers (npx/pnpm) are absent.
+		assert!(
+			tool_findings(&[
+				tool("cargo", true, true),
+				tool("surfpool", false, true),
+				tool("npx", false, false),
+				tool("pnpm", false, false),
+			])
+			.is_empty()
+		);
+
+		// Missing required tool emits only the required-prerequisites finding.
+		let req_only = tool_findings(&[tool("cargo", true, false), tool("surfpool", false, true)]);
+		assert_eq!(req_only.len(), 1);
+		assert!(req_only[0].contains("missing Rust/SBF prerequisites"));
+
+		// Missing non-renderer optional tool emits only the optional-tools finding.
+		let opt_only = tool_findings(&[tool("cargo", true, true), tool("surfpool", false, false)]);
+		assert_eq!(opt_only.len(), 1);
+		assert!(opt_only[0].contains("optional Solana, Surfpool"));
+
+		// Missing both emits both findings.
+		let both = tool_findings(&[tool("cargo", true, false), tool("surfpool", false, false)]);
+		assert_eq!(both.len(), 2);
 	}
 }

@@ -26,19 +26,20 @@ use pina_cli::GenerationMode;
 	              cluster deployment, and 'pina verify' for deployed-program verification. Use \
 	              'pina cpi' for standalone CPI crates, 'pina import' to adopt \
 	              another program's IDL as one, 'pina doctor' for agent-readable diagnostics, \
-	              'pina keys' for program identity, and 'pina completions' for shell integration. \
-	              Low-level IDL, profiling, and terminal documentation remain available.",
+	              'pina tools' for managed external tools such as Surfpool, 'pina keys' for \
+	              program identity, and 'pina completions' for shell integration. Low-level IDL, \
+	              profiling, and terminal documentation remain available.",
 	next_line_help = true,
 	arg_required_else_help = true,
 	after_help = "Examples:\n  pina init counter_program\n  cd counter_program && pina build\n  \
-	              pina lint\n  pina test\n  pina test --unit\n  pina dev --yes\n  pina generate \
-	              --client rust --client typescript\n  pina doctor --json\n  pina keys\n  pina \
-	              cpi --idl ./idl.json --output ./clients/program-cpi\n  pina import switchboard \
-	              --program-id SBondMDrcV3K4kxZR1HNVT7osZxAHVHgYXL5Ze1oMUv --idl ./idl.json\n  \
-	              pina idl --path ./programs/counter_program --output \
-	              ./idls/counter_program.json\n  pina profile ./target/deploy/counter_program.so \
-	              --json\n  pina rehearse --network devnet\n  pina deploy --cluster localnet \
-	              --payer ~/.config/solana/id.json \
+	              pina lint\n  pina tools install surfpool\n  pina test\n  pina test --unit\n  \
+	              pina dev --yes\n  pina generate --client rust --client typescript\n  pina \
+	              doctor --json\n  pina keys\n  pina cpi --idl ./idl.json --output \
+	              ./clients/program-cpi\n  pina import switchboard --program-id \
+	              SBondMDrcV3K4kxZR1HNVT7osZxAHVHgYXL5Ze1oMUv --idl ./idl.json\n  pina idl --path \
+	              ./programs/counter_program --output ./idls/counter_program.json\n  pina profile \
+	              ./target/deploy/counter_program.so --json\n  pina rehearse --network devnet\n  \
+	              pina deploy --cluster localnet --payer ~/.config/solana/id.json \
 	              --upgrade-authority ~/.config/solana/id.json --dry-run\n\nAgent discovery:\n  \
 	              Run 'pina <command> --help' for command-specific inputs, outputs, and \
 	              examples.\n  Run 'pina docs' to list the bundled architecture and IDL reference \
@@ -609,6 +610,22 @@ pub(crate) enum Commands {
 		/// Emit a stable machine-readable JSON document.
 		#[arg(long)]
 		json: bool,
+	},
+
+	/// Install and inspect external tools managed in Pina's per-user cache.
+	///
+	/// Managed binaries are stored outside `PATH` and downloaded only when you
+	/// run `pina tools install`. Pina resolves Surfpool in order:
+	/// `PINA_SURFPOOL`, Pina's managed cache, then `PATH` (with a warning).
+	#[command(
+		after_help = "Examples:\n  pina tools install\n  pina tools install --all\n  pina tools \
+		              install surfpool\n  pina tools install surfpool --force\n  pina tools \
+		              status\n  pina tools status --json\n  pina tools path surfpool"
+	)]
+	Tools {
+		/// Managed tool operation to perform.
+		#[command(subcommand)]
+		command: ToolsCommands,
 	},
 
 	/// Explain why a transaction to the current program failed.
@@ -1888,6 +1905,72 @@ impl SurfpoolCluster {
 			Self::Mainnet => "mainnet",
 			Self::Devnet => "devnet",
 			Self::Testnet => "testnet",
+		}
+	}
+}
+
+/// Managed external tool operations.
+#[derive(Subcommand, Debug)]
+pub(crate) enum ToolsCommands {
+	/// Download, verify, and install managed tools into Pina's per-user cache.
+	///
+	/// Omit TOOL (or pass `--all`) to install every tool managed by Pina.
+	/// Binaries are verified by SHA-256 against Pina's pinned release manifest
+	/// and stored outside `PATH`.
+	#[command(
+		after_help = "Examples:\n  pina tools install\n  pina tools install --all\n  pina tools \
+		              install surfpool\n  pina tools install surfpool --force\n\nCache \
+		              location:\n  Set `PINA_SURFPOOL_CACHE_DIR` to override Pina's managed \
+		              Surfpool cache directory."
+	)]
+	Install {
+		/// Tools to install. Omit (or pass `--all`) to install every managed tool.
+		#[arg(value_enum, value_name = "TOOL")]
+		tools: Vec<ManagedToolArg>,
+
+		/// Install every tool managed by Pina (the default when no TOOL is listed).
+		#[arg(long, conflicts_with = "tools")]
+		all: bool,
+
+		/// Re-download and overwrite binaries already present in Pina's managed cache.
+		#[arg(long)]
+		force: bool,
+	},
+
+	/// Report installation status and active resolution for every managed tool.
+	///
+	/// Never downloads tools or modifies the cache.
+	#[command(after_help = "Examples:\n  pina tools status\n  pina tools status --json")]
+	Status {
+		/// Emit a stable machine-readable JSON document.
+		#[arg(long)]
+		json: bool,
+	},
+
+	/// Print the resolved executable path for a managed tool.
+	///
+	/// Resolves in order: `PINA_SURFPOOL`, Pina's managed cache, then `PATH`.
+	/// Emits a warning on stderr when falling back to `PATH`, and exits non-zero
+	/// with install instructions when the tool is absent everywhere.
+	#[command(after_help = "Examples:\n  pina tools path surfpool")]
+	Path {
+		/// Managed tool to resolve.
+		#[arg(value_enum, value_name = "TOOL")]
+		tool: ManagedToolArg,
+	},
+}
+
+/// External tools managed by `pina tools`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum ManagedToolArg {
+	/// Surfpool local Solana validator / Surfnet CLI.
+	Surfpool,
+}
+
+impl ManagedToolArg {
+	pub(crate) const fn into_tool(self) -> pina_cli::tools::ManagedTool {
+		match self {
+			Self::Surfpool => pina_cli::tools::ManagedTool::Surfpool,
 		}
 	}
 }
