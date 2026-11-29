@@ -458,6 +458,34 @@ fn doctor_help_snapshot() {
 }
 
 #[test]
+fn tools_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["tools", "--help"]);
+	assert_cmd_snapshot!("tools_help", command);
+}
+
+#[test]
+fn tools_install_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["tools", "install", "--help"]);
+	assert_cmd_snapshot!("tools_install_help", command);
+}
+
+#[test]
+fn tools_status_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["tools", "status", "--help"]);
+	assert_cmd_snapshot!("tools_status_help", command);
+}
+
+#[test]
+fn tools_path_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["tools", "path", "--help"]);
+	assert_cmd_snapshot!("tools_path_help", command);
+}
+
+#[test]
 fn completions_help_snapshot() {
 	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
 	command.args(["completions", "--help"]);

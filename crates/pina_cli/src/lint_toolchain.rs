@@ -198,7 +198,7 @@ pub fn cached_driver_path(
 
 /// Return the per-user cache directory for the platform.
 #[cfg(windows)]
-fn platform_cache_directory() -> Option<PathBuf> {
+pub(crate) fn platform_cache_directory() -> Option<PathBuf> {
 	std::env::var_os("LOCALAPPDATA")
 		.filter(|value| !value.is_empty())
 		.map(PathBuf::from)
@@ -206,7 +206,7 @@ fn platform_cache_directory() -> Option<PathBuf> {
 
 /// Return the per-user cache directory for the platform.
 #[cfg(target_os = "macos")]
-fn platform_cache_directory() -> Option<PathBuf> {
+pub(crate) fn platform_cache_directory() -> Option<PathBuf> {
 	std::env::var_os("HOME")
 		.filter(|value| !value.is_empty())
 		.map(|home| PathBuf::from(home).join("Library").join("Caches"))
@@ -214,7 +214,7 @@ fn platform_cache_directory() -> Option<PathBuf> {
 
 /// Return the per-user cache directory for the platform.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn platform_cache_directory() -> Option<PathBuf> {
+pub(crate) fn platform_cache_directory() -> Option<PathBuf> {
 	if let Some(directory) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
 		return Some(PathBuf::from(directory));
 	}

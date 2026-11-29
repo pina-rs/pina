@@ -45,6 +45,9 @@ use solana_transaction::versioned::VersionedTransaction;
 pub use solana_transaction_error::TransactionError;
 
 use crate::surfnet::ManagedSurfnet;
+pub use crate::surfnet::PINA_SURFPOOL_CACHE_DIR;
+pub use crate::surfnet::PINA_SURFPOOL_ENV;
+pub use crate::surfnet::SURFPOOL_VERSION;
 use crate::surfnet::StartupError;
 use crate::surfnet::is_retryable_startup_failure;
 
@@ -2182,6 +2185,93 @@ mod tests {
 			crate::surfnet::probe_capabilities(missing),
 			Err(StartupError::MissingExecutable { .. })
 		));
+	}
+
+	#[test]
+	fn resolves_surfpool_with_env_cache_then_path_precedence()
+	-> Result<(), Box<dyn std::error::Error>> {
+		let temp = tempfile::tempdir()?;
+		let cache_root = temp.path().join("cache");
+		let managed = crate::surfnet::managed_surfpool_path(&cache_root);
+		let path_dir = temp.path().join("bin");
+		let path_bin = path_dir.join(crate::surfnet::surfpool_binary_name());
+
+		let managed_parent = managed
+			.parent()
+			.ok_or_else(|| std::io::Error::other("managed path has no parent"))?;
+		std::fs::create_dir_all(managed_parent)?;
+		std::fs::create_dir_all(&path_dir)?;
+		std::fs::write(&managed, b"#!/bin/sh\n")?;
+		std::fs::write(&path_bin, b"#!/bin/sh\n")?;
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o755))?;
+			std::fs::set_permissions(&path_bin, std::fs::Permissions::from_mode(0o755))?;
+		}
+		let path_env = std::env::join_paths([&path_dir])?;
+
+		// 1. PINA_SURFPOOL takes precedence over managed cache and PATH.
+		let env_resolved = crate::surfnet::resolve_surfpool_from(
+			Some(std::ffi::OsStr::new("/custom/surfpool")),
+			Some(&cache_root),
+			Some(&path_env),
+		)?;
+		assert_eq!(
+			env_resolved,
+			crate::surfnet::ResolvedSurfpool {
+				executable: std::ffi::OsString::from("/custom/surfpool"),
+				origin: crate::surfnet::SurfpoolOrigin::EnvOverride,
+			}
+		);
+
+		// 2. Managed cache takes precedence over PATH when PINA_SURFPOOL is unset/empty.
+		let cache_resolved = crate::surfnet::resolve_surfpool_from(
+			Some(std::ffi::OsStr::new("")),
+			Some(&cache_root),
+			Some(&path_env),
+		)?;
+		assert_eq!(
+			cache_resolved,
+			crate::surfnet::ResolvedSurfpool {
+				executable: managed.clone().into_os_string(),
+				origin: crate::surfnet::SurfpoolOrigin::ManagedCache,
+			}
+		);
+
+		// 3. Removing the managed binary falls back to PATH with a warning.
+		std::fs::remove_file(&managed)?;
+		let path_resolved =
+			crate::surfnet::resolve_surfpool_from(None, Some(&cache_root), Some(&path_env))?;
+		assert_eq!(
+			path_resolved,
+			crate::surfnet::ResolvedSurfpool {
+				executable: path_bin.clone().into_os_string(),
+				origin: crate::surfnet::SurfpoolOrigin::Path,
+			}
+		);
+		let warning = crate::surfnet::path_fallback_warning(&path_resolved.executable);
+		assert!(warning.contains("PATH"), "{warning}");
+		assert!(warning.contains("pina tools install surfpool"), "{warning}");
+		assert!(warning.contains(SURFPOOL_VERSION), "{warning}");
+
+		// 4. Missing everywhere yields actionable install instructions.
+		let empty_path = std::env::join_paths([temp.path().join("empty")])?;
+		let error =
+			crate::surfnet::resolve_surfpool_from(None, Some(&cache_root), Some(&empty_path))
+				.expect_err("missing everywhere must fail");
+		assert!(matches!(error, StartupError::MissingSurfpool { .. }));
+		assert!(!crate::surfnet::is_retryable_startup_failure(&error));
+		let message = error.to_string();
+		assert!(message.contains("pina tools install surfpool"), "{message}");
+		assert!(message.contains("pina tools install --all"), "{message}");
+		assert!(message.contains(PINA_SURFPOOL_ENV), "{message}");
+		assert!(
+			message.contains(&managed.display().to_string()),
+			"{message}"
+		);
+
+		Ok(())
 	}
 
 	#[test]

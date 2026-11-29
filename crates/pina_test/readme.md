@@ -137,7 +137,13 @@ Generated programs keep `pina_test` in a dedicated `tests/surfpool` Cargo packag
 
 This crate is for host tests only. Do not enable it in an SBF build.
 
-`pina_test` lives in Pina's main Cargo workspace and drives the external `surfpool` CLI (resolved from `PINA_SURFPOOL` or `PATH`) over JSON-RPC rather than linking `surfpool-sdk` or `litesvm`. That keeps downstream test packages completely decoupled from Surfpool's internal SVM dependency graph and lets the workspace upgrade `pinocchio` and Solana interface crates independently.
+`pina_test` lives in Pina's main Cargo workspace and drives the external `surfpool` CLI over JSON-RPC rather than linking `surfpool-sdk` or `litesvm`. That keeps downstream test packages completely decoupled from Surfpool's internal SVM dependency graph and lets the workspace upgrade `pinocchio` and Solana interface crates independently.
+
+When a test starts `OfflineSurfnet`, `pina_test` resolves the `surfpool` CLI explicitly (without auto-downloading) in order:
+
+1. `PINA_SURFPOOL` environment variable override.
+2. Pina's managed per-user cache (`$PINA_SURFPOOL_CACHE_DIR/1.7.0/surfpool[.exe]` or `<platform_cache_dir>/pina/surfpool/1.7.0/surfpool[.exe]`), installed with `pina tools install surfpool` (or `pina tools install --all`).
+3. `PATH` fallback, which emits a stderr warning recommending `pina tools install surfpool`.
 
 See [security.md](security.md) for the offline-only trust boundary, dependency audit exceptions, and package-specific license policy.
 

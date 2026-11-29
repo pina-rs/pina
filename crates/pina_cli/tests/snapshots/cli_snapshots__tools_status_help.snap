@@ -1,0 +1,30 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - tools
+    - status
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Report installation status and active resolution for every managed tool.
+
+Never downloads tools or modifies the cache.
+
+Usage: pina tools status [OPTIONS]
+
+Options:
+      --json
+          Emit a stable machine-readable JSON document
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  pina tools status
+  pina tools status --json
+
+----- stderr -----
