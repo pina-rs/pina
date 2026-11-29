@@ -322,23 +322,35 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 			)
 		})
 	});
-	let tools = tool_specs(needs_node)
-		.iter()
-		.map(|spec| diagnose_tool(*spec))
-		.collect::<Vec<_>>();
+	let mut tools = Vec::new();
+	let mut surfpool_origin = None;
+	for spec in tool_specs(needs_node) {
+		if spec.name == "surfpool" {
+			let resolved = crate::tools::resolve_surfpool().ok();
+			let (diagnostic, origin) = diagnose_surfpool_tool(spec, resolved.as_ref());
+			surfpool_origin = origin;
+			tools.push(diagnostic);
+		} else {
+			tools.push(diagnose_tool(spec));
+		}
+	}
 
 	for tool in &tools {
-		checks.push(DoctorCheck {
-			id: format!("tool.{}", tool.name),
-			status: if tool.available {
-				CheckStatus::Pass
-			} else if tool.required {
-				CheckStatus::Fail
-			} else {
-				CheckStatus::Warn
-			},
-			message: tool_message(tool),
-		});
+		if tool.name == "surfpool" {
+			checks.push(surfpool_tool_check(tool, surfpool_origin));
+		} else {
+			checks.push(DoctorCheck {
+				id: format!("tool.{}", tool.name),
+				status: if tool.available {
+					CheckStatus::Pass
+				} else if tool.required {
+					CheckStatus::Fail
+				} else {
+					CheckStatus::Warn
+				},
+				message: tool_message(tool),
+			});
+		}
 	}
 
 	if needs_node {
@@ -820,8 +832,76 @@ fn keypair_check(
 	}
 }
 
+fn diagnose_surfpool_tool(
+	spec: ToolSpec,
+	resolved: Option<&crate::tools::ResolvedTool>,
+) -> (ToolDiagnostic, Option<crate::tools::ToolOrigin>) {
+	let Some(resolved) = resolved else {
+		return (
+			ToolDiagnostic {
+				name: spec.name,
+				required: spec.required,
+				available: false,
+				version: None,
+			},
+			None,
+		);
+	};
+
+	(
+		diagnose_tool_executable(spec, &resolved.executable),
+		Some(resolved.origin),
+	)
+}
+
+fn surfpool_tool_check(
+	tool: &ToolDiagnostic,
+	origin: Option<crate::tools::ToolOrigin>,
+) -> DoctorCheck {
+	let (status, message) = match (tool.available, origin) {
+		(true, Some(crate::tools::ToolOrigin::Path)) => {
+			let version = tool.version.as_deref().unwrap_or("version not reported");
+			(
+				CheckStatus::Warn,
+				format!(
+					"available on PATH ({version}); run `pina tools install surfpool` to install \
+					 Pina's managed Surfpool {}",
+					crate::tools::SURFPOOL_RELEASE_TAG
+				),
+			)
+		}
+		(true, Some(origin)) => {
+			let version = tool.version.as_deref().unwrap_or("version not reported");
+			(
+				CheckStatus::Pass,
+				format!("available via {} ({version})", origin.label()),
+			)
+		}
+		_ => {
+			(
+				CheckStatus::Warn,
+				format!(
+					"not installed; run `pina tools install surfpool` (or `pina tools install \
+					 --all`) to install Surfpool {}",
+					crate::tools::SURFPOOL_RELEASE_TAG
+				),
+			)
+		}
+	};
+
+	DoctorCheck {
+		id: format!("tool.{}", tool.name),
+		status,
+		message,
+	}
+}
+
 fn diagnose_tool(spec: ToolSpec) -> ToolDiagnostic {
-	let output = capture_command(Command::new(spec.name).args(spec.version_args));
+	diagnose_tool_executable(spec, std::ffi::OsStr::new(spec.name))
+}
+
+fn diagnose_tool_executable(spec: ToolSpec, executable: &std::ffi::OsStr) -> ToolDiagnostic {
+	let output = capture_command(Command::new(executable).args(spec.version_args));
 	let Ok(output) = output else {
 		return ToolDiagnostic {
 			name: spec.name,
@@ -1959,5 +2039,63 @@ mod tests {
 			keypair_check(path, &Ok(None), true, true).status,
 			CheckStatus::Pass
 		);
+	}
+
+	#[test]
+	fn surfpool_doctor_checks_reflect_origin_and_install_remedy() {
+		let spec = ToolSpec {
+			name: "surfpool",
+			required: false,
+			version_args: &["--version"],
+			accept_nonzero: false,
+		};
+		let (missing, origin) = diagnose_surfpool_tool(spec, None);
+		assert!(!missing.available);
+		assert_eq!(origin, None);
+
+		let missing_check = surfpool_tool_check(&missing, origin);
+		assert_eq!(missing_check.status, CheckStatus::Warn);
+		assert!(
+			missing_check
+				.message
+				.contains("pina tools install surfpool")
+		);
+
+		let path_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: true,
+				version: Some("surfpool 1.7.0".to_owned()),
+			},
+			Some(crate::tools::ToolOrigin::Path),
+		);
+		assert_eq!(path_check.status, CheckStatus::Warn);
+		assert!(path_check.message.contains("PATH"));
+		assert!(path_check.message.contains("pina tools install surfpool"));
+
+		let managed_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: true,
+				version: Some("surfpool 1.7.0".to_owned()),
+			},
+			Some(crate::tools::ToolOrigin::ManagedCache),
+		);
+		assert_eq!(managed_check.status, CheckStatus::Pass);
+		assert!(managed_check.message.contains("managed cache"));
+
+		let env_check = surfpool_tool_check(
+			&ToolDiagnostic {
+				name: "surfpool",
+				required: false,
+				available: true,
+				version: None,
+			},
+			Some(crate::tools::ToolOrigin::EnvOverride),
+		);
+		assert_eq!(env_check.status, CheckStatus::Pass);
+		assert!(env_check.message.contains("PINA_SURFPOOL"));
 	}
 }

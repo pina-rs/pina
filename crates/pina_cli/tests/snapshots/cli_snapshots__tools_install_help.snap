@@ -1,0 +1,45 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - tools
+    - install
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Download, verify, and install managed tools into Pina's per-user cache.
+
+Omit TOOL (or pass `--all`) to install every tool managed by Pina. Binaries are verified by SHA-256 against Pina's pinned release manifest and stored outside `PATH`.
+
+Usage: pina tools install [OPTIONS] [TOOL]...
+
+Arguments:
+  [TOOL]...
+          Tools to install. Omit (or pass `--all`) to install every managed tool
+
+          Possible values:
+          - surfpool: Surfpool local Solana validator / Surfnet CLI
+
+Options:
+      --all
+          Install every tool managed by Pina (the default when no TOOL is listed)
+
+      --force
+          Re-download and overwrite binaries already present in Pina's managed cache
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  pina tools install
+  pina tools install --all
+  pina tools install surfpool
+  pina tools install surfpool --force
+
+Cache location:
+  Set `PINA_SURFPOOL_CACHE_DIR` to override Pina's managed Surfpool cache directory.
+
+----- stderr -----

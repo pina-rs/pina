@@ -21,10 +21,12 @@ use std::net::SocketAddr;
 use std::net::TcpListener;
 use std::net::TcpStream;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::Once;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -34,6 +36,15 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_signer::Signer as _;
 use tempfile::TempDir;
+
+/// The pinned Surfpool CLI release version supported by `pina_test`.
+pub const SURFPOOL_VERSION: &str = "1.7.0";
+
+/// Environment variable overriding the Surfpool CLI executable path.
+pub const PINA_SURFPOOL_ENV: &str = "PINA_SURFPOOL";
+
+/// Environment variable overriding Pina's managed Surfpool cache directory.
+pub const PINA_SURFPOOL_CACHE_DIR: &str = "PINA_SURFPOOL_CACHE_DIR";
 
 /// Default startup airdrop granted to the deterministic test payer (10 SOL),
 /// matching `surfpool-sdk`'s default payer funding.
@@ -69,6 +80,9 @@ const LOG_TAIL_LINES: usize = 20;
 /// and Surfpool bind.
 static STARTUP_LOCK: Mutex<()> = Mutex::new(());
 
+/// Emit the PATH-fallback warning at most once per test process.
+static PATH_FALLBACK_WARNING: Once = Once::new();
+
 /// The Unix supervisor, run as `sh -c SUPERVISOR <surfpool> <arguments>...`.
 ///
 /// An asynchronous list in a non-interactive shell reads `/dev/null` unless
@@ -96,8 +110,21 @@ pub(crate) enum StartupError {
 	/// Private scratch directory or log file setup failed.
 	#[error("prepare Surfpool work directory: {0}")]
 	WorkDirectory(io::Error),
-	/// The `surfpool` CLI executable could not be found.
-	#[error("Surfpool CLI `{executable}` was not found; install Surfpool or set PINA_SURFPOOL")]
+	/// No Surfpool executable was found in `PINA_SURFPOOL`, Pina's managed
+	/// cache, or `PATH`.
+	#[error(
+		"Surfpool CLI was not found in `{PINA_SURFPOOL_ENV}`, Pina's managed cache \
+		 ({cache_path}), or `PATH`.\nRun `pina tools install surfpool` (or `pina tools install \
+		 --all`) to install Surfpool v{SURFPOOL_VERSION} into Pina's managed cache, or set \
+		 `{PINA_SURFPOOL_ENV}` to an existing binary."
+	)]
+	MissingSurfpool { cache_path: String },
+	/// The configured `surfpool` CLI executable could not be found.
+	#[error(
+		"Surfpool CLI `{executable}` was not found; check `{PINA_SURFPOOL_ENV}` or run `pina \
+		 tools install surfpool` (or `pina tools install --all`) to install Surfpool \
+		 v{SURFPOOL_VERSION} into Pina's managed cache"
+	)]
 	MissingExecutable { executable: String },
 	/// Spawning or polling the Surfpool process failed.
 	#[error("spawn Surfpool CLI: {0}")]
@@ -182,7 +209,11 @@ impl Drop for ManagedSurfnet {
 impl ManagedSurfnet {
 	/// Start an offline Surfpool CLI subprocess pre-funded for `payer`.
 	pub(crate) fn start_offline(payer: Keypair) -> Result<Self, StartupError> {
-		let executable = surfpool_executable();
+		let resolved = resolve_surfpool()?;
+		if resolved.origin == SurfpoolOrigin::Path {
+			warn_path_fallback_once(&resolved.executable);
+		}
+		let executable = resolved.executable;
 		let capabilities = probe_capabilities(&executable)?;
 		let _guard = STARTUP_LOCK
 			.lock()
@@ -386,12 +417,190 @@ pub(crate) const fn is_retryable_startup_failure(error: &StartupError) -> bool {
 	)
 }
 
-/// Resolve the `surfpool` CLI executable from `PINA_SURFPOOL` or `PATH`.
-pub(crate) fn surfpool_executable() -> OsString {
-	match std::env::var_os("PINA_SURFPOOL") {
-		Some(value) if !value.is_empty() => value,
-		_ => OsString::from("surfpool"),
+/// Where a resolved Surfpool executable came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SurfpoolOrigin {
+	/// Explicit `PINA_SURFPOOL` environment variable override.
+	EnvOverride,
+	/// Pina's managed per-user Surfpool cache directory.
+	ManagedCache,
+	/// Fallback executable discovered on `PATH`.
+	Path,
+}
+
+/// A resolved Surfpool CLI executable and its discovery origin.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedSurfpool {
+	pub(crate) executable: OsString,
+	pub(crate) origin: SurfpoolOrigin,
+}
+
+/// Resolve the `surfpool` CLI executable using Pina's lookup precedence:
+///
+/// 1. `PINA_SURFPOOL` environment variable (takes precedence).
+/// 2. Pina's managed per-user cache (`<cache>/pina/surfpool/<version>/surfpool`).
+/// 3. `PATH` fallback (caller should warn the user).
+pub(crate) fn resolve_surfpool() -> Result<ResolvedSurfpool, StartupError> {
+	let env_override = std::env::var_os(PINA_SURFPOOL_ENV).filter(|value| !value.is_empty());
+	let cache_root = surfpool_cache_root();
+	let path_env = std::env::var_os("PATH");
+
+	resolve_surfpool_from(
+		env_override.as_deref(),
+		cache_root.as_deref(),
+		path_env.as_deref(),
+	)
+}
+
+/// Pure lookup helper for [`resolve_surfpool`] so precedence and error paths
+/// can be unit tested without mutating process environment variables.
+pub(crate) fn resolve_surfpool_from(
+	env_override: Option<&OsStr>,
+	cache_root: Option<&Path>,
+	path_env: Option<&OsStr>,
+) -> Result<ResolvedSurfpool, StartupError> {
+	if let Some(executable) = env_override.filter(|value| !value.is_empty()) {
+		return Ok(ResolvedSurfpool {
+			executable: executable.to_os_string(),
+			origin: SurfpoolOrigin::EnvOverride,
+		});
 	}
+
+	let managed_path = cache_root.map(managed_surfpool_path);
+	if let Some(path) = managed_path
+		.as_ref()
+		.filter(|path| is_executable_file(path))
+	{
+		return Ok(ResolvedSurfpool {
+			executable: path.as_os_str().to_os_string(),
+			origin: SurfpoolOrigin::ManagedCache,
+		});
+	}
+
+	if let Some(path) = path_env.and_then(|value| find_in_path(value, surfpool_binary_name())) {
+		return Ok(ResolvedSurfpool {
+			executable: path.into_os_string(),
+			origin: SurfpoolOrigin::Path,
+		});
+	}
+
+	let cache_path = managed_path.map_or_else(
+		|| "<no per-user cache directory on this platform>".to_owned(),
+		|path| path.display().to_string(),
+	);
+
+	Err(StartupError::MissingSurfpool { cache_path })
+}
+
+/// Format the warning emitted when Surfpool is resolved from `PATH` instead of
+/// `PINA_SURFPOOL` or Pina's managed cache.
+pub(crate) fn path_fallback_warning(executable: &OsStr) -> String {
+	format!(
+		"warning: using Surfpool from PATH ({}) instead of Pina's managed Surfpool \
+		 v{SURFPOOL_VERSION}.\nRun `pina tools install surfpool` (or `pina tools install --all`) \
+		 to install the pinned version into Pina's managed cache, or set `{PINA_SURFPOOL_ENV}` to \
+		 silence this warning.",
+		executable.to_string_lossy()
+	)
+}
+
+/// Emit the `PATH`-fallback warning to stderr once per test process.
+fn warn_path_fallback_once(executable: &OsStr) {
+	PATH_FALLBACK_WARNING.call_once(|| {
+		eprintln!("{}", path_fallback_warning(executable));
+	});
+}
+
+/// Return Pina's managed Surfpool cache root directory.
+pub(crate) fn surfpool_cache_root() -> Option<PathBuf> {
+	if let Some(directory) =
+		std::env::var_os(PINA_SURFPOOL_CACHE_DIR).filter(|value| !value.is_empty())
+	{
+		return Some(PathBuf::from(directory));
+	}
+
+	platform_cache_directory().map(|directory| directory.join("pina").join("surfpool"))
+}
+
+/// Return the managed Surfpool binary path under `cache_root`.
+pub(crate) fn managed_surfpool_path(cache_root: &Path) -> PathBuf {
+	cache_root
+		.join(SURFPOOL_VERSION)
+		.join(surfpool_binary_name())
+}
+
+/// Return the platform-specific Surfpool binary filename.
+pub(crate) const fn surfpool_binary_name() -> &'static str {
+	#[cfg(windows)]
+	{
+		"surfpool.exe"
+	}
+
+	#[cfg(not(windows))]
+	{
+		"surfpool"
+	}
+}
+
+/// Search a `PATH`-formatted variable for an executable named `binary_name`.
+pub(crate) fn find_in_path(path_env: &OsStr, binary_name: &str) -> Option<PathBuf> {
+	for directory in std::env::split_paths(path_env) {
+		if directory.as_os_str().is_empty() {
+			continue;
+		}
+		let candidate = directory.join(binary_name);
+		if is_executable_file(&candidate) {
+			return Some(candidate);
+		}
+	}
+
+	None
+}
+
+/// Return whether `path` is an executable regular file.
+#[cfg(unix)]
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+	use std::os::unix::fs::PermissionsExt;
+
+	path.is_file()
+		&& std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+}
+
+/// Return whether `path` is an executable regular file.
+#[cfg(not(unix))]
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+	path.is_file()
+}
+
+/// Return the per-user cache directory for the current platform, matching
+/// `pina_cli`'s managed cache layout.
+#[cfg(windows)]
+fn platform_cache_directory() -> Option<PathBuf> {
+	std::env::var_os("LOCALAPPDATA")
+		.filter(|value| !value.is_empty())
+		.map(PathBuf::from)
+}
+
+/// Return the per-user cache directory for the current platform, matching
+/// `pina_cli`'s managed cache layout.
+#[cfg(target_os = "macos")]
+fn platform_cache_directory() -> Option<PathBuf> {
+	std::env::var_os("HOME")
+		.filter(|value| !value.is_empty())
+		.map(|home| PathBuf::from(home).join("Library").join("Caches"))
+}
+
+/// Return the per-user cache directory for the current platform, matching
+/// `pina_cli`'s managed cache layout.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_cache_directory() -> Option<PathBuf> {
+	if let Some(directory) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
+		return Some(PathBuf::from(directory));
+	}
+
+	std::env::var_os("HOME")
+		.filter(|value| !value.is_empty())
+		.map(|home| PathBuf::from(home).join(".cache"))
 }
 
 /// Probe `surfpool start --help` to detect optional CLI flags and verify that

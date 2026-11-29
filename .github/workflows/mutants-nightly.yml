@@ -61,10 +61,11 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: install cargo-mutants
+      - name: install cargo-mutants and surfpool CLI
         uses: $/.github/actions/install-tools
         with:
           tools: cargo-mutants@27.1.0
+          surfpool: "true"
 
       - name: choose the shard
         id: shard
