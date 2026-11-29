@@ -1448,6 +1448,7 @@ const decoder = getStructDecoder([
 			.path()
 			.join("compact_accounts_program/src/generated");
 		for relative in [
+			"accounts/index.ts",
 			"index.ts",
 			"instructions/index.ts",
 			"programs/compactAccountsProgram.ts",
@@ -1463,12 +1464,74 @@ const decoder = getStructDecoder([
 				.expect("generated fixture should be copied");
 		}
 
+		let marker = "pinaPodV1CompactCapacityA7JournalF5Title";
+		let marker_export = format!("export * from \"./{marker}\";\n");
+		let types = fixture_generated.join("types");
+		std::fs::create_dir(&types).expect("types directory should be created");
+		let marker_module = types.join(format!("{marker}.ts"));
+		std::fs::write(&marker_module, "export type CapacityMarker = Uint8Array;\n")
+			.expect("rendered marker should be written");
+
+		let types_index = types.join("index.ts");
+		std::fs::write(&types_index, format!("// Generated types\n{marker_export}"))
+			.expect("marker-only barrel should be written");
+		let accounts_index = fixture_generated.join("accounts/index.ts");
+		let account_exports = std::fs::read_to_string(&accounts_index)
+			.expect("account barrel should read")
+			.replace("\r\n", "\n");
+		std::fs::write(
+			&accounts_index,
+			format!("{account_exports}export * from \"../types/{marker}\";\n"),
+		)
+		.expect("mixed barrel should be written");
+
+		let retained_files = [
+			(
+				types.join("journalEntry.ts"),
+				"export type JournalEntry = bigint;",
+			),
+			(types.join(format!("{marker}.json")), "{}"),
+			(types.join("index"), "Type index for tooling"),
+		];
+		for (path, source) in &retained_files {
+			std::fs::write(path, source).expect("retained file should be written");
+		}
+		let index_directory = types.join("archive/index.ts");
+		std::fs::create_dir_all(&index_directory).expect("archive directory should be created");
+
 		harden_generated_clients(
 			temporary.path(),
 			&["compact_accounts_program".to_owned()],
 			&[idl],
 		)
 		.expect("generated tree should harden");
+
+		assert!(
+			!marker_module.exists(),
+			"capacity marker module must be removed"
+		);
+		assert_eq!(
+			std::fs::read_to_string(&types_index).expect("types barrel should read"),
+			"// Generated types\n\nexport {};\n",
+			"an empty types barrel must still be a TypeScript module",
+		);
+		assert_eq!(
+			std::fs::read_to_string(&accounts_index).expect("account barrel should read"),
+			account_exports,
+			"the account barrel must keep its public exports",
+		);
+		for (path, source) in retained_files {
+			assert_eq!(
+				std::fs::read_to_string(&path).expect("retained file should read"),
+				source,
+				"{path:?} should be unchanged",
+			);
+		}
+		assert!(
+			index_directory.is_dir(),
+			"the archive directory must remain"
+		);
+
 		let hardened = std::fs::read_to_string(output).expect("hardened fixture should read");
 		assert_eq!(
 			hardened.matches("getPinaPodBoundedArrayEncoder(").count(),
