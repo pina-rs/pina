@@ -280,12 +280,12 @@ paste = { default-features = false, version = "^1" }
 # the boundary, and 0.4.10 adds `TRIVIALLY_VALID`, `initialize_zeroed`, and
 # `try_update_or_len` for zero-double-zeroing creation and single-pass resize.
 pinapod = { version = "0.4.10", default-features = false, features = ["solana-address", "solana-program-error"] }
-pinocchio = { default-features = false, version = "^0.11", features = ["cpi"] }
-pinocchio-associated-token-account = { default-features = false, version = "^0.4" }
-pinocchio-memo = { default-features = false, version = "^0.4" }
-pinocchio-system = { default-features = false, version = "^0.6" }
-pinocchio-token = { default-features = false, version = "^0.7" }
-pinocchio-token-2022 = { default-features = false, version = "^0.4" }
+pinocchio = { default-features = false, version = "^0.12", features = ["cpi"] }
+pinocchio-associated-token-account = { default-features = false, version = "^0.5" }
+pinocchio-memo = { default-features = false, version = "^0.5" }
+pinocchio-system = { default-features = false, version = "^0.7" }
+pinocchio-token = { default-features = false, version = "^0.8" }
+pinocchio-token-2022 = { default-features = false, version = "^0.5" }
 prettyplease = { default-features = false, version = "^0.3" }
 proc-macro2 = { default-features = false, version = "^1" }
 proptest = { default-features = false, version = "^1", features = ["std"] }

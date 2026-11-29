@@ -34,6 +34,7 @@ pub mod profile_trace;
 pub mod project;
 pub mod rehearse;
 pub mod skill;
+pub mod tools;
 pub mod verification;
 pub mod workflow;
 

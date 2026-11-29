@@ -226,6 +226,9 @@ pub enum RehearseError {
 	#[error(transparent)]
 	Workflow(#[from] WorkflowError),
 
+	#[error(transparent)]
+	Tool(#[from] crate::tools::ToolError),
+
 	#[error(
 		"Surfpool {found} is too old; `pina rehearse` requires Surfpool {}.{}.{} or newer",
 		MINIMUM_SURFPOOL_VERSION.0,
@@ -369,7 +372,7 @@ pub fn rehearse_candidate(
 
 /// The Surfpool executable, once it is proven new enough.
 fn surfpool_executable() -> Result<OsString, RehearseError> {
-	let surfpool = crate::workflow::executable("PINA_SURFPOOL", "surfpool");
+	let surfpool = crate::tools::resolve_surfpool_with_warning()?;
 	let (version, _) = crate::workflow::surfpool_version(&surfpool)?;
 
 	if !crate::workflow::meets_minimum(&version, MINIMUM_SURFPOOL_VERSION) {

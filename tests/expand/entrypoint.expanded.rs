@@ -26,8 +26,9 @@ pub unsafe fn allocate_unchecked<T: Sized>(offset: usize) -> &'static mut T {
 }
 #[inline(always)]
 const fn calculate_offset<T: Sized>(offset: usize) -> usize {
-    let start = ::pinocchio::entrypoint::HEAP_START_ADDRESS as usize + offset;
-    let end = start + core::mem::size_of::<T>();
+    let start = (::pinocchio::entrypoint::HEAP_START_ADDRESS as usize)
+        .saturating_add(offset);
+    let end = start.saturating_add(core::mem::size_of::<T>());
     if !(end
         <= ::pinocchio::entrypoint::HEAP_START_ADDRESS as usize
             + ::pinocchio::entrypoint::MAX_HEAP_LENGTH as usize)

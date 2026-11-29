@@ -12,42 +12,30 @@ rust-version = "1.89.0"
 description = "Host-side Surfpool integration test support for Pina programs"
 
 [dependencies]
-# Surfpool train anchors. `pina init` generates downstream Surfpool test
-# packages without a lockfile, so this crate is the only place the Agave
-# 4.3 train that Surfpool 1.7 ships on can be anchored. These tilde ranges
-# track the compatibility set the resolver proves out in this workspace:
-# Agave keeps republishing interface crates onto newer serialization stacks
-# mid-train (for example `solana-fee-calculator` 3.3 moved to `wincode` 0.6
-# while `solana-message` 4.4 still serializes with 0.5), and an unanchored
-# resolve mixes the two into a graph that cannot compile. Tildes keep patch
-# drift while holding the train; nothing here is an exact pin.
+# Host-side Solana RPC and transaction client crates only. `pina_test` drives
+# the `surfpool` CLI as a subprocess over JSON-RPC instead of linking
+# `surfpool-sdk` / `litesvm` / `solana-runtime`, keeping downstream test crates
+# decoupled from Surfpool's internal SVM dependency graph and letting `pina`
+# resolve `pinocchio` / `solana-address` freely.
+#
+# Tilde ranges hold the Agave 4.3 client train together in lockfile-free
+# `pina init` projects (Agave 4.4 bumped `solana-account`, `solana-message`,
+# and `solana-transaction` to 5.x in a minor release of `solana-rpc-client`).
 base64 = "0.23"
 serde_json = "1"
 solana-account = "~4.7"
-solana-address = "~2.7"
-solana-client = "~4.3"
-solana-clock = "~3.2"
-solana-epoch-rewards = "~3.2"
-solana-epoch-schedule = "~3.3"
-solana-fee-calculator = "~3.3"
 solana-hash = "~4.6"
 solana-instruction = "~3.5"
 solana-keypair = "~3.1"
-solana-last-restart-slot = "~3.2"
 solana-message = { version = "~4.6", features = ["wincode"] }
 solana-pubkey = "~4.3"
 solana-rent = "~4.4"
-solana-reward-info = "~7.0"
 solana-rpc-client = "~4.3"
-solana-runtime = "~4.3"
-solana-short-vec = "~3.3"
 solana-signature = "~3.5"
 solana-signer = "~3.0"
-solana-slot-history = "~3.2"
-solana-stake-history = "~1.1"
 solana-transaction = "~4.3"
 solana-transaction-error = "~3.4"
-surfpool-sdk = "~1.7"
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 

@@ -211,6 +211,11 @@ jobs:
       - name: setup SBF toolchain
         uses: $/.github/actions/setup-sbf
 
+      - name: install surfpool CLI
+        uses: $/.github/actions/install-tools
+        with:
+          surfpool: "true"
+
       # Recorded instruction CUs are deterministic per base commit, so reuse
       # the base measurement across pushes sharing the same `main` SHA. Restore
       # first and save only when the base report is complete (no failed batches

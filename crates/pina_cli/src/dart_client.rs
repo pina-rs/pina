@@ -1161,6 +1161,19 @@ fn dart_error(path: impl AsRef<Path>, message: String) -> CodamaError {
 
 #[cfg(test)]
 mod tests {
+	use codama_nodes::ArrayTypeNode;
+	use codama_nodes::BooleanTypeNode;
+	use codama_nodes::BytesTypeNode;
+	use codama_nodes::DefinedTypeLinkNode;
+	use codama_nodes::DefinedTypeNode;
+	use codama_nodes::EnumEmptyVariantTypeNode;
+	use codama_nodes::EnumTypeNode;
+	use codama_nodes::FixedSizeTypeNode;
+	use codama_nodes::NumberTypeNode;
+	use codama_nodes::OptionTypeNode;
+	use codama_nodes::PublicKeyTypeNode;
+	use codama_nodes::SizePrefixTypeNode;
+
 	use super::*;
 
 	/// Build the minimum account description the hardener needs.
@@ -1620,6 +1633,124 @@ final decoder = getStructDecoder([
 		assert!(hardened.contains("getPinaPodFixedBytesDecoder(fixDecoderSize("));
 		assert!(hardened.contains("PinaPodVecLayout(2, 4, 9, PinaPodStringLayout(1, 8))"));
 		assert!(hardened.contains("import '../pina_pod_codecs.dart';"));
+	}
+
+	#[test]
+	fn fixed_collections_use_the_item_width_as_the_stride() {
+		let program = ProgramNode::new("fixture", "11111111111111111111111111111111");
+		let mut optional_bool = OptionTypeNode::fixed(BooleanTypeNode::default());
+		optional_bool.prefix = NumberTypeNode::le(NumberFormat::U16).into();
+		let cases: [(TypeNode, usize, Option<DartFixedLayout>); 4] = [
+			(NumberTypeNode::le(NumberFormat::U32).into(), 4, None),
+			(
+				BooleanTypeNode::default().into(),
+				1,
+				Some(DartFixedLayout::Bool),
+			),
+			(PublicKeyTypeNode::new().into(), 32, None),
+			(
+				optional_bool.into(),
+				3,
+				Some(DartFixedLayout::Option {
+					prefix_bytes: 2,
+					item: Some(Box::new(DartFixedLayout::Bool)),
+				}),
+			),
+		];
+
+		for (item, item_bytes, item_layout) in cases {
+			let array = ArrayTypeNode::prefixed(item, NumberTypeNode::le(NumberFormat::U16));
+			let node = FixedSizeTypeNode::<TypeNode>::new(array, 2 + 3 * item_bytes).into();
+
+			assert_eq!(
+				dart_raw_layout(&node, &program),
+				Some(DartFixedLayout::Vec {
+					prefix_bytes: 2,
+					capacity: 3,
+					item_bytes,
+					item: item_layout.map(Box::new),
+				}),
+				"{node:?}",
+			);
+		}
+	}
+
+	#[test]
+	fn fixed_collections_resolve_the_named_enum_for_width_and_discriminants() {
+		let mut program = ProgramNode::new("fixture", "11111111111111111111111111111111");
+		let mut unrelated =
+			EnumTypeNode::new(vec![EnumEmptyVariantTypeNode::new("unknown").into()]);
+		unrelated.size = NumberTypeNode::le(NumberFormat::U32).into();
+		let mut archived = EnumEmptyVariantTypeNode::new("archived");
+		archived.discriminator = Some(300);
+		let mut status = EnumTypeNode::new(vec![
+			EnumEmptyVariantTypeNode::new("active").into(),
+			archived.into(),
+		]);
+		status.size = NumberTypeNode::le(NumberFormat::U16).into();
+		program.defined_types = vec![
+			DefinedTypeNode::new("unrelated", unrelated),
+			DefinedTypeNode::new("status", status),
+		];
+		let array = ArrayTypeNode::prefixed(
+			DefinedTypeLinkNode::new("status"),
+			NumberTypeNode::le(NumberFormat::U8),
+		);
+		let node = FixedSizeTypeNode::<TypeNode>::new(array, 9).into();
+
+		assert_eq!(
+			dart_raw_layout(&node, &program),
+			Some(DartFixedLayout::Vec {
+				prefix_bytes: 1,
+				capacity: 4,
+				item_bytes: 2,
+				item: Some(Box::new(DartFixedLayout::Enum {
+					byte_width: 2,
+					values: vec![0, 300],
+				})),
+			}),
+		);
+	}
+
+	#[test]
+	fn variable_options_have_no_fixed_layout_or_collection_stride() {
+		let program = ProgramNode::new("fixture", "11111111111111111111111111111111");
+
+		for fixed in [None, Some(false)] {
+			let mut option = OptionTypeNode::new(BooleanTypeNode::default());
+			option.fixed = fixed;
+			let node = FixedSizeTypeNode::<TypeNode>::new(option.clone(), 2).into();
+			assert_eq!(dart_raw_layout(&node, &program), None, "{node:?}");
+
+			let array = ArrayTypeNode::prefixed(option, NumberTypeNode::le(NumberFormat::U8));
+			let node = FixedSizeTypeNode::<TypeNode>::new(array, 5).into();
+			assert_eq!(dart_raw_layout(&node, &program), None, "{node:?}");
+		}
+	}
+
+	#[test]
+	fn size_prefixed_bytes_have_no_string_validation_layout() {
+		let program = ProgramNode::new("fixture", "11111111111111111111111111111111");
+		let bytes = SizePrefixTypeNode::<TypeNode>::new(
+			BytesTypeNode::new(),
+			NumberTypeNode::le(NumberFormat::U8),
+		);
+		let node = FixedSizeTypeNode::<TypeNode>::new(bytes, 5).into();
+
+		assert_eq!(dart_raw_layout(&node, &program), None);
+	}
+
+	#[test]
+	fn fixed_collections_require_a_nonzero_stride_that_divides_the_payload() {
+		let program = ProgramNode::new("fixture", "11111111111111111111111111111111");
+
+		for item_bytes in [0, 2] {
+			let item = FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), item_bytes);
+			let array = ArrayTypeNode::prefixed(item, NumberTypeNode::le(NumberFormat::U8));
+			let node = FixedSizeTypeNode::<TypeNode>::new(array, 4).into();
+
+			assert_eq!(dart_raw_layout(&node, &program), None, "{node:?}");
+		}
 	}
 
 	#[test]

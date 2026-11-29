@@ -201,6 +201,34 @@ fn stripped_artifact_without_an_intermediate_uses_exported_symbols() {
 }
 
 #[test]
+fn intermediate_at_the_same_address_with_different_text_is_skipped() {
+	use object::Object as _;
+	use object::ObjectSection as _;
+
+	let mut intermediate = std::fs::read(fixture("counter_program.so.debug"))
+		.unwrap_or_else(|error| panic!("read unstripped fixture: {error}"));
+	let object = object::File::parse(intermediate.as_slice())
+		.unwrap_or_else(|error| panic!("parse unstripped fixture: {error}"));
+	let (text_offset, _) = object
+		.section_by_name(".text")
+		.and_then(|section| section.file_range())
+		.unwrap_or_else(|| panic!("unstripped fixture must have .text bytes"));
+
+	// Keep the section address and symbol table while changing the instructions.
+	intermediate[text_offset as usize] ^= 1;
+	let (_target, deploy) = cargo_target_with(Some(&intermediate));
+	let profile = pina_profile::profile_program(&deploy)
+		.unwrap_or_else(|error| panic!("profile failed: {error}"));
+	let names = function_names(&profile);
+
+	assert!(names.contains(&"entrypoint"), "{names:?}");
+	assert!(
+		!names.contains(&"pina::impls::address_matches"),
+		"{names:?}"
+	);
+}
+
+#[test]
 fn intermediate_with_different_text_is_never_used_for_symbols() {
 	let unrelated = build_sbf_elf(160, &[("unrelated_function", 0, 160)]);
 	let (_target, deploy) = cargo_target_with(Some(&unrelated));

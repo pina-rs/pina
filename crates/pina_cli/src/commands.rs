@@ -18,11 +18,13 @@ use crate::cli::ClientArg;
 use crate::cli::Commands;
 use crate::cli::ExportEncodingArg;
 use crate::cli::KeysCommands;
+use crate::cli::ManagedToolArg;
 use crate::cli::MigrationCommands;
 use crate::cli::ProfileCommands;
 use crate::cli::SkillCommands;
 use crate::cli::SnapshotViewArg;
 use crate::cli::SurfpoolCluster;
+use crate::cli::ToolsCommands;
 use crate::cli::VerifyCommands;
 use crate::idl_command;
 
@@ -132,6 +134,7 @@ pub(crate) fn run(cli: Cli) {
 			command,
 		} => run_keys(&path, keypair.as_deref(), json, command.as_ref()),
 		Commands::Doctor { path, json } => run_doctor(&path, json),
+		Commands::Tools { command } => run_tools(command),
 		Commands::Explain {
 			signature,
 			transaction_file,
@@ -782,6 +785,148 @@ fn run_doctor(path: &Path, json: bool) {
 	if !report.is_usable() {
 		std::process::exit(1);
 	}
+}
+
+fn run_tools(command: ToolsCommands) {
+	match command {
+		ToolsCommands::Install { tools, all, force } => {
+			let selected = selected_managed_tools(&tools, all);
+			let outcomes = unwrap_or_exit(pina_cli::tools::install_tools(&selected, force));
+			print!("{}", render_tool_install_outcomes(&outcomes));
+		}
+		ToolsCommands::Status { json } => {
+			let statuses = pina_cli::tools::managed_tool_statuses();
+			if json {
+				print_json(&statuses);
+			} else {
+				print!("{}", render_tool_statuses(&statuses));
+			}
+		}
+		ToolsCommands::Path { tool } => {
+			let resolved = unwrap_or_exit(pina_cli::tools::resolve_tool(tool.into_tool()));
+			if resolved.origin == pina_cli::tools::ToolOrigin::Path {
+				eprintln!(
+					"{}",
+					pina_cli::tools::path_fallback_warning(&resolved.executable)
+				);
+			}
+			unwrap_or_exit(write_os_str_line(
+				&mut std::io::stdout().lock(),
+				&resolved.executable,
+			));
+		}
+	}
+}
+
+fn write_os_str_line(writer: &mut impl Write, value: &std::ffi::OsStr) -> std::io::Result<()> {
+	#[cfg(unix)]
+	{
+		use std::os::unix::ffi::OsStrExt;
+
+		writer.write_all(value.as_bytes())?;
+		writer.write_all(b"\n")
+	}
+
+	#[cfg(not(unix))]
+	{
+		writeln!(writer, "{}", Path::new(value).display())
+	}
+}
+
+fn selected_managed_tools(
+	tools: &[ManagedToolArg],
+	all: bool,
+) -> Vec<pina_cli::tools::ManagedTool> {
+	if all || tools.is_empty() {
+		Vec::new()
+	} else {
+		tools
+			.iter()
+			.copied()
+			.map(ManagedToolArg::into_tool)
+			.collect()
+	}
+}
+
+fn render_tool_install_outcomes(outcomes: &[pina_cli::tools::InstallOutcome]) -> String {
+	use std::fmt::Write as _;
+
+	let mut output = String::new();
+	for outcome in outcomes {
+		match outcome.status {
+			pina_cli::tools::InstallStatus::Installed => {
+				let _ = writeln!(
+					output,
+					"{} Installed {} v{} at {}",
+					"✔".green(),
+					outcome.tool,
+					outcome.version,
+					outcome.path.display(),
+				);
+			}
+			pina_cli::tools::InstallStatus::AlreadyInstalled => {
+				let _ = writeln!(
+					output,
+					"{} {} v{} is already installed at {}",
+					"✔".green(),
+					outcome.tool,
+					outcome.version,
+					outcome.path.display(),
+				);
+			}
+		}
+	}
+	output
+}
+
+fn render_tool_statuses(statuses: &[pina_cli::tools::ToolStatus]) -> String {
+	use std::fmt::Write as _;
+
+	let mut output = String::new();
+	let _ = writeln!(output, "Pina managed tools");
+	for status in statuses {
+		let managed = status.managed_path.as_ref().map_or_else(
+			|| "unavailable".to_owned(),
+			|path| path.display().to_string(),
+		);
+		let cache_state = if status.installed {
+			"installed"
+		} else {
+			"not installed"
+		};
+		let _ = writeln!(
+			output,
+			"  {} (pinned v{}): {cache_state}",
+			status.name, status.pinned_version
+		);
+		let _ = writeln!(output, "    managed cache: {managed}");
+		match (&status.active_path, status.origin) {
+			(Some(path), Some(origin)) => {
+				let _ = writeln!(
+					output,
+					"    active:        {} ({})",
+					path.display(),
+					origin.label()
+				);
+				if origin == pina_cli::tools::ToolOrigin::Path {
+					let _ = writeln!(
+						output,
+						"    note:          run `pina tools install {}` to install Pina's pinned \
+						 version",
+						status.name
+					);
+				}
+			}
+			_ => {
+				let _ = writeln!(
+					output,
+					"    active:        missing (run `pina tools install {}`)",
+					status.name
+				);
+			}
+		}
+	}
+	output
 }
 
 /// Map the explain flags onto a transaction input.
@@ -3200,5 +3345,87 @@ mod docs_render_tests {
 			fail_flush: true,
 		};
 		assert!(render_docs_to(&mut flush_err, "# Title\n", false).is_err());
+	}
+}
+
+#[cfg(test)]
+mod tools_command_render_tests {
+	use super::*;
+
+	#[test]
+	fn selects_and_renders_managed_tool_outcomes_and_statuses() {
+		assert!(selected_managed_tools(&[], false).is_empty());
+		assert!(selected_managed_tools(&[ManagedToolArg::Surfpool], true).is_empty());
+		assert_eq!(
+			selected_managed_tools(&[ManagedToolArg::Surfpool], false),
+			vec![pina_cli::tools::ManagedTool::Surfpool]
+		);
+
+		let rendered_install = render_tool_install_outcomes(&[
+			pina_cli::tools::InstallOutcome {
+				tool: pina_cli::tools::ManagedTool::Surfpool,
+				version: pina_cli::tools::SURFPOOL_VERSION,
+				path: PathBuf::from("/cache/1.7.0/surfpool"),
+				status: pina_cli::tools::InstallStatus::Installed,
+			},
+			pina_cli::tools::InstallOutcome {
+				tool: pina_cli::tools::ManagedTool::Surfpool,
+				version: pina_cli::tools::SURFPOOL_VERSION,
+				path: PathBuf::from("/cache/1.7.0/surfpool"),
+				status: pina_cli::tools::InstallStatus::AlreadyInstalled,
+			},
+		]);
+		assert!(rendered_install.contains("Installed surfpool"));
+		assert!(rendered_install.contains("already installed"));
+
+		let managed_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
+			name: "surfpool",
+			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
+			managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			installed: true,
+			active_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			origin: Some(pina_cli::tools::ToolOrigin::ManagedCache),
+		}]);
+		assert!(managed_rendered.contains("installed"));
+		assert!(managed_rendered.contains("managed cache"));
+		assert!(!managed_rendered.contains("note:"));
+
+		let path_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
+			name: "surfpool",
+			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
+			managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			installed: false,
+			active_path: Some(PathBuf::from("/usr/bin/surfpool")),
+			origin: Some(pina_cli::tools::ToolOrigin::Path),
+		}]);
+		assert!(path_rendered.contains("not installed"));
+		assert!(path_rendered.contains("PATH"));
+		assert!(path_rendered.contains("note:"));
+		assert!(path_rendered.contains("pina tools install surfpool"));
+
+		let missing_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
+			name: "surfpool",
+			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
+			managed_path: None,
+			installed: false,
+			active_path: None,
+			origin: None,
+		}]);
+		assert!(missing_rendered.contains("unavailable"));
+		assert!(missing_rendered.contains("missing (run `pina tools install surfpool`)"));
+
+		let mut buffer = Vec::new();
+		assert!(write_os_str_line(&mut buffer, std::ffi::OsStr::new("/tmp/surfpool")).is_ok());
+		assert_eq!(buffer, b"/tmp/surfpool\n");
+
+		#[cfg(unix)]
+		{
+			use std::os::unix::ffi::OsStringExt;
+
+			let mut raw = Vec::new();
+			let non_utf8 = std::ffi::OsString::from_vec(vec![b'/', b't', b'm', b'p', b'/', 0xff]);
+			assert!(write_os_str_line(&mut raw, &non_utf8).is_ok());
+			assert_eq!(raw, b"/tmp/\xff\n");
+		}
 	}
 }

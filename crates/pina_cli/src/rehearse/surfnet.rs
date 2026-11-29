@@ -51,16 +51,27 @@ const LOG_TAIL_LINES: usize = 20;
 /// redirected, so the watcher reads the lifeline through a duplicate of the
 /// supervisor's standard input. The supervisor exits with Surfpool's status,
 /// so a Surfpool that fails to start is still noticed immediately.
+///
+/// The shell reports a job it killed the next time it services one, and that
+/// notice would otherwise land in the log the supervisor shares with Surfpool.
+/// Surfpool keeps the descriptors it inherited, so after that hand-off the
+/// supervisor sends its own output to `/dev/null` and reaps the watcher
+/// explicitly; neither an asynchronous notice nor an unreaped job survives.
 #[cfg(unix)]
 const SUPERVISOR: &str = r#"trap '' INT HUP TERM
 exec 3<&0
 "$0" "$@" </dev/null 3<&- &
 surfpool=$!
+# Surfpool inherited the log, so the supervisor's own job notices must not
+# reach it.
+exec >/dev/null 2>&1
 (read -r lifeline <&3; kill -KILL "$surfpool" 2>/dev/null) &
 watcher=$!
 wait "$surfpool"
 status=$?
 kill -KILL "$watcher" 2>/dev/null
+# Reaping the watcher consumes the killed job before the shell reports it.
+wait "$watcher" 2>/dev/null
 exit "$status""#;
 
 /// Loopback ports for one Surfpool instance.
