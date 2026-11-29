@@ -3,7 +3,7 @@ pina: fix
 pina_macros: fix
 ---
 
-# Optimize SBF entrypoint, PDA, and CPI codegen and refresh framework benchmarks
+# Optimize SBF codegen and refresh framework benchmarks
 
 - Optimize `pina` and `pina_macros` SBF codegen across all program sizes without weakening default security checks:
   - Return `u64` SVM status codes directly from `#[discriminator(entrypoint)]` routers (`DispatchReturn`, `__result_to_u64`, `__error_to_u64`, and `program_error_to_u64_outlined`) with inline constant-folded error codes for `<= 4`-route programs and a single cold shared converter for larger routers.
