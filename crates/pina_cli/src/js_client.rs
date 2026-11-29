@@ -13,6 +13,9 @@ use crate::compact_capacity::CompactCapacityKind;
 use crate::error::CodamaError;
 use crate::js_events::emit_js_event_log_module;
 
+#[cfg(test)]
+mod event_decoder_tests;
+
 /// The opening of the first import statement, as rendered by `@codama/renderers-js`.
 ///
 /// The renderer emits either a single-line `import { a, b } from "..."` or a
@@ -2070,6 +2073,39 @@ fn js_le_read(offset: usize, width: usize) -> String {
 	terms.join(" + ")
 }
 
+#[cfg(test)]
+mod migration_version_tests;
+
+#[cfg(test)]
+fn run_typescript_test(script: &str) -> std::io::Result<()> {
+	let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let kit_installed = workspace.join("node_modules/@solana/kit").is_dir();
+
+	// Coverage, full tests, and mutations install JS dependencies with Node 24.
+	// The Windows portability job runs Cargo without that setup.
+	assert!(
+		kit_installed || !cfg!(coverage),
+		"TypeScript runtime coverage requires pnpm install --frozen-lockfile"
+	);
+	eprintln!("TypeScript runtime enabled: {kit_installed} (requires workspace @solana/kit)");
+
+	let result = kit_installed.then(|| {
+		let output = std::process::Command::new("node")
+			.current_dir(workspace)
+			.args(["--input-type=module-typescript", "--eval", script])
+			.output()?;
+
+		assert!(
+			output.status.success(),
+			"generated TypeScript failed:\n{}",
+			String::from_utf8_lossy(&output.stderr),
+		);
+		Ok(())
+	});
+
+	result.unwrap_or(Ok(()))
+}
+
 /// Address of the system program, the only account `Migrate` accepts in slot 1.
 const SYSTEM_PROGRAM_ADDRESS: &str = "11111111111111111111111111111111";
 /// [`SYSTEM_PROGRAM_ADDRESS`] as a TypeScript string literal.
@@ -2445,44 +2481,40 @@ fn harden_js_event_decoders(generated: &Path, root: &RootNode) -> Result<(), Cod
 	Ok(())
 }
 
+#[cfg(test)]
+mod event_bytes_tests;
+
 /// Rewrite every scalar `containsBytes(data, <CONST>, <offset>)` guard to
 /// encode the constant with `encoder`, and import that encoder.
 fn harden_event_contains_bytes(source: &str, encoder: &str) -> String {
+	const CALL: &str = "containsBytes(data, ";
+
+	let Some((prefix, calls)) = source.split_once(CALL) else {
+		return source.to_owned();
+	};
+
 	let mut hardened = String::with_capacity(source.len());
-	let mut rest = source;
-	while let Some(position) = rest.find("containsBytes(data, ") {
-		let after = &rest[position + "containsBytes(data, ".len()..];
-		let Some(comma) = after.find(", ") else {
-			hardened.push_str(&rest[..position + "containsBytes(data, ".len()]);
-			rest = after;
+	hardened.push_str(prefix);
+
+	for call in calls.split(CALL) {
+		hardened.push_str(CALL);
+		let Some((constant, tail)) = call.split_once(", ") else {
+			hardened.push_str(call);
 			continue;
 		};
-		let constant = &after[..comma];
 		// Only rewrite scalar constants: identifiers (or numbers) that are
 		// not already encoded byte arrays.
 		let scalar = !constant.starts_with("get")
 			&& !constant.starts_with('"')
 			&& !constant.contains("Encoder()");
-		if !scalar {
-			hardened.push_str(&rest[..position + "containsBytes(data, ".len() + comma + 2]);
-			rest = &after[comma + 2..];
+
+		if !scalar || !tail.contains(')') {
+			hardened.push_str(call);
 			continue;
 		}
-		let Some(close) = after[comma + 2..].find(')') else {
-			break;
-		};
-		let offset = &after[comma + 2..comma + 2 + close];
-		hardened.push_str(&rest[..position]);
-		hardened.push_str("containsBytes(data, ");
-		hardened.push_str(encoder);
-		hardened.push_str("().encode(");
-		hardened.push_str(constant);
-		hardened.push_str("), ");
-		hardened.push_str(offset);
-		hardened.push(')');
-		rest = &after[comma + 2 + close + 1..];
+
+		let _ = write!(hardened, "{encoder}().encode({constant}), {tail}");
 	}
-	hardened.push_str(rest);
 
 	if hardened != source {
 		hardened = ensure_kit_import(&hardened, encoder);
