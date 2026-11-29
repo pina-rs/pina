@@ -1476,8 +1476,9 @@ const decoder = getStructDecoder([
 		std::fs::write(&types_index, format!("// Generated types\n{marker_export}"))
 			.expect("marker-only barrel should be written");
 		let accounts_index = fixture_generated.join("accounts/index.ts");
-		let account_exports =
-			std::fs::read_to_string(&accounts_index).expect("account barrel should read");
+		let account_exports = std::fs::read_to_string(&accounts_index)
+			.expect("account barrel should read")
+			.replace("\r\n", "\n");
 		std::fs::write(
 			&accounts_index,
 			format!("{account_exports}export * from \"../types/{marker}\";\n"),
