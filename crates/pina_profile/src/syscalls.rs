@@ -73,13 +73,10 @@ pub fn murmur3_32(bytes: &[u8]) -> u32 {
 			.wrapping_add(0xe654_6b64);
 	}
 
-	if !tail.is_empty() {
-		let k = tail
-			.iter()
-			.rev()
-			.fold(0_u32, |k, byte| (k << 8) | u32::from(*byte));
-		hash ^= k.wrapping_mul(C1).rotate_left(15).wrapping_mul(C2);
-	}
+	let mut padded_tail = [0; 4];
+	padded_tail[..tail.len()].copy_from_slice(tail);
+	let k = u32::from_le_bytes(padded_tail);
+	hash ^= k.wrapping_mul(C1).rotate_left(15).wrapping_mul(C2);
 
 	// murmur3 mixes in the length modulo 2^32 by definition.
 	hash ^= bytes.len() as u32;
@@ -137,6 +134,12 @@ mod tests {
 		assert_eq!(syscall_name(murmur3_32(b"sol_sha256")), Some("sol_sha256"));
 		assert_eq!(syscall_name(0), None);
 		assert_eq!(syscall_name(internal_call_key(42)), None);
+	}
+
+	#[test]
+	fn internal_call_key_hashes_the_full_pc_in_little_endian_order() {
+		// MurmurHash3 x86_32, seed 0, for the bytes 08 07 06 05 04 03 02 01.
+		assert_eq!(internal_call_key(0x0102_0304_0506_0708), 0xed70_bb4e);
 	}
 
 	#[test]

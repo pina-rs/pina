@@ -18,32 +18,41 @@ pub const SBF_INSTRUCTION_SIZE: u64 = 8;
 ///
 /// Returns `(instruction_count, syscall_count, estimated_cu)`.
 fn estimate_range(text_bytes: &[u8], start: u64, size: u64) -> (u64, u64, u64) {
-	let start = start as usize;
-	let size = size as usize;
-	let end = (start + size).min(text_bytes.len());
+	let end = start.saturating_add(size).min(text_bytes.len() as u64);
+	let start = start.min(end);
+	let (instructions, _) =
+		text_bytes[start as usize..end as usize].as_chunks::<{ SBF_INSTRUCTION_SIZE as usize }>();
+	let mut syscall_count = 0;
+	let mut estimated_cu = 0;
 
-	let mut instruction_count: u64 = 0;
-	let mut syscall_count: u64 = 0;
-	let mut estimated_cu: u64 = 0;
-
-	let mut offset = start;
-	while offset + 8 <= end {
-		let bytes: &[u8; 8] = text_bytes[offset..offset + 8]
-			.try_into()
-			.unwrap_or_else(|_| panic!("slice length mismatch at offset {offset}"));
-
-		let cu = estimate_instruction_cu(bytes);
-		instruction_count += 1;
-		estimated_cu += cu;
+	for bytes in instructions {
+		estimated_cu += estimate_instruction_cu(bytes);
 
 		if bytes[0] == BPF_CALL_IMM && (bytes[1] >> 4) == 0 {
 			syscall_count += 1;
 		}
-
-		offset += 8;
 	}
 
-	(instruction_count, syscall_count, estimated_cu)
+	(instructions.len() as u64, syscall_count, estimated_cu)
+}
+
+/// Profile an uncovered range if it contains at least one complete instruction.
+fn unknown_profile(text_bytes: &[u8], start: u64, end: u64) -> Option<FunctionProfile> {
+	let size = end.checked_sub(start)?;
+	let (instruction_count, syscall_count, estimated_cu) = estimate_range(text_bytes, start, size);
+
+	if instruction_count == 0 {
+		return None;
+	}
+
+	Some(FunctionProfile {
+		name: format!("<unknown+0x{start:x}>"),
+		offset: start,
+		size,
+		instruction_count,
+		syscall_count,
+		estimated_cu,
+	})
 }
 
 /// Analyze the `.text` section and produce per-function profiles.
@@ -81,21 +90,7 @@ pub fn analyze_functions(elf: &ElfInfo) -> Vec<FunctionProfile> {
 	for (i, sym) in elf.symbols.iter().enumerate() {
 		let sym_offset = sym.address.saturating_sub(elf.text_vaddr);
 
-		// Gap before this symbol → unknown region.
-		if sym_offset > covered_up_to {
-			let gap_size = sym_offset - covered_up_to;
-			let (ic, sc, cu) = estimate_range(&elf.text_bytes, covered_up_to, gap_size);
-			if ic > 0 {
-				functions.push(FunctionProfile {
-					name: format!("<unknown+0x{covered_up_to:x}>"),
-					offset: covered_up_to,
-					size: gap_size,
-					instruction_count: ic,
-					syscall_count: sc,
-					estimated_cu: cu,
-				});
-			}
-		}
+		functions.extend(unknown_profile(&elf.text_bytes, covered_up_to, sym_offset));
 
 		// Determine function size.
 		let func_size = if sym.size > 0 {
@@ -130,21 +125,7 @@ pub fn analyze_functions(elf: &ElfInfo) -> Vec<FunctionProfile> {
 		covered_up_to = func_end;
 	}
 
-	// Trailing bytes after last symbol.
-	if covered_up_to < text_len {
-		let trailing_size = text_len - covered_up_to;
-		let (ic, sc, cu) = estimate_range(&elf.text_bytes, covered_up_to, trailing_size);
-		if ic > 0 {
-			functions.push(FunctionProfile {
-				name: format!("<unknown+0x{covered_up_to:x}>"),
-				offset: covered_up_to,
-				size: trailing_size,
-				instruction_count: ic,
-				syscall_count: sc,
-				estimated_cu: cu,
-			});
-		}
-	}
+	functions.extend(unknown_profile(&elf.text_bytes, covered_up_to, text_len));
 
 	// Sort by estimated CU (highest first)
 	functions.sort_by_key(|f| Reverse(f.estimated_cu));
@@ -215,16 +196,39 @@ mod tests {
 	}
 
 	#[test]
-	fn syscalls_increase_cu_estimate() {
-		// 5 regular + 3 syscalls
-		let elf = make_elf(mixed_text(5, 3), vec![]);
+	fn syscalls_increase_cu_estimate_but_internal_calls_do_not() {
+		let mut text = mixed_text(5, 3);
+		// An immediate call with source register 1 targets another function.
+		text.extend_from_slice(&[0x85, 0x10, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]);
+		let elf = make_elf(text, vec![]);
+
 		let result = analyze_functions(&elf);
-		assert_eq!(result[0].instruction_count, 8);
+		assert_eq!(result[0].instruction_count, 9);
 		assert_eq!(result[0].syscall_count, 3);
 		assert_eq!(
 			result[0].estimated_cu,
-			5 * CU_PER_INSTRUCTION + 3 * CU_PER_SYSCALL
+			6 * CU_PER_INSTRUCTION + 3 * CU_PER_SYSCALL
 		);
+	}
+
+	#[test]
+	fn estimates_only_instructions_inside_a_nonzero_range() {
+		let text = mixed_text(3, 1);
+
+		assert_eq!(estimate_range(&text, 8, 16), (2, 0, 2 * CU_PER_INSTRUCTION));
+	}
+
+	#[test]
+	fn estimates_complete_instructions_from_an_unaligned_offset() {
+		let mut text = vec![0];
+		text.extend(mixed_text(1, 1));
+
+		assert_eq!(estimate_range(&text, 1, 15), (1, 0, CU_PER_INSTRUCTION));
+		assert_eq!(
+			estimate_range(&text, 1, u64::MAX),
+			(2, 1, CU_PER_INSTRUCTION + CU_PER_SYSCALL)
+		);
+		assert_eq!(estimate_range(&text, u64::MAX, 1), (0, 0, 0));
 	}
 
 	#[test]
@@ -286,8 +290,11 @@ mod tests {
 		);
 		let result = analyze_functions(&elf);
 		assert_eq!(result.len(), 3);
-		let unknown = result.iter().find(|f| f.name.starts_with("<unknown"));
-		assert!(unknown.is_some());
+		let gap = result
+			.iter()
+			.find(|f| f.name == "<unknown+0x50>")
+			.expect("gap between the two functions");
+		assert_eq!((gap.offset, gap.size, gap.instruction_count), (80, 80, 10));
 	}
 
 	#[test]
@@ -308,7 +315,11 @@ mod tests {
 			],
 		);
 		let result = analyze_functions(&elf);
-		assert_eq!(result.len(), 2);
+		let spans: Vec<_> = result
+			.iter()
+			.map(|f| (f.name.as_str(), f.offset, f.size, f.instruction_count))
+			.collect();
+		assert_eq!(spans, [("func_a", 0, 80, 10), ("func_b", 80, 80, 10)]);
 	}
 
 	#[test]
@@ -323,8 +334,39 @@ mod tests {
 		);
 		let result = analyze_functions(&elf);
 		assert_eq!(result.len(), 2);
-		let trailing = result.iter().find(|f| f.name.starts_with("<unknown"));
-		assert!(trailing.is_some());
+		let trailing = result
+			.iter()
+			.find(|f| f.name == "<unknown+0x50>")
+			.expect("instructions after the last function");
+		assert_eq!(
+			(trailing.offset, trailing.size, trailing.instruction_count),
+			(80, 80, 10)
+		);
+	}
+
+	#[test]
+	fn gaps_and_tails_shorter_than_an_instruction_are_omitted() {
+		let mut text = nop_text(3);
+		text.extend_from_slice(&[0; 5]);
+		let elf = make_elf(
+			text,
+			vec![
+				Symbol {
+					name: "first".to_owned(),
+					address: 0x1000,
+					size: 13,
+				},
+				Symbol {
+					name: "second".to_owned(),
+					address: 0x1010,
+					size: 8,
+				},
+			],
+		);
+
+		let result = analyze_functions(&elf);
+		let names: Vec<_> = result.iter().map(|f| f.name.as_str()).collect();
+		assert_eq!(names, ["first", "second"]);
 	}
 
 	#[test]
@@ -380,8 +422,11 @@ mod tests {
 			],
 		);
 		let result = analyze_functions(&elf);
-		let total: u64 = result.iter().map(|f| f.instruction_count).sum();
-		assert_eq!(total, 15);
+		let spans: Vec<_> = result
+			.iter()
+			.map(|f| (f.name.as_str(), f.offset, f.size, f.instruction_count))
+			.collect();
+		assert_eq!(spans, [("func_a", 0, 80, 10), ("func_b", 80, 40, 5)]);
 	}
 
 	#[test]
