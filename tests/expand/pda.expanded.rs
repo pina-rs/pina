@@ -3071,6 +3071,7 @@ mod __pinapod_compact_CompactState {
             if __alignment == 0 { 1 } else { __alignment }
         };
         const HEADER_SIZE: usize = core::mem::size_of::<CompactStateHeader>();
+        #[inline]
         fn validate(data: &[u8]) -> Result<(), pina::pinapod::PinaPodError> {
             let __pinapod_type_check: fn(
                 Vec<u64, 4>,
@@ -3109,40 +3110,15 @@ mod __pinapod_compact_CompactState {
                     }
                 }
             };
-            Self::validate_storage_len(data.len())?;
-            let __hdr = unsafe { &*(data.as_ptr() as *const CompactStateHeader) };
-            <CompactStateHeader as pina::pinapod::ZcValidate>::validate_ref(__hdr)?;
-            let mut __tail_offset = core::mem::size_of::<CompactStateHeader>();
-            let __values_len = __pinapod_decode_prefix(&__hdr.__values_len)?;
-            if __values_len > 4 {
-                return Err(pina::pinapod::PinaPodError::InvalidLength);
-            }
-            let __elem_size = core::mem::size_of::<
-                <u64 as pina::pinapod::ZcField>::Pod,
-            >();
-            let __byte_len = __values_len
-                * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
-            let __tail_end = __tail_offset + __byte_len;
-            let __tail = data
-                .get(__tail_offset..__tail_end)
-                .ok_or(pina::pinapod::PinaPodError::BufferTooSmall)?;
-            __tail_offset = __tail_end;
-            let __elems = unsafe {
-                core::slice::from_raw_parts(
-                    __tail.as_ptr() as *const <u64 as pina::pinapod::ZcField>::Pod,
-                    __values_len,
-                )
-            };
-            <<u64 as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::validate_slice(
-                __elems,
-            )?;
-            Ok(())
+            <CompactStateRef<'_> as __PinaPodRefInternal>::validate_with_len(data)
+                .map(|_| ())
         }
+        #[inline]
         fn validate_layout(data: &[u8]) -> Result<(), pina::pinapod::PinaPodError> {
             Self::validate_storage_len(data.len())?;
             let __hdr = unsafe { &*(data.as_ptr() as *const CompactStateHeader) };
             let mut __tail_offset = core::mem::size_of::<CompactStateHeader>();
-            let __values_len = __pinapod_decode_prefix(&__hdr.__values_len)?;
+            let __values_len = u16::from_le_bytes(__hdr.__values_len) as usize;
             if __values_len > 4 {
                 return Err(pina::pinapod::PinaPodError::InvalidLength);
             }
@@ -3152,9 +3128,9 @@ mod __pinapod_compact_CompactState {
             let __byte_len = __values_len
                 * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
             let __tail_end = __tail_offset + __byte_len;
-            let __tail = data
-                .get(__tail_offset..__tail_end)
-                .ok_or(pina::pinapod::PinaPodError::BufferTooSmall)?;
+            if __tail_end > data.len() {
+                return Err(pina::pinapod::PinaPodError::BufferTooSmall);
+            }
             __tail_offset = __tail_end;
             Ok(())
         }
@@ -3180,8 +3156,57 @@ mod __pinapod_compact_CompactState {
         <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
     {
         type Target = CompactStateHeader;
+        #[inline(always)]
         fn deref(&self) -> &CompactStateHeader {
             self.header()
+        }
+    }
+    trait __PinaPodRefInternal {
+        fn validate_with_len(data: &[u8]) -> Result<usize, pina::pinapod::PinaPodError>;
+    }
+    impl<'__pinapod_data> __PinaPodRefInternal for CompactStateRef<'__pinapod_data>
+    where
+        [<u8 as pina::pinapod::ZcField>::Pod; PdaDisc::BYTES]: pina::pinapod::ZcElem,
+        <Address as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
+        <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
+        <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
+    {
+        #[inline]
+        fn validate_with_len(data: &[u8]) -> Result<usize, pina::pinapod::PinaPodError> {
+            <CompactState as pina::pinapod::PinaPodCompact>::validate_storage_len(
+                data.len(),
+            )?;
+            let __hdr = unsafe { &*(data.as_ptr() as *const CompactStateHeader) };
+            <CompactStateHeader as pina::pinapod::ZcValidate>::validate_ref(__hdr)?;
+            let mut __tail_offset = core::mem::size_of::<CompactStateHeader>();
+            let __tail_start = __tail_offset;
+            let __values_len = u16::from_le_bytes(__hdr.__values_len) as usize;
+            if __values_len > 4 {
+                return Err(pina::pinapod::PinaPodError::InvalidLength);
+            }
+            let __elem_size = core::mem::size_of::<
+                <u64 as pina::pinapod::ZcField>::Pod,
+            >();
+            let __byte_len = __values_len
+                * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
+            let __tail_end = __tail_offset + __byte_len;
+            if __tail_end > data.len() {
+                return Err(pina::pinapod::PinaPodError::BufferTooSmall);
+            }
+            __tail_offset = __tail_end;
+            if !<<u64 as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::TRIVIALLY_VALID {
+                let __elems = unsafe {
+                    core::slice::from_raw_parts(
+                        data.as_ptr().add(__tail_start)
+                            as *const <u64 as pina::pinapod::ZcField>::Pod,
+                        __values_len,
+                    )
+                };
+                <<u64 as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::validate_slice(
+                    __elems,
+                )?;
+            }
+            Ok(__tail_offset)
         }
     }
     impl<'__pinapod_data> CompactStateRef<'__pinapod_data>
@@ -3192,31 +3217,20 @@ mod __pinapod_compact_CompactState {
         <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
     {
         /// Validate `data` and return a read-only view over it.
+        #[inline]
         pub fn new(
             data: &'__pinapod_data [u8],
         ) -> Result<Self, pina::pinapod::PinaPodError> {
-            <CompactState as pina::pinapod::PinaPodCompact>::validate(data)?;
-            let mut value = Self {
+            let encoded_len = <Self as __PinaPodRefInternal>::validate_with_len(data)?;
+            Ok(Self {
                 data,
-                encoded_len: 0,
+                encoded_len,
                 __pinapod_borrow_marker: core::marker::PhantomData,
-            };
-            value.encoded_len = value.current_encoded_len();
-            Ok(value)
+            })
         }
         #[inline(always)]
         fn header(&self) -> &'__pinapod_data CompactStateHeader {
             unsafe { &*(self.data.as_ptr() as *const CompactStateHeader) }
-        }
-        #[inline]
-        fn current_encoded_len(&self) -> usize {
-            let __hdr = self.header();
-            let mut __offset = core::mem::size_of::<CompactStateHeader>();
-            let __values_offset_count = u16::from_le_bytes(__hdr.__values_len) as usize;
-            __offset
-                += __values_offset_count
-                    * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
-            __offset
         }
         /// The encoded length of the active value, excluding spare capacity.
         #[inline(always)]
@@ -3229,6 +3243,7 @@ mod __pinapod_compact_CompactState {
             self.data.len()
         }
         /// The bytes a compact update may still claim without a resize.
+        #[inline(always)]
         pub fn spare_capacity(&self) -> usize {
             self.data.len() - self.encoded_len
         }
@@ -3370,6 +3385,7 @@ mod __pinapod_compact_CompactState {
         <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
     {
         type Target = CompactStateHeader;
+        #[inline(always)]
         fn deref(&self) -> &CompactStateHeader {
             self.header()
         }
@@ -3382,34 +3398,39 @@ mod __pinapod_compact_CompactState {
         <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
     {
         /// Validate `data` and return a staged writer over it.
+        #[inline]
         pub fn new(
             data: &'__pinapod_data mut [u8],
         ) -> Result<Self, pina::pinapod::PinaPodError> {
-            <CompactState as pina::pinapod::PinaPodCompact>::validate(data)?;
-            let mut value = Self {
+            let total_len = <CompactStateRef<
+                '_,
+            > as __PinaPodRefInternal>::validate_with_len(data)?;
+            Ok(Self {
                 data,
-                total_len: 0,
+                total_len,
                 __values_edit: None,
-            };
-            value.total_len = value.current_encoded_len();
-            Ok(value)
+            })
         }
         /// # Safety
-        /// Caller must ensure `data` is at least `HEADER_SIZE` bytes and
-        /// contains a valid compact header. The tail region must be
-        /// consistent with the header length prefixes.
-        unsafe fn new_unchecked(data: &'__pinapod_data mut [u8]) -> Self {
-            let mut value = Self {
+        /// Caller must ensure `data` is at least `HEADER_SIZE` bytes,
+        /// contains a valid compact header, and `total_len` equals the
+        /// validated encoded length of `data` (`<= data.len()`).
+        #[inline(always)]
+        unsafe fn new_unchecked_with_len(
+            data: &'__pinapod_data mut [u8],
+            total_len: usize,
+        ) -> Self {
+            Self {
                 data,
-                total_len: 0,
+                total_len,
                 __values_edit: None,
-            };
-            value.total_len = value.current_encoded_len();
-            value
+            }
         }
+        #[inline(always)]
         fn header(&self) -> &CompactStateHeader {
             unsafe { &*(self.data.as_ptr() as *const CompactStateHeader) }
         }
+        #[inline(always)]
         fn header_mut(&mut self) -> &mut CompactStateHeader {
             unsafe { &mut *(self.data.as_mut_ptr() as *mut CompactStateHeader) }
         }
@@ -3446,15 +3467,7 @@ mod __pinapod_compact_CompactState {
             self.__values_edit = Some((value.as_ptr() as *const u8, value.len()));
             Ok(())
         }
-        fn current_encoded_len(&self) -> usize {
-            let __hdr = self.header();
-            let mut __offset = core::mem::size_of::<CompactStateHeader>();
-            let __values_offset_count = u16::from_le_bytes(__hdr.__values_len) as usize;
-            __offset
-                += __values_offset_count
-                    * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
-            __offset
-        }
+        #[inline]
         fn try_projected_size(&self) -> Result<usize, pina::pinapod::PinaPodError> {
             let mut __total = self.total_len;
             if let Some((_, __new_count)) = self.__values_edit {
@@ -3477,9 +3490,11 @@ mod __pinapod_compact_CompactState {
         }
         /// The allocation size the staged edits need, saturating instead of
         /// reporting an error.
+        #[inline]
         pub fn projected_size(&self) -> usize {
             self.try_projected_size().unwrap_or(usize::MAX)
         }
+        #[inline]
         pub fn commit(&mut self) -> Result<usize, pina::pinapod::PinaPodError> {
             pina::pinapod::traits::commit_entry_validate::<CompactState>(self.data)?;
             let __old_off_values: usize = core::mem::size_of::<CompactStateHeader>();
@@ -3487,29 +3502,23 @@ mod __pinapod_compact_CompactState {
             let __old_len_values: usize = {
                 let __hdr = self.header();
                 let __count = u16::from_le_bytes(__hdr.__values_len) as usize;
-                __pinapod_checked_mul(
-                    __count,
-                    core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>(),
-                )?
+                __count * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>()
             };
             let __new_len_values: usize = match self.__values_edit {
                 Some((_, __count)) => {
-                    __pinapod_checked_mul(
-                        __count,
-                        core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>(),
-                    )?
+                    __count
+                        * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>()
                 }
                 None => __old_len_values,
             };
-            let __old_end = __pinapod_checked_add(__old_off_values, __old_len_values)?;
-            if __old_end > self.total_len {
-                return Err(pina::pinapod::PinaPodError::BufferTooSmall);
-            }
-            let __new_end = __pinapod_checked_add(__new_off_values, __new_len_values)?;
-            if __new_end > self.data.len() {
-                return Err(pina::pinapod::PinaPodError::BufferTooSmall);
-            }
+            let __old_final: usize = __pinapod_checked_add(
+                __old_off_values,
+                __old_len_values,
+            )?;
             let __old_total = self.total_len;
+            if __old_final > __old_total || __old_total > self.data.len() {
+                return Err(pina::pinapod::PinaPodError::BufferTooSmall);
+            }
             let __final_total: usize = __pinapod_checked_add(
                 __new_off_values,
                 __new_len_values,
@@ -3518,50 +3527,29 @@ mod __pinapod_compact_CompactState {
                 return Err(pina::pinapod::PinaPodError::BufferTooSmall);
             }
             let __buf_ptr = self.data.as_mut_ptr();
-            if self.__values_edit.is_none() && __new_off_values < __old_off_values
-                && __old_len_values > 0
-            {
-                unsafe {
-                    core::ptr::copy(
-                        __buf_ptr.add(__old_off_values) as *const u8,
-                        __buf_ptr.add(__new_off_values),
-                        __old_len_values,
-                    );
-                }
-            }
-            if self.__values_edit.is_none() && __new_off_values > __old_off_values
-                && __old_len_values > 0
-            {
-                unsafe {
-                    core::ptr::copy(
-                        __buf_ptr.add(__old_off_values) as *const u8,
-                        __buf_ptr.add(__new_off_values),
-                        __old_len_values,
-                    );
-                }
-            }
             if let Some((__src_ptr, _)) = self.__values_edit {
                 if __new_len_values > 0 {
-                    let __source = unsafe {
-                        core::slice::from_raw_parts(__src_ptr, __new_len_values)
-                    };
-                    let __end = __pinapod_checked_add(
-                        __new_off_values,
-                        __new_len_values,
-                    )?;
-                    self.data[__new_off_values..__end].copy_from_slice(__source);
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            __src_ptr,
+                            __buf_ptr.add(__new_off_values),
+                            __new_len_values,
+                        );
+                    }
+                }
+            }
+            if __final_total < __old_total {
+                unsafe {
+                    core::ptr::write_bytes(
+                        __buf_ptr.add(__final_total),
+                        0,
+                        __old_total - __final_total,
+                    );
                 }
             }
             if let Some((_, __count)) = self.__values_edit {
-                __pinapod_write_prefix(
-                    &mut self.header_mut().__values_len,
-                    0,
-                    2usize,
-                    __count,
-                )?;
-            }
-            if __final_total < __old_total {
-                self.data[__final_total..__old_total].fill(0);
+                __pinapod_check_prefix(__count, 2usize)?;
+                self.header_mut().__values_len = (__count as u16).to_le_bytes();
             }
             self.total_len = __final_total;
             self.__values_edit = None;
@@ -3580,6 +3568,72 @@ mod __pinapod_compact_CompactState {
         values: Option<&'__pinapod_patch [<u64 as pina::pinapod::ZcField>::Pod]>,
         __pinapod_lifetime: core::marker::PhantomData<&'__pinapod_patch ()>,
     }
+    trait __PinaPodPatchInternal {
+        fn preflight_lens(
+            &self,
+            data: &[u8],
+        ) -> Result<(usize, usize), pina::pinapod::PinaPodError>;
+    }
+    impl<'__pinapod_patch> __PinaPodPatchInternal for CompactStatePatch<'__pinapod_patch>
+    where
+        [<u8 as pina::pinapod::ZcField>::Pod; PdaDisc::BYTES]: pina::pinapod::ZcElem,
+        <Address as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
+        <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
+        <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
+    {
+        /// Single-pass validation and preflight returning `(old_encoded_len, updated_len)`.
+        #[inline]
+        fn preflight_lens(
+            &self,
+            data: &[u8],
+        ) -> Result<(usize, usize), pina::pinapod::PinaPodError> {
+            self.validate_inputs()?;
+            <CompactState as pina::pinapod::PinaPodCompact>::validate_storage_len(
+                data.len(),
+            )?;
+            let __hdr = unsafe { &*(data.as_ptr() as *const CompactStateHeader) };
+            <CompactStateHeader as pina::pinapod::ZcValidate>::validate_ref(__hdr)?;
+            let mut __tail_offset = core::mem::size_of::<CompactStateHeader>();
+            let __tail_start = __tail_offset;
+            let __values_len = u16::from_le_bytes(__hdr.__values_len) as usize;
+            if __values_len > 4 {
+                return Err(pina::pinapod::PinaPodError::InvalidLength);
+            }
+            let __elem_size = core::mem::size_of::<
+                <u64 as pina::pinapod::ZcField>::Pod,
+            >();
+            let __byte_len = __values_len
+                * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
+            let __tail_end = __tail_offset + __byte_len;
+            if __tail_end > data.len() {
+                return Err(pina::pinapod::PinaPodError::BufferTooSmall);
+            }
+            __tail_offset = __tail_end;
+            if !<<u64 as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::TRIVIALLY_VALID {
+                let __elems = unsafe {
+                    core::slice::from_raw_parts(
+                        data.as_ptr().add(__tail_start)
+                            as *const <u64 as pina::pinapod::ZcField>::Pod,
+                        __values_len,
+                    )
+                };
+                <<u64 as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::validate_slice(
+                    __elems,
+                )?;
+            }
+            let __old_encoded_values: usize = __byte_len;
+            let mut updated_len = core::mem::size_of::<CompactStateHeader>();
+            let __field_len = match self.values {
+                Some(value) => {
+                    value.len()
+                        * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>()
+                }
+                None => __old_encoded_values,
+            };
+            updated_len = __pinapod_checked_add(updated_len, __field_len)?;
+            Ok((__tail_offset, updated_len))
+        }
+    }
     impl<'__pinapod_patch> CompactStatePatch<'__pinapod_patch>
     where
         [<u8 as pina::pinapod::ZcField>::Pod; PdaDisc::BYTES]: pina::pinapod::ZcElem,
@@ -3588,6 +3642,7 @@ mod __pinapod_compact_CompactState {
         <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
     {
         /// An empty patch; every field stays at its stored value.
+        #[inline(always)]
         pub fn new() -> Self {
             Self {
                 authority: None,
@@ -3596,6 +3651,7 @@ mod __pinapod_compact_CompactState {
                 __pinapod_lifetime: core::marker::PhantomData,
             }
         }
+        #[inline(always)]
         pub fn authority(
             mut self,
             value: impl Into<<Address as pina::pinapod::ZcField>::Pod>,
@@ -3603,6 +3659,7 @@ mod __pinapod_compact_CompactState {
             self.authority = Some(value.into());
             self
         }
+        #[inline(always)]
         pub fn bump(
             mut self,
             value: impl Into<<u8 as pina::pinapod::ZcField>::Pod>,
@@ -3610,6 +3667,7 @@ mod __pinapod_compact_CompactState {
             self.bump = Some(value.into());
             self
         }
+        #[inline(always)]
         pub fn replace_values(
             mut self,
             value: &'__pinapod_patch [<u64 as pina::pinapod::ZcField>::Pod],
@@ -3617,6 +3675,7 @@ mod __pinapod_compact_CompactState {
             self.values = Some(value);
             self
         }
+        #[inline]
         fn validate_inputs(&self) -> Result<(), pina::pinapod::PinaPodError> {
             if let Some(value) = &self.authority {
                 <<Address as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::validate_ref(
@@ -3644,38 +3703,21 @@ mod __pinapod_compact_CompactState {
         }
         /// The allocation size applying this patch would produce, without
         /// changing `data`.
+        #[inline]
         pub fn updated_len(
             &self,
             data: &[u8],
         ) -> Result<usize, pina::pinapod::PinaPodError> {
-            self.validate_inputs()?;
-            <CompactState as pina::pinapod::PinaPodCompact>::validate(data)?;
-            let __hdr = unsafe { &*(data.as_ptr() as *const CompactStateHeader) };
-            let mut __offset = core::mem::size_of::<CompactStateHeader>();
-            let __old_encoded_values: usize = u16::from_le_bytes(__hdr.__values_len)
-                as usize * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
-            __offset += __old_encoded_values;
-            let mut updated_len = __offset;
-            if let Some(value) = self.values {
-                let new_len = __pinapod_checked_mul(
-                    value.len(),
-                    core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>(),
-                )?;
-                updated_len = updated_len
-                    .checked_sub(__old_encoded_values)
-                    .ok_or(pina::pinapod::PinaPodError::Overflow)?;
-                updated_len = __pinapod_checked_add(updated_len, new_len)?;
-            }
-            Ok(updated_len)
+            <Self as __PinaPodPatchInternal>::preflight_lens(self, data)
+                .map(|(_, updated_len)| updated_len)
         }
+        #[inline]
         fn initialized_len(&self) -> Result<usize, pina::pinapod::PinaPodError> {
             self.validate_inputs()?;
             let mut initialized_len = core::mem::size_of::<CompactStateHeader>();
             if let Some(value) = self.values {
-                let new_len = __pinapod_checked_mul(
-                    value.len(),
-                    core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>(),
-                )?;
+                let new_len = value.len()
+                    * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
                 initialized_len = __pinapod_checked_add(initialized_len, new_len)?;
             }
             Ok(initialized_len)
@@ -3683,15 +3725,21 @@ mod __pinapod_compact_CompactState {
         /// Apply the patch in place when `data` is large enough, or return
         /// `Ok(Err(required_len))` without mutating `data` when `data` must
         /// grow first.
+        #[inline]
         pub fn try_update_or_len(
             &self,
             data: &mut [u8],
         ) -> Result<Result<usize, usize>, pina::pinapod::PinaPodError> {
-            let expected_len = self.updated_len(data)?;
+            let (old_total, expected_len) = <Self as __PinaPodPatchInternal>::preflight_lens(
+                self,
+                data,
+            )?;
             if expected_len > data.len() {
                 return Ok(Err(expected_len));
             }
-            let mut writer = unsafe { <CompactStateMut<'_>>::new_unchecked(data) };
+            let mut writer = unsafe {
+                <CompactStateMut<'_>>::new_unchecked_with_len(data, old_total)
+            };
             if let Some(value) = self.values {
                 writer.__values_edit = Some((value.as_ptr() as *const u8, value.len()));
             }
@@ -3708,6 +3756,7 @@ mod __pinapod_compact_CompactState {
             Ok(Ok(encoded_len))
         }
         /// Apply the patch in place and return the new encoded length.
+        #[inline]
         pub fn update(
             &self,
             data: &mut [u8],
@@ -3717,6 +3766,7 @@ mod __pinapod_compact_CompactState {
                 Err(_) => Err(pina::pinapod::PinaPodError::BufferTooSmall),
             }
         }
+        #[inline]
         fn try_initialize(
             &self,
             data: &mut [u8],
@@ -3729,7 +3779,14 @@ mod __pinapod_compact_CompactState {
                 return Err(pina::pinapod::PinaPodError::BufferTooSmall);
             }
             let encoded_len = {
-                let mut writer = unsafe { <CompactStateMut<'_>>::new_unchecked(data) };
+                let mut writer = unsafe {
+                    <CompactStateMut<
+                        '_,
+                    >>::new_unchecked_with_len(
+                        data,
+                        core::mem::size_of::<CompactStateHeader>(),
+                    )
+                };
                 if let Some(value) = self.values {
                     writer.__values_edit = Some((
                         value.as_ptr() as *const u8,
@@ -3756,6 +3813,7 @@ mod __pinapod_compact_CompactState {
         /// Write the patch into an already-zeroed allocation and return the
         /// encoded length. A failure leaves the destination zeroed rather
         /// than partially patched.
+        #[inline]
         pub fn initialize_zeroed(
             &self,
             data: &mut [u8],
@@ -3769,6 +3827,7 @@ mod __pinapod_compact_CompactState {
         /// Write the patch into a fresh or zeroed allocation and return the
         /// encoded length. A failure leaves the destination zeroed rather
         /// than partially patched.
+        #[inline]
         pub fn initialize(
             &self,
             data: &mut [u8],
@@ -3785,27 +3844,32 @@ mod __pinapod_compact_CompactState {
         <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
         <u64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
     {
+        #[inline]
         fn updated_len(
             &self,
             data: &[u8],
         ) -> Result<usize, pina::pinapod::PinaPodError> {
             <CompactStatePatch<'__pinapod_patch>>::updated_len(self, data)
         }
+        #[inline]
         fn update(&self, data: &mut [u8]) -> Result<usize, pina::pinapod::PinaPodError> {
             <CompactStatePatch<'__pinapod_patch>>::update(self, data)
         }
+        #[inline]
         fn initialize(
             &self,
             data: &mut [u8],
         ) -> Result<usize, pina::pinapod::PinaPodError> {
             <CompactStatePatch<'__pinapod_patch>>::initialize(self, data)
         }
+        #[inline]
         fn try_update_or_len(
             &self,
             data: &mut [u8],
         ) -> Result<Result<usize, usize>, pina::pinapod::PinaPodError> {
             <CompactStatePatch<'__pinapod_patch>>::try_update_or_len(self, data)
         }
+        #[inline]
         fn initialize_zeroed(
             &self,
             data: &mut [u8],

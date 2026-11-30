@@ -102,16 +102,16 @@
 			"reason": "Approved by @ifiokjr on 2026-10-19 in #624: per-member join generations stop a re-added member drawing on a spending limit granted before they left (#581)."
 		},
 		"multisig_program/proposalClose": {
-			"baseRevision": "e68f8672d199eb2e6ddf0b33451cd59589054539",
-			"base": 3799,
-			"head": 3835,
-			"reason": "Approved by @ifiokjr on 2026-10-19 in #624: per-member join generations stop a re-added member drawing on a spending limit granted before they left (#581)."
+			"baseRevision": "fb6f778e1413f09675c64ecce57d4c3835f335de",
+			"base": 1567,
+			"head": 1576,
+			"reason": "Approved by @ifiokjr on 2026-11-30 for https://github.com/pina-rs/pina/pull/742: pinapod 0.4.11 single-pass compact validation and checked tail bounds (+9 CU on proposalClose while shrinking multisig_program by 736 B and cutting configExecute by 149 CU)."
 		},
 		"multisig_program/proposalCreate": {
-			"baseRevision": "e68f8672d199eb2e6ddf0b33451cd59589054539",
-			"base": 15435,
-			"head": 15586,
-			"reason": "Approved by @ifiokjr on 2026-10-19 in #624: per-member join generations stop a re-added member drawing on a spending limit granted before they left (#581)."
+			"baseRevision": "fb6f778e1413f09675c64ecce57d4c3835f335de",
+			"base": 6212,
+			"head": 6215,
+			"reason": "Approved by @ifiokjr on 2026-11-30 for https://github.com/pina-rs/pina/pull/742: pinapod 0.4.11 single-pass compact validation and checked tail bounds (+3 CU on proposalCreate while shrinking multisig_program by 736 B and cutting configExecute by 149 CU)."
 		},
 		"multisig_program/proposalReject": {
 			"baseRevision": "e68f8672d199eb2e6ddf0b33451cd59589054539",
@@ -126,10 +126,10 @@
 			"reason": "Approved by @ifiokjr on 2026-10-19 in #624: per-member join generations stop a re-added member drawing on a spending limit granted before they left (#581)."
 		},
 		"multisig_program/spendingLimitUse": {
-			"baseRevision": "e68f8672d199eb2e6ddf0b33451cd59589054539",
-			"base": 7517,
-			"head": 7574,
-			"reason": "Approved by @ifiokjr on 2026-10-19 in #624: per-member join generations stop a re-added member drawing on a spending limit granted before they left (#581)."
+			"baseRevision": "fb6f778e1413f09675c64ecce57d4c3835f335de",
+			"base": 4349,
+			"head": 4369,
+			"reason": "Approved by @ifiokjr on 2026-11-30 for https://github.com/pina-rs/pina/pull/742: pinapod 0.4.11 single-pass compact validation and checked tail bounds (+20 CU on spendingLimitUse while shrinking multisig_program by 736 B and cutting configExecute by 149 CU)."
 		},
 		"multisig_program/vaultExecute": {
 			"baseRevision": "e68f8672d199eb2e6ddf0b33451cd59589054539",
@@ -304,6 +304,12 @@
 			"base": 1731,
 			"head": 1737,
 			"reason": "Approved by @ifiokjr on 2026-10-29 for https://github.com/pina-rs/pina/pull/671: authenticate multisig configuration bootstrap. Measurements confirmed against this base in https://github.com/pina-rs/pina/actions/runs/41304167830. The matched fee update stays at 1731 CU; the new 1737 CU maximum covers treasury-update testing."
+		},
+		"compact_accounts_program/rename": {
+			"baseRevision": "fb6f778e1413f09675c64ecce57d4c3835f335de",
+			"base": 2999,
+			"head": 3005,
+			"reason": "Approved by @ifiokjr on 2026-11-30 for https://github.com/pina-rs/pina/pull/742: pinapod 0.4.11 single-pass compact validation and checked tail bounds (+6 CU on rename while shrinking compact_accounts_program by 920 B and cutting resize/initialize/write by 137/82/52 CU)."
 		}
 	},
 	"binarySizeApprovals": {
@@ -336,6 +342,12 @@
 			"base": 38464,
 			"head": 38512,
 			"reason": "Approved by @ifiokjr on 2026-11-29 for https://github.com/pina-rs/pina/pull/739: upstream pinocchio-token 0.8.0 changed legacy Account::from_account_view wrong-owner errors from InvalidAccountData to IncorrectProgramId (+48 B)."
+		},
+		"migrations_program": {
+			"baseRevision": "fb6f778e1413f09675c64ecce57d4c3835f335de",
+			"base": 36048,
+			"head": 36144,
+			"reason": "Approved by @ifiokjr on 2026-11-30 for https://github.com/pina-rs/pina/pull/742: pinapod 0.4.11 single-pass compact validation and checked tail bounds (+96 B on migrations_program while shrinking compact_accounts_program by 920 B, account_realloc_program by 872 B, and multisig_program by 736 B)."
 		}
 	}
 }
