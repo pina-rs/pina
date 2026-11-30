@@ -97,20 +97,12 @@ struct ComparisonOperator {
 }
 
 impl ComparisonOperator {
-	/// How many tokens the operator spans.
-	fn width(&self) -> usize {
-		match self.kind {
-			ComparisonKind::Lt | ComparisonKind::Gt => 1,
-			ComparisonKind::Eq | ComparisonKind::Ne | ComparisonKind::Le | ComparisonKind::Ge => 2,
-		}
-	}
-
-	/// Recognize an operator at this position.
+	/// Recognize an operator and its token width at this position.
 	///
 	/// `None` means the token begins a bound operand instead. A punct that
 	/// looks like a mistyped operator is an error, so `value = 2` is reported
 	/// rather than silently parsed as something else.
-	fn at(trees: &[TokenTree], index: usize) -> syn::Result<Option<Self>> {
+	fn at(trees: &[TokenTree], index: usize) -> syn::Result<Option<(Self, usize)>> {
 		let TokenTree::Punct(first) = &trees[index] else {
 			return Ok(None);
 		};
@@ -150,10 +142,13 @@ impl ComparisonOperator {
 			_ => return Ok(None),
 		};
 
-		Ok(Some(Self {
-			kind,
-			tokens: trees[index..index + width].iter().cloned().collect(),
-		}))
+		Ok(Some((
+			Self {
+				kind,
+				tokens: trees[index..index + width].iter().cloned().collect(),
+			},
+			width,
+		)))
 	}
 }
 
@@ -371,15 +366,17 @@ impl ComparisonRule {
 		let mut operators: Vec<ComparisonOperator> = Vec::new();
 		let mut current = TokenStream::new();
 
-		let mut index = 0;
-		while index < trees.len() {
-			if let Some(operator) = ComparisonOperator::at(trees, index)? {
-				index += operator.width();
+		let mut remaining = trees.iter().enumerate();
+		while let Some((index, tree)) = remaining.next() {
+			if let Some((operator, width)) = ComparisonOperator::at(trees, index)? {
+				if width == 2 {
+					remaining.next();
+				}
+
 				operands.push(core::mem::take(&mut current));
 				operators.push(operator);
 			} else {
-				current.extend([trees[index].clone()]);
-				index += 1;
+				current.extend([tree.clone()]);
 			}
 		}
 		operands.push(current);

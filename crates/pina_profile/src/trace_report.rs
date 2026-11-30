@@ -451,8 +451,9 @@ impl CallerChains {
 	fn push(&mut self, parent: Option<usize>, call_pc: u64) -> usize {
 		let links = &mut self.links;
 		*self.index.entry((parent, call_pc)).or_insert_with(|| {
+			let index = links.len();
 			links.push((parent, call_pc));
-			links.len() - 1
+			index
 		})
 	}
 
