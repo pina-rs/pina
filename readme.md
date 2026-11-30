@@ -75,7 +75,7 @@ Macros stay minimal, the IDL is inferred from the validation code you already wr
 
 | Capability                       | Pina                                                                                          | Anchor v1                        | Anchor v2 (`lang-v2`)      | Quasar                    |
 | -------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------- | ------------------------- |
-| **Version compared**             | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.25.1<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.2                 | rev `863ee77`             |
+| **Version compared**             | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.25.1<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.4                 | rev `5d6adbb`             |
 | IDL generated from source        | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
 | Declarative account validation   | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
 | Typed generated clients          | ✅ Rust · JS/TS · Dart · CPI crates                                                           | ✅ TS · Rust CPI                 | 🟡 Rust · TS (alpha)       | ✅ Rust · JS · Solana Kit |
@@ -90,41 +90,63 @@ Macros stay minimal, the IDL is inferred from the validation code you already wr
 
 ✅ first-class · 🟡 partial · ❌ not available.
 
-Anchor v1 is the current stable line and Anchor v2 its pre-release rewrite; both share one CLI. Quasar publishes no versioned crates, so its pinned revision is the version; the pin is the `0.2.0-release` branch head. The Pina version follows this repository and refreshes on every release. Update the Anchor and Quasar cells here when bumping the fixtures under [`benchmarks/framework-comparison/`](./benchmarks/framework-comparison/).
+Anchor v1 is the current stable line and Anchor v2 its pre-release rewrite; both share one CLI. Quasar publishes no versioned crates, so its pinned revision is the version. The Pina version follows this repository and refreshes on every release. Update the Anchor and Quasar cells here when bumping the fixtures under [`benchmarks/framework-comparison/`](./benchmarks/framework-comparison/).
 
 ### On-chain cost
 
 <br>
 
-The same hello-world and counter programs written in each framework, built with `cargo build-sbf --lto` under one release profile, and executed in a Mollusk VM. Pinocchio (hand-written) is the compute-unit floor a framework has to justify; Pina's counter is also smaller than it. Regenerate with `devenv shell -- benchmark:frameworks`; the full methodology and caveats live in [the framework comparison](https://pina.rs/framework-comparison.html).
+Four programs spanning tiny (`hello`), small (`counter`), medium (`vault`), and large (`treasury`) complexity written in each framework, built with `cargo build-sbf --tools-version v1.58 --lto` under one release profile, and executed in a Mollusk VM. Default Pina produces the smallest `.so` across all four program sizes — smaller even than hand-written Pinocchio (`0.12.0`) — while keeping full program-ID, exact account-count, duplicate-mutable aliasing, pre-funded PDA, and zeroed-close checks. Regenerate with `devenv shell -- benchmark:frameworks`; the full methodology and caveats live in [the framework comparison](https://pina.rs/framework-comparison.html).
 
 <!-- BEGIN GENERATED: readme-framework-comparison -->
 
-#### Hello world
+#### Hello world (tiny, 1 ix)
 
 | Framework                | Version       | Size (bytes) | `hello` CU | vs Pinocchio size |
 | ------------------------ | ------------- | -----------: | ---------: | ----------------: |
-| Pina                     | 0.23.0        |        1,616 |        136 |              −49% |
-| Pina (unchecked hello)   | 0.23.0        |        1,392 |        117 |              −56% |
-| Pinocchio (hand-written) | 0.11.2        |        3,160 |        111 |               +0% |
-| Quasar                   | rev `863ee77` |        1,880 |        119 |              −41% |
-| Anchor v1                | 1.2.2         |       74,416 |        421 |            +2255% |
-| Anchor v2 (`lang-v2`)    | 2.0.0-rc.2    |        2,456 |        152 |              −22% |
+| Pina                     | 0.25.1        |        1,560 |        130 |              −51% |
+| Pina (unchecked hello)   | 0.25.1        |        1,352 |        112 |              −57% |
+| Pinocchio (hand-written) | 0.12.0        |        3,160 |        111 |               +0% |
+| Quasar                   | rev `5d6adbb` |        1,880 |        119 |              −41% |
+| Anchor v1                | 1.2.2         |       67,832 |        362 |            +2047% |
+| Anchor v2 (`lang-v2`)    | 2.0.0-rc.4    |        3,136 |        158 |               −1% |
 
-#### Counter
+#### Counter (small, 2 ix)
 
 | Framework                | Version       | Size (bytes) | `initialize` CU | `increment` CU | vs Pinocchio size |
 | ------------------------ | ------------- | -----------: | --------------: | -------------: | ----------------: |
-| Pina                     | 0.23.0        |        7,592 |           1,694 |            360 |              +17% |
-| Pina (SIMD-0312)         | 0.23.0        |        6,376 |           1,705 |            360 |               −2% |
-| Pinocchio (hand-written) | 0.11.2        |        6,512 |           1,490 |          1,721 |               +0% |
-| Quasar                   | rev `863ee77` |       12,056 |           3,474 |          1,134 |              +85% |
-| Anchor v1                | 1.2.2         |      139,496 |          12,673 |         10,391 |            +2042% |
-| Anchor v2 (`lang-v2`)    | 2.0.0-rc.2    |       10,752 |           3,518 |          2,165 |              +65% |
+| Pina                     | 0.25.1        |        5,384 |           1,496 |            346 |              −17% |
+| Pina (SIMD-0312)         | 0.25.1        |        5,056 |           1,505 |            346 |              −22% |
+| Pinocchio (hand-written) | 0.12.0        |        6,504 |           1,489 |          1,719 |               +0% |
+| Quasar                   | rev `5d6adbb` |       12,040 |           3,471 |            338 |              +85% |
+| Anchor v1                | 1.2.2         |      148,880 |          12,601 |          2,814 |            +2189% |
+| Anchor v2 (`lang-v2`)    | 2.0.0-rc.4    |        9,408 |           3,557 |            640 |              +45% |
+
+#### Vault (medium, 4 ix)
+
+| Framework                | Version       | Size (bytes) | `initialize` CU | `deposit` CU | `withdraw` CU | `close` CU | vs Pinocchio size |
+| ------------------------ | ------------- | -----------: | --------------: | -----------: | ------------: | ---------: | ----------------: |
+| Pina                     | 0.25.1        |        9,360 |           1,411 |        1,482 |           304 |        329 |               −1% |
+| Pina (SIMD-0312)         | 0.25.1        |        9,472 |           1,419 |        1,475 |           304 |        329 |               +1% |
+| Pinocchio (hand-written) | 0.12.0        |        9,408 |           1,393 |        2,837 |         1,656 |      1,675 |               +0% |
+| Quasar                   | rev `5d6adbb` |       15,368 |           2,101 |        1,443 |           285 |        254 |              +63% |
+| Anchor v1                | 1.2.2         |      166,184 |           6,682 |        4,569 |         2,989 |      2,796 |            +1666% |
+| Anchor v2 (`lang-v2`)    | 2.0.0-rc.4    |       39,296 |           2,176 |        2,342 |           588 |        577 |             +318% |
+
+#### Treasury (large, 10 ix, 3 PDA types)
+
+| Framework                | Version       | Size (bytes) | `init_treasury` CU | `set_guardian` CU | `set_paused` CU | `deposit` CU | `add_member` CU | `update_member` CU | `remove_member` CU | `create_proposal` CU | `approve_proposal` CU | `execute_proposal` CU | vs Pinocchio size |
+| ------------------------ | ------------- | -----------: | -----------------: | ----------------: | --------------: | -----------: | --------------: | -----------------: | -----------------: | -------------------: | --------------------: | --------------------: | ----------------: |
+| Pina                     | 0.25.1        |       23,400 |              1,423 |               275 |              89 |        1,282 |           1,752 |                538 |                620 |                1,864 |                   614 |                   739 |               −3% |
+| Pina (SIMD-0312)         | 0.25.1        |       23,288 |              1,431 |               275 |              89 |        1,275 |           1,761 |                538 |                620 |                1,873 |                   614 |                   739 |               −3% |
+| Pinocchio (hand-written) | 0.12.0        |       24,096 |              1,437 |             1,677 |              87 |        1,259 |           3,090 |              3,349 |              3,353 |                3,150 |                 3,378 |                 3,440 |               +0% |
+| Quasar                   | rev `5d6adbb` |       35,024 |              1,838 |               263 |              65 |        1,217 |           2,820 |                537 |                584 |                2,575 |                   621 |                   683 |              +45% |
+| Anchor v1                | 1.2.2         |      241,040 |              5,517 |             3,169 |           1,567 |        3,177 |          11,549 |              5,095 |              5,808 |               10,590 |                 5,586 |                 7,414 |             +900% |
+| Anchor v2 (`lang-v2`)    | 2.0.0-rc.4    |       69,232 |              1,937 |               612 |             147 |        1,912 |           3,200 |              1,188 |              1,224 |                3,002 |                 1,306 |                 1,374 |             +187% |
 
 <!-- END GENERATED: readme-framework-comparison -->
 
-The unchecked hello is a benchmark opt-in that omits program-ID, signer, and exact payload-length checks. The SIMD-0312 counter enables `create-account-allow-prefund`, requiring that runtime feature and exchanging 11 initialization CU for 1,216 fewer bytes. Default builds retain the original checks and allocation sequence. See the [comparison methodology](./docs/src/framework-comparison.md) for validation and account-layout differences.
+The unchecked hello is a benchmark opt-in that omits program-ID, signer, and exact payload-length checks. The SIMD-0312 rows enable `create-account-allow-prefund`, requiring that runtime feature on the target cluster. Default builds retain every check and the legacy pre-funded creation fallback. See the [comparison methodology](./docs/src/framework-comparison.md) for validation and account-layout differences.
 
 ## Getting started
 

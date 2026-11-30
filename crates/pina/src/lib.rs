@@ -63,6 +63,8 @@ mod impls;
 pub mod introspection;
 mod migration;
 mod pda;
+#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+mod pda_sbf;
 mod pod;
 #[cfg(feature = "token")]
 pub mod token;
@@ -77,7 +79,11 @@ mod verification;
 #[doc(hidden)]
 pub use entry::__dispatch_entrypoint;
 #[doc(hidden)]
+pub use entry::__error_to_u64;
+#[doc(hidden)]
 pub use entry::__process_entrypoint;
+#[doc(hidden)]
+pub use entry::__result_to_u64;
 #[doc(hidden)]
 pub use entry::EntrypointInput;
 #[doc(hidden)]
@@ -88,6 +94,10 @@ pub use entry::ROUTE_EXACT;
 pub use entry::ROUTE_UNBOUNDED;
 #[doc(hidden)]
 pub use entry::RouteAccounts;
+#[doc(hidden)]
+pub use impls::__load_account_inlined;
+#[doc(hidden)]
+pub use impls::__load_account_mut_inlined;
 /// Re-export all proc macros from `pina_macros` when the `derive` feature is
 /// enabled.
 #[cfg(feature = "derive")]

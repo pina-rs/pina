@@ -25,8 +25,8 @@ pub(crate) const DUP_WRITABLE_MASK: u8 = 1;
 /// Bit flag set when the loader walk observed at least one duplicate marker.
 pub(crate) const DUP_ANY_MASK: u8 = 2;
 
-/// Shared-walk error sentinel outside the two duplicate bit flags.
-const WALK_ERR_INVALID_DATA: u8 = 4;
+/// Status returned by [`walk_accounts_shared`] on a forward duplicate marker.
+const WALK_SHARED_INVALID_DATA: u8 = 4;
 
 /// Sealed account slice returned by [`EntrypointInput::parse_route`].
 ///
@@ -68,6 +68,11 @@ pub struct EntrypointInput {
 }
 
 impl EntrypointInput {
+	#[cfg(test)]
+	pub(crate) const fn from_raw_for_test(input: *mut u8) -> Self {
+		Self { input }
+	}
+
 	/// Parses one route's accounts with the walk `MODE` selects:
 	/// [`ROUTE_EXACT`], [`ROUTE_BOUNDED`], or [`ROUTE_UNBOUNDED`].
 	///
@@ -107,6 +112,42 @@ impl EntrypointInput {
 		}
 	}
 
+	/// Parses an exact-count route whose static mutable slots fit in `MUT_MASK`,
+	/// fusing exact-count checking, record walking, and mutable-slot writability
+	/// verification in one pass.
+	///
+	/// When no duplicate accounts are present, every slot in `MUT_MASK` is
+	/// verified writable during the walk and `WRITABLE_PRECHECKED_MASK` is set
+	/// so `#[derive(Accounts)]` skips redundant per-field writability checks.
+	/// When duplicates are present, writability failure is deferred until after
+	/// alias checking so `DuplicateMutableAccount` keeps exact precedence.
+	///
+	/// # Errors
+	///
+	/// Returns `NotEnoughAccountKeys`, `TooManyAccountKeys`, or
+	/// `InvalidAccountData`.
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	pub fn parse_exact_route_with_mut<
+		const SLOTS: usize,
+		const SHARED: bool,
+		const MUT_MASK: u64,
+	>(
+		self,
+		slots: &mut [MaybeUninit<AccountView>; SLOTS],
+	) -> Result<RouteAccounts<'_>, u64> {
+		// SAFETY: `self` holds the loader's input and has not been walked.
+		unsafe {
+			let (accounts, dup_flags) =
+				parse_exact_accounts_with_mut::<SLOTS, SHARED, MUT_MASK>(self.input, slots)?;
+
+			Ok(RouteAccounts {
+				accounts: accounts.as_mut_slice(),
+				dup_flags,
+			})
+		}
+	}
+
 	/// Parses the first `MAX_ACCOUNTS` accounts and ignores any past them, as
 	/// `nostd_entrypoint!` does. The reserved `Migrate` route uses this, with
 	/// the same `SHARED` choice as [`Self::parse_route`].
@@ -125,6 +166,60 @@ impl EntrypointInput {
 		unsafe { parse_leading_accounts::<MAX_ACCOUNTS, SHARED>(self.input, slots) }
 			.map(|(accounts, _)| accounts)
 	}
+}
+
+/// Return-value adapter for [`__dispatch_entrypoint`].
+#[doc(hidden)]
+pub trait DispatchReturn {
+	fn into_status(self) -> u64;
+}
+
+impl DispatchReturn for ProgramResult {
+	#[inline(always)]
+	fn into_status(self) -> u64 {
+		__result_to_u64::<false>(self)
+	}
+}
+
+impl DispatchReturn for u64 {
+	#[inline(always)]
+	fn into_status(self) -> u64 {
+		self
+	}
+}
+
+/// Converts a [`ProgramResult`] into its SVM entrypoint status code.
+///
+/// On `Ok(())`, returns `pinocchio::SUCCESS` (`0`) directly at the route exit.
+/// On `Err(error)`, inlines conversion when `SHARED == false` (so small routers
+/// constant-fold built-in errors and shrink) and calls a single shared cold
+/// helper when `SHARED == true` (so large routers avoid duplicating error
+/// conversion across every route).
+#[doc(hidden)]
+#[inline(always)]
+pub fn __result_to_u64<const SHARED: bool>(result: ProgramResult) -> u64 {
+	let Err(error) = result else {
+		return pinocchio::SUCCESS;
+	};
+
+	if SHARED {
+		program_error_to_u64_outlined(error)
+	} else {
+		program_error_to_u64(error)
+	}
+}
+
+/// Converts a [`ProgramError`] into its SVM entrypoint status code.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __error_to_u64(error: ProgramError) -> u64 {
+	program_error_to_u64(error)
+}
+
+#[cold]
+#[inline(never)]
+fn program_error_to_u64_outlined(error: ProgramError) -> u64 {
+	program_error_to_u64(error)
 }
 
 /// The dispatch-first entrypoint: reads the instruction data from the pointer
@@ -147,10 +242,10 @@ impl EntrypointInput {
 	clippy::cast_ptr_alignment,
 	reason = "the loader 8-byte aligns its input region, including every u64 read here"
 )]
-pub unsafe fn __dispatch_entrypoint(
+pub unsafe fn __dispatch_entrypoint<R: DispatchReturn>(
 	input: *mut u8,
 	instruction_data: *const u8,
-	dispatch: fn(EntrypointInput, &Address, &[u8]) -> ProgramResult,
+	dispatch: fn(EntrypointInput, &Address, &[u8]) -> R,
 ) -> u64 {
 	// SAFETY: the loader writes the data length as an aligned `u64` directly
 	// before the data, the data follows, and the 32-byte program ID follows the
@@ -163,10 +258,71 @@ pub unsafe fn __dispatch_entrypoint(
 		(program_id, data)
 	};
 
-	match dispatch(EntrypointInput { input }, program_id, data) {
-		Ok(()) => pinocchio::SUCCESS,
-		Err(error) => error.into(),
+	dispatch(EntrypointInput { input }, program_id, data).into_status()
+}
+
+/// Converts a [`ProgramError`] into its SVM entrypoint status code.
+///
+/// `solana-program-error`'s `From<ProgramError> for u64` matches `Custom` and
+/// all 25 built-in variants in a single `match` returning 64-bit constants
+/// (`(2..=26) << 32`), which LLVM on SBF lowers as a ~976-byte binary-search
+/// tree whenever an error crosses an out-of-line boundary. Separating `Custom`
+/// leaves a pure dense mapping over the 25 built-in variants that LLVM can
+/// fold into a single linear addition and shift.
+#[cold]
+#[inline(always)]
+fn program_error_to_u64(error: ProgramError) -> u64 {
+	if let ProgramError::Custom(code) = error
+		&& code != 0
+	{
+		return u64::from(code);
 	}
+
+	builtin_program_error_to_u64(error)
+}
+
+/// Converts `Custom(0)` and all 25 built-in [`ProgramError`] variants to their
+/// SVM status code (`(1..=26) << 32`).
+///
+/// Every variant here maps linearly to `(tag + 1) << 32` with zero branches.
+///
+/// Passed by value intentionally: `ProgramError` fits in registers on SBF,
+/// whereas passing `&ProgramError` across an out-of-line call would spill it
+/// to the caller's stack.
+#[cold]
+#[inline]
+#[allow(clippy::needless_pass_by_value)]
+const fn builtin_program_error_to_u64(error: ProgramError) -> u64 {
+	let builtin: u64 = match error {
+		ProgramError::Custom(_) => 1,
+		ProgramError::InvalidArgument => 2,
+		ProgramError::InvalidInstructionData => 3,
+		ProgramError::InvalidAccountData => 4,
+		ProgramError::AccountDataTooSmall => 5,
+		ProgramError::InsufficientFunds => 6,
+		ProgramError::IncorrectProgramId => 7,
+		ProgramError::MissingRequiredSignature => 8,
+		ProgramError::AccountAlreadyInitialized => 9,
+		ProgramError::UninitializedAccount => 10,
+		ProgramError::NotEnoughAccountKeys => 11,
+		ProgramError::AccountBorrowFailed => 12,
+		ProgramError::MaxSeedLengthExceeded => 13,
+		ProgramError::InvalidSeeds => 14,
+		ProgramError::BorshIoError => 15,
+		ProgramError::AccountNotRentExempt => 16,
+		ProgramError::UnsupportedSysvar => 17,
+		ProgramError::IllegalOwner => 18,
+		ProgramError::MaxAccountsDataAllocationsExceeded => 19,
+		ProgramError::InvalidRealloc => 20,
+		ProgramError::MaxInstructionTraceLengthExceeded => 21,
+		ProgramError::BuiltinProgramsMustConsumeComputeUnits => 22,
+		ProgramError::InvalidAccountOwner => 23,
+		ProgramError::ArithmeticOverflow => 24,
+		ProgramError::Immutable => 25,
+		ProgramError::IncorrectAuthority => 26,
+	};
+
+	builtin << 32
 }
 
 /// [`EntrypointInput::parse_route`] mode for a route whose struct reads exactly
@@ -218,21 +374,285 @@ unsafe fn parse_exact_accounts<const N: usize, const SHARED: bool>(
 ) -> Result<(&mut [AccountView; N], u8), ProgramError> {
 	// SAFETY: the input begins with the account count as an aligned `u64`.
 	let count = unsafe { *input.cast::<u64>() } as usize;
-	if count < N {
-		return Err(ProgramError::NotEnoughAccountKeys);
-	}
-	if count > N {
-		return Err(PinaProgramError::TooManyAccountKeys.into());
+	if pinocchio::hint::unlikely(count != N) {
+		return Err(if count < N {
+			ProgramError::NotEnoughAccountKeys
+		} else {
+			PinaProgramError::TooManyAccountKeys.into()
+		});
 	}
 
 	// SAFETY: the input holds `N` records, and `slots` has `N` slots.
-	let dup_flags = unsafe { walk::<SHARED>(input, slots.as_mut_ptr().cast::<AccountView>(), N)? };
+	let dup_flags =
+		unsafe { walk::<SHARED, true>(input, slots.as_mut_ptr().cast::<AccountView>(), N)? };
 
 	// SAFETY: the walk initialized all `N` slots.
 	Ok((
 		unsafe { &mut *slots.as_mut_ptr().cast::<[AccountView; N]>() },
 		dup_flags,
 	))
+}
+
+/// Maximum fixed account count whose non-duplicate fast path is unrolled
+/// inline when `SHARED == true` (multi-route programs) before falling back to
+/// [`parse_exact_accounts_shared`].
+const INLINE_PRECHECK_FAST_LIMIT: usize = 4;
+
+/// Maximum fixed account count whose non-duplicate fast path is unrolled
+/// inline when `SHARED == false` (small routers with few routes).
+const INLINE_PRECHECK_FAST_LIMIT_UNSHARED: usize = 8;
+
+/// Walks exactly `N` serialized accounts, verifying exact count, mutable-slot
+/// writability, and mutable-slot aliasing.
+///
+/// For `N <= 4` (`N <= 8` when `SHARED == false`), the common non-duplicate
+/// writable path runs inline with zero function calls (skipping cursor
+/// advancement after the final slot), while any count mismatch, duplicate
+/// marker, or non-writable mutable slot falls back to the single shared
+/// [`parse_exact_accounts_shared`] helper so error codes, error precedence,
+/// and logging stay exact with minimal binary size.
+///
+/// # Safety
+///
+/// Same contract as [`parse_exact_accounts`], and `N <= 64`.
+#[inline(always)]
+#[allow(unsafe_code)]
+#[expect(
+	clippy::cast_ptr_alignment,
+	reason = "the loader 8-byte aligns its input region, including every u64 and leading u32 header read here"
+)]
+unsafe fn parse_exact_accounts_with_mut<const N: usize, const SHARED: bool, const MUT_MASK: u64>(
+	input: *mut u8,
+	slots: &mut [MaybeUninit<AccountView>; N],
+) -> Result<(&mut [AccountView; N], u8), u64> {
+	let views = slots.as_mut_ptr().cast::<AccountView>();
+
+	if const {
+		N <= if SHARED {
+			INLINE_PRECHECK_FAST_LIMIT
+		} else {
+			INLINE_PRECHECK_FAST_LIMIT_UNSHARED
+		}
+	} {
+		let fast_ok = 'fast: {
+			// SAFETY: the input begins with the account count as an aligned `u64`.
+			let count = unsafe { *input.cast::<u64>() } as usize;
+			if pinocchio::hint::unlikely(count != N) {
+				break 'fast false;
+			}
+
+			// SAFETY: the first record follows the eight-byte account count.
+			let mut cursor = unsafe { input.add(size_of::<u64>()) };
+			#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+			let mut i = if const { N > 0 } {
+				let account = cursor.cast::<RuntimeAccount>();
+				// On Solana SBF the loader always writes `NON_DUP_MARKER` for
+				// slot 0 because no earlier slot exists to duplicate.
+				if const { (MUT_MASK & 1) != 0 } {
+					// SAFETY: `cursor` points to slot 0's complete header.
+					if pinocchio::hint::unlikely(unsafe { (*account).is_writable == 0 }) {
+						break 'fast false;
+					}
+				}
+				// SAFETY: `account` is a complete non-duplicate record and `0 < N`.
+				unsafe {
+					#[cfg(feature = "account-resize")]
+					{
+						(*account).padding = u32::to_le_bytes((*account).data_len as u32);
+					}
+					views.write(AccountView::new_unchecked(account));
+					if const { N > 1 } {
+						cursor = cursor
+							.add(
+								size_of::<u64>()
+									+ STATIC_ACCOUNT_DATA + (*account).data_len as usize,
+							)
+							.map_addr(|address| {
+								(address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1)
+							});
+					}
+				}
+				1_usize
+			} else {
+				0_usize
+			};
+			#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+			let mut i = 0_usize;
+
+			while i < N {
+				let account = cursor.cast::<RuntimeAccount>();
+				let ok = if (MUT_MASK & (1_u64 << i)) != 0 {
+					// SAFETY: `cursor` is 8-byte aligned at record `i`; leading 4 bytes
+					// are `[borrow_state, is_signer, is_writable, executable]`.
+					let header = u32::from_le(unsafe { *account.cast::<u32>() });
+					(header & 0x00ff_00ff) == 0x0001_00ff
+				} else {
+					// SAFETY: `cursor` is at record `i`'s leading `borrow_state` marker.
+					unsafe { (*account).borrow_state == NON_DUP_MARKER }
+				};
+				if pinocchio::hint::unlikely(!ok) {
+					break 'fast false;
+				}
+				// SAFETY: `account` is a complete non-duplicate record and `i < N`.
+				unsafe {
+					#[cfg(feature = "account-resize")]
+					{
+						(*account).padding = u32::to_le_bytes((*account).data_len as u32);
+					}
+					views.add(i).write(AccountView::new_unchecked(account));
+					if i + 1 < N {
+						cursor = cursor
+							.add(
+								size_of::<u64>()
+									+ STATIC_ACCOUNT_DATA + (*account).data_len as usize,
+							)
+							.map_addr(|address| {
+								(address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1)
+							});
+					}
+				}
+				i += 1;
+			}
+			true
+		};
+
+		if pinocchio::hint::unlikely(!fast_ok) {
+			// SAFETY: caller upholds the loader input contract and `slots` has `N` slots.
+			let status = unsafe { parse_exact_accounts_shared(input, views, N, MUT_MASK) };
+			if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
+				return Err(status);
+			}
+		}
+	} else {
+		// SAFETY: caller upholds the loader input contract and `slots` has `N` slots.
+		let status = unsafe { parse_exact_accounts_shared(input, views, N, MUT_MASK) };
+		if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
+			return Err(status);
+		}
+	}
+
+	// SAFETY: the walk initialized all `N` slots and verified writability and aliasing.
+	Ok((unsafe { &mut *views.cast::<[AccountView; N]>() }, 0))
+}
+
+/// Out-of-line exact-count account walk shared by every simple-mutable exact
+/// route in a multi-route program.
+///
+/// For `N <= 4` (`N <= 8` when `SHARED == false`), this runs only on the cold
+/// anomaly path (count mismatch, duplicate marker, or read-only mutable slot).
+/// Checks `count == expected`, walks `expected` records directly, returns
+/// `pinocchio::SUCCESS` in one pass when no duplicate or read-only mutable slot
+/// is present, and otherwise delegates writability and pairwise aliasing
+/// verification to [`crate::traits::validate_mut_aliasing_64`]. Returns the
+/// exact SVM `u64` status code directly so callers need no error decoding.
+///
+/// # Safety
+///
+/// `input` must point to the loader's input buffer, `views` must be valid for
+/// `expected` writes, and `expected <= 64`.
+#[inline(never)]
+#[allow(unsafe_code)]
+#[expect(
+	clippy::cast_ptr_alignment,
+	reason = "the loader 8-byte aligns its input region, including every u64 read here"
+)]
+unsafe fn parse_exact_accounts_shared(
+	input: *mut u8,
+	views: *mut AccountView,
+	expected: usize,
+	mut_mask: u64,
+) -> u64 {
+	// SAFETY: the input begins with the account count as an aligned `u64`.
+	let count = unsafe { *input.cast::<u64>() } as usize;
+	if pinocchio::hint::unlikely(count != expected) {
+		return if count < expected {
+			builtin_program_error_to_u64(ProgramError::NotEnoughAccountKeys)
+		} else {
+			u64::from(PinaProgramError::TooManyAccountKeys as u32)
+		};
+	}
+
+	// SAFETY: the first record follows the eight-byte account count, and `views`
+	// has `expected` slots.
+	let mut cursor = unsafe { input.add(size_of::<u64>()) };
+	let mut slot = views;
+	let end = unsafe { views.add(expected) };
+	let mut has_dup = false;
+
+	while slot < end {
+		let account = cursor.cast::<RuntimeAccount>();
+		// SAFETY: `cursor` is at the start of the current record, which begins
+		// with its one-byte duplicate marker.
+		let marker = unsafe { (*account).borrow_state };
+
+		if marker == NON_DUP_MARKER {
+			// SAFETY: `account` is a complete record header and `slot < end`.
+			// Advancing past the final record lands at the aligned instruction-data
+			// length inside the loader input buffer.
+			unsafe {
+				#[cfg(feature = "account-resize")]
+				{
+					(*account).padding = u32::to_le_bytes((*account).data_len as u32);
+				}
+				slot.write(AccountView::new_unchecked(account));
+				let next = slot.add(1);
+				if next < end {
+					cursor = cursor
+						.add(size_of::<u64>() + STATIC_ACCOUNT_DATA + (*account).data_len as usize)
+						.map_addr(|address| {
+							(address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1)
+						});
+				}
+			}
+		} else {
+			let original = usize::from(marker);
+			// SAFETY: `views <= slot < end` within the same `slots` array.
+			let index = unsafe { slot.offset_from(views) as usize };
+			if original >= index {
+				return builtin_program_error_to_u64(ProgramError::InvalidAccountData);
+			}
+			has_dup = true;
+			// SAFETY: slot `original` is below `index`, so it was written above,
+			// and a duplicate record is eight bytes long.
+			unsafe {
+				slot.write(*views.add(original));
+				cursor = cursor.add(size_of::<u64>());
+			}
+		}
+
+		// SAFETY: `slot < end = views.add(expected)`.
+		slot = unsafe { slot.add(1) };
+	}
+
+	if pinocchio::hint::likely(!has_dup) {
+		let mut mask = mut_mask;
+		let mut check = views;
+		while mask != 0 {
+			if (mask & 1) != 0 {
+				// SAFETY: `mut_mask` only sets bits `< expected`, all initialized above.
+				if pinocchio::hint::unlikely(!unsafe { *check }.is_writable()) {
+					break;
+				}
+			}
+			mask >>= 1;
+			// SAFETY: advances within `views..=views.add(expected)`.
+			check = unsafe { check.add(1) };
+		}
+		if pinocchio::hint::likely(mask == 0) {
+			return pinocchio::SUCCESS;
+		}
+	}
+
+	// `validate_mut_aliasing_64` checks every `mut_mask` slot's writability
+	// (logging via `log_not_writable`) and pairwise aliasing, returning `0/1/2`
+	// for ok / `InvalidAccountData` / `DuplicateMutableAccount`.
+	// SAFETY: all `expected` slots were initialized in the loop above.
+	let slice = unsafe { core::slice::from_raw_parts(views, expected) };
+	match crate::traits::validate_mut_aliasing_64(slice, mut_mask) {
+		0 => pinocchio::SUCCESS,
+		1 => builtin_program_error_to_u64(ProgramError::InvalidAccountData),
+		_ => u64::from(PinaProgramError::DuplicateMutableAccount as u32),
+	}
 }
 
 /// Walks the loader's serialized accounts into `slots` when the input holds at
@@ -272,7 +692,7 @@ unsafe fn parse_bounded_accounts<const N: usize, const SHARED: bool>(
 
 	let views = slots.as_mut_ptr().cast::<AccountView>();
 	// SAFETY: the input holds `count` records, and `count <= N` slots exist.
-	let dup_flags = unsafe { walk::<SHARED>(input, views, count)? };
+	let dup_flags = unsafe { walk::<SHARED, false>(input, views, count)? };
 
 	// SAFETY: the walk initialized the first `count` slots.
 	Ok((
@@ -294,7 +714,7 @@ unsafe fn parse_bounded_accounts<const N: usize, const SHARED: bool>(
 /// The contract of [`walk_accounts`].
 #[inline(always)]
 #[allow(unsafe_code)]
-unsafe fn walk<const SHARED: bool>(
+unsafe fn walk<const SHARED: bool, const FIXED_COUNT: bool>(
 	input: *mut u8,
 	views: *mut AccountView,
 	count: usize,
@@ -302,7 +722,7 @@ unsafe fn walk<const SHARED: bool>(
 	if !SHARED {
 		// SAFETY: the caller upholds `walk_accounts`'s contract.
 		return unsafe {
-			walk_accounts(input, views, count, Ok, || {
+			walk_accounts::<FIXED_COUNT, _>(input, views, count, Ok, || {
 				Err(ProgramError::InvalidAccountData)
 			})
 		};
@@ -310,7 +730,7 @@ unsafe fn walk<const SHARED: bool>(
 
 	// SAFETY: the caller upholds `walk_accounts`'s contract.
 	let status = unsafe { walk_accounts_shared(input, views, count) };
-	if pinocchio::hint::unlikely(status == WALK_ERR_INVALID_DATA) {
+	if pinocchio::hint::unlikely(status == WALK_SHARED_INVALID_DATA) {
 		return Err(ProgramError::InvalidAccountData);
 	}
 
@@ -319,7 +739,7 @@ unsafe fn walk<const SHARED: bool>(
 
 /// [`walk_accounts`] as the one out-of-line copy every route of a program
 /// calls. It returns either the duplicate bit flags (`0`, `2`, or `3`) or
-/// [`WALK_ERR_INVALID_DATA`] (`4`) in a single register.
+/// [`WALK_SHARED_INVALID_DATA`] (`4`) in a single register.
 ///
 /// # Safety
 ///
@@ -329,12 +749,12 @@ unsafe fn walk<const SHARED: bool>(
 unsafe fn walk_accounts_shared(input: *mut u8, views: *mut AccountView, count: usize) -> u8 {
 	// SAFETY: the caller upholds `walk_accounts`'s contract.
 	unsafe {
-		walk_accounts(
+		walk_accounts::<false, _>(
 			input,
 			views,
 			count,
 			|dup_flags| dup_flags,
-			|| WALK_ERR_INVALID_DATA,
+			|| WALK_SHARED_INVALID_DATA,
 		)
 	}
 }
@@ -353,13 +773,19 @@ unsafe fn walk_accounts_shared(input: *mut u8, views: *mut AccountView, count: u
 /// walks still return `Result<u8, ProgramError>` directly without an extra
 /// `status == WALK_ERR_INVALID_DATA` check.
 ///
+/// When `FIXED_COUNT` is true (constant `count` from [`parse_exact_accounts`]),
+/// peeling slot 0, skipping the final cursor advance, and using constant-offset
+/// duplicate loads lets LLVM fully unroll and SROA small exact routes into
+/// registers. When `FIXED_COUNT` is false (dynamic `count`), keeping one simple
+/// loop from index 0 avoids preheader setup and per-iteration branch overhead.
+///
 /// # Safety
 ///
 /// `input` must point to the loader's input buffer, which holds at least
 /// `count` account records, and `views` must be valid for `count` writes.
 #[inline(always)]
 #[allow(unsafe_code)]
-unsafe fn walk_accounts<R>(
+unsafe fn walk_accounts<const FIXED_COUNT: bool, R>(
 	input: *mut u8,
 	views: *mut AccountView,
 	count: usize,
@@ -368,8 +794,32 @@ unsafe fn walk_accounts<R>(
 ) -> R {
 	// SAFETY: the first record follows the eight-byte account count.
 	let mut cursor = unsafe { input.add(size_of::<u64>()) };
-	let mut index = 0;
 	let mut dup_flags = 0_u8;
+
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	let mut index = if FIXED_COUNT && count > 0 {
+		let account = cursor.cast::<RuntimeAccount>();
+		// SAFETY: On Solana SBF the loader always writes `NON_DUP_MARKER` for
+		// slot 0 because no earlier slot exists to duplicate.
+		unsafe {
+			let data_len = (*account).data_len as usize;
+			#[cfg(feature = "account-resize")]
+			{
+				(*account).padding = u32::to_le_bytes(data_len as u32);
+			}
+			views.write(AccountView::new_unchecked(account));
+			if count > 1 {
+				cursor = input
+					.add(size_of::<u64>() + size_of::<u64>() + STATIC_ACCOUNT_DATA + data_len)
+					.map_addr(|address| (address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1));
+			}
+		}
+		1_usize
+	} else {
+		0_usize
+	};
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	let mut index = 0_usize;
 
 	while index < count {
 		let account = cursor.cast::<RuntimeAccount>();
@@ -382,14 +832,19 @@ unsafe fn walk_accounts<R>(
 			// so the view slot exists; the next record starts after the header,
 			// the data, the growth region, and the eight-byte rent epoch, aligned.
 			unsafe {
+				let data_len = (*account).data_len as usize;
 				#[cfg(feature = "account-resize")]
 				{
-					(*account).padding = u32::to_le_bytes((*account).data_len as u32);
+					(*account).padding = u32::to_le_bytes(data_len as u32);
 				}
 				views.add(index).write(AccountView::new_unchecked(account));
-				cursor = cursor
-					.add(size_of::<u64>() + STATIC_ACCOUNT_DATA + (*account).data_len as usize)
-					.map_addr(|address| (address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1));
+				if !FIXED_COUNT || index + 1 < count {
+					cursor = cursor
+						.add(size_of::<u64>() + STATIC_ACCOUNT_DATA + data_len)
+						.map_addr(|address| {
+							(address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1)
+						});
+				}
 			}
 		} else {
 			let original = usize::from(marker);
@@ -397,9 +852,18 @@ unsafe fn walk_accounts<R>(
 				return on_invalid();
 			}
 			// SAFETY: slot `original` is below `index`, so it was written above,
-			// and a duplicate record is eight bytes long.
+			// and a duplicate record is eight bytes long. Using constant-offset
+			// reads for `FIXED_COUNT` with `index <= 2` avoids dynamic indexing
+			// into `views` when `count <= 3` is unrolled, letting LLVM SROA keep
+			// every account view in registers instead of spilling to stack memory.
 			unsafe {
-				let view = *views.add(original);
+				let view = if FIXED_COUNT && index == 1 {
+					*views
+				} else if FIXED_COUNT && index == 2 {
+					if original == 0 { *views } else { *views.add(1) }
+				} else {
+					*views.add(original)
+				};
 				dup_flags |= DUP_ANY_MASK;
 				dup_flags |= u8::from(view.is_writable());
 				views.add(index).write(view);
@@ -449,7 +913,7 @@ unsafe fn parse_leading_accounts<const MAX_ACCOUNTS: usize, const SHARED: bool>(
 	let views = slots.as_mut_ptr().cast::<AccountView>();
 	// SAFETY: the input holds at least `count` records, and `count <=
 	// MAX_ACCOUNTS` slots exist.
-	let dup_flags = unsafe { walk::<SHARED>(input, views, count)? };
+	let dup_flags = unsafe { walk::<SHARED, false>(input, views, count)? };
 
 	// SAFETY: the walk initialized the first `count` slots.
 	Ok((
@@ -458,16 +922,208 @@ unsafe fn parse_leading_accounts<const MAX_ACCOUNTS: usize, const SHARED: bool>(
 	))
 }
 
+/// Copies an earlier initialized account view into `slot` for a duplicate marker.
+///
+/// Marked `#[cold]` so LLVM lays duplicate handling out of line and lets the
+/// non-duplicate fast path fall straight through without a jump per account.
+#[cold]
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn clone_duplicate_account(slot: *mut AccountView, base: *const AccountView, marker: u8) {
+	// SAFETY: duplicate markers reference an already-initialized slot below `slot`.
+	unsafe {
+		slot.write(*base.add(usize::from(marker)));
+	}
+}
+
+/// Deserialize a single non-first account record at `cursor` into `slot`.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn deserialize_next_account(
+	cursor: *mut u8,
+	slot: *mut AccountView,
+	base: *const AccountView,
+) -> *mut u8 {
+	let account = cursor.cast::<RuntimeAccount>();
+	// SAFETY: `account` points to the start of a serialized account record.
+	let marker = unsafe { (*account).borrow_state };
+	if marker == NON_DUP_MARKER {
+		// SAFETY: `account` is a complete non-duplicated record and `slot` is
+		// within the initialized output buffer. Reading `data_len` once avoids
+		// reloading it after writing `padding` under `account-resize`.
+		unsafe {
+			slot.write(AccountView::new_unchecked(account));
+			let data_len = (*account).data_len as usize;
+			#[cfg(feature = "account-resize")]
+			{
+				(*account).padding = u32::to_le_bytes(data_len as u32);
+			}
+			cursor
+				.add(size_of::<u64>() + STATIC_ACCOUNT_DATA + data_len)
+				.map_addr(|address| (address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1))
+		}
+	} else {
+		// SAFETY: duplicate markers reference an already-initialized slot below
+		// `slot` and occupy 8 bytes in the serialized input buffer.
+		unsafe {
+			clone_duplicate_account(slot, base, marker);
+			cursor.add(size_of::<u64>())
+		}
+	}
+}
+
+/// Deserialize slot 0 (which is always non-duplicated) and advance `cursor`
+/// directly from `first_ptr`, keeping `cursor` in the same register as the
+/// `total == 0` path so `total == 0` jumps directly to instruction-data reads
+/// with zero register copies.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn deserialize_first_account(first_ptr: *mut u8, base: *mut AccountView) -> *mut u8 {
+	let first = first_ptr.cast::<RuntimeAccount>();
+	// SAFETY: `total >= 1`, `MAX_ACCOUNTS >= 1`, and slot 0 is always
+	// non-duplicated directly after the 8-byte account count.
+	unsafe {
+		let data_len = (*first).data_len as usize;
+		#[cfg(feature = "account-resize")]
+		{
+			(*first).padding = u32::to_le_bytes(data_len as u32);
+		}
+		base.write(AccountView::new_unchecked(first));
+		first_ptr
+			.add(size_of::<u64>() + STATIC_ACCOUNT_DATA + data_len)
+			.map_addr(|address| (address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1))
+	}
+}
+
+#[inline(always)]
+#[allow(unsafe_code)]
+#[expect(
+	clippy::cast_ptr_alignment,
+	reason = "the loader 8-byte aligns its input region, including every u64 read here"
+)]
+unsafe fn deserialize_input<const MAX_ACCOUNTS: usize>(
+	input: *mut u8,
+	accounts: &mut [MaybeUninit<AccountView>; MAX_ACCOUNTS],
+) -> (&'static Address, usize, &'static [u8]) {
+	const {
+		assert!(MAX_ACCOUNTS > 0, "MAX_ACCOUNTS must be at least 1");
+		assert!(
+			MAX_ACCOUNTS <= pinocchio::MAX_TX_ACCOUNTS,
+			"MAX_ACCOUNTS must be less than or equal to MAX_TX_ACCOUNTS"
+		);
+	}
+
+	// SAFETY: the input begins with the account count as an aligned `u64`,
+	// followed immediately by either record 0 or the instruction data length.
+	let total = unsafe { *input.cast::<u64>() } as usize;
+	let first_ptr = unsafe { input.add(size_of::<u64>()) };
+	let mut cursor = first_ptr;
+	let mut processed = total;
+
+	if pinocchio::hint::likely(total == 1) {
+		let base = accounts.as_mut_ptr().cast::<AccountView>();
+		// SAFETY: `total == 1` and `MAX_ACCOUNTS >= 1`.
+		cursor = unsafe { deserialize_first_account(first_ptr, base) };
+	} else if total > 1 {
+		let base = accounts.as_mut_ptr().cast::<AccountView>();
+		// SAFETY: `total >= 2` and `MAX_ACCOUNTS >= 1`.
+		cursor = unsafe { deserialize_first_account(first_ptr, base) };
+
+		let capped = if MAX_ACCOUNTS < pinocchio::MAX_TX_ACCOUNTS {
+			total.min(MAX_ACCOUNTS)
+		} else {
+			total
+		};
+		let mut to_skip = total - capped;
+		processed = capped;
+
+		if pinocchio::hint::likely(capped == 2) {
+			// SAFETY: `capped == 2 <= MAX_ACCOUNTS`, so slot 1 exists.
+			cursor = unsafe { deserialize_next_account(cursor, base.add(1), base) };
+		} else if capped == 3 {
+			// SAFETY: `capped == 3 <= MAX_ACCOUNTS`, so slots 1..=2 exist.
+			unsafe {
+				cursor = deserialize_next_account(cursor, base.add(1), base);
+				cursor = deserialize_next_account(cursor, base.add(2), base);
+			}
+		} else if capped > 3 {
+			let mut remaining = capped - 1;
+			let mut slot = unsafe { base.add(1) };
+
+			while remaining >= 4 {
+				// SAFETY: at least 4 slots remain within `capped <= MAX_ACCOUNTS`.
+				unsafe {
+					cursor = deserialize_next_account(cursor, slot, base);
+					cursor = deserialize_next_account(cursor, slot.add(1), base);
+					cursor = deserialize_next_account(cursor, slot.add(2), base);
+					cursor = deserialize_next_account(cursor, slot.add(3), base);
+					slot = slot.add(4);
+				}
+				remaining -= 4;
+			}
+			if (remaining & 2) != 0 {
+				// SAFETY: at least 2 slots remain within `capped <= MAX_ACCOUNTS`.
+				unsafe {
+					cursor = deserialize_next_account(cursor, slot, base);
+					cursor = deserialize_next_account(cursor, slot.add(1), base);
+					slot = slot.add(2);
+				}
+			}
+			if (remaining & 1) != 0 {
+				// SAFETY: 1 slot remains within `capped <= MAX_ACCOUNTS`.
+				unsafe {
+					cursor = deserialize_next_account(cursor, slot, base);
+				}
+			}
+		}
+
+		if MAX_ACCOUNTS < pinocchio::MAX_TX_ACCOUNTS {
+			while to_skip > 0 {
+				to_skip -= 1;
+				let account = cursor.cast::<RuntimeAccount>();
+				// SAFETY: `account` points to the serialized account record.
+				if unsafe { (*account).borrow_state } == NON_DUP_MARKER {
+					// SAFETY: advance past the entire non-duplicated record.
+					cursor = unsafe {
+						let data_len = (*account).data_len as usize;
+						cursor
+							.add(size_of::<u64>() + STATIC_ACCOUNT_DATA + data_len)
+							.map_addr(|address| {
+								(address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1)
+							})
+					};
+				} else {
+					// SAFETY: a duplicate record is 8 bytes long.
+					cursor = unsafe { cursor.add(size_of::<u64>()) };
+				}
+			}
+		}
+	}
+
+	// SAFETY: after all account records, the loader serializes the 8-byte
+	// instruction-data length, the instruction-data bytes, and the 32-byte
+	// program ID.
+	unsafe {
+		let instruction_data_len = *cursor.cast::<u64>() as usize;
+		let instruction_data_ptr = cursor.add(size_of::<u64>());
+		let instruction_data =
+			core::slice::from_raw_parts(instruction_data_ptr, instruction_data_len);
+		let program_id = &*instruction_data_ptr
+			.add(instruction_data_len)
+			.cast::<Address>();
+
+		(program_id, processed, instruction_data)
+	}
+}
+
 /// Deserializes the loader's input, runs `process_instruction`, and returns
 /// its result as the entrypoint's `u64` status.
 ///
-/// This is `pinocchio::entrypoint::process_entrypoint` with one difference:
-/// the `ProgramError` is converted to its status code inline. Pinocchio keeps
-/// that conversion in an `#[inline(never)]` function, an 864-byte comparison
-/// tree that every program carries even when each error it returns is a
-/// constant. Inlined, an error returned by value folds to its code where it is
-/// returned, and the tree is only emitted for errors the compiler cannot see
-/// through, such as those from an outlined helper or a CPI.
+/// Uses [`deserialize_input`] (strict-provenance binary-decomposed unrolling
+/// with 1- and 2-account fast paths) while keeping `ProgramError::into`
+/// directly on the cold error arm so LLVM neither hoists shifts across the
+/// `Ok(())` return nor merges inlined error paths into a dynamic `ProgramResult`
+/// epilogue.
 ///
 /// # Safety
 ///
@@ -482,10 +1138,10 @@ pub unsafe fn __process_entrypoint<const MAX_ACCOUNTS: usize>(
 	process_instruction: fn(&Address, &mut [AccountView], &[u8]) -> ProgramResult,
 ) -> u64 {
 	let mut accounts = [const { MaybeUninit::<AccountView>::uninit() }; MAX_ACCOUNTS];
-	// SAFETY: the caller upholds `deserialize`'s contract for `input`.
+	// SAFETY: the caller upholds `deserialize_input`'s contract for `input`.
 	let (program_id, count, instruction_data) =
-		unsafe { pinocchio::entrypoint::deserialize::<MAX_ACCOUNTS>(input, &mut accounts) };
-	// SAFETY: `deserialize` initialized the first `count` slots, and `count`
+		unsafe { deserialize_input::<MAX_ACCOUNTS>(input, &mut accounts) };
+	// SAFETY: `deserialize_input` initialized the first `count` slots, and `count`
 	// never exceeds `MAX_ACCOUNTS`.
 	let accounts = unsafe {
 		core::slice::from_raw_parts_mut(accounts.as_mut_ptr().cast::<AccountView>(), count)
@@ -1274,22 +1930,58 @@ mod tests {
 			..proptest::prelude::ProptestConfig::default()
 		})]
 
-		/// For any input the runtime can write, the prefix walk finds the views
-		/// pinocchio's deserializer finds with the same array, and leaves the
-		/// input byte for byte as it does, including the original data lengths
-		/// `account-resize` records.
+		/// For any input the runtime can write, the prefix walk and
+		/// `deserialize_input` find the views pinocchio's deserializer finds
+		/// with the same array, and leave the input byte for byte as it does,
+		/// including the original data lengths `account-resize` records.
 		#[test]
 		fn prefix_walk_matches_pinocchio_deserialize(layout in layouts(), shared in proptest::bool::ANY) {
 			let (expected, expected_input) = deserialized::<8>(&layout);
 			let (actual, actual_input) = walked::<8>(&layout, shared);
-			proptest::prop_assert_eq!(actual, Ok(expected));
-			proptest::prop_assert_eq!(actual_input, expected_input);
+			proptest::prop_assert_eq!(actual, Ok(expected.clone()));
+			proptest::prop_assert_eq!(actual_input, expected_input.clone());
+
+			// `deserialize_input` must match `pinocchio::entrypoint::deserialize`
+			// on account view offsets, count, program ID, instruction data, and
+			// modified input bytes (`account-resize` padding).
+			let mut custom_input = serialize(&layout, &[1, 2, 3]);
+			let mut custom_views = slots::<8>();
+			// SAFETY: `custom_input` is a complete loader input built by `serialize`.
+			let (pid, count, data) = unsafe {
+				deserialize_input::<8>(custom_input.as_mut_ptr().cast(), &mut custom_views)
+			};
+			// SAFETY: `deserialize_input` initialized the first `count` slots.
+			let custom_accounts = unsafe {
+				core::slice::from_raw_parts(custom_views.as_ptr().cast::<AccountView>(), count)
+			};
+			proptest::prop_assert_eq!(pid, &PROGRAM_ID);
+			proptest::prop_assert_eq!(data, &[1, 2, 3]);
+			proptest::prop_assert_eq!(offsets(custom_accounts, custom_input.as_ptr()), expected);
+			proptest::prop_assert_eq!(custom_input, expected_input);
 
 			// A smaller array reads the leading accounts and ignores the rest.
 			let (expected, expected_input) = deserialized::<3>(&layout);
 			let (actual, actual_input) = walked::<3>(&layout, shared);
 			proptest::prop_assert_eq!(actual, Ok(expected.clone()));
-			proptest::prop_assert_eq!(actual_input, expected_input);
+			proptest::prop_assert_eq!(actual_input, expected_input.clone());
+
+			let mut capped_input = serialize(&layout, &[1, 2, 3]);
+			let mut capped_views = slots::<3>();
+			// SAFETY: `capped_input` is a complete loader input built by `serialize`.
+			let (pid, count, data) = unsafe {
+				deserialize_input::<3>(capped_input.as_mut_ptr().cast(), &mut capped_views)
+			};
+			// SAFETY: `deserialize_input` initialized the first `count` slots.
+			let capped_accounts = unsafe {
+				core::slice::from_raw_parts(capped_views.as_ptr().cast::<AccountView>(), count)
+			};
+			proptest::prop_assert_eq!(pid, &PROGRAM_ID);
+			proptest::prop_assert_eq!(data, &[1, 2, 3]);
+			proptest::prop_assert_eq!(
+				offsets(capped_accounts, capped_input.as_ptr()),
+				expected.clone()
+			);
+			proptest::prop_assert_eq!(capped_input, expected_input);
 
 			// The bounded walk reads the same accounts when they fit its array,
 			// and rejects the input when they do not.
@@ -1305,6 +1997,369 @@ mod tests {
 			} else {
 				proptest::prop_assert_eq!(bounded, Err(PinaProgramError::TooManyAccountKeys.into()));
 			}
+		}
+	}
+
+	#[test]
+	fn deserialize_input_covers_all_counts_duplicates_and_skip_paths() {
+		let ix_data = [1, 2, 3];
+
+		macro_rules! check_case {
+			($max:expr, $layout:expr) => {{
+				let layout = $layout;
+				let (expected_offsets, expected_buf) = deserialized::<$max>(&layout);
+				let mut input = serialize(&layout, &ix_data);
+				let mut views = slots::<$max>();
+				// SAFETY: `input` is a complete loader input built by `serialize`.
+				let (pid, count, data) =
+					unsafe { deserialize_input::<$max>(input.as_mut_ptr().cast(), &mut views) };
+				// SAFETY: `deserialize_input` initialized the first `count` slots.
+				let accounts = unsafe {
+					core::slice::from_raw_parts(views.as_ptr().cast::<AccountView>(), count)
+				};
+				assert_eq!(pid, &PROGRAM_ID);
+				assert_eq!(data, &ix_data);
+				assert_eq!(offsets(accounts, input.as_ptr()), expected_offsets);
+				assert_eq!(input, expected_buf);
+			}};
+		}
+
+		let w = |address: u8, data_len: u8| Slot::WritableAccount { address, data_len };
+
+		// 0 accounts (fast return).
+		check_case!(2, []);
+		// 1 account (`total == 1` fast path).
+		check_case!(1, [w(1, 3)]);
+		// `total == 2, MAX == 1` (`capped == 1`, skips duplicate tail).
+		check_case!(1, [w(1, 3), Slot::Duplicate(0)]);
+		// 2 accounts (`capped == 2`, duplicate at slot 1).
+		check_case!(2, [w(1, 5), Slot::Duplicate(0)]);
+		// 3 accounts (`capped == 3`, non-dup + dup).
+		check_case!(3, [w(1, 0), w(2, 7), Slot::Duplicate(0)]);
+		// `total > MAX_ACCOUNTS`: skips both a non-dup and a duplicate tail account.
+		check_case!(
+			2,
+			[w(1, 1), Slot::Duplicate(0), w(3, 9), Slot::Duplicate(0)]
+		);
+		// `capped == 8` with `MAX_TX_ACCOUNTS`: exercises the 4-wide unrolled loop
+		// (`remaining = 7 -> 3`), the `& 2` tail, and the `& 1` tail while keeping
+		// total serialized buffer size tiny under Miri.
+		check_case!(
+			{ pinocchio::MAX_TX_ACCOUNTS },
+			[
+				w(1, 0),
+				Slot::Duplicate(0),
+				w(3, 11),
+				Slot::Duplicate(0),
+				Slot::Duplicate(2),
+				Slot::Duplicate(0),
+				Slot::Duplicate(2),
+				Slot::Duplicate(0),
+			]
+		);
+	}
+
+	#[test]
+	fn parse_exact_route_with_mut_handles_over_inline_limit() {
+		const OVER_LIMIT: usize = INLINE_PRECHECK_FAST_LIMIT + 1;
+		let all_writable_layout = core::array::from_fn::<Slot, OVER_LIMIT, _>(|index| {
+			Slot::WritableAccount {
+				address: (index + 1) as u8,
+				data_len: 0,
+			}
+		});
+
+		// Happy path for `N > INLINE_PRECHECK_FAST_LIMIT` goes straight through
+		// `parse_exact_accounts_shared`.
+		let mut ok_input = serialize(&all_writable_layout, &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let route = EntrypointInput {
+			input: ok_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b10010>(&mut views)
+		.unwrap();
+		assert_eq!(route.into_accounts().len(), OVER_LIMIT);
+
+		// Read-only duplicate on non-mutable slots succeeds via
+		// `validate_mut_aliasing_64` returning 0.
+		let mut ro_dup_layout = all_writable_layout;
+		ro_dup_layout[0] = Slot::Account {
+			address: 1,
+			data_len: 0,
+		};
+		ro_dup_layout[2] = Slot::Duplicate(0);
+		let mut ro_dup_input = serialize(&ro_dup_layout, &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let route = EntrypointInput {
+			input: ro_dup_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b10010>(&mut views)
+		.unwrap();
+		assert_eq!(route.into_accounts().len(), OVER_LIMIT);
+
+		// Forward duplicate marker (`original >= index`) fails with `InvalidAccountData`.
+		let mut fwd_dup_layout = all_writable_layout;
+		fwd_dup_layout[1] = Slot::Duplicate(2);
+		let mut fwd_dup_input = serialize(&fwd_dup_layout, &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let err = EntrypointInput {
+			input: fwd_dup_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b11>(&mut views)
+		.err();
+		assert_eq!(err, Some(u64::from(ProgramError::InvalidAccountData)));
+
+		// Fewer than `OVER_LIMIT` accounts fails with `NotEnoughAccountKeys`.
+		let mut short_input = serialize(&all_writable_layout[..OVER_LIMIT - 1], &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let err = EntrypointInput {
+			input: short_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b11>(&mut views)
+		.err();
+		assert_eq!(err, Some(u64::from(ProgramError::NotEnoughAccountKeys)));
+
+		// More than `OVER_LIMIT` accounts fails with `TooManyAccountKeys`.
+		let mut long_layout = all_writable_layout.to_vec();
+		long_layout.push(Slot::Account {
+			address: 99,
+			data_len: 0,
+		});
+		let mut long_input = serialize(&long_layout, &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let err = EntrypointInput {
+			input: long_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b11>(&mut views)
+		.err();
+		assert_eq!(
+			err,
+			Some(u64::from(ProgramError::from(
+				PinaProgramError::TooManyAccountKeys
+			)))
+		);
+
+		// Duplicate mutable slots fail with `DuplicateMutableAccount`.
+		let mut dup_layout = all_writable_layout;
+		dup_layout[1] = Slot::Duplicate(0);
+		let mut dup_input = serialize(&dup_layout, &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let err = EntrypointInput {
+			input: dup_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b11>(&mut views)
+		.err();
+		assert_eq!(
+			err,
+			Some(u64::from(ProgramError::from(
+				PinaProgramError::DuplicateMutableAccount
+			)))
+		);
+
+		// Non-writable mutable slot at bit 0 and at bit 4 both fail with `InvalidAccountData`.
+		let mut ro_layout = all_writable_layout;
+		ro_layout[0] = Slot::Account {
+			address: 1,
+			data_len: 0,
+		};
+		let mut ro_input = serialize(&ro_layout, &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let err = EntrypointInput {
+			input: ro_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b11>(&mut views)
+		.err();
+		assert_eq!(err, Some(u64::from(ProgramError::InvalidAccountData)));
+
+		let mut ro_high_layout = all_writable_layout;
+		ro_high_layout[4] = Slot::Account {
+			address: 5,
+			data_len: 0,
+		};
+		let mut ro_high_input = serialize(&ro_high_layout, &[1]);
+		let mut views = slots::<OVER_LIMIT>();
+		let err = EntrypointInput {
+			input: ro_high_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<OVER_LIMIT, true, 0b10000>(&mut views)
+		.err();
+		assert_eq!(err, Some(u64::from(ProgramError::InvalidAccountData)));
+
+		// Inline fast path (`N <= INLINE_PRECHECK_FAST_LIMIT`) covers happy path
+		// and fallback on count mismatch, duplicate, and read-only mutable slot.
+		let inline_layout = [
+			Slot::WritableAccount {
+				address: 1,
+				data_len: 3,
+			},
+			Slot::Account {
+				address: 2,
+				data_len: 5,
+			},
+			Slot::WritableAccount {
+				address: 3,
+				data_len: 0,
+			},
+		];
+		let mut inline_ok = serialize(&inline_layout, &[1]);
+		let mut views = slots::<3>();
+		let route = EntrypointInput {
+			input: inline_ok.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<3, true, 0b101>(&mut views)
+		.unwrap();
+		assert_eq!(route.into_accounts().len(), 3);
+
+		let mut inline_short = serialize(&inline_layout[..2], &[1]);
+		let mut views = slots::<3>();
+		assert_eq!(
+			EntrypointInput {
+				input: inline_short.as_mut_ptr().cast(),
+			}
+			.parse_exact_route_with_mut::<3, true, 0b101>(&mut views)
+			.err(),
+			Some(u64::from(ProgramError::NotEnoughAccountKeys))
+		);
+
+		let mut inline_ro = inline_layout;
+		inline_ro[2] = Slot::Account {
+			address: 3,
+			data_len: 0,
+		};
+		let mut inline_ro_input = serialize(&inline_ro, &[1]);
+		let mut views = slots::<3>();
+		assert_eq!(
+			EntrypointInput {
+				input: inline_ro_input.as_mut_ptr().cast(),
+			}
+			.parse_exact_route_with_mut::<3, true, 0b101>(&mut views)
+			.err(),
+			Some(u64::from(ProgramError::InvalidAccountData))
+		);
+
+		let mut inline_dup = inline_layout;
+		inline_dup[2] = Slot::Duplicate(0);
+		let mut inline_dup_input = serialize(&inline_dup, &[1]);
+		let mut views = slots::<3>();
+		assert_eq!(
+			EntrypointInput {
+				input: inline_dup_input.as_mut_ptr().cast(),
+			}
+			.parse_exact_route_with_mut::<3, true, 0b101>(&mut views)
+			.err(),
+			Some(u64::from(ProgramError::from(
+				PinaProgramError::DuplicateMutableAccount
+			)))
+		);
+	}
+
+	#[test]
+	fn dispatch_return_and_status_helpers_cover_inline_and_shared_paths() {
+		assert_eq!(DispatchReturn::into_status(Ok(())), pinocchio::SUCCESS);
+		assert_eq!(
+			DispatchReturn::into_status(Err(ProgramError::InvalidInstructionData)),
+			u64::from(ProgramError::InvalidInstructionData)
+		);
+		assert_eq!(DispatchReturn::into_status(0x1234_u64), 0x1234_u64);
+
+		assert_eq!(__result_to_u64::<false>(Ok(())), pinocchio::SUCCESS);
+		assert_eq!(__result_to_u64::<true>(Ok(())), pinocchio::SUCCESS);
+
+		// Verify every single `ProgramError` variant (all 25 built-ins plus
+		// `Custom(0)`, `Custom(1)`, `Custom(42)`, and `Custom(u32::MAX)`)
+		// matches `u64::from(error)` through both inline and outlined paths.
+		let all_errors = [
+			ProgramError::Custom(0),
+			ProgramError::Custom(1),
+			ProgramError::Custom(42),
+			ProgramError::Custom(u32::MAX),
+			ProgramError::InvalidArgument,
+			ProgramError::InvalidInstructionData,
+			ProgramError::InvalidAccountData,
+			ProgramError::AccountDataTooSmall,
+			ProgramError::InsufficientFunds,
+			ProgramError::IncorrectProgramId,
+			ProgramError::MissingRequiredSignature,
+			ProgramError::AccountAlreadyInitialized,
+			ProgramError::UninitializedAccount,
+			ProgramError::NotEnoughAccountKeys,
+			ProgramError::AccountBorrowFailed,
+			ProgramError::MaxSeedLengthExceeded,
+			ProgramError::InvalidSeeds,
+			ProgramError::BorshIoError,
+			ProgramError::AccountNotRentExempt,
+			ProgramError::UnsupportedSysvar,
+			ProgramError::IllegalOwner,
+			ProgramError::MaxAccountsDataAllocationsExceeded,
+			ProgramError::InvalidRealloc,
+			ProgramError::MaxInstructionTraceLengthExceeded,
+			ProgramError::BuiltinProgramsMustConsumeComputeUnits,
+			ProgramError::InvalidAccountOwner,
+			ProgramError::ArithmeticOverflow,
+			ProgramError::Immutable,
+			ProgramError::IncorrectAuthority,
+		];
+		for error in all_errors {
+			let expected = u64::from(error.clone());
+			assert_eq!(
+				__result_to_u64::<false>(Err(error.clone())),
+				expected,
+				"{error:?}"
+			);
+			assert_eq!(
+				__result_to_u64::<true>(Err(error.clone())),
+				expected,
+				"{error:?}"
+			);
+			assert_eq!(__error_to_u64(error.clone()), expected, "{error:?}");
+		}
+	}
+
+	#[test]
+	fn walk_accounts_handles_duplicates_at_indices_one_two_and_three() {
+		// Duplicate at index 2 referencing slot 0 and slot 1, plus index 3 referencing slot 2.
+		for (layout, expected_addrs) in [
+			(
+				[
+					Slot::Account {
+						address: 10,
+						data_len: 0,
+					},
+					Slot::Duplicate(0),
+					Slot::Duplicate(0),
+					Slot::Duplicate(1),
+				],
+				[10_u8, 10, 10, 10],
+			),
+			(
+				[
+					Slot::Account {
+						address: 10,
+						data_len: 0,
+					},
+					Slot::Account {
+						address: 20,
+						data_len: 0,
+					},
+					Slot::Duplicate(1),
+					Slot::Duplicate(2),
+				],
+				[10_u8, 20, 20, 20],
+			),
+		] {
+			let mut input = serialize(&layout, &[1]);
+			let mut views = slots::<4>();
+			let route = EntrypointInput {
+				input: input.as_mut_ptr().cast(),
+			}
+			.parse_route::<4, ROUTE_EXACT, false>(&mut views)
+			.unwrap();
+			let addrs: Vec<u8> = route
+				.into_accounts()
+				.iter()
+				.map(|account| account.address().as_ref()[0])
+				.collect();
+			assert_eq!(addrs, expected_addrs);
 		}
 	}
 }

@@ -42,6 +42,11 @@ minimum_test_timeout = 120
 # `crates/pina/src/verification*` holds the Kani proof harnesses. They compile
 # only under `cfg(kani)`, so `cargo test` never builds them and every mutant in
 # them would be reported as missed. The Kani tier verifies them instead.
+#
+# `crates/pina/src/pda_sbf.rs` holds SBF-only PDA hashing and verification
+# kernels compiled exclusively under `any(target_os = "solana", target_arch =
+# "bpf")`. Host `cargo test` never builds them; the real-runtime Mollusk and
+# Surfpool SBF suites verify them instead.
 exclude_globs = [
 	"codama/**",
 	"examples/**",
@@ -51,9 +56,15 @@ exclude_globs = [
 	"**/*_test.rs",
 	"**/*tests.rs",
 	"target/**",
+	"crates/pina/src/pda_sbf.rs",
 	"crates/pina/src/verification.rs",
 	"crates/pina/src/verification/**",
 ]
+
+# `log_remap_custom_error` and `__log_remap_custom_error` only call
+# `solana-program-log`, whose host build compiles to `core::hint::black_box`
+# with no observable effect under host `cargo test`.
+exclude_re = ["^crates/pina/src/utils\\.rs:.*log_remap_custom_error"]
 
 # Emit the JSON report for CI post-processing.
 output = "target/mutants"

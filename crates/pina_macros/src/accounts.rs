@@ -10,7 +10,6 @@ use syn::Expr;
 use syn::Ident;
 use syn::Type;
 
-#[cfg(feature = "validation")]
 use crate::args::AccountsField;
 use crate::args::AccountsInput;
 #[cfg(feature = "validation")]
@@ -173,7 +172,12 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			)
 			.to_compile_error();
 		}
-		let parse_field = match field_kind {
+		field_kinds.push((field, field_kind));
+	}
+
+	let emit_parse_field = |field: &AccountsField, field_kind: AccountFieldKind| {
+		let ident = &field.ident;
+		match field_kind {
 			AccountFieldKind::Mutable => quote! { let #ident = cursor.next_mut()?; },
 			AccountFieldKind::Immutable => quote! { let #ident = cursor.next()?; },
 			AccountFieldKind::OptionalMutable => {
@@ -186,9 +190,32 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 				let ty = &field.ty;
 				quote! { let #ident = <#ty as #crate_path::ParseAccounts>::__parse_accounts_inlined(cursor)?; }
 			}
-		};
-		parse_fields.push(parse_field);
-		field_kinds.push((field, field_kind));
+		}
+	};
+
+	let mut imm_run = 0_usize;
+	for (index, (field, kind)) in field_kinds.iter().enumerate() {
+		match kind {
+			AccountFieldKind::Immutable => {
+				imm_run += 1;
+			}
+			AccountFieldKind::Mutable => {
+				let run_len = imm_run + 1;
+				let is_last = index + 1 == field_kinds.len();
+				if run_len >= 3 || (run_len == 2 && is_last) {
+					let min = proc_macro2::Literal::usize_suffixed(run_len);
+					let insert_at = parse_fields.len() - imm_run;
+					parse_fields.insert(insert_at, quote! { cursor.__require_len(#min)?; });
+				}
+				imm_run = 0;
+			}
+			AccountFieldKind::OptionalImmutable
+			| AccountFieldKind::OptionalMutable
+			| AccountFieldKind::Nested => {
+				imm_run = 0;
+			}
+		}
+		parse_fields.push(emit_parse_field(field, *kind));
 	}
 
 	// A positional field after an optional field is rejected at compile time.
@@ -562,6 +589,20 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			) -> ::core::result::Result<Self, #crate_path::ProgramError> {
 				let parsed =
 					#crate_path::__parse_derived_route::<Self, #finish_exact_const>(program_id, route)?;
+				#validate_parsed
+
+				Ok(parsed)
+			}
+
+			#[inline(always)]
+			fn __try_from_prechecked_route(
+				program_id: &#crate_path::Address,
+				route: #crate_path::RouteAccounts<#lifetime>,
+			) -> ::core::result::Result<Self, #crate_path::ProgramError> {
+				let parsed = #crate_path::__parse_derived_route_prechecked::<
+					Self,
+					#finish_exact_const,
+				>(program_id, route)?;
 				#validate_parsed
 
 				Ok(parsed)
@@ -1246,5 +1287,122 @@ mod tests {
 		})
 		.to_string();
 		assert!(unknown_option.contains("`unique`"));
+	}
+
+	#[test]
+	fn require_len_coalescing_rules_match_mutable_run_boundaries() {
+		let imm_imm_mut = expand(quote! {
+			#[derive(Accounts)]
+			struct ThreeRun<'a> {
+				a: &'a AccountView,
+				b: &'a AccountView,
+				c: &'a mut AccountView,
+				d: &'a AccountView,
+			}
+		})
+		.to_string();
+		let req_pos = imm_imm_mut.find("__require_len (3usize)");
+		let a_pos = imm_imm_mut.find("let a = cursor . next () ? ;");
+		assert!(
+			req_pos.is_some() && a_pos.is_some() && req_pos < a_pos,
+			"expected __require_len(3usize) before `let a`: {imm_imm_mut}"
+		);
+
+		let four_run = expand(quote! {
+			#[derive(Accounts)]
+			struct FourRun<'a> {
+				a: &'a AccountView,
+				b: &'a AccountView,
+				c: &'a AccountView,
+				d: &'a mut AccountView,
+				e: &'a AccountView,
+			}
+		})
+		.to_string();
+		assert!(
+			four_run.contains("__require_len (4usize)"),
+			"expected 4-field run to emit __require_len(4usize): {four_run}"
+		);
+
+		let trailing_imm_mut = expand(quote! {
+			#[derive(Accounts)]
+			struct TrailingTwoRun<'a> {
+				a: &'a AccountView,
+				b: &'a mut AccountView,
+			}
+		})
+		.to_string();
+		assert!(
+			trailing_imm_mut.contains("__require_len (2usize)"),
+			"expected trailing 2-field run to emit __require_len(2usize): {trailing_imm_mut}"
+		);
+
+		let non_trailing_imm_mut = expand(quote! {
+			#[derive(Accounts)]
+			struct NonTrailingTwoRun<'a> {
+				a: &'a AccountView,
+				b: &'a mut AccountView,
+				c: &'a AccountView,
+			}
+		})
+		.to_string();
+		assert!(
+			!non_trailing_imm_mut.contains("__require_len"),
+			"expected non-trailing 2-field run not to emit __require_len: {non_trailing_imm_mut}"
+		);
+
+		let trailing_single_mut = expand(quote! {
+			#[derive(Accounts)]
+			struct TrailingSingleMut<'a> {
+				a: &'a mut AccountView,
+			}
+		})
+		.to_string();
+		assert!(
+			!trailing_single_mut.contains("__require_len"),
+			"expected trailing single mut not to emit __require_len: {trailing_single_mut}"
+		);
+
+		let leading_mut = expand(quote! {
+			#[derive(Accounts)]
+			struct LeadingMut<'a> {
+				a: &'a mut AccountView,
+				b: &'a AccountView,
+				c: &'a AccountView,
+			}
+		})
+		.to_string();
+		assert!(
+			!leading_mut.contains("__require_len"),
+			"expected leading mut run not to emit __require_len: {leading_mut}"
+		);
+
+		let imm_nested_mut = expand(quote! {
+			#[derive(Accounts)]
+			struct ImmNestedMut<'a> {
+				a: &'a AccountView,
+				nested: InnerAccounts<'a>,
+				b: &'a mut AccountView,
+			}
+		})
+		.to_string();
+		assert!(
+			!imm_nested_mut.contains("__require_len"),
+			"expected nested account to reset immutable run: {imm_nested_mut}"
+		);
+
+		let imm_then_opt = expand(quote! {
+			#[derive(Accounts)]
+			struct ImmThenOpt<'a> {
+				a: &'a AccountView,
+				b: &'a AccountView,
+				c: Option<&'a AccountView>,
+			}
+		})
+		.to_string();
+		assert!(
+			!imm_then_opt.contains("__require_len"),
+			"expected run ending on optional not to emit __require_len: {imm_then_opt}"
+		);
 	}
 }

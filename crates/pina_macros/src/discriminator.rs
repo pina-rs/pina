@@ -15,6 +15,38 @@ pub(crate) fn expand(
 	args: proc_macro2::TokenStream,
 	input: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
+	expand_with_resolver(args, input, crate::migration::instruction_envelope_gate)
+}
+
+fn expand_with_resolver(
+	args: proc_macro2::TokenStream,
+	input: proc_macro2::TokenStream,
+	resolve_envelope_gate: impl FnOnce(
+		&syn::Ident,
+	)
+		-> syn::Result<Option<crate::migration::InstructionEnvelopeGate>>,
+) -> proc_macro2::TokenStream {
+	let item_enum: ItemEnum = match syn::parse2(input) {
+		Ok(v) => v,
+		Err(e) => return e.to_compile_error(),
+	};
+
+	// A program whose manifest records enveloped instruction contracts pins
+	// its instruction space to the versions the deployed program knows, so a
+	// zero-field instruction is version-gated exactly like one with a payload.
+	let envelope_gate = match resolve_envelope_gate(&item_enum.ident) {
+		Ok(value) => value,
+		Err(error) => return error.to_compile_error(),
+	};
+
+	expand_with_envelope_gate(args, item_enum, envelope_gate.as_ref())
+}
+
+pub(crate) fn expand_with_envelope_gate(
+	args: proc_macro2::TokenStream,
+	mut item_enum: ItemEnum,
+	envelope_gate: Option<&crate::migration::InstructionEnvelopeGate>,
+) -> proc_macro2::TokenStream {
 	let nested_metas = match NestedMeta::parse_meta_list(args) {
 		Ok(value) => value,
 		Err(e) => return e.into_compile_error(),
@@ -40,11 +72,6 @@ pub(crate) fn expand(
 		}
 	};
 
-	let mut item_enum: ItemEnum = match syn::parse2(input) {
-		Ok(v) => v,
-		Err(e) => return e.to_compile_error(),
-	};
-
 	let enum_name = item_enum.ident.clone();
 
 	let DiscriminatorArgs {
@@ -68,7 +95,11 @@ pub(crate) fn expand(
 	// The entrypoint is generated before the enum is finalized so its
 	// diagnostics point at the enum and its variants.
 	let entrypoint_expansion = if entrypoint.is_present() {
-		match crate::entrypoint::expand(&args, &mut item_enum) {
+		match crate::entrypoint::expand_with_envelope_gate(
+			&args,
+			&mut item_enum,
+			envelope_gate.is_some(),
+		) {
 			Ok(value) => Some(value),
 			Err(error) => return error.to_compile_error(),
 		}
@@ -135,20 +166,6 @@ pub(crate) fn expand(
 			);
 		};
 	};
-
-	// A program whose manifest records enveloped instruction contracts pins
-	// its instruction space to the versions the deployed program knows, so a
-	// zero-field instruction is version-gated exactly like one with a payload.
-	let envelope_gate = match crate::migration::instruction_envelope_gate(&enum_name) {
-		Ok(value) => value,
-		Err(error) => return error.to_compile_error(),
-	};
-	let into_discriminator = if let Some(gate) = &envelope_gate {
-		gate.implementation(crate_path, &enum_name, primitive)
-	} else {
-		quote! { #crate_path::into_discriminator!(#enum_name, #primitive); }
-	};
-
 	let mut consts = Vec::new();
 	let mut match_arms = Vec::new();
 	let mut reserved_assertions = Vec::new();
@@ -190,6 +207,12 @@ pub(crate) fn expand(
 			.to_compile_error();
 		}
 	}
+
+	let into_discriminator = if let Some(gate) = envelope_gate {
+		gate.implementation(crate_path, &enum_name, primitive)
+	} else {
+		quote! { #crate_path::into_discriminator!(#enum_name, #primitive); }
+	};
 
 	let implementations = quote! {
 		#primitive_width_assertion
@@ -327,5 +350,28 @@ mod tests {
 
 		assert!(expanded.contains("#[macro_export]"), "marker: {expanded}");
 		assert!(expanded.contains("__pina_entrypoint_must_be_unique_per_program"));
+	}
+
+	#[test]
+	fn expand_reports_non_enum_and_envelope_gate_errors() {
+		let non_enum = expand_with(
+			quote::quote!(),
+			quote::quote!(
+				pub struct NotAnEnum;
+			),
+		);
+		assert!(non_enum.contains("compile_error"), "got: {non_enum}");
+
+		let gate_err = super::expand_with_resolver(
+			quote::quote!(),
+			quote::quote!(
+				pub enum Instruction {
+					Run = 0,
+				}
+			),
+			|ident| Err(syn::Error::new_spanned(ident, "broken manifest")),
+		)
+		.to_string();
+		assert!(gate_err.contains("broken manifest"), "got: {gate_err}");
 	}
 }

@@ -149,15 +149,18 @@ impl ::pina::IntoDiscriminator for PdaDisc {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }
@@ -559,7 +562,7 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         pina::ProgramError,
     > {
         let account_view = *account;
-        let state = pina::AsAccount::as_account::<Self>(account, program_id)?;
+        let state = pina::__load_account_inlined::<Self>(account, program_id)?;
         if !pina::is_derived_address(
             account_view.address(),
             &Self::seeds(authority).as_slices(),
@@ -583,7 +586,7 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         pina::ProgramError,
     > {
         let account_view = *account;
-        let state = pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
+        let state = pina::__load_account_mut_inlined::<Self>(account, program_id)?;
         if !pina::is_derived_address(
             account_view.address(),
             &Self::seeds(authority).as_slices(),
@@ -608,7 +611,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         pina::Ref<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = pina::AsAccount::as_account::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority);
         let Some((expected_address, canonical_bump)) = pina::try_find_program_address(
@@ -617,7 +620,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -636,7 +639,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         pina::RefMut<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority);
         let Some((expected_address, canonical_bump)) = pina::try_find_program_address(
@@ -645,7 +648,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -1578,7 +1581,7 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::ProgramError,
     > {
         let account_view = *account;
-        let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
+        let state = ::pina::__load_account_inlined::<Self>(account, program_id)?;
         if !::pina::is_derived_address(
             account_view.address(),
             &Self::seeds(authority, amount, side, tag, width, height).as_slices(),
@@ -1607,7 +1610,7 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::ProgramError,
     > {
         let account_view = *account;
-        let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
+        let state = ::pina::__load_account_mut_inlined::<Self>(account, program_id)?;
         if !::pina::is_derived_address(
             account_view.address(),
             &Self::seeds(authority, amount, side, tag, width, height).as_slices(),
@@ -1637,7 +1640,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority, amount, side, tag, width, height);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -1646,7 +1649,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -1670,7 +1673,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
         let seeds = Self::seeds(authority, amount, side, tag, width, height);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -1679,7 +1682,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -2552,7 +2555,7 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::ProgramError,
     > {
         let account_view = *account;
-        let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
+        let state = ::pina::__load_account_inlined::<Self>(account, program_id)?;
         if !::pina::is_derived_address(
             account_view.address(),
             &Self::seeds(owner).as_slices(),
@@ -2576,7 +2579,7 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::ProgramError,
     > {
         let account_view = *account;
-        let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
+        let state = ::pina::__load_account_mut_inlined::<Self>(account, program_id)?;
         if !::pina::is_derived_address(
             account_view.address(),
             &Self::seeds(owner).as_slices(),
@@ -2601,7 +2604,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
         let seeds = Self::seeds(owner);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -2610,7 +2613,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)
@@ -2629,7 +2632,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_address = *account.address();
+        let account_view = *account;
         let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
         let seeds = Self::seeds(owner);
         let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
@@ -2638,7 +2641,7 @@ Use this method when an untrusted caller chooses which account the handler loads
         ) else {
             return Err(::pina::ProgramError::InvalidSeeds);
         };
-        if account_address != expected_address || state.bump != canonical_bump {
+        if account_view.address() != &expected_address || state.bump != canonical_bump {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
         Ok(state)

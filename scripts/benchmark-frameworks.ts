@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
-// Builds the same two programs with five Solana frameworks and records what
-// each one costs on-chain: deployed size in bytes, and the compute units the
-// instruction actually consumes inside a Mollusk VM.
+// Builds the same four programs (hello, counter, vault, treasury) with five
+// Solana frameworks and records what each one costs on-chain: deployed size in
+// bytes, and the compute units the instruction actually consumes inside a
+// Mollusk VM.
 //
 // The programs live in `benchmarks/framework-comparison/programs`. Each is a
 // standalone crate so the foreign framework revisions it pins cannot leak into
@@ -27,10 +28,9 @@ import {
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
-/// The programs compared, in report order. Both are deliberately tiny: the
-/// difference between frameworks is the framework's own dispatch, validation
-/// and entrypoint code, not application logic.
-const PROGRAMS = ["hello", "counter"];
+/// The programs compared, in report order, spanning tiny (1 ix), small (2 ix),
+/// medium (4 ix), and large (10 ix, 3 PDA types) program sizes.
+const PROGRAMS = ["hello", "counter", "vault", "treasury"];
 
 interface Framework {
 	/// Directory name under `programs/<program>/`.
@@ -44,12 +44,14 @@ interface Framework {
 	crateName: string;
 	/// Optional features for explicitly labelled benchmark variants.
 	features?: string[];
-	/// Instruction data per instruction, as hex.
+	/// Instruction discriminator prefixes per instruction, as hex.
 	data: Record<string, string>;
-	/// Whether `initialize` reads the PDA bump from its instruction data.
+	/// Whether PDA-creating instructions read the bump from instruction data.
 	initializeTakesBump?: boolean;
 	/// Counter account layout, which the frameworks disagree about.
 	counterAccount: AccountLayout;
+	/// Vault state account size (for pre-fund rent verification).
+	vaultAccountSize?: number;
 }
 
 /// Where the counter program keeps the bump and the count.
@@ -99,9 +101,87 @@ function pinaVersion(root: string): string {
 	return match[1];
 }
 
+const NUMBERED_VAULT_DATA: Record<string, string> = {
+	initialize: "00",
+	deposit: "01",
+	withdraw: "02",
+	close: "03",
+};
+
+const ANCHOR_VAULT_DATA: Record<string, string> = {
+	initialize: anchorDiscriminator("initialize"),
+	deposit: anchorDiscriminator("deposit"),
+	withdraw: anchorDiscriminator("withdraw"),
+	close: anchorDiscriminator("close"),
+};
+
+const NUMBERED_TREASURY_DATA: Record<string, string> = {
+	init_treasury: "00",
+	set_guardian: "01",
+	set_paused: "02",
+	deposit: "03",
+	add_member: "04",
+	update_member: "05",
+	remove_member: "06",
+	create_proposal: "07",
+	approve_proposal: "08",
+	execute_proposal: "09",
+};
+
+const ANCHOR_TREASURY_DATA: Record<string, string> = {
+	init_treasury: anchorDiscriminator("init_treasury"),
+	set_guardian: anchorDiscriminator("set_guardian"),
+	set_paused: anchorDiscriminator("set_paused"),
+	deposit: anchorDiscriminator("deposit"),
+	add_member: anchorDiscriminator("add_member"),
+	update_member: anchorDiscriminator("update_member"),
+	remove_member: anchorDiscriminator("remove_member"),
+	create_proposal: anchorDiscriminator("create_proposal"),
+	approve_proposal: anchorDiscriminator("approve_proposal"),
+	execute_proposal: anchorDiscriminator("execute_proposal"),
+};
+
+function numberedDataFor(
+	program: string,
+	emptyHello = false,
+): Record<string, string> {
+	switch (program) {
+		case "hello":
+			return { hello: emptyHello ? "" : "00" };
+		case "counter":
+			return { initialize: "00", increment: "01" };
+		case "vault":
+			return NUMBERED_VAULT_DATA;
+		case "treasury":
+			return NUMBERED_TREASURY_DATA;
+		default:
+			fail(`unknown program ${program}`);
+	}
+}
+
+function anchorDataFor(program: string): Record<string, string> {
+	switch (program) {
+		case "hello":
+			return { hello: anchorDiscriminator("hello") };
+		case "counter":
+			return {
+				initialize: anchorDiscriminator("initialize"),
+				increment: anchorDiscriminator("increment"),
+			};
+		case "vault":
+			return ANCHOR_VAULT_DATA;
+		case "treasury":
+			return ANCHOR_TREASURY_DATA;
+		default:
+			fail(`unknown program ${program}`);
+	}
+}
+
 /// The framework list for one program. Pina, Pinocchio and Quasar number their
 /// instructions from zero; Anchor hashes the handler name instead.
 function frameworksFor(program: string, root: string): Framework[] {
+	const hasSimd0312 = program === "counter" || program === "vault" ||
+		program === "treasury";
 	return [
 		{
 			directory: "pina",
@@ -109,10 +189,11 @@ function frameworksFor(program: string, root: string): Framework[] {
 			version: pinaVersion(root),
 			crateName: `${program}_pina`,
 			// Pina and Pinocchio pass the bump in, so they skip the PDA search
-			// the other two pay for during `initialize`.
-			data: { hello: "00", initialize: "00", increment: "01" },
+			// the other two pay for during account creation.
+			data: numberedDataFor(program),
 			initializeTakesBump: true,
 			counterAccount: BUMP_THEN_COUNT,
+			vaultAccountSize: 50,
 		},
 		...(program === "hello"
 			? [{
@@ -125,49 +206,46 @@ function frameworksFor(program: string, root: string): Framework[] {
 				counterAccount: BUMP_THEN_COUNT,
 			}]
 			: []),
-		...(program === "counter"
+		...(hasSimd0312
 			? [{
 				directory: "pina",
 				label: "Pina (SIMD-0312)",
 				version: pinaVersion(root),
-				crateName: "counter_pina",
+				crateName: `${program}_pina`,
 				features: ["simd-0312"],
-				data: { initialize: "00", increment: "01" },
+				data: numberedDataFor(program),
 				initializeTakesBump: true,
 				counterAccount: BUMP_THEN_COUNT,
+				vaultAccountSize: 50,
 			}]
 			: []),
 		{
 			directory: "pinocchio",
 			label: "Pinocchio (hand-written)",
-			version: "0.11.2",
+			version: "0.12.0",
 			crateName: `${program}_pinocchio`,
-			data: { hello: "", initialize: "00", increment: "01" },
+			data: numberedDataFor(program, true),
 			initializeTakesBump: true,
 			counterAccount: BUMP_THEN_COUNT,
+			vaultAccountSize: 50,
 		},
 		{
 			directory: "quasar",
 			label: "Quasar",
 			// Quasar publishes no versioned release: `quasar-lang` on crates.io
 			// is a 0.0.0 placeholder, so the pinned revision is the version.
-			version: "rev `863ee77`",
+			version: "rev `5d6adbb`",
 			crateName: `${program}_quasar`,
-			data: { hello: "00", initialize: "00", increment: "01" },
+			data: numberedDataFor(program),
 			counterAccount: BUMP_THEN_COUNT,
+			vaultAccountSize: 50,
 		},
 		{
 			directory: "anchor_v1",
 			label: "Anchor v1",
 			version: "1.2.2",
 			crateName: `${program}_anchor_v1`,
-			// Anchor names its handlers instead of numbering them, so every
-			// instruction carries an eight-byte `sha256("global:<handler>")`.
-			data: {
-				hello: anchorDiscriminator("hello"),
-				initialize: anchorDiscriminator("initialize"),
-				increment: anchorDiscriminator("increment"),
-			},
+			data: anchorDataFor(program),
 			// Anchor prefixes an eight-byte discriminator and borsh-packs the
 			// payload: 8 + u64 count + u8 bump = 17 bytes.
 			counterAccount: {
@@ -176,18 +254,15 @@ function frameworksFor(program: string, root: string): Framework[] {
 				bumpOffset: 16,
 				countOffset: 8,
 			},
+			vaultAccountSize: 57,
 		},
 		{
 			directory: "anchor_v2",
 			label: "Anchor v2 (`lang-v2`)",
-			// The fixture pins the published `2.0.0-rc.2` crate.
-			version: "2.0.0-rc.2",
+			// The fixture pins the published `2.0.0-rc.4` crate.
+			version: "2.0.0-rc.4",
 			crateName: `${program}_anchor_v2`,
-			data: {
-				hello: anchorDiscriminator("hello"),
-				initialize: anchorDiscriminator("initialize"),
-				increment: anchorDiscriminator("increment"),
-			},
+			data: anchorDataFor(program),
 			// Anchor prefixes an eight-byte discriminator and pads the payload
 			// out to its alignment, so the account is 24 bytes rather than 10.
 			counterAccount: {
@@ -196,6 +271,7 @@ function frameworksFor(program: string, root: string): Framework[] {
 				bumpOffset: 16,
 				countOffset: 8,
 			},
+			vaultAccountSize: 64,
 		},
 	];
 }
@@ -204,6 +280,8 @@ function frameworksFor(program: string, root: string): Framework[] {
 const PROGRAM_IDS: Record<string, string> = {
 	hello: "DCF5KBmtQ9ryDC7mQezKLwuJHem6coVUCmKkw37M9J4A",
 	counter: "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
+	vault: "9TRo8vkiNyEFLdtMo8QfCAExaXbBkw7nWssUPFFhKT1G",
+	treasury: "8VWGXJZJJy9gRVtkNc8AfbwHwXkoAUbuaGeohRZC9SjC",
 };
 
 /// Log line each program must emit, proving it ran its own code rather than
@@ -291,10 +369,13 @@ function buildProgram(
 	);
 	mkdirSync(outDir, { recursive: true });
 
+	const toolsVersion = process.env.SBF_TOOLS_VERSION ?? "v1.58";
 	const result = command(
 		"cargo",
 		[
 			"build-sbf",
+			"--tools-version",
+			toolsVersion,
 			"--lto",
 			...(framework.features
 				? ["--features", framework.features.join(",")]
@@ -315,6 +396,11 @@ function buildProgram(
 	);
 	if (!result.ok) {
 		fail(`${program}/${framework.directory} build failed:\n${result.stderr}`);
+	}
+	if (result.stderr.includes("overflows the maximum allowed frame space")) {
+		fail(
+			`${program}/${framework.directory} exceeded SBF 4096-byte stack frame:\n${result.stderr}`,
+		);
 	}
 
 	const artifact = join(outDir, `${framework.crateName}.so`);
@@ -341,11 +427,12 @@ function measure(
 		program,
 	];
 	if (program === "hello") {
-		// The counter case is proven by the account state it leaves behind, so
-		// the log assertion applies only to the single-instruction program.
+		// The multi-instruction cases are proven by the account state they leave
+		// behind, so the log assertion applies only to the single-instruction
+		// program.
 		args.push("--expect-log", EXPECTED_LOGS[program]);
 		args.push("--hello-data", framework.data.hello);
-	} else {
+	} else if (program === "counter") {
 		if (framework.directory === "pina") {
 			// Prove all funding cases in both allocation modes without adding
 			// setup work to the measured initialize instruction.
@@ -361,6 +448,17 @@ function measure(
 		args.push("--account-discriminator", layout.discriminator);
 		args.push("--bump-offset", String(layout.bumpOffset));
 		args.push("--count-offset", String(layout.countOffset));
+	} else {
+		if (program === "vault" && framework.directory === "pina") {
+			args.push("--verify-prefund");
+			args.push("--account-size", String(framework.vaultAccountSize ?? 50));
+		}
+		if (framework.initializeTakesBump) {
+			args.push("--initialize-takes-bump");
+		}
+		for (const [name, hex] of Object.entries(framework.data)) {
+			args.push("--ix", `${name}=${hex}`);
+		}
 	}
 
 	const result = command(verifier, args);
@@ -390,6 +488,26 @@ function fail(message: string): never {
 const INSTRUCTION_NAMES: Record<string, string[]> = {
 	hello: ["hello"],
 	counter: ["initialize", "increment"],
+	vault: ["initialize", "deposit", "withdraw", "close"],
+	treasury: [
+		"init_treasury",
+		"set_guardian",
+		"set_paused",
+		"deposit",
+		"add_member",
+		"update_member",
+		"remove_member",
+		"create_proposal",
+		"approve_proposal",
+		"execute_proposal",
+	],
+};
+
+const PROGRAM_TITLES: Record<string, string> = {
+	hello: "Hello world (tiny, 1 ix)",
+	counter: "Counter (small, 2 ix)",
+	vault: "Vault (medium, 4 ix)",
+	treasury: "Treasury (large, 10 ix, 3 PDA types)",
 };
 
 /// Renders the generated tables. Kept in this file so the published numbers
@@ -403,6 +521,9 @@ function renderMarkdown(
 	const sections: string[] = [];
 	for (const program of PROGRAMS) {
 		const rows = measurements.filter((entry) => entry.program === program);
+		if (rows.length === 0) {
+			continue;
+		}
 		const floor = rows.find((entry) => entry.framework.startsWith("Pinocchio"));
 		const instructions = INSTRUCTION_NAMES[program];
 
@@ -426,7 +547,7 @@ function renderMarkdown(
 			} | ${cu.join(" | ")} | ${ratio} |`;
 		});
 
-		const title = program === "hello" ? "Hello world" : "Counter";
+		const title = PROGRAM_TITLES[program] ?? program;
 		sections.push([`${heading} ${title}`, "", ...header, ...body].join("\n"));
 	}
 	return sections.join("\n\n");
@@ -502,14 +623,35 @@ function updateReadme(root: string, markdown: string): void {
 }
 
 function main(): void {
-	const args = process.argv.slice(2).filter((argument) =>
-		argument !== "--update-doc"
-	);
-	const updateDocFlag = process.argv.includes("--update-doc");
-	const [rootArgument, outputArgument] = args;
+	const argv = process.argv.slice(2);
+	const positional: string[] = [];
+	let updateDocFlag = false;
+	let onlyPrograms: Set<string> | null = null;
+	let onlyFrameworks: Set<string> | null = null;
+	for (let i = 0; i < argv.length; i += 1) {
+		const arg = argv[i];
+		if (arg === "--update-doc") {
+			updateDocFlag = true;
+		} else if (arg === "--only") {
+			const value = argv[++i];
+			if (!value) {
+				fail("--only needs a comma-separated list of programs");
+			}
+			onlyPrograms = new Set(value.split(",").filter(Boolean));
+		} else if (arg === "--frameworks") {
+			const value = argv[++i];
+			if (!value) {
+				fail("--frameworks needs a comma-separated list of framework dirs");
+			}
+			onlyFrameworks = new Set(value.split(",").filter(Boolean));
+		} else {
+			positional.push(arg);
+		}
+	}
+	const [rootArgument, outputArgument] = positional;
 	if (!rootArgument || !outputArgument) {
 		fail(
-			"usage: benchmark-frameworks.ts <repoRoot> <outputDir> [--update-doc]",
+			"usage: benchmark-frameworks.ts <repoRoot> <outputDir> [--update-doc] [--only p1,p2] [--frameworks f1,f2]",
 		);
 	}
 	const root = resolve(rootArgument);
@@ -518,14 +660,22 @@ function main(): void {
 	// Only the measured artifacts are cleared. The verifier's cargo target
 	// directory survives, so a repeat run reuses the dependency build instead
 	// of recompiling mollusk-svm and its tree from scratch every time.
-	rmSync(join(outputDir, "programs"), { recursive: true, force: true });
+	if (!onlyPrograms && !onlyFrameworks) {
+		rmSync(join(outputDir, "programs"), { recursive: true, force: true });
+	}
 	mkdirSync(outputDir, { recursive: true });
 
 	const verifier = buildVerifier(root, outputDir);
 
 	const measurements: Measurement[] = [];
 	for (const program of PROGRAMS) {
+		if (onlyPrograms && !onlyPrograms.has(program)) {
+			continue;
+		}
 		for (const framework of frameworksFor(program, root)) {
+			if (onlyFrameworks && !onlyFrameworks.has(framework.directory)) {
+				continue;
+			}
 			process.stdout.write(`measuring ${program}/${framework.directory}\n`);
 			const artifact = buildProgram(root, framework, program, outputDir);
 			measurements.push(measure(verifier, artifact, program, framework));

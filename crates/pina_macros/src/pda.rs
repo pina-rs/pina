@@ -306,7 +306,7 @@ pub(crate) fn expand(
 					#crate_path::ProgramError,
 				> {
 					let account_view = *account;
-					let state = #crate_path::AsAccount::as_account::<Self>(account, program_id)?;
+					let state = #crate_path::__load_account_inlined::<Self>(account, program_id)?;
 					if !#crate_path::is_derived_address(
 						account_view.address(),
 						&Self::seeds(#(#seed_param_names,)*).as_slices(),
@@ -330,7 +330,8 @@ pub(crate) fn expand(
 					#crate_path::ProgramError,
 				> {
 					let account_view = *account;
-					let state = #crate_path::AsAccount::as_account_mut::<Self>(account, program_id)?;
+					let state =
+						#crate_path::__load_account_mut_inlined::<Self>(account, program_id)?;
 					if !#crate_path::is_derived_address(
 						account_view.address(),
 						&Self::seeds(#(#seed_param_names,)*).as_slices(),
@@ -353,7 +354,7 @@ pub(crate) fn expand(
 					#crate_path::Ref<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_address = *account.address();
+					let account_view = *account;
 					let state = #crate_path::AsAccount::as_account::<Self>(account, program_id)?;
 					let seeds = Self::seeds(#(#seed_param_names,)*);
 					let Some((expected_address, canonical_bump)) = #crate_path::try_find_program_address(
@@ -362,7 +363,7 @@ pub(crate) fn expand(
 					) else {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					};
-					if account_address != expected_address || state.#bump_field != canonical_bump {
+					if account_view.address() != &expected_address || state.#bump_field != canonical_bump {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					}
 
@@ -379,7 +380,7 @@ pub(crate) fn expand(
 					#crate_path::RefMut<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_address = *account.address();
+					let account_view = *account;
 					let state = #crate_path::AsAccount::as_account_mut::<Self>(account, program_id)?;
 					let seeds = Self::seeds(#(#seed_param_names,)*);
 					let Some((expected_address, canonical_bump)) = #crate_path::try_find_program_address(
@@ -388,7 +389,7 @@ pub(crate) fn expand(
 					) else {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					};
-					if account_address != expected_address || state.#bump_field != canonical_bump {
+					if account_view.address() != &expected_address || state.#bump_field != canonical_bump {
 						return Err(#crate_path::ProgramError::InvalidSeeds);
 					}
 
@@ -650,5 +651,30 @@ pub(crate) fn expand(
 		#address_identity_proof
 		#generated
 		#stored_bump_impl
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use quote::quote;
+
+	use super::expand;
+
+	#[test]
+	fn expand_emits_seed_helpers_and_derived_address_checks() {
+		let expanded = expand(
+			quote!(seeds = [b"counter", owner: Address], bump = bump),
+			quote!(
+				pub struct CounterState {
+					pub owner: Address,
+					pub bump: u8,
+				}
+			),
+		)
+		.to_string();
+
+		assert!(expanded.contains("CounterStateSeeds"), "{expanded}");
+		assert!(expanded.contains("assert_seeds_with_bump"), "{expanded}");
+		assert!(expanded.contains("try_find_program_address"), "{expanded}");
 	}
 }

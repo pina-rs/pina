@@ -1,0 +1,16 @@
+[package]
+name = "treasury_pina"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+simd-0312 = ["pina/create-account-allow-prefund"]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pina = { path = "../../../../../crates/pina", features = ["logs", "derive"] }

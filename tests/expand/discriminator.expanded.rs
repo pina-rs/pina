@@ -135,15 +135,18 @@ impl ::pina::IntoDiscriminator for MyDiscriminator {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }
@@ -269,15 +272,18 @@ impl ::pina::IntoDiscriminator for U16Discriminator {
         <u16 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u16).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u16).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u16).matches_discriminator(bytes)
     }
@@ -403,15 +409,18 @@ impl ::pina::IntoDiscriminator for U32Discriminator {
         <u32 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u32).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u32).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u32).matches_discriminator(bytes)
     }
@@ -537,15 +546,18 @@ impl ::pina::IntoDiscriminator for U64Discriminator {
         <u64 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u64).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u64).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u64).matches_discriminator(bytes)
     }
@@ -648,15 +660,18 @@ impl ::pina::IntoDiscriminator for FinalDiscriminator {
         <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(bytes)
             .and_then(|primitive| Self::try_from(primitive))
     }
+    #[inline(always)]
     fn write_discriminator(&self, bytes: &mut [u8]) {
         (*self as u8).write_discriminator(bytes);
     }
+    #[inline(always)]
     fn try_write_discriminator(
         &self,
         bytes: &mut [u8],
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         (*self as u8).try_write_discriminator(bytes)
     }
+    #[inline(always)]
     fn matches_discriminator(&self, bytes: &[u8]) -> bool {
         (*self as u8).matches_discriminator(bytes)
     }

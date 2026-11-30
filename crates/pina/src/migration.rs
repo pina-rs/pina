@@ -960,9 +960,8 @@ mod executor {
 		where
 			T: MigratableAccount,
 		{
-			self.account
-				.assert_writable()?
-				.assert_owner(self.program_id)?;
+			crate::impls::validate_writable(*self.account)?;
+			crate::impls::validate_owner(*self.account, self.program_id)?;
 
 			let stored = {
 				let data = self.account.try_borrow()?;
@@ -1091,7 +1090,7 @@ mod executor {
 				if account.address() == program_id {
 					continue;
 				}
-				account.assert_owner(program_id)?;
+				crate::impls::validate_owner(*account, program_id)?;
 				// The same account may appear once: a second slot would let
 				// one invocation mutate shared bytes twice.
 				if migratable
@@ -1164,7 +1163,7 @@ mod executor {
 			let account = migratable
 				.get_mut(slot)
 				.ok_or(ProgramError::NotEnoughAccountKeys)?;
-			account.assert_owner(self.program_id)?;
+			crate::impls::validate_owner(*account, self.program_id)?;
 			{
 				let data = account.try_borrow()?;
 				if !T::matches_discriminator(&data) {
@@ -2935,7 +2934,7 @@ mod tests {
 		let mut stored_payer =
 			TestAccount::<32>::new(Address::new_from_array([2; 32]), owner, 10_000, &[]);
 		let mut account = stored.view();
-		let mut payer = stored_payer.view();
+		let payer = stored_payer.view();
 
 		let outcome = MigrateAccount {
 			account: &mut account,

@@ -18,6 +18,7 @@ use pinocchio::AccountView;
 use pinocchio::Address;
 #[cfg(feature = "account-resize")]
 use pinocchio::Resize;
+use pinocchio::cpi::CpiAccount;
 use pinocchio::cpi::Seed;
 use pinocchio::cpi::Signer;
 use pinocchio::error::ProgramError;
@@ -25,19 +26,12 @@ use pinocchio::instruction::InstructionAccount;
 use pinocchio::instruction::InstructionView;
 use pinocchio::sysvars::Sysvar;
 use pinocchio::sysvars::rent::Rent;
-#[cfg(not(feature = "create-account-allow-prefund"))]
-use pinocchio_system::instructions::Allocate as SystemAllocate;
-#[cfg(not(feature = "create-account-allow-prefund"))]
-use pinocchio_system::instructions::Assign as SystemAssign;
 use pinocchio_system::instructions::CreateAccount as SystemCreateAccount;
 #[cfg(feature = "create-account-allow-prefund")]
 use pinocchio_system::instructions::CreateAccountAllowPrefund as SystemCreateAccountAllowPrefund;
 #[cfg(feature = "create-account-allow-prefund")]
 use pinocchio_system::instructions::Funding;
-#[cfg(any(
-	feature = "account-resize",
-	not(feature = "create-account-allow-prefund")
-))]
+#[cfg(feature = "account-resize")]
 use pinocchio_system::instructions::Transfer as SystemTransfer;
 
 use crate::AccountInfoValidation;
@@ -71,6 +65,8 @@ const MAX_CPI_SIGNERS: usize = 16;
 /// past the medium capacity fall back to `MAX_SEEDS`.
 const SMALL_SEED_CAPACITY: usize = 4;
 const MEDIUM_SEED_CAPACITY: usize = 8;
+const MEDIUM_SEED_VERIFY_SLOTS: usize = MEDIUM_SEED_CAPACITY + 2;
+const FULL_SEED_VERIFY_SLOTS: usize = MAX_SEEDS + 2;
 
 /// Maximum permitted account data length on Solana (10 MiB), matching
 /// `pinocchio::sysvars::rent::Rent::try_minimum_balance`.
@@ -211,9 +207,8 @@ impl CompactCreationTarget<'_, '_, '_, '_> {
 	/// per account type. The generic half above stays small: patch commit and
 	/// verification only.
 	fn allocate_zeroed(&mut self, signers: &[Signer<'_, '_>], rent: Option<Rent>) -> ProgramResult {
-		if !self.account.is_data_empty() && self.account.try_borrow()?.iter().any(|byte| *byte != 0)
-		{
-			return Err(ProgramError::AccountAlreadyInitialized);
+		if pinocchio::hint::unlikely(!self.account.is_data_empty()) {
+			ensure_account_data_zeroed(*self.account)?;
 		}
 
 		AllocateAccountWithNonCanonicalBump {
@@ -1009,9 +1004,8 @@ impl PdaCreationTarget<'_, '_, '_, '_> {
 		signers: &[Signer<'_, '_>],
 		rent: Option<Rent>,
 	) -> ProgramResult {
-		if !self.account.is_data_empty() && self.account.try_borrow()?.iter().any(|byte| *byte != 0)
-		{
-			return Err(ProgramError::AccountAlreadyInitialized);
+		if pinocchio::hint::unlikely(!self.account.is_data_empty()) {
+			ensure_account_data_zeroed(*self.account)?;
 		}
 
 		let allocate = AllocateAccountWithNonCanonicalBump {
@@ -1027,7 +1021,7 @@ impl PdaCreationTarget<'_, '_, '_, '_> {
 				allocate.invoke_signed_inner_validated::<FRESH>(signers, rent)?;
 			}
 			BumpVerification::DeriveAndCheck => {
-				allocate.invoke_signed_inner::<FRESH>(signers, rent)?;
+				allocate.invoke_signed_inner::<FRESH, true>(signers, rent)?;
 			}
 		}
 
@@ -1612,18 +1606,18 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	/// other signers required by the CPI, such as seeds for a PDA payer.
 	#[inline(always)]
 	pub fn invoke_signed(&self, signers: &[Signer<'_, '_>]) -> ProgramResult {
-		self.invoke_signed_inner::<false>(signers, None)
+		self.invoke_signed_inner::<false, false>(signers, None)
 	}
 
 	/// Allocates the account with its derived PDA signer, additional signers,
 	/// and a caller-supplied [`Rent`] value.
 	#[inline(always)]
 	pub fn invoke_signed_with_rent(&self, signers: &[Signer<'_, '_>], rent: Rent) -> ProgramResult {
-		self.invoke_signed_inner::<false>(signers, Some(rent))
+		self.invoke_signed_inner::<false, false>(signers, Some(rent))
 	}
 
 	#[inline(always)]
-	fn invoke_signed_inner<const FRESH: bool>(
+	fn invoke_signed_inner<const FRESH: bool, const RUNTIME_VERIFIES_PDA: bool>(
 		&self,
 		signers: &[Signer<'_, '_>],
 		rent: Option<Rent>,
@@ -1640,20 +1634,26 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 			self.allocate_with_seed_capacity::<
 				FRESH,
 				true,
+				RUNTIME_VERIFIES_PDA,
 				SMALL_SEED_CAPACITY,
-				{ SMALL_SEED_CAPACITY + 2 },
+				SMALL_SEED_CAPACITY,
 			>(signers, rent)
 		} else if self.seeds.len() < MEDIUM_SEED_CAPACITY {
 			self.allocate_with_seed_capacity::<
 				FRESH,
 				true,
+				RUNTIME_VERIFIES_PDA,
 				MEDIUM_SEED_CAPACITY,
-				{ MEDIUM_SEED_CAPACITY + 2 },
+				MEDIUM_SEED_VERIFY_SLOTS,
 			>(signers, rent)
 		} else {
-			self.allocate_with_seed_capacity::<FRESH, true, MAX_SEEDS, { MAX_SEEDS + 2 }>(
-				signers, rent,
-			)
+			self.allocate_with_seed_capacity::<
+				FRESH,
+				true,
+				RUNTIME_VERIFIES_PDA,
+				MAX_SEEDS,
+				FULL_SEED_VERIFY_SLOTS,
+			>(signers, rent)
 		}
 	}
 
@@ -1675,6 +1675,7 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 			self.allocate_with_seed_capacity::<
 				FRESH,
 				false,
+				false,
 				SMALL_SEED_CAPACITY,
 				SMALL_SEED_CAPACITY,
 			>(signers, rent)
@@ -1682,11 +1683,14 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 			self.allocate_with_seed_capacity::<
 				FRESH,
 				false,
+				false,
 				MEDIUM_SEED_CAPACITY,
 				MEDIUM_SEED_CAPACITY,
 			>(signers, rent)
 		} else {
-			self.allocate_with_seed_capacity::<FRESH, false, MAX_SEEDS, MAX_SEEDS>(signers, rent)
+			self.allocate_with_seed_capacity::<FRESH, false, false, MAX_SEEDS, MAX_SEEDS>(
+				signers, rent,
+			)
 		}
 	}
 
@@ -1715,7 +1719,7 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 			return Err(ProgramError::InvalidSeeds);
 		}
 
-		self.allocate_with_seed_capacity::<FRESH, false, MAX_SEEDS, MAX_SEEDS>(signers, rent)
+		self.allocate_with_seed_capacity::<FRESH, false, false, MAX_SEEDS, MAX_SEEDS>(signers, rent)
 	}
 
 	/// Optionally verifies that `seeds` and `bump` hash to the target address
@@ -1726,12 +1730,18 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	/// `SEED_SLOTS >= CAPACITY + 2` when `VERIFY_PDA` is true (else
 	/// `SEED_SLOTS >= CAPACITY`), and `signers.len() < MAX_CPI_SIGNERS`.
 	///
-	/// When `VERIFY_PDA` is true, on SBF targets a single `MaybeUninit<Seed>`
-	/// buffer feeds both `sol_sha256` (`0..seeds.len() + 3`) and
-	/// `Signer::from` (`0..seeds.len() + 1`), eliminating duplicate seed-array
-	/// stack initialization. The hash check skips only the ed25519 curve check,
-	/// which the runtime repeats during `invoke_signed` (refusing to sign for
-	/// any on-curve address).
+	/// When `RUNTIME_VERIFIES_PDA` is true on Solana SBF, `signers` is empty,
+	/// and `self.account` is not already marked as a signer (the normal on-chain
+	/// [`CreateProgramAccountWithUncheckedBump`] path, which writes account data
+	/// immediately after allocation so the SVM enforces
+	/// `owner == executing_program_id`), the System Program CPI
+	/// (`CreateAccount` / `CreateAccountAllowPrefund` / `Allocate` + `Assign`)
+	/// requires `target_signer` to derive `self.account.address()` off-curve
+	/// under the executing program ID, eliminating a redundant pre-CPI
+	/// `sol_sha256` syscall. If `self.account.is_signer()` is already true
+	/// (e.g. an attacker-signed keypair, re-entrant CPI, or test fixture),
+	/// execution falls back to pre-CPI PDA hash verification so non-PDA signers
+	/// are still rejected with `InvalidSeeds`.
 	///
 	/// `FRESH` selects the zero-lamport path: it rejects a target that already
 	/// holds lamports and creates a fresh one with a single `CreateAccount`
@@ -1742,6 +1752,7 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	fn allocate_with_seed_capacity<
 		const FRESH: bool,
 		const VERIFY_PDA: bool,
+		const RUNTIME_VERIFIES_PDA: bool,
 		const CAPACITY: usize,
 		const SEED_SLOTS: usize,
 	>(
@@ -1751,14 +1762,53 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	) -> ProgramResult {
 		const {
 			assert!(SEED_SLOTS >= CAPACITY);
-			assert!(!VERIFY_PDA || SEED_SLOTS >= CAPACITY + 2);
+			assert!(!VERIFY_PDA || CAPACITY == SMALL_SEED_CAPACITY || SEED_SLOTS >= CAPACITY + 2);
 		}
 
 		let seeds_len = self.seeds.len();
 		let bump_array = [self.bump];
+		let is_small_capacity = CAPACITY == SMALL_SEED_CAPACITY;
+
+		#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+		let runtime_verifies = crate::pda_sbf::runtime_verifies_pda(
+			VERIFY_PDA,
+			RUNTIME_VERIFIES_PDA,
+			signers,
+			self.account,
+		);
+		#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+		let runtime_verifies = false;
+
+		if VERIFY_PDA && !runtime_verifies && is_small_capacity {
+			let matches = match self.seeds {
+				[] => crate::is_derived_address(self.account.address(), &[], self.bump, self.owner),
+				[s0] => {
+					crate::is_derived_address(self.account.address(), &[*s0], self.bump, self.owner)
+				}
+				[s0, s1] => {
+					crate::is_derived_address(
+						self.account.address(),
+						&[*s0, *s1],
+						self.bump,
+						self.owner,
+					)
+				}
+				[s0, s1, s2, ..] => {
+					crate::is_derived_address(
+						self.account.address(),
+						&[*s0, *s1, *s2],
+						self.bump,
+						self.owner,
+					)
+				}
+			};
+			if pinocchio::hint::unlikely(!matches) {
+				return Err(ProgramError::InvalidSeeds);
+			}
+		}
 
 		#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
-		if VERIFY_PDA {
+		if VERIFY_PDA && !is_small_capacity {
 			let mut hash_inputs: [&[u8]; SEED_SLOTS] = [&[]; SEED_SLOTS];
 			if !crate::pda::hashes_to_program_address(
 				self.account.address(),
@@ -1776,30 +1826,30 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 		while seed_index < seeds_len {
 			let seed = self.seeds[seed_index];
 			#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-			if VERIFY_PDA && seed.len() > crate::MAX_SEED_LEN {
-				return Err(ProgramError::InvalidSeeds);
-			}
+			crate::pda_sbf::check_seed_len_sbf(
+				VERIFY_PDA,
+				runtime_verifies,
+				is_small_capacity,
+				seed,
+			)?;
 			target_seeds[seed_index].write(Seed::from(seed));
 			seed_index += 1;
 		}
 		target_seeds[seeds_len].write(Seed::from(bump_array.as_slice()));
 
 		#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-		if VERIFY_PDA {
-			target_seeds[seeds_len + 1].write(Seed::from(self.owner.as_ref()));
-			target_seeds[seeds_len + 2].write(Seed::from(solana_address::PDA_MARKER.as_slice()));
-			// SAFETY: slots `0..seeds_len + 3` were initialized above, and
-			// `seeds_len < CAPACITY <= SEED_SLOTS - 2`.
-			let matches = unsafe {
-				crate::pda::sha256_seed_slices_matches_address(
-					target_seeds.as_ptr().cast::<Seed<'_>>(),
-					seeds_len + 3,
-					self.account.address(),
-				)
-			};
-			if !matches {
-				return Err(ProgramError::InvalidSeeds);
-			}
+		// SAFETY: slots `0..=seeds_len` were initialized above, and
+		// `seeds_len < CAPACITY <= SEED_SLOTS - 2` whenever verification runs.
+		unsafe {
+			crate::pda_sbf::verify_non_small_seeds_sbf(
+				VERIFY_PDA,
+				runtime_verifies,
+				is_small_capacity,
+				&mut target_seeds,
+				seeds_len,
+				self.owner,
+				self.account.address(),
+			)?;
 		}
 
 		// SAFETY: slots `0..=seeds_len` were initialized above, and
@@ -1837,73 +1887,64 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 			return Err(ProgramError::AccountAlreadyInitialized);
 		}
 
-		let rent = if let Some(rent) = rent {
-			rent
+		let min_balance = if let Some(rent) = rent {
+			rent.try_minimum_balance(space)?
 		} else {
-			Rent::get()?
+			Rent::get()?.try_minimum_balance(space)?
 		};
 		if FRESH {
-			return self.create_account(all_signers, rent.try_minimum_balance(space)?);
+			return self.create_account(all_signers, min_balance);
 		}
 
 		#[cfg(not(feature = "create-account-allow-prefund"))]
 		{
-			if self.account.lamports() == 0 {
-				return self.create_account(all_signers, rent.try_minimum_balance(space)?);
-			}
-
-			let rent_exempt_balance = rent
-				.try_minimum_balance(space)?
-				.saturating_sub(self.account.lamports());
-
-			if rent_exempt_balance > 0 {
-				SystemTransfer {
-					from: self.payer,
-					to: self.account,
-					lamports: rent_exempt_balance,
-				}
-				.invoke_signed(all_signers)?;
-			}
-
-			SystemAllocate {
-				account: self.account,
-				space: self.space,
-			}
-			.invoke_signed(all_signers)?;
-
-			SystemAssign {
-				account: self.account,
-				owner: self.owner,
-			}
-			.invoke_signed(all_signers)
+			self.create_legacy_account(all_signers, min_balance)
 		}
 
 		#[cfg(feature = "create-account-allow-prefund")]
 		{
-			let rent_exempt_balance = rent
-				.try_minimum_balance(space)?
-				.saturating_sub(self.account.lamports());
-
-			// SIMD-0312's `CreateAccountAllowPrefund` funds, allocates, and assigns
-			// in one call, so the target cluster must have that feature active.
-			// The older three-instruction fallback carried three CPI structures
-			// and measured about 1.3 KB more on the counter fixture.
-			let funding = if rent_exempt_balance == 0 {
-				None
-			} else {
-				Some(Funding {
-					from: self.payer,
-					lamports: rent_exempt_balance,
-				})
-			};
-
-			SystemCreateAccountAllowPrefund {
-				to: self.account,
-				space: self.space,
+			let target = PrefundTarget {
+				account: *self.account,
+				payer: *self.payer,
 				owner: self.owner,
-				funding,
-			}
-			.invoke_signed(all_signers)
+				space: self.space,
+			};
+			create_account_allow_prefund(&target, all_signers, min_balance)
+		}
+	}
+
+	/// Creates a zero-lamport or pre-funded target using the legacy System
+	/// Program instruction sequence (`CreateAccount` when zero-lamport, else
+	/// optional `Transfer` + `Allocate` + `Assign`).
+	#[cfg(any(test, not(feature = "create-account-allow-prefund")))]
+	#[inline(always)]
+	fn create_legacy_account(
+		&self,
+		all_signers: &[Signer<'_, '_>],
+		min_balance: u64,
+	) -> ProgramResult {
+		let ok = if pinocchio::hint::likely(self.account.lamports() == 0) {
+			invoke_system_create_account_ok(
+				*self.payer,
+				*self.account,
+				min_balance,
+				self.space,
+				self.owner,
+				all_signers,
+			)
+		} else {
+			let target = PrefundTarget {
+				account: *self.account,
+				payer: *self.payer,
+				owner: self.owner,
+				space: self.space,
+			};
+			create_prefunded_account(&target, all_signers, min_balance)
+		};
+		if pinocchio::hint::likely(ok) {
+			Ok(())
+		} else {
+			Err(ProgramError::AccountBorrowFailed)
 		}
 	}
 
@@ -1912,14 +1953,286 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	/// The `FRESH` path uses this instruction independently of Cargo features.
 	#[inline(always)]
 	fn create_account(&self, all_signers: &[Signer<'_, '_>], lamports: u64) -> ProgramResult {
-		SystemCreateAccount {
-			from: self.payer,
-			to: self.account,
+		invoke_system_create_account(
+			self.payer,
+			self.account,
 			lamports,
-			space: self.space,
-			owner: self.owner,
+			self.space,
+			self.owner,
+			all_signers,
+		)
+	}
+}
+
+#[cfg(any(test, feature = "create-account-allow-prefund"))]
+#[inline(always)]
+const fn prefund_shortfall(min_balance: u64, current_lamports: u64) -> Option<u64> {
+	if min_balance > current_lamports {
+		Some(min_balance - current_lamports)
+	} else {
+		None
+	}
+}
+
+/// Rejects an account that already contains non-zero data bytes.
+///
+/// Freshly created accounts have `data_len() == 0`, so this check only runs
+/// when a caller passes a pre-allocated account. Keeping the scan out of line
+/// avoids duplicating the borrow and byte loop across every creation site.
+#[cold]
+#[inline(never)]
+fn ensure_account_data_zeroed(account: AccountView) -> ProgramResult {
+	if account.try_borrow()?.iter().any(|byte| *byte != 0) {
+		return Err(ProgramError::AccountAlreadyInitialized);
+	}
+
+	Ok(())
+}
+
+#[inline(always)]
+const fn pack_cpi_lens(data_len: u64, signers_len: usize) -> u64 {
+	data_len | ((signers_len as u64) << 8)
+}
+
+#[inline(always)]
+#[allow(unsafe_code)]
+fn invoke_system_create_account_ok(
+	from: AccountView,
+	to: AccountView,
+	lamports: u64,
+	space: u64,
+	owner: &Address,
+	signers: &[Signer<'_, '_>],
+) -> bool {
+	let mut data = core::mem::MaybeUninit::<[u8; 52]>::uninit();
+	let dst = data.as_mut_ptr().cast::<u8>();
+	let lens = pack_cpi_lens(52, signers.len());
+	// SAFETY: Every byte in `0..52` is initialized before `invoke_system_cpi`
+	// reads `data_len = 52` bytes from `dst`, and `to.account_ptr()` is a valid
+	// non-null `RuntimeAccount` pointer.
+	unsafe {
+		core::ptr::copy_nonoverlapping(0_u32.to_le_bytes().as_ptr(), dst, 4);
+		core::ptr::copy_nonoverlapping(lamports.to_le_bytes().as_ptr(), dst.add(4), 8);
+		core::ptr::copy_nonoverlapping(space.to_le_bytes().as_ptr(), dst.add(12), 8);
+		core::ptr::copy_nonoverlapping(owner.as_ref().as_ptr(), dst.add(20), crate::ADDRESS_BYTES);
+		invoke_system_cpi(from, to.account_ptr(), dst, signers.as_ptr(), lens)
+	}
+}
+
+#[inline(always)]
+fn invoke_system_create_account(
+	from: &AccountView,
+	to: &AccountView,
+	lamports: u64,
+	space: u64,
+	owner: &Address,
+	signers: &[Signer<'_, '_>],
+) -> ProgramResult {
+	if pinocchio::hint::likely(invoke_system_create_account_ok(
+		*from, *to, lamports, space, owner, signers,
+	)) {
+		Ok(())
+	} else {
+		Err(ProgramError::AccountBorrowFailed)
+	}
+}
+
+#[inline(always)]
+#[allow(unsafe_code)]
+pub(crate) fn invoke_system_transfer(
+	from: &AccountView,
+	to: &AccountView,
+	lamports: u64,
+	signers: &[Signer<'_, '_>],
+) -> ProgramResult {
+	let mut data = core::mem::MaybeUninit::<[u8; 12]>::uninit();
+	let dst = data.as_mut_ptr().cast::<u8>();
+	let lens = pack_cpi_lens(12, signers.len());
+	// SAFETY: Every byte in `0..12` is initialized before `invoke_system_cpi`
+	// reads `data_len = 12` bytes from `dst`, and `to.account_ptr()` is a valid
+	// non-null `RuntimeAccount` pointer.
+	let ok = unsafe {
+		core::ptr::copy_nonoverlapping(2_u32.to_le_bytes().as_ptr(), dst, 4);
+		core::ptr::copy_nonoverlapping(lamports.to_le_bytes().as_ptr(), dst.add(4), 8);
+		invoke_system_cpi(*from, to.account_ptr(), dst, signers.as_ptr(), lens)
+	};
+
+	if pinocchio::hint::likely(ok) {
+		Ok(())
+	} else {
+		Err(ProgramError::AccountBorrowFailed)
+	}
+}
+
+/// Invokes a 1-account (`Allocate`, `Assign`) or 2-account (`CreateAccount`
+/// when `data_len == 52`, `Transfer` when `data_len == 12`) System Program
+/// CPI after verifying every participating account is unborrowed.
+///
+/// Packs `data_len` (low 8 bits, `<= 52`) and `signers_len` (upper bits) into
+/// `lens` and passes the optional second account as a nullable
+/// `*mut RuntimeAccount` so all 5 arguments fit in SBF registers `r1..r5` with
+/// zero stack-spilled arguments and zero caller-side `AccountView` stack spills.
+///
+/// Returns `true` on success and `false` when a participating account is
+/// currently borrowed (`ProgramError::AccountBorrowFailed`).
+///
+/// # Safety
+///
+/// `to_ptr` must be either null or a valid `RuntimeAccount` pointer from an
+/// `AccountView`, `data_ptr` must be valid for reads of `(lens & 0xFF)` bytes,
+/// and `signers_ptr` must be valid for reads of `(lens >> 8)` [`Signer`]
+/// entries.
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn invoke_system_cpi(
+	from: AccountView,
+	to_ptr: *const pinocchio::account::RuntimeAccount,
+	data_ptr: *const u8,
+	signers_ptr: *const Signer<'_, '_>,
+	lens: u64,
+) -> bool {
+	if pinocchio::hint::unlikely(from.is_borrowed()) {
+		return false;
+	}
+
+	let data_len = (lens & 0xff) as usize;
+	let signers_len = (lens >> 8) as usize;
+
+	let mut instruction_accounts =
+		[const { core::mem::MaybeUninit::<InstructionAccount>::uninit() }; 2];
+	let mut accounts = [const { core::mem::MaybeUninit::<CpiAccount>::uninit() }; 2];
+	instruction_accounts[0].write(InstructionAccount::writable_signer(from.address()));
+	CpiAccount::init_from_account_view(&from, &mut accounts[0]);
+
+	let to_view;
+	let count = if to_ptr.is_null() {
+		1
+	} else {
+		// SAFETY: Caller guarantees non-null `to_ptr` came from a valid `AccountView`.
+		to_view = unsafe { AccountView::new_unchecked(to_ptr.cast_mut()) };
+		if pinocchio::hint::unlikely(to_view.is_borrowed()) {
+			return false;
 		}
-		.invoke_signed(all_signers)
+		instruction_accounts[1].write(if data_len == 52 {
+			InstructionAccount::writable_signer(to_view.address())
+		} else {
+			InstructionAccount::writable(to_view.address())
+		});
+		CpiAccount::init_from_account_view(&to_view, &mut accounts[1]);
+		2
+	};
+
+	// SAFETY: Slots `0..count` in both `instruction_accounts` and `accounts`
+	// were initialized above from unborrowed `AccountView`s and match 1:1;
+	// caller upholds the validity of `data_ptr[..data_len]` and
+	// `signers_ptr[..signers_len]`.
+	unsafe {
+		let data = core::slice::from_raw_parts(data_ptr, data_len);
+		let signers = core::slice::from_raw_parts(signers_ptr, signers_len);
+		let instruction = InstructionView {
+			program_id: &pinocchio_system::ID,
+			accounts: core::slice::from_raw_parts(
+				instruction_accounts.as_ptr().cast::<InstructionAccount>(),
+				count,
+			),
+			data,
+		};
+		pinocchio::cpi::invoke_signed_unchecked(
+			&instruction,
+			core::slice::from_raw_parts(accounts.as_ptr().cast::<CpiAccount>(), count),
+			signers,
+		);
+	}
+
+	true
+}
+
+struct PrefundTarget<'a> {
+	account: AccountView,
+	payer: AccountView,
+	owner: &'a Address,
+	space: u64,
+}
+
+/// Funds (if needed), allocates, and assigns a system account in one
+/// SIMD-0312 `CreateAccountAllowPrefund` CPI.
+#[cfg(feature = "create-account-allow-prefund")]
+fn create_account_allow_prefund(
+	target: &PrefundTarget<'_>,
+	signers: &[Signer<'_, '_>],
+	min_balance: u64,
+) -> ProgramResult {
+	let current_lamports = target.account.lamports();
+	let funding = prefund_shortfall(min_balance, current_lamports).map(|lamports| {
+		Funding {
+			from: &target.payer,
+			lamports,
+		}
+	});
+
+	SystemCreateAccountAllowPrefund {
+		to: &target.account,
+		space: target.space,
+		owner: target.owner,
+		funding,
+	}
+	.invoke_signed(signers)
+}
+
+/// Funds (if needed), allocates, and assigns a pre-funded system account using
+/// the legacy three-instruction System Program sequence.
+///
+/// Outlined with `#[cold] #[inline(never)]` and passed `&PrefundTarget`
+/// constructed only on the cold `lamports != 0` branch so normal zero-lamport
+/// creation never spills `AllocateAccountWithNonCanonicalBump` onto the stack.
+#[cfg(any(test, not(feature = "create-account-allow-prefund")))]
+#[cold]
+#[inline(never)]
+#[allow(unsafe_code)]
+fn create_prefunded_account(
+	target: &PrefundTarget<'_>,
+	signers: &[Signer<'_, '_>],
+	min_balance: u64,
+) -> bool {
+	let shortfall = min_balance.saturating_sub(target.account.lamports());
+
+	if shortfall > 0
+		&& invoke_system_transfer(&target.payer, &target.account, shortfall, signers).is_err()
+	{
+		return false;
+	}
+
+	// System Program `Allocate` (discriminator = 8u32, 12 bytes) and `Assign`
+	// (discriminator = 1u32, 36 bytes) both take a single `[WRITE, SIGNER]`
+	// account and reuse `invoke_system_cpi`.
+	let mut data = core::mem::MaybeUninit::<[u8; 36]>::uninit();
+	let dst = data.as_mut_ptr().cast::<u8>();
+	// SAFETY: `0..12` is initialized for `Allocate`, then `0..36` for `Assign`.
+	unsafe {
+		core::ptr::copy_nonoverlapping(8_u32.to_le_bytes().as_ptr(), dst, 4);
+		core::ptr::copy_nonoverlapping(target.space.to_le_bytes().as_ptr(), dst.add(4), 8);
+		if !invoke_system_cpi(
+			target.account,
+			core::ptr::null(),
+			dst,
+			signers.as_ptr(),
+			pack_cpi_lens(12, signers.len()),
+		) {
+			return false;
+		}
+		core::ptr::copy_nonoverlapping(1_u32.to_le_bytes().as_ptr(), dst, 4);
+		core::ptr::copy_nonoverlapping(
+			target.owner.as_ref().as_ptr(),
+			dst.add(4),
+			crate::ADDRESS_BYTES,
+		);
+		invoke_system_cpi(
+			target.account,
+			core::ptr::null(),
+			dst,
+			signers.as_ptr(),
+			pack_cpi_lens(36, signers.len()),
+		)
 	}
 }
 
@@ -2295,9 +2608,8 @@ impl<P> UpdateResizableAccount<'_, '_, '_, P> {
 		T: PinaCompactAccount,
 		P: PinaCompactPatch<T>,
 	{
-		self.account
-			.assert_writable()?
-			.assert_owner(self.program_id)?;
+		crate::impls::validate_writable(*self.account)?;
+		crate::impls::validate_owner(*self.account, self.program_id)?;
 
 		let current_size = self.account.data_len();
 		// Manual `PinaCompactAccount` implementations may override
@@ -2454,9 +2766,8 @@ fn realloc_account_inner_with_rent(
 	signers: &[Signer<'_, '_>],
 	rent: Option<&Rent>,
 ) -> ProgramResult {
-	use crate::AccountInfoValidation;
-
-	account.assert_writable()?.assert_owner(program_id)?;
+	crate::impls::validate_writable(*account)?;
+	crate::impls::validate_owner(*account, program_id)?;
 
 	realloc_validated_account_inner_with_rent(account, target_size, rent_account, signers, rent)
 }
@@ -4707,5 +5018,147 @@ mod tests {
 		.invoke_signed_with_rent::<TestCompactState>(&[], test_rent())
 		.unwrap();
 		assert_eq!(account.data_len(), TestCompactState::MIN_SIZE + 8);
+	}
+
+	#[test]
+	#[allow(unsafe_code)]
+	fn system_cpi_helpers_and_empty_seed_verification() {
+		let owner = Address::new_from_array([9; 32]);
+		let (empty_pda, empty_bump) = crate::try_find_program_address(&[], &owner).unwrap();
+		let mut stored_from =
+			TestAccount::<8>::new(Address::new_from_array([1; 32]), owner, 500, 8);
+		let mut stored_to = TestAccount::<8>::new(empty_pda, owner, 0, 8);
+		let from = stored_from.view();
+		let to = stored_to.view();
+
+		// Seed verification slot capacities and CPI lens packing.
+		assert_eq!(MEDIUM_SEED_VERIFY_SLOTS, 10);
+		assert_eq!(FULL_SEED_VERIFY_SLOTS, 18);
+		assert_eq!(pack_cpi_lens(52, 0), 52);
+		assert_eq!(pack_cpi_lens(12, 3), 12 | (3 << 8));
+		assert_eq!(pack_cpi_lens(0, 1), 256);
+		assert_eq!(pack_cpi_lens(0x101, 1), 0x101);
+
+		// Prefund shortfall boundary cases.
+		assert_eq!(prefund_shortfall(100, 40), Some(60));
+		assert_eq!(prefund_shortfall(100, 100), None);
+		assert_eq!(prefund_shortfall(40, 100), None);
+
+		// 0-seed PDA allocation path (`[] => is_derived_address(...)`).
+		AllocateAccountWithNonCanonicalBump {
+			account: &to,
+			payer: &from,
+			space: 8,
+			owner: &owner,
+			seeds: &[],
+			bump: empty_bump,
+		}
+		.invoke_signed_with_rent(&[], test_rent())
+		.unwrap();
+
+		// Successful 2-account System Transfer CPI (`data_len = 12`).
+		invoke_system_transfer(&from, &to, 42, &[]).unwrap();
+
+		// Borrowed `from` rejects `CreateAccount`, `Transfer`, and `LamportTransfer::collect`.
+		{
+			let mut from_alias = from;
+			let _borrow = from_alias.try_borrow_mut().unwrap();
+			assert_eq!(
+				invoke_system_create_account(&from, &to, 100, 8, &owner, &[]),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+			assert_eq!(
+				invoke_system_transfer(&from, &to, 42, &[]),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+			assert_eq!(
+				crate::LamportTransfer::collect(&to, 42, &from),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+		}
+
+		// Legacy zero-lamport and pre-funded creation paths.
+		let legacy_zero = AllocateAccountWithNonCanonicalBump {
+			account: &to,
+			payer: &from,
+			space: 8,
+			owner: &owner,
+			seeds: &[],
+			bump: empty_bump,
+		};
+		assert!(legacy_zero.create_legacy_account(&[], 0).is_ok());
+		{
+			let mut from_alias = from;
+			let _borrow = from_alias.try_borrow_mut().unwrap();
+			assert_eq!(
+				legacy_zero.create_legacy_account(&[], 0),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+		}
+
+		let mut stored_prefunded = TestAccount::<8>::new(empty_pda, owner, 50, 8);
+		let prefunded_view = stored_prefunded.view();
+		let legacy_prefunded = AllocateAccountWithNonCanonicalBump {
+			account: &prefunded_view,
+			payer: &from,
+			space: 8,
+			owner: &owner,
+			seeds: &[],
+			bump: empty_bump,
+		};
+		assert!(legacy_prefunded.create_legacy_account(&[], 50).is_ok());
+		assert!(legacy_prefunded.create_legacy_account(&[], 100).is_ok());
+		{
+			let mut from_alias = from;
+			let _borrow = from_alias.try_borrow_mut().unwrap();
+			// Already funded (`shortfall == 0`) skips payer transfer even if payer is borrowed.
+			assert!(legacy_prefunded.create_legacy_account(&[], 50).is_ok());
+			assert!(legacy_prefunded.create_legacy_account(&[], 25).is_ok());
+			// Underfunded (`shortfall > 0`) transfers from payer and fails when payer is borrowed.
+			assert_eq!(
+				legacy_prefunded.create_legacy_account(&[], 100),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+		}
+		{
+			let mut target_alias = prefunded_view;
+			let _borrow = target_alias.try_borrow_mut().unwrap();
+			// Borrowed target rejects Allocate/Assign even when already funded.
+			assert_eq!(
+				legacy_prefunded.create_legacy_account(&[], 50),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+		}
+
+		// Borrowed `to` rejects `Transfer`.
+		{
+			let mut to_alias = to;
+			let _borrow = to_alias.try_borrow_mut().unwrap();
+			assert_eq!(
+				invoke_system_transfer(&from, &to, 42, &[]),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+		}
+
+		// 1-account System CPI (`to_ptr == null`, e.g. `Allocate`/`Assign`).
+		let mut alloc_data = [0_u8; 12];
+		alloc_data[..4].copy_from_slice(&8_u32.to_le_bytes());
+		alloc_data[4..12].copy_from_slice(&8_u64.to_le_bytes());
+		// SAFETY: `alloc_data` is 12 initialized bytes matching `lens = 12`.
+		assert!(unsafe {
+			invoke_system_cpi(to, core::ptr::null(), alloc_data.as_ptr(), [].as_ptr(), 12)
+		});
+
+		// `LamportTransfer::collect` delegates to `invoke_system_transfer`.
+		crate::LamportTransfer::collect(&to, 42, &from).unwrap();
+
+		// Closing an account into itself must fail with `InvalidArgument`.
+		let mut stored_self_close = TestAccount::<8>::new(empty_pda, owner, 100, 8);
+		let mut self_close = stored_self_close.view();
+		let mut same_recipient = self_close;
+		assert_eq!(
+			self_close.close_account_zeroed(&owner, &mut same_recipient),
+			Err(ProgramError::InvalidArgument)
+		);
 	}
 }
