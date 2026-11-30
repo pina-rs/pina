@@ -73,6 +73,22 @@ pub fn parse_instruction<'a, T: IntoDiscriminator>(
 	})
 }
 
+/// Logs the original custom discriminator error code before generated
+/// `#[discriminator(entrypoint)]` routers return `InvalidInstructionData`.
+///
+/// Kept `#[cold]` and `#[inline(never)]` under `verbose-logs` while returning
+/// `()` rather than `ProgramError` so direct-dispatch routers return a
+/// compile-time constant error without materializing a `ProgramError` across
+/// an opaque call boundary.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __log_remap_custom_error(code: u32) {
+	#[cfg(feature = "verbose-logs")]
+	log_remap_custom_error(code);
+	#[cfg(not(feature = "verbose-logs"))]
+	let _ = code;
+}
+
 /// Maps a custom discriminator-parse error to `InvalidInstructionData`.
 ///
 /// This path only sees the discriminator's own error, which is deliberately
@@ -92,14 +108,23 @@ fn remap_custom_error(code: u32) -> ProgramError {
 	// The formatted detail stays behind `verbose-logs`, so the default build
 	// does not link `core::fmt` for this path.
 	#[cfg(feature = "verbose-logs")]
-	{
-		log!(
-			"parse_instruction: remapping ProgramError::Custom({}) to InvalidInstructionData",
-			code
-		);
-	}
+	log_verbose!(
+		"parse_instruction: remapping ProgramError::Custom({}) to InvalidInstructionData",
+		code
+	);
+	#[cfg(not(feature = "verbose-logs"))]
 	let _ = code;
 	ProgramError::InvalidInstructionData
+}
+
+#[cfg(feature = "verbose-logs")]
+#[cold]
+#[inline(never)]
+fn log_remap_custom_error(code: u32) {
+	log_verbose!(
+		"parse_instruction: remapping ProgramError::Custom({}) to InvalidInstructionData",
+		code
+	);
 }
 
 /// Asserts a boolean condition, logging `msg` and returning `err` on failure.
@@ -217,7 +242,7 @@ pub fn try_get_associated_token_address(
 ) -> Option<(Address, u8)> {
 	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
 	{
-		crate::pda::sbf_derive_ata(wallet_address, token_mint_address, token_program_id)
+		crate::pda_sbf::sbf_derive_ata(wallet_address, token_mint_address, token_program_id)
 	}
 
 	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
@@ -230,5 +255,23 @@ pub fn try_get_associated_token_address(
 			],
 			&pinocchio_associated_token_account::ID,
 		)
+	}
+}
+
+#[cfg(all(test, feature = "token"))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn try_get_associated_token_address_matches_canonical_ata_pda() {
+		let wallet = Address::new_from_array([1; 32]);
+		let mint = Address::new_from_array([2; 32]);
+		let expected = crate::try_find_program_address(
+			&[wallet.as_ref(), crate::token::ID.as_ref(), mint.as_ref()],
+			&pinocchio_associated_token_account::ID,
+		);
+		let actual = try_get_associated_token_address(&wallet, &mint, &crate::token::ID);
+		assert_eq!(actual, expected);
+		assert!(actual.is_some());
 	}
 }

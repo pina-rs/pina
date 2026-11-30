@@ -53,6 +53,6 @@ pub struct Increment<'info> {
 	// The authority only contributes PDA seeds here, so it is a read-only
 	// signer, matching the other fixtures.
 	pub authority: Signer<'info>,
-	#[account(mut, seeds = [b"counter", authority.key().as_ref()], bump)]
+	#[account(mut, seeds = [b"counter", authority.key().as_ref()], bump = counter.bump)]
 	pub counter: Account<'info, CounterState>,
 }

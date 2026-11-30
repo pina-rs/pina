@@ -29,6 +29,7 @@
 //! than a result: a fast number from a program that errors out is meaningless.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::rc::Rc;
 
@@ -51,6 +52,25 @@ const COUNTER_SEED: &[u8] = b"counter";
 /// instead of a different bump search.
 const AUTHORITY_SEED: [u8; 32] = [1; 32];
 
+fn find_account(result: &InstructionResult, key: &Pubkey, label: &str) -> Account {
+	result
+		.resulting_accounts
+		.iter()
+		.find(|(candidate, _)| candidate == key)
+		.map(|(_, account)| account.clone())
+		.unwrap_or_else(|| fail(&format!("{key} missing after {label}")))
+}
+
+fn system_account(lamports: u64) -> Account {
+	Account {
+		lamports,
+		data: vec![],
+		owner: solana_sdk_ids::system_program::id(),
+		executable: false,
+		rent_epoch: 0,
+	}
+}
+
 fn main() {
 	let arguments = Arguments::parse();
 
@@ -71,13 +91,7 @@ fn main() {
 				&hello_instruction(&program_id, &arguments.hello_data),
 				&[(
 					Pubkey::new_from_array(AUTHORITY_SEED),
-					Account {
-						lamports: 1_000_000,
-						data: vec![],
-						owner: solana_sdk_ids::system_program::id(),
-						executable: false,
-						rent_epoch: 0,
-					},
+					system_account(1_000_000),
 				)],
 			);
 			steps.push(step(
@@ -116,16 +130,7 @@ fn main() {
 					],
 				),
 				&[
-					(
-						authority,
-						Account {
-							lamports: 1_000_000_000,
-							data: vec![],
-							owner: solana_sdk_ids::system_program::id(),
-							executable: false,
-							rent_epoch: 0,
-						},
-					),
+					(authority, system_account(1_000_000_000)),
 					(counter, Account::default()),
 					keyed_account_for_system_program(),
 				],
@@ -135,16 +140,8 @@ fn main() {
 			steps.push(step("initialize", &initialize_result, &logs(&mollusk), ""));
 			require_ok(&initialize_result, "initialize");
 
-			let stored = |key: &Pubkey| {
-				initialize_result
-					.resulting_accounts
-					.iter()
-					.find(|(candidate, _)| candidate == key)
-					.map(|(_, account)| account.clone())
-					.unwrap_or_else(|| fail(&format!("{key} missing after initialize")))
-			};
-			let counter_account = stored(&counter);
-			let authority_account = stored(&authority);
+			let counter_account = find_account(&initialize_result, &counter, "initialize");
+			let authority_account = find_account(&initialize_result, &authority, "initialize");
 			verify_counter_state(&counter_account, &arguments, bump);
 
 			// `increment` re-derives the PDA from the stored bump, so it runs
@@ -193,13 +190,7 @@ fn main() {
 							],
 						),
 						&[
-							(
-								authority,
-								Account {
-									lamports: payer_lamports,
-									..Account::default()
-								},
-							),
+							(authority, system_account(payer_lamports)),
 							(
 								counter,
 								Account {
@@ -211,24 +202,542 @@ fn main() {
 						],
 					);
 					require_ok(&result, "prefunded initialize");
-					let stored = |key: &Pubkey| {
-						&result
-							.resulting_accounts
-							.iter()
-							.find(|(candidate, _)| candidate == key)
-							.unwrap_or_else(|| fail("missing prefunded result account"))
-							.1
-					};
-					let account = stored(&counter);
-					verify_counter_state(account, &arguments, bump);
+					let account = find_account(&result, &counter, "prefunded initialize");
+					verify_counter_state(&account, &arguments, bump);
 					assert_eq!(account.owner, program_id);
 					assert_eq!(account.lamports, prefund.max(rent));
 					assert_eq!(
-						stored(&authority).lamports,
+						find_account(&result, &authority, "prefunded initialize").lamports,
 						payer_lamports - rent.saturating_sub(prefund)
 					);
 				}
 			}
+		}
+		"vault" => {
+			let authority = Pubkey::new_from_array(AUTHORITY_SEED);
+			let (vault, bump) =
+				Pubkey::find_program_address(&[b"vault", authority.as_ref()], &program_id);
+			let ix_prefix = |name: &str| {
+				arguments
+					.ix_data
+					.get(name)
+					.cloned()
+					.unwrap_or_else(|| fail(&format!("missing --ix {name}=<hex>")))
+			};
+
+			// 1. initialize
+			let mut init_data = ix_prefix("initialize");
+			if arguments.initialize_takes_bump {
+				init_data.push(bump);
+			}
+			let init_res = process(
+				&mollusk,
+				&Instruction::new_with_bytes(
+					program_id,
+					&init_data,
+					vec![
+						AccountMeta::new(authority, true),
+						AccountMeta::new(vault, false),
+						AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+					],
+				),
+				&[
+					(authority, system_account(1_000_000_000)),
+					(vault, Account::default()),
+					keyed_account_for_system_program(),
+				],
+			);
+			steps.push(step("initialize", &init_res, &logs(&mollusk), ""));
+			require_ok(&init_res, "vault initialize");
+			let auth_acc = find_account(&init_res, &authority, "vault initialize");
+			let vault_acc = find_account(&init_res, &vault, "vault initialize");
+			if vault_acc.owner != program_id {
+				fail("vault owner mismatch after initialize");
+			}
+			let init_vault_lamports = vault_acc.lamports;
+			let init_auth_lamports = auth_acc.lamports;
+
+			// 2. deposit 500_000 lamports
+			let deposit_amount: u64 = 500_000;
+			let mut dep_data = ix_prefix("deposit");
+			dep_data.extend_from_slice(&deposit_amount.to_le_bytes());
+			let dep_mollusk = load(&elf, &program_id);
+			let dep_res = process(
+				&dep_mollusk,
+				&Instruction::new_with_bytes(
+					program_id,
+					&dep_data,
+					vec![
+						AccountMeta::new(authority, true),
+						AccountMeta::new(vault, false),
+						AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+					],
+				),
+				&[
+					(authority, auth_acc),
+					(vault, vault_acc),
+					keyed_account_for_system_program(),
+				],
+			);
+			steps.push(step("deposit", &dep_res, &logs(&dep_mollusk), ""));
+			require_ok(&dep_res, "vault deposit");
+			let auth_acc = find_account(&dep_res, &authority, "vault deposit");
+			let vault_acc = find_account(&dep_res, &vault, "vault deposit");
+			assert_eq!(vault_acc.lamports, init_vault_lamports + deposit_amount);
+			assert_eq!(auth_acc.lamports, init_auth_lamports - deposit_amount);
+
+			// 3. withdraw 500_000 lamports
+			let mut wd_data = ix_prefix("withdraw");
+			wd_data.extend_from_slice(&deposit_amount.to_le_bytes());
+			let wd_mollusk = load(&elf, &program_id);
+			let wd_res = process(
+				&wd_mollusk,
+				&Instruction::new_with_bytes(
+					program_id,
+					&wd_data,
+					vec![
+						AccountMeta::new(authority, true),
+						AccountMeta::new(vault, false),
+					],
+				),
+				&[(authority, auth_acc), (vault, vault_acc)],
+			);
+			steps.push(step("withdraw", &wd_res, &logs(&wd_mollusk), ""));
+			require_ok(&wd_res, "vault withdraw");
+			let auth_acc = find_account(&wd_res, &authority, "vault withdraw");
+			let vault_acc = find_account(&wd_res, &vault, "vault withdraw");
+			assert_eq!(vault_acc.lamports, init_vault_lamports);
+			assert_eq!(auth_acc.lamports, init_auth_lamports);
+
+			// 4. close
+			let close_data = ix_prefix("close");
+			let close_mollusk = load(&elf, &program_id);
+			let close_res = process(
+				&close_mollusk,
+				&Instruction::new_with_bytes(
+					program_id,
+					&close_data,
+					vec![
+						AccountMeta::new(authority, true),
+						AccountMeta::new(vault, false),
+					],
+				),
+				&[(authority, auth_acc), (vault, vault_acc)],
+			);
+			steps.push(step("close", &close_res, &logs(&close_mollusk), ""));
+			require_ok(&close_res, "vault close");
+			let auth_acc = find_account(&close_res, &authority, "vault close");
+			let vault_acc = find_account(&close_res, &vault, "vault close");
+			assert_eq!(vault_acc.lamports, 0);
+			assert_eq!(auth_acc.lamports, 1_000_000_000);
+
+			if arguments.verify_prefund {
+				let rent = mollusk.sysvars.rent.minimum_balance(arguments.account_size);
+				for prefund in [1, rent, rent + 42] {
+					let res = process(
+						&mollusk,
+						&Instruction::new_with_bytes(
+							program_id,
+							&init_data,
+							vec![
+								AccountMeta::new(authority, true),
+								AccountMeta::new(vault, false),
+								AccountMeta::new_readonly(
+									solana_sdk_ids::system_program::id(),
+									false,
+								),
+							],
+						),
+						&[
+							(authority, system_account(1_000_000_000)),
+							(
+								vault,
+								Account {
+									lamports: prefund,
+									..Account::default()
+								},
+							),
+							keyed_account_for_system_program(),
+						],
+					);
+					require_ok(&res, "vault prefunded initialize");
+					let acc = find_account(&res, &vault, "vault prefunded initialize");
+					assert_eq!(acc.owner, program_id);
+					assert_eq!(acc.lamports, prefund.max(rent));
+				}
+			}
+		}
+		"treasury" => {
+			let admin = Pubkey::new_from_array([1; 32]);
+			let guardian = Pubkey::new_from_array([2; 32]);
+			let new_guardian = Pubkey::new_from_array([3; 32]);
+			let member1 = Pubkey::new_from_array([4; 32]);
+			let member2 = Pubkey::new_from_array([5; 32]);
+			let recipient = Pubkey::new_from_array([6; 32]);
+			let (treasury, t_bump) =
+				Pubkey::find_program_address(&[b"treasury", admin.as_ref()], &program_id);
+			let (member1_pda, m1_bump) = Pubkey::find_program_address(
+				&[b"member", treasury.as_ref(), member1.as_ref()],
+				&program_id,
+			);
+			let (member2_pda, m2_bump) = Pubkey::find_program_address(
+				&[b"member", treasury.as_ref(), member2.as_ref()],
+				&program_id,
+			);
+			let (proposal0_pda, p0_bump) = Pubkey::find_program_address(
+				&[b"proposal", treasury.as_ref(), &0u64.to_le_bytes()],
+				&program_id,
+			);
+			let ix_prefix = |name: &str| {
+				arguments
+					.ix_data
+					.get(name)
+					.cloned()
+					.unwrap_or_else(|| fail(&format!("missing --ix {name}=<hex>")))
+			};
+
+			// 0. init_treasury(threshold=1, guardian [, bump])
+			let mut data = ix_prefix("init_treasury");
+			data.push(1);
+			data.extend_from_slice(guardian.as_ref());
+			if arguments.initialize_takes_bump {
+				data.push(t_bump);
+			}
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new(admin, true),
+						AccountMeta::new(treasury, false),
+						AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+					],
+				),
+				&[
+					(admin, system_account(5_000_000_000)),
+					(treasury, Account::default()),
+					keyed_account_for_system_program(),
+				],
+			);
+			steps.push(step("init_treasury", &res, &logs(&m), ""));
+			require_ok(&res, "init_treasury");
+			let mut admin_acc = find_account(&res, &admin, "init_treasury");
+			let mut treasury_acc = find_account(&res, &treasury, "init_treasury");
+
+			// 1. set_guardian(new_guardian)
+			let mut data = ix_prefix("set_guardian");
+			data.extend_from_slice(new_guardian.as_ref());
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new_readonly(admin, true),
+						AccountMeta::new(treasury, false),
+					],
+				),
+				&[(admin, admin_acc.clone()), (treasury, treasury_acc)],
+			);
+			steps.push(step("set_guardian", &res, &logs(&m), ""));
+			require_ok(&res, "set_guardian");
+			treasury_acc = find_account(&res, &treasury, "set_guardian");
+
+			// 2. set_paused(1) measured, then unpause(0) for subsequent steps
+			let mut pause_data = ix_prefix("set_paused");
+			pause_data.push(1);
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&pause_data,
+					vec![
+						AccountMeta::new_readonly(new_guardian, true),
+						AccountMeta::new(treasury, false),
+					],
+				),
+				&[
+					(new_guardian, system_account(1_000_000)),
+					(treasury, treasury_acc),
+				],
+			);
+			steps.push(step("set_paused", &res, &logs(&m), ""));
+			require_ok(&res, "set_paused(1)");
+			treasury_acc = find_account(&res, &treasury, "set_paused(1)");
+
+			let mut unpause_data = ix_prefix("set_paused");
+			unpause_data.push(0);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&unpause_data,
+					vec![
+						AccountMeta::new_readonly(new_guardian, true),
+						AccountMeta::new(treasury, false),
+					],
+				),
+				&[
+					(new_guardian, system_account(1_000_000)),
+					(treasury, treasury_acc),
+				],
+			);
+			require_ok(&res, "set_paused(0)");
+			treasury_acc = find_account(&res, &treasury, "set_paused(0)");
+
+			// 3. deposit(1_000_000)
+			let dep_amt: u64 = 1_000_000;
+			let mut data = ix_prefix("deposit");
+			data.extend_from_slice(&dep_amt.to_le_bytes());
+			let before_t = treasury_acc.lamports;
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new(admin, true),
+						AccountMeta::new(treasury, false),
+						AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+					],
+				),
+				&[
+					(admin, admin_acc),
+					(treasury, treasury_acc),
+					keyed_account_for_system_program(),
+				],
+			);
+			steps.push(step("deposit", &res, &logs(&m), ""));
+			require_ok(&res, "treasury deposit");
+			admin_acc = find_account(&res, &admin, "treasury deposit");
+			treasury_acc = find_account(&res, &treasury, "treasury deposit");
+			assert_eq!(treasury_acc.lamports, before_t + dep_amt);
+
+			// 4. add_member (member1: role=3, limit=1_000_000) measured
+			let mut data = ix_prefix("add_member");
+			data.push(3);
+			data.extend_from_slice(&1_000_000u64.to_le_bytes());
+			if arguments.initialize_takes_bump {
+				data.push(m1_bump);
+			}
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new(admin, true),
+						AccountMeta::new(treasury, false),
+						AccountMeta::new_readonly(member1, false),
+						AccountMeta::new(member1_pda, false),
+						AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+					],
+				),
+				&[
+					(admin, admin_acc),
+					(treasury, treasury_acc),
+					(member1, system_account(1_000_000_000)),
+					(member1_pda, Account::default()),
+					keyed_account_for_system_program(),
+				],
+			);
+			steps.push(step("add_member", &res, &logs(&m), ""));
+			require_ok(&res, "add_member(1)");
+			admin_acc = find_account(&res, &admin, "add_member(1)");
+			treasury_acc = find_account(&res, &treasury, "add_member(1)");
+			let mut member1_pda_acc = find_account(&res, &member1_pda, "add_member(1)");
+
+			// setup: add_member(member2: role=1, limit=500_000)
+			let mut data = ix_prefix("add_member");
+			data.push(1);
+			data.extend_from_slice(&500_000u64.to_le_bytes());
+			if arguments.initialize_takes_bump {
+				data.push(m2_bump);
+			}
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new(admin, true),
+						AccountMeta::new(treasury, false),
+						AccountMeta::new_readonly(member2, false),
+						AccountMeta::new(member2_pda, false),
+						AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+					],
+				),
+				&[
+					(admin, admin_acc),
+					(treasury, treasury_acc),
+					(member2, system_account(1_000_000)),
+					(member2_pda, Account::default()),
+					keyed_account_for_system_program(),
+				],
+			);
+			require_ok(&res, "add_member(2)");
+			admin_acc = find_account(&res, &admin, "add_member(2)");
+			treasury_acc = find_account(&res, &treasury, "add_member(2)");
+			let member2_pda_acc = find_account(&res, &member2_pda, "add_member(2)");
+
+			// 5. update_member(member1: role=3, limit=2_000_000, active=1)
+			let mut data = ix_prefix("update_member");
+			data.push(3);
+			data.extend_from_slice(&2_000_000u64.to_le_bytes());
+			data.push(1);
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new_readonly(admin, true),
+						AccountMeta::new_readonly(treasury, false),
+						AccountMeta::new(member1_pda, false),
+					],
+				),
+				&[
+					(admin, admin_acc.clone()),
+					(treasury, treasury_acc.clone()),
+					(member1_pda, member1_pda_acc),
+				],
+			);
+			steps.push(step("update_member", &res, &logs(&m), ""));
+			require_ok(&res, "update_member");
+			member1_pda_acc = find_account(&res, &member1_pda, "update_member");
+
+			// 7. create_proposal(amount=250_000 [, bump])
+			let prop_amt: u64 = 250_000;
+			let mut data = ix_prefix("create_proposal");
+			data.extend_from_slice(&prop_amt.to_le_bytes());
+			if arguments.initialize_takes_bump {
+				data.push(p0_bump);
+			}
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new(member1, true),
+						AccountMeta::new(treasury, false),
+						AccountMeta::new_readonly(member1_pda, false),
+						AccountMeta::new_readonly(recipient, false),
+						AccountMeta::new(proposal0_pda, false),
+						AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+					],
+				),
+				&[
+					(member1, system_account(1_000_000_000)),
+					(treasury, treasury_acc),
+					(member1_pda, member1_pda_acc.clone()),
+					(recipient, system_account(1_000_000)),
+					(proposal0_pda, Account::default()),
+					keyed_account_for_system_program(),
+				],
+			);
+			steps.push(step("create_proposal", &res, &logs(&m), ""));
+			require_ok(&res, "create_proposal");
+			treasury_acc = find_account(&res, &treasury, "create_proposal");
+			let mut proposal0_acc = find_account(&res, &proposal0_pda, "create_proposal");
+
+			// 8. approve_proposal (by member2)
+			let data = ix_prefix("approve_proposal");
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new_readonly(member2, true),
+						AccountMeta::new_readonly(treasury, false),
+						AccountMeta::new_readonly(member2_pda, false),
+						AccountMeta::new(proposal0_pda, false),
+					],
+				),
+				&[
+					(member2, system_account(1_000_000)),
+					(treasury, treasury_acc.clone()),
+					(member2_pda, member2_pda_acc.clone()),
+					(proposal0_pda, proposal0_acc),
+				],
+			);
+			steps.push(step("approve_proposal", &res, &logs(&m), ""));
+			require_ok(&res, "approve_proposal");
+			proposal0_acc = find_account(&res, &proposal0_pda, "approve_proposal");
+
+			// 9. execute_proposal (by member1)
+			let data = ix_prefix("execute_proposal");
+			let before_t = treasury_acc.lamports;
+			let before_r = 1_000_000u64;
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new_readonly(member1, true),
+						AccountMeta::new(treasury, false),
+						AccountMeta::new(member1_pda, false),
+						AccountMeta::new(proposal0_pda, false),
+						AccountMeta::new(recipient, false),
+					],
+				),
+				&[
+					(member1, system_account(1_000_000)),
+					(treasury, treasury_acc),
+					(member1_pda, member1_pda_acc),
+					(proposal0_pda, proposal0_acc),
+					(recipient, system_account(before_r)),
+				],
+			);
+			steps.push(step("execute_proposal", &res, &logs(&m), ""));
+			require_ok(&res, "execute_proposal");
+			treasury_acc = find_account(&res, &treasury, "execute_proposal");
+			let recipient_acc = find_account(&res, &recipient, "execute_proposal");
+			assert_eq!(treasury_acc.lamports, before_t - prop_amt);
+			assert_eq!(recipient_acc.lamports, before_r + prop_amt);
+
+			// 6. remove_member (remove member2)
+			let data = ix_prefix("remove_member");
+			let before_admin = admin_acc.lamports;
+			let m2_rent = member2_pda_acc.lamports;
+			let m = load(&elf, &program_id);
+			let res = process(
+				&m,
+				&Instruction::new_with_bytes(
+					program_id,
+					&data,
+					vec![
+						AccountMeta::new(admin, true),
+						AccountMeta::new(treasury, false),
+						AccountMeta::new_readonly(member2, false),
+						AccountMeta::new(member2_pda, false),
+					],
+				),
+				&[
+					(admin, admin_acc),
+					(treasury, treasury_acc),
+					(member2, system_account(1_000_000)),
+					(member2_pda, member2_pda_acc),
+				],
+			);
+			steps.push(step("remove_member", &res, &logs(&m), ""));
+			require_ok(&res, "remove_member");
+			let after_admin = find_account(&res, &admin, "remove_member");
+			let after_m2 = find_account(&res, &member2_pda, "remove_member");
+			assert_eq!(after_m2.lamports, 0);
+			assert_eq!(after_admin.lamports, before_admin + m2_rent);
 		}
 		other => fail(&format!("unknown case {other:?}")),
 	}
@@ -249,6 +758,7 @@ struct Arguments {
 	hello_data: Vec<u8>,
 	initialize_data: Vec<u8>,
 	increment_data: Vec<u8>,
+	ix_data: BTreeMap<String, Vec<u8>>,
 	initialize_takes_bump: bool,
 	verify_prefund: bool,
 	expect_log: String,
@@ -267,6 +777,7 @@ impl Arguments {
 			hello_data: Vec::new(),
 			initialize_data: Vec::new(),
 			increment_data: Vec::new(),
+			ix_data: BTreeMap::new(),
 			initialize_takes_bump: false,
 			verify_prefund: false,
 			expect_log: String::new(),
@@ -289,6 +800,13 @@ impl Arguments {
 				"--hello-data" => arguments.hello_data = decode_hex(&value()),
 				"--initialize-data" => arguments.initialize_data = decode_hex(&value()),
 				"--increment-data" => arguments.increment_data = decode_hex(&value()),
+				"--ix" => {
+					let raw = value();
+					let Some((name, hex)) = raw.split_once('=') else {
+						fail(&format!("--ix expects name=hex, got {raw:?}"));
+					};
+					arguments.ix_data.insert(name.to_owned(), decode_hex(hex));
+				}
 				"--initialize-takes-bump" => arguments.initialize_takes_bump = true,
 				"--verify-prefund" => arguments.verify_prefund = true,
 				"--expect-log" => arguments.expect_log = value(),

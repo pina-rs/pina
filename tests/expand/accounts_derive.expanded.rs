@@ -91,6 +91,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for InitAccounts<'a> {
         <InitAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            true,
+        >(program_id, route)?;
+        <InitAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
 }
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for InitAccounts<'a> {
@@ -222,6 +234,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for TransferAccounts<'a> {
         <TransferAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            false,
+        >(program_id, route)?;
+        <TransferAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
 }
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for TransferAccounts<'a> {
@@ -340,6 +364,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for MutableTransferAccounts<'a> {
         route: pina::RouteAccounts<'a>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route::<Self, false>(program_id, route)?;
+        <MutableTransferAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            false,
+        >(program_id, route)?;
         <MutableTransferAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
@@ -464,6 +500,20 @@ impl<'a> pina::TryFromAccountInfos<'a> for DuplicateMutableRemainingAccounts<'a>
         > as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            false,
+        >(program_id, route)?;
+        <DuplicateMutableRemainingAccounts<
+            'a,
+        > as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
 }
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for DuplicateMutableRemainingAccounts<'a> {
@@ -567,6 +617,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for SingleAccount<'a> {
         route: pina::RouteAccounts<'a>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route::<Self, true>(program_id, route)?;
+        <SingleAccount<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            true,
+        >(program_id, route)?;
         <SingleAccount<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
@@ -732,6 +794,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for EscrowAccounts<'a> {
         <EscrowAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            true,
+        >(program_id, route)?;
+        <EscrowAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
 }
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for EscrowAccounts<'a> {
@@ -863,6 +937,18 @@ impl<'a> ::pina::TryFromAccountInfos<'a> for DefaultCrateAccounts<'a> {
         route: ::pina::RouteAccounts<'a>,
     ) -> ::core::result::Result<Self, ::pina::ProgramError> {
         let parsed = ::pina::__parse_derived_route::<Self, true>(program_id, route)?;
+        <DefaultCrateAccounts<'a> as ::pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &::pina::Address,
+        route: ::pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, ::pina::ProgramError> {
+        let parsed = ::pina::__parse_derived_route_prechecked::<
+            Self,
+            true,
+        >(program_id, route)?;
         <DefaultCrateAccounts<'a> as ::pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }
@@ -999,6 +1085,18 @@ impl<'a> pina::TryFromAccountInfos<'a> for MakeAccounts<'a> {
         route: pina::RouteAccounts<'a>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route::<Self, true>(program_id, route)?;
+        <MakeAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
+        Ok(parsed)
+    }
+    #[inline(always)]
+    fn __try_from_prechecked_route(
+        program_id: &pina::Address,
+        route: pina::RouteAccounts<'a>,
+    ) -> ::core::result::Result<Self, pina::ProgramError> {
+        let parsed = pina::__parse_derived_route_prechecked::<
+            Self,
+            true,
+        >(program_id, route)?;
         <MakeAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
     }

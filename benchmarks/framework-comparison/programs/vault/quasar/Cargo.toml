@@ -1,0 +1,13 @@
+[package]
+name = "vault_quasar"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+quasar-lang = { git = "https://github.com/blueshift-gg/quasar", rev = "5d6adbbe9866f31b031300065dc4551c6f3f251c" }

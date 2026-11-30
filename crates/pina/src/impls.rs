@@ -1,5 +1,4 @@
 use pinocchio::ProgramResult;
-use pinocchio_system::instructions::Transfer;
 
 use crate::AccountInfoValidation;
 #[cfg(feature = "token")]
@@ -22,6 +21,7 @@ use crate::PinaProgramError;
 use crate::ProgramError;
 use crate::Ref;
 use crate::RefMut;
+#[cfg(feature = "token")]
 use crate::log;
 use crate::log_caller;
 use crate::log_failure;
@@ -74,7 +74,7 @@ fn validate_signer(account: AccountView) -> ProgramResult {
 #[cold]
 #[inline(never)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
-fn log_not_writable(account: AccountView) {
+pub(crate) fn log_not_writable(account: AccountView) {
 	#[cfg(feature = "verbose-logs")]
 	{
 		solana_program_log::logger::log_message(b"account has not been marked as writable");
@@ -294,7 +294,7 @@ fn validate_sysvar(account: AccountView, sysvar_id: &Address) -> ProgramResult {
 
 #[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
-fn validate_owner(account: AccountView, owner: &Address) -> ProgramResult {
+pub(crate) fn validate_owner(account: AccountView, owner: &Address) -> ProgramResult {
 	if pinocchio::hint::likely(owner_matches(account, owner)) {
 		return Ok(());
 	}
@@ -330,6 +330,7 @@ fn validate_owners(account: AccountView, owners: &[Address]) -> ProgramResult {
 	Err(ProgramError::InvalidAccountOwner)
 }
 
+#[inline(never)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn owners_match(account: AccountView, owners: &[Address]) -> bool {
 	if owners.iter().any(|owner| account.owned_by(owner)) {
@@ -361,7 +362,7 @@ fn validate_address(account: AccountView, addr: &Address) -> ProgramResult {
 #[cold]
 #[inline(never)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
-fn log_invalid_address(account: AccountView, addr: &Address) {
+pub(crate) fn log_invalid_address(account: AccountView, addr: &Address) {
 	log_failure!(
 		"account address is invalid",
 		"address: {} is invalid, expected: {}",
@@ -436,27 +437,37 @@ fn validate_seeds_with_bump(
 }
 
 #[cfg_attr(feature = "verbose-logs", track_caller)]
+#[cfg_attr(not(feature = "logs"), allow(clippy::needless_bool))]
 fn seeds_with_bump_match(account: AccountView, seeds: &[&[u8]], program_id: &Address) -> bool {
-	let pda = match crate::create_program_address(seeds, program_id) {
-		Ok(pda) => pda,
-		Err(_error) => {
-			log_failure!("could not create a PDA for the provided seeds and bump");
-			log_caller();
-
-			return false;
-		}
-	};
-
-	let matches = account.address() == &pda;
-	#[cfg(feature = "logs")]
-	if pinocchio::hint::unlikely(!matches) {
-		log_invalid_address(account, &pda);
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		crate::pda_sbf::seeds_with_bump_match(account, seeds, program_id)
 	}
 
-	matches
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		let pda = match crate::create_program_address(seeds, program_id) {
+			Ok(pda) => pda,
+			Err(_error) => {
+				log_failure!("could not create a PDA for the provided seeds and bump");
+				log_caller();
+
+				return false;
+			}
+		};
+
+		if account.address() == &pda {
+			return true;
+		}
+
+		#[cfg(feature = "logs")]
+		log_invalid_address(account, &pda);
+
+		false
+	}
 }
 
-const INVALID_CANONICAL_BUMP: u16 = u16::MAX;
+pub(crate) const INVALID_CANONICAL_BUMP: u16 = u16::MAX;
 
 #[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -475,36 +486,57 @@ fn validate_canonical_bump(
 
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn canonical_bump_matches(account: AccountView, seeds: &[&[u8]], program_id: &Address) -> u16 {
-	let Some((pda, bump)) = crate::try_find_program_address(seeds, program_id) else {
-		log_failure!(
-			"could not find a program address from the provided seeds",
-			"could not find program address from seeds with program id: {}",
-			program_id.as_ref()
-		);
-		log_caller();
-
-		return INVALID_CANONICAL_BUMP;
-	};
-
-	if pinocchio::hint::likely(account.address() == &pda) {
-		return u16::from(bump);
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		crate::pda_sbf::canonical_bump_matches(account, seeds, program_id)
 	}
 
-	#[cfg(feature = "logs")]
-	log_invalid_address(account, &pda);
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		let Some((pda, bump)) = crate::try_find_program_address(seeds, program_id) else {
+			log_failure!(
+				"could not find a program address from the provided seeds",
+				"could not find program address from seeds with program id: {}",
+				program_id.as_ref()
+			);
+			log_caller();
 
-	INVALID_CANONICAL_BUMP
+			return INVALID_CANONICAL_BUMP;
+		};
+
+		if pinocchio::hint::likely(account.address() == &pda) {
+			return u16::from(bump);
+		}
+
+		#[cfg(feature = "logs")]
+		log_invalid_address(account, &pda);
+
+		INVALID_CANONICAL_BUMP
+	}
 }
 
 #[cfg(feature = "token")]
 #[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
+#[cfg_attr(
+	all(
+		any(target_os = "solana", target_arch = "bpf"),
+		not(feature = "verbose-logs")
+	),
+	allow(unreachable_code)
+)]
 fn validate_associated_token_address(
 	account: AccountView,
 	wallet: &Address,
 	mint: &Address,
 	token_program: &Address,
 ) -> ProgramResult {
+	#[cfg(all(
+		any(target_os = "solana", target_arch = "bpf"),
+		not(feature = "verbose-logs")
+	))]
+	return crate::pda_sbf::validate_associated_token_address(account, wallet, mint, token_program);
+
 	let Some((ata_address, _bump)) =
 		crate::try_get_associated_token_address(wallet, mint, token_program)
 	else {
@@ -735,6 +767,44 @@ impl AsAccount for AccountView {
 	}
 }
 
+/// Inlined fixed-account loader used by `#[pda]`'s `load_pda` so LLVM folds
+/// redundant route-level checks without forcing `#[inline(always)]` onto direct
+/// `AsAccount::as_account` callers in large non-PDA handlers.
+#[doc(hidden)]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __load_account_inlined<'account, T: PinaAccount>(
+	account: &'account AccountView,
+	program_id: &Address,
+) -> Result<Ref<'account, T::Zc>, ProgramError> {
+	validate_owner(*account, program_id)?;
+	validate_fixed_account_size(*account, size_of::<T::Zc>())?;
+
+	Ref::try_map(account.try_borrow()?, |data| T::try_from_bytes(data))
+		.map_err(|(_guard, error)| error)
+}
+
+/// Inlined mutable fixed-account loader used by `#[pda]`'s `load_pda_mut` so
+/// LLVM folds redundant writability checks after prechecked dispatch routes
+/// without forcing `#[inline(always)]` onto direct `AsAccount::as_account_mut`
+/// callers in large handlers.
+#[doc(hidden)]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __load_account_mut_inlined<'account, T: PinaAccount>(
+	account: &'account mut AccountView,
+	program_id: &Address,
+) -> Result<RefMut<'account, T::Zc>, ProgramError> {
+	validate_writable(*account)?;
+	validate_owner(*account, program_id)?;
+	validate_fixed_account_size(*account, size_of::<T::Zc>())?;
+
+	RefMut::try_map(account.try_borrow_mut()?, |data| {
+		T::try_from_bytes_mut(data)
+	})
+	.map_err(|(_guard, error)| error)
+}
+
 #[cfg(feature = "compact")]
 impl AsCompactAccount for AccountView {
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -933,49 +1003,81 @@ impl AsTokenAccount for AccountView {
 	}
 }
 
+#[cfg(any(test, kani))]
+#[inline(always)]
 pub(crate) fn checked_send_balances(
 	current: u64,
 	recipient_balance: u64,
 	lamports: u64,
 ) -> Result<(u64, u64), ProgramError> {
-	let new_balance = current
-		.checked_sub(lamports)
-		.ok_or(ProgramError::InsufficientFunds)?;
-	let new_recipient_balance = recipient_balance
-		.checked_add(lamports)
-		.ok_or(ProgramError::ArithmeticOverflow)?;
+	if pinocchio::hint::unlikely(current < lamports) {
+		return Err(ProgramError::InsufficientFunds);
+	}
+	let new_balance = current.wrapping_sub(lamports);
+	let new_recipient_balance = recipient_balance.wrapping_add(lamports);
+	if pinocchio::hint::unlikely(new_recipient_balance < recipient_balance) {
+		return Err(ProgramError::ArithmeticOverflow);
+	}
 
 	Ok((new_balance, new_recipient_balance))
 }
 
+#[inline(always)]
 pub(crate) fn checked_close_balance(
 	sender_balance: u64,
 	recipient_balance: u64,
 ) -> Result<u64, ProgramError> {
-	recipient_balance
-		.checked_add(sender_balance)
-		.ok_or(ProgramError::ArithmeticOverflow)
+	let new_balance = recipient_balance.wrapping_add(sender_balance);
+	if pinocchio::hint::unlikely(new_balance < recipient_balance) {
+		return Err(ProgramError::ArithmeticOverflow);
+	}
+
+	Ok(new_balance)
 }
 
+#[inline(always)]
+fn is_same_account(a: AccountView, b: AccountView) -> bool {
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		// The SVM loader deduplicates every transaction account by address into
+		// a single `RuntimeAccount` record, so two views share an address if
+		// and only if they point to the same record.
+		a.eq(&b)
+	}
+
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		a.address() == b.address()
+	}
+}
+
+#[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn checked_close_recipient_balance(
 	account: AccountView,
 	program_id: &Address,
 	recipient: AccountView,
 ) -> Result<u64, ProgramError> {
-	account.assert_writable()?.assert_owner(program_id)?;
+	validate_writable(account)?;
+	validate_owner(account, program_id)?;
 	recipient.assert_writable()?;
 
-	if account.address() == recipient.address() {
-		log!("Could not close account: recipient must differ from account");
+	if pinocchio::hint::unlikely(is_same_account(account, recipient)) {
+		log_restated_failure!(
+			"Could not close account: recipient must differ from account",
+			"address: {}",
+			account.address().as_ref()
+		);
 		log_caller();
 		return Err(ProgramError::InvalidArgument);
 	}
 
-	account.check_borrow_mut()?;
-
 	checked_close_balance(account.lamports(), recipient.lamports()).inspect_err(|_| {
-		log!("Could not close account: lamport overflow");
+		log_restated_failure!(
+			"Could not close account: lamport overflow",
+			"address: {}",
+			account.address().as_ref()
+		);
 		log_caller();
 	})
 }
@@ -991,7 +1093,7 @@ impl LamportTransfer for AccountView {
 		lamports: u64,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
-		self.assert_owner(program_id)?;
+		validate_owner(*self, program_id)?;
 		send_lamports_after_owner_check(self, lamports, recipient)
 	}
 
@@ -999,12 +1101,7 @@ impl LamportTransfer for AccountView {
 	/// possible.
 	#[inline(always)]
 	fn collect(&self, lamports: u64, from: &AccountView) -> Result<(), ProgramError> {
-		Transfer {
-			from,
-			to: self,
-			lamports,
-		}
-		.invoke()
+		crate::cpi::invoke_system_transfer(from, self, lamports, &[])
 	}
 }
 
@@ -1023,25 +1120,37 @@ pub(crate) fn send_lamports_after_owner_check(
 	sender.assert_writable()?;
 	recipient.assert_writable()?;
 
-	if sender.address() == recipient.address() {
-		log!("Could not send lamports: sender and recipient must differ");
+	if pinocchio::hint::unlikely(is_same_account(*sender, *recipient)) {
+		log_restated_failure!(
+			"Could not send lamports: sender and recipient must differ",
+			"address: {}",
+			sender.address().as_ref()
+		);
 		log_caller();
 
 		return Err(ProgramError::InvalidArgument);
 	}
 
-	let current = sender.lamports();
-	let recipient_balance = recipient.lamports();
-	let (new_balance, new_recipient_balance) =
-		checked_send_balances(current, recipient_balance, lamports).map_err(|error| {
-			if error == ProgramError::InsufficientFunds {
-				log!("Could not subtract lamports: insufficient funds");
-			} else if error == ProgramError::ArithmeticOverflow {
-				log!("Could not add lamports: arithmetic overflow");
-			}
-			log_caller();
-			error
-		})?;
+	let Some(new_balance) = sender.lamports().checked_sub(lamports) else {
+		log_restated_failure!(
+			"Could not subtract lamports: insufficient funds",
+			"address: {}",
+			sender.address().as_ref()
+		);
+		log_caller();
+
+		return Err(ProgramError::InsufficientFunds);
+	};
+	let Some(new_recipient_balance) = recipient.lamports().checked_add(lamports) else {
+		log_restated_failure!(
+			"Could not add lamports: arithmetic overflow",
+			"address: {}",
+			recipient.address().as_ref()
+		);
+		log_caller();
+
+		return Err(ProgramError::ArithmeticOverflow);
+	};
 
 	sender.set_lamports(new_balance);
 	recipient.set_lamports(new_recipient_balance);
@@ -1050,6 +1159,7 @@ pub(crate) fn send_lamports_after_owner_check(
 }
 
 impl CloseAccountWithRecipient for AccountView {
+	#[inline(always)]
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
 	fn close_with_recipient(
 		&mut self,
@@ -1057,11 +1167,12 @@ impl CloseAccountWithRecipient for AccountView {
 		recipient: &mut AccountView,
 	) -> ProgramResult {
 		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
+		self.check_borrow_mut()?;
 		recipient.set_lamports(new_balance);
-		self.set_lamports(0);
 		self.close()
 	}
 
+	#[inline(always)]
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
 	fn close_account_zeroed(
 		&mut self,
@@ -1076,7 +1187,6 @@ impl CloseAccountWithRecipient for AccountView {
 		}
 
 		recipient.set_lamports(new_balance);
-		self.set_lamports(0);
 		self.close()
 	}
 }

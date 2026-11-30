@@ -1062,6 +1062,10 @@ fn account_validation_accepts_matching_metadata() {
 	assert!(account.assert_program(&address).is_ok());
 	assert!(account.assert_empty().is_ok());
 	assert!(account.assert_sysvar(&address).is_ok());
+	assert_eq!(
+		account.assert_sysvar(&fake_address(39)),
+		Err(ProgramError::InvalidAccountData)
+	);
 	assert!(account.assert_owners(&[SYSVAR_OWNER]).is_ok());
 }
 
@@ -1382,4 +1386,120 @@ fn declared_entrypoint_runs_the_program_and_returns_its_status() {
 			2
 		);
 	}
+}
+
+#[test]
+fn load_account_inlined_helpers_enforce_owner_writable_size_borrow_and_discriminator()
+-> ProgramResult {
+	let mut valid_bytes = [0_u8; BalanceState::SIZE];
+	BalanceState::initialize(&mut valid_bytes, |state| {
+		state.amount.set(77);
+		Ok(())
+	})?;
+
+	let mut wrong_disc = valid_bytes;
+	wrong_disc[0] = 99;
+	let wrong_size = [valid_bytes[0]; BalanceState::SIZE - 1];
+
+	let unique_accounts = [
+		AccountBuilder::new()
+			.address(fake_address(80))
+			.owner(TEST_PROGRAM_ID)
+			.lamports(100)
+			.data(&valid_bytes)
+			.is_writable(true),
+		AccountBuilder::new()
+			.address(fake_address(81))
+			.owner(TEST_PROGRAM_ID)
+			.lamports(100)
+			.data(&valid_bytes)
+			.is_writable(false),
+		AccountBuilder::new()
+			.address(fake_address(82))
+			.owner(SYSVAR_OWNER)
+			.lamports(100)
+			.data(&valid_bytes)
+			.is_writable(true),
+		AccountBuilder::new()
+			.address(fake_address(83))
+			.owner(TEST_PROGRAM_ID)
+			.lamports(100)
+			.data(&wrong_size)
+			.is_writable(true),
+		AccountBuilder::new()
+			.address(fake_address(84))
+			.owner(TEST_PROGRAM_ID)
+			.lamports(100)
+			.data(&wrong_disc)
+			.is_writable(true),
+	];
+
+	let (_input, mut accounts, count) = load_accounts!(&unique_accounts, 0, 8);
+	let views = initialized_account_views(&mut accounts, count);
+
+	// Happy path immutable and mutable loads.
+	{
+		let state = __load_account_inlined::<BalanceState>(&views[0], &TEST_PROGRAM_ID)?;
+		assert_eq!(state.amount.get(), 77);
+	}
+	{
+		let mut state =
+			__load_account_mut_inlined::<BalanceState>(&mut views[0], &TEST_PROGRAM_ID)?;
+		state.amount.set(88);
+	}
+	{
+		let state = __load_account_inlined::<BalanceState>(&views[0], &TEST_PROGRAM_ID)?;
+		assert_eq!(state.amount.get(), 88);
+	}
+
+	// Read-only account rejected by mutable loader, accepted by immutable loader.
+	assert!(__load_account_inlined::<BalanceState>(&views[1], &TEST_PROGRAM_ID).is_ok());
+	assert_eq!(
+		__load_account_mut_inlined::<BalanceState>(&mut views[1], &TEST_PROGRAM_ID).err(),
+		Some(ProgramError::InvalidAccountData)
+	);
+
+	// Foreign owner rejected by both loaders.
+	assert_eq!(
+		__load_account_inlined::<BalanceState>(&views[2], &TEST_PROGRAM_ID).err(),
+		Some(ProgramError::InvalidAccountOwner)
+	);
+	assert_eq!(
+		__load_account_mut_inlined::<BalanceState>(&mut views[2], &TEST_PROGRAM_ID).err(),
+		Some(ProgramError::InvalidAccountOwner)
+	);
+
+	// Wrong size rejected by both loaders.
+	assert_eq!(
+		__load_account_inlined::<BalanceState>(&views[3], &TEST_PROGRAM_ID).err(),
+		Some(PinaProgramError::InvalidAccountSize.into())
+	);
+	assert_eq!(
+		__load_account_mut_inlined::<BalanceState>(&mut views[3], &TEST_PROGRAM_ID).err(),
+		Some(PinaProgramError::InvalidAccountSize.into())
+	);
+
+	// Wrong discriminator rejected by both loaders.
+	assert_eq!(
+		__load_account_inlined::<BalanceState>(&views[4], &TEST_PROGRAM_ID).err(),
+		Some(ProgramError::InvalidAccountData)
+	);
+	assert_eq!(
+		__load_account_mut_inlined::<BalanceState>(&mut views[4], &TEST_PROGRAM_ID).err(),
+		Some(ProgramError::InvalidAccountData)
+	);
+
+	// Active mutable borrow rejected with `AccountBorrowFailed`.
+	let mut alias = views[0];
+	let _guard = alias.try_borrow_mut()?;
+	assert_eq!(
+		__load_account_inlined::<BalanceState>(&views[0], &TEST_PROGRAM_ID).err(),
+		Some(ProgramError::AccountBorrowFailed)
+	);
+	assert_eq!(
+		__load_account_mut_inlined::<BalanceState>(&mut views[0], &TEST_PROGRAM_ID).err(),
+		Some(ProgramError::AccountBorrowFailed)
+	);
+
+	Ok(())
 }

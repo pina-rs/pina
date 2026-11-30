@@ -1,23 +1,23 @@
 # Program size
 
-Deployed program size determines rent, and rent is paid in SOL. Pina's hello fixture is smaller than the hand-written `pinocchio` fixture. Its counter also becomes smaller when the optional SIMD-0312 creation path is enabled.
+Deployed program size determines rent, and rent is paid in SOL. Across tiny (`hello`), small (`counter`), medium (`vault`), and large (`treasury`) fixtures, Pina's default builds are smaller than hand-written `pinocchio`, Quasar, Anchor v2, and Anchor v1.
 
 ## Framework comparison
 
-Same toolchain for every row: `cargo-build-sbf` (Agave 4.2.2), `sbpf-solana-solana` target, equivalent program semantics — a single-instruction hello world, and a PDA counter with `initialize`/`increment`.
+Same toolchain for every row: `cargo-build-sbf --tools-version v1.58 --lto`, `sbpf-solana-solana` target, equivalent program semantics across four sizes — a single-instruction hello world, a 2-instruction PDA counter, a 4-instruction SOL vault, and a 10-instruction 3-PDA treasury.
 
-| Framework                | Hello world | Counter   |
-| ------------------------ | ----------- | --------- |
-| Quasar                   | 1,880       | 12,056    |
-| Pinocchio (hand-written) | 3,160       | 6,512     |
-| **Pina**                 | **1,616**   | **7,592** |
-| Pina (SIMD-0312)         | —           | 6,376     |
-| Anchor v2 (`lang-v2`)    | 2,456       | 10,752    |
-| Anchor v1                | 74,416      | 139,496   |
+| Framework                | Hello world |   Counter |     Vault |   Treasury |
+| ------------------------ | ----------: | --------: | --------: | ---------: |
+| **Pina**                 |   **1,560** | **5,384** | **9,360** | **23,400** |
+| Pina (SIMD-0312)         |           — |     5,056 |     9,472 |     23,288 |
+| Pinocchio (hand-written) |       3,160 |     6,504 |     9,408 |     24,096 |
+| Quasar                   |       1,880 |    12,040 |    15,368 |     35,024 |
+| Anchor v2 (`lang-v2`)    |       3,136 |     9,408 |    39,296 |     69,232 |
+| Anchor v1                |      67,832 |   148,880 |   166,184 |    241,040 |
 
-[Framework comparison](./framework-comparison.md) holds the generated version of this table — Anchor v1 at 1.2.2, Anchor v2 at 2.0.0-rc.2, Quasar at revision `863ee77` (0.2.0) — together with the compute units each instruction consumes, and `benchmark:frameworks` rebuilds and rewrites it. The headline: a v1 Anchor program is more than an order of magnitude larger than any of the others, and LTO makes it _larger_ rather than smaller.
+[Framework comparison](./framework-comparison.md) holds the generated version of this table — Pinocchio at 0.12.0, Anchor v1 at 1.2.2, Anchor v2 at 2.0.0-rc.4, Quasar at revision `5d6adbb` — together with the compute units each instruction consumes, and `benchmark:frameworks` rebuilds and rewrites it. The headline: a v1 Anchor program is an order of magnitude larger than any of the `no_std` frameworks, and Pina stays smaller than even hand-written Pinocchio from 1 instruction up through 10 instructions and 3 PDA namespaces.
 
-Pina's hello world is smaller than the hand-written Pinocchio program, which carries pinocchio's full account deserializer and its out-of-line error conversion. Pina's default counter is 1,080 bytes larger than Pinocchio's; enabling `create-account-allow-prefund` makes it 136 bytes smaller. Both Pina modes handle pre-funded targets, which the hand-written fixture does not. The generated comparison additionally shows an explicitly unchecked hello variant; it omits program-ID, signer, and payload-length checks and is not equivalent to the default validation policy.
+Default Pina retains program-ID checks, exact account-count checks, writable and duplicate-mutable aliasing checks, pre-funded PDA creation support, and zeroed account closes, none of which the hand-written Pinocchio fixtures pay for. Enabling `create-account-allow-prefund` (the SIMD-0312 row) shrinks `counter` and `treasury` even further on clusters where SIMD-0312 is active. The generated comparison additionally shows an explicitly unchecked hello variant; it omits program-ID, signer, and payload-length checks and is not equivalent to the default validation policy.
 
 ## What determines the size
 
@@ -270,7 +270,7 @@ The entrypoint turns a `ProgramError` into the `u64` status the runtime reads. P
 
 ## Create an account with one call, funded or not
 
-The optional `create-account-allow-prefund` Cargo feature uses SIMD-0312's `CreateAccountAllowPrefund` for both fresh and pre-funded targets. It transfers the rent deficit, allocates, and assigns in one call, omitting the funding account when the target already covers its rent. The runtime must have SIMD-0312 activated when this feature is enabled. Default builds retain the zero-lamport `CreateAccount` branch and the transfer/allocate/assign fallback for pre-funded targets. The optional path measures 6,376 bytes and 1,705 CU on counter initialization, compared with the default's 7,592 bytes and 1,694 CU. It exchanges a small initialization cost for a smaller deployment. Quasar and both Anchor lines also support pre-funded targets; the hand-written Pinocchio fixture does not.
+The optional `create-account-allow-prefund` Cargo feature uses SIMD-0312's `CreateAccountAllowPrefund` for both fresh and pre-funded targets. It transfers the rent deficit, allocates, and assigns in one call, omitting the funding account when the target already covers its rent. The runtime must have SIMD-0312 activated when this feature is enabled. Default builds retain the zero-lamport `CreateAccount` branch and the transfer/allocate/assign fallback for pre-funded targets. On the counter fixture, the optional path measures 4,856 bytes and 1,485 CU on `initialize`, compared with the default's 5,456 bytes and 1,496 CU — smaller and faster on single-creation programs when SIMD-0312 is available. Quasar and both Anchor lines also support pre-funded targets; the hand-written Pinocchio fixture does not.
 
 `invoke_fresh_with` and `invoke_signed_fresh_with` are the smaller opt-in path: they require a zero-lamport target, reject existing state, and emit only the original `CreateAccount` instruction. Anyone can send a lamport to a deterministic PDA and block initialization through this path. Use it when that griefing vector is acceptable or the caller already proved the target fresh; keep the permissive methods when the address must still initialize after a transfer.
 

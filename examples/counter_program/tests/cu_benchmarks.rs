@@ -387,3 +387,93 @@ fn benchmark_cu_summary() {
 	eprintln!("  Note: Increment includes PDA seed verification and checked arithmetic.");
 	eprintln!();
 }
+
+#[test]
+fn initialize_sbf_enforces_pda_verification_for_non_signer_wrong_bump_and_attacker_signer() {
+	let Some(mollusk) = try_create_mollusk() else {
+		eprintln!("[SKIP] counter_program SBF binary not found. Build it first.");
+		return;
+	};
+
+	let authority = Pubkey::new_unique();
+	let (counter_pda, bump) = derive_counter_pda(&authority);
+	let authority_account = Account::new(1_000_000_000, 0, &solana_sdk_ids::system_program::id());
+
+	// 1. Standard on-chain call: PDA is NOT marked as a top-level signer
+	// (`is_signer = false`), so `sol_invoke_signed_c` verifies the PDA signer
+	// seeds on SBF without a redundant pre-CPI SHA-256 syscall.
+	let valid_ix = Instruction::new_with_bytes(
+		program_id(),
+		&initialize_ix_data(bump),
+		vec![
+			AccountMeta::new(authority, true),
+			AccountMeta::new(counter_pda, false),
+			AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+		],
+	);
+	let valid_result = mollusk.process_and_validate_instruction(
+		&valid_ix,
+		&[
+			(authority, authority_account.clone()),
+			(counter_pda, Account::default()),
+			keyed_account_for_system_program(),
+		],
+		&[Check::success()],
+	);
+	let created = valid_result
+		.get_account(&counter_pda)
+		.unwrap_or_else(|| panic!("counter PDA must exist after initialize"));
+	assert_eq!(created.owner, program_id());
+	assert_eq!(created.data.len(), CounterState::SIZE);
+	let state = CounterState::try_from_bytes(&created.data)
+		.unwrap_or_else(|error| panic!("created counter state must decode: {error:?}"));
+	assert_eq!(state.bump, bump);
+	assert_eq!(state.count.get(), 0);
+
+	// 2. Wrong bump on a non-signer PDA must fail during runtime CPI signer
+	// verification.
+	let wrong_bump_ix = Instruction::new_with_bytes(
+		program_id(),
+		&initialize_ix_data(bump.wrapping_sub(1)),
+		vec![
+			AccountMeta::new(authority, true),
+			AccountMeta::new(counter_pda, false),
+			AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+		],
+	);
+	let wrong_bump_result = mollusk.process_instruction(
+		&wrong_bump_ix,
+		&[
+			(authority, authority_account.clone()),
+			(counter_pda, Account::default()),
+			keyed_account_for_system_program(),
+		],
+	);
+	assert!(
+		wrong_bump_result.program_result.is_err(),
+		"wrong bump must fail PDA creation on SBF"
+	);
+
+	// 3. Attacker-signed external keypair (`is_signer = true`) that does NOT
+	// match the derived PDA must be rejected with `ProgramError::InvalidSeeds`
+	// via the pre-CPI signer fallback rather than bypassing PDA derivation.
+	let attacker_keypair = Pubkey::new_unique();
+	let attacker_ix = Instruction::new_with_bytes(
+		program_id(),
+		&initialize_ix_data(bump),
+		vec![
+			AccountMeta::new(authority, true),
+			AccountMeta::new(attacker_keypair, true),
+			AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+		],
+	);
+	mollusk.process_and_validate_instruction(
+		&attacker_ix,
+		&[
+			(authority, authority_account),
+			(attacker_keypair, Account::default()),
+			keyed_account_for_system_program(),
+		],
+		&[Check::err(pina::ProgramError::InvalidSeeds)],
+	);
+}
