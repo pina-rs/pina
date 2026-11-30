@@ -136,7 +136,15 @@ impl EntrypointInput {
 		self,
 		slots: &mut [MaybeUninit<AccountView>; SLOTS],
 	) -> Result<RouteAccounts<'_>, u64> {
-		// SAFETY: `self` holds the loader's input and has not been walked.
+		const {
+			assert!(
+				SLOTS >= 64 || (MUT_MASK >> SLOTS) == 0,
+				"MUT_MASK names a slot outside SLOTS"
+			);
+		}
+		// SAFETY: `self` holds the loader's input and has not been walked, and
+		// the const assertion above guarantees every set bit in `MUT_MASK`
+		// indexes within `slots`.
 		unsafe {
 			let (accounts, dup_flags) =
 				parse_exact_accounts_with_mut::<SLOTS, SHARED, MUT_MASK>(self.input, slots)?;
@@ -549,7 +557,7 @@ unsafe fn parse_exact_accounts_with_mut<const N: usize, const SHARED: bool, cons
 /// # Safety
 ///
 /// `input` must point to the loader's input buffer, `views` must be valid for
-/// `expected` writes, and `expected <= 64`.
+/// `expected` writes, and every set bit in `mut_mask` must index `< expected`.
 #[inline(never)]
 #[allow(unsafe_code)]
 #[expect(
@@ -2250,6 +2258,27 @@ mod tests {
 			Some(u64::from(ProgramError::from(
 				PinaProgramError::DuplicateMutableAccount
 			)))
+		);
+
+		// Boundary `SLOTS = 0` with `MUT_MASK = 0` and `SLOTS = 64` with bit 63
+		// set both pass the compile-time bounds assertion without shift overflow.
+		let mut empty_input = serialize(&[], &[1]);
+		let mut zero_views = slots::<0>();
+		let zero_route = EntrypointInput {
+			input: empty_input.as_mut_ptr().cast(),
+		}
+		.parse_exact_route_with_mut::<0, true, 0>(&mut zero_views)
+		.unwrap();
+		assert!(zero_route.into_accounts().is_empty());
+
+		let mut views64 = slots::<64>();
+		assert_eq!(
+			EntrypointInput {
+				input: empty_input.as_mut_ptr().cast(),
+			}
+			.parse_exact_route_with_mut::<64, true, { 1_u64 << 63 }>(&mut views64)
+			.err(),
+			Some(u64::from(ProgramError::NotEnoughAccountKeys))
 		);
 	}
 

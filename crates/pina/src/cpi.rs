@@ -766,17 +766,19 @@ impl CreateProgramAccountWithBump<'_, '_, '_, '_> {
 ///
 /// # Errors
 ///
-/// Returns `InvalidSeeds` when the supplied `bump` does not derive `account`'s
-/// address, and `AccountAlreadyInitialized` when the target storage is not
-/// zeroed. It also returns allocation and system-program CPI errors from the
-/// checked creation path.
+/// Returns `AccountAlreadyInitialized` when the target storage is not zeroed,
+/// and returns allocation and system-program CPI errors from the checked
+/// creation path.
 ///
-/// An address matching the seed hash can still be on the ed25519 curve.
-/// The runtime rejects that bump while deriving the CPI signer and aborts
-/// execution; it does **not** return a catchable `Err(InvalidSeeds)` to this
-/// builder's caller. To recover and continue in the same instruction, call
+/// When `account` is already a transaction signer, when extra `signers` are
+/// supplied, or on non-SBF host targets, a mismatched `bump` returns
+/// `Err(InvalidSeeds)` before CPI. On Solana SBF when `account` is not yet a
+/// signer and no extra signers are passed, the runtime verifies PDA signer
+/// derivation inside `sol_invoke_signed_c` and aborts execution for a
+/// mismatched or on-curve bump rather than returning a catchable
+/// `Err(InvalidSeeds)`. To recover and continue in the same instruction, call
 /// [`crate::create_program_address`] with the seeds **including the bump**
-/// before invoking this builder. This optional curve check costs additional
+/// before invoking this builder. This optional pre-CPI check costs additional
 /// compute units. See [`AllocateAccountWithNonCanonicalBump`] for an example.
 ///
 /// # Examples

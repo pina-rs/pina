@@ -648,6 +648,11 @@ function main(): void {
 			positional.push(arg);
 		}
 	}
+	if (updateDocFlag && (onlyPrograms !== null || onlyFrameworks !== null)) {
+		fail(
+			"--update-doc cannot be combined with --only or --frameworks; run an unfiltered benchmark to publish docs",
+		);
+	}
 	const [rootArgument, outputArgument] = positional;
 	if (!rootArgument || !outputArgument) {
 		fail(

@@ -614,6 +614,7 @@ pub trait CompactAccountInfoValidation {
 macro_rules! primitive_into_discriminator {
 	($type:ty) => {
 		impl IntoDiscriminator for $type {
+			#[cfg_attr(not(any(target_os = "solana", target_arch = "bpf")), inline(always))]
 			fn discriminator_from_bytes(bytes: &[u8]) -> Result<Self, $crate::ProgramError> {
 				if bytes.len() < Self::BYTES {
 					return Err(ProgramError::InvalidInstructionData);
