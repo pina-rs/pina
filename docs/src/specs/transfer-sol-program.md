@@ -67,4 +67,4 @@ Spec card for [`examples/transfer_sol_program`](https://github.com/pina-rs/pina/
 | Security lints                         | `pina lint` (`security:pina-lint`)                    |
 | Compiled sBPF v3 `DirectTransfer` path | Planned Phase 2 bytecode proof (`qedsvm` / ELF trace) |
 
-- **TCB / non-goals:** `CpiTransfer` trusts the Solana System Program (`11111111111111111111111111111111`) for CPI balance updates. `DirectTransfer` performs no CPI and depends only on Pinocchio's `AccountView` lamport accessors and the compiled sBPF v3 instructions.
+- **TCB / non-goals:** `CpiTransfer` trusts the SVM runtime and the Solana System Program (`11111111111111111111111111111111`) for CPI balance updates. `DirectTransfer` performs no CPI and depends on the SVM runtime (authenticated `is_signer`, `is_writable`, and `owner` metadata, account deduplication, and sBPF instruction execution), Pinocchio's `AccountView` lamport accessors, and the compiled sBPF v3 instructions.

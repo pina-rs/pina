@@ -26,13 +26,13 @@ const SYSVAR_OWNER: Address = address!("Sysvar1111111111111111111111111111111111
 /// Mirrors the exact contiguous `[RuntimeAccount | data...]` layout Pinocchio's
 /// `AccountView` expects without invoking heap allocation or runtime syscalls.
 #[repr(C)]
-struct ProofAccount<const N: usize> {
-	header: RuntimeAccount,
-	data: [u8; N],
+pub(super) struct ProofAccount<const N: usize> {
+	pub(super) header: RuntimeAccount,
+	pub(super) data: [u8; N],
 }
 
 impl<const N: usize> ProofAccount<N> {
-	fn symbolic(data_len: u64) -> Self {
+	pub(super) fn symbolic(data_len: u64) -> Self {
 		let is_signer: bool = kani::any();
 		let is_writable: bool = kani::any();
 		let executable: bool = kani::any();
@@ -57,7 +57,7 @@ impl<const N: usize> ProofAccount<N> {
 		}
 	}
 
-	fn view(&mut self) -> AccountView {
+	pub(super) fn view(&mut self) -> AccountView {
 		// SAFETY: `ProofAccount<N>` is `repr(C)` and `data` immediately follows
 		// `header`. Callers keep `header.data_len <= N` before dereferencing
 		// account bytes through the returned `AccountView`.
@@ -418,23 +418,34 @@ fn quick_reconcile_credit_at_most_iff_bounded_nonzero_credit() {
 fn quick_pda_validate_seeds_iff_within_limits() {
 	let buf0 = [0u8; MAX_SEED_LEN + 2];
 	let buf1 = [0u8; MAX_SEED_LEN + 2];
+	let oversized = [0u8; MAX_SEED_LEN + 1];
 	let len0: usize = kani::any();
 	let len1: usize = kani::any();
 	let seed_count: usize = kani::any();
 	let max_seeds: usize = kani::any();
+	let bad_index: usize = kani::any();
+	let inject_bad: bool = kani::any();
 	kani::assume(len0 <= buf0.len());
 	kani::assume(len1 <= buf1.len());
 	kani::assume(seed_count <= MAX_SEEDS + 1);
 	kani::assume(max_seeds == MAX_SEEDS || max_seeds == MAX_SEEDS - 1);
+	kani::assume(bad_index < MAX_SEEDS + 1);
 
 	let mut seeds: [&[u8]; MAX_SEEDS + 1] = [b""; MAX_SEEDS + 1];
 	seeds[0] = &buf0[..len0];
 	seeds[1] = &buf1[..len1];
+	if inject_bad {
+		seeds[bad_index] = oversized.as_slice();
+	}
 	let active = &seeds[..seed_count];
 
+	let active_bad = inject_bad && bad_index < seed_count;
+	let pos0_ok = (inject_bad && bad_index == 0) || len0 <= MAX_SEED_LEN;
+	let pos1_ok = (inject_bad && bad_index == 1) || len1 <= MAX_SEED_LEN;
 	let expected = seed_count <= max_seeds
-		&& (seed_count == 0 || len0 <= MAX_SEED_LEN)
-		&& (seed_count <= 1 || len1 <= MAX_SEED_LEN);
+		&& !active_bad
+		&& (seed_count == 0 || pos0_ok)
+		&& (seed_count <= 1 || pos1_ok);
 	let result = crate::pda::validate_pda_seeds(active, max_seeds);
 
 	assert_eq!(result.is_ok(), expected);

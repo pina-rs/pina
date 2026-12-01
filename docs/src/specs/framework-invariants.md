@@ -48,7 +48,7 @@ Spec cards for the core invariants defined in [Security Model](../security-model
 
 - **Code surface:** `create_program_address`, `try_find_program_address`, `is_derived_address`, and `hashes_to_program_address` in `crates/pina/src/pda.rs` and `crates/pina/src/pda_sbf.rs`.
 - **Guarantees:**
-  - Every seed-derivation path rejects `seeds.len() > MAX_SEEDS` (or `>= MAX_SEEDS` when appending a bump) and any seed with `seed.len() > MAX_SEED_LEN` before hashing, preventing cross-seed concatenation collisions.
+  - Every seed-derivation path rejects `seeds.len() > MAX_SEEDS` (or `>= MAX_SEEDS` when appending a bump) and any seed with `seed.len() > MAX_SEED_LEN` before hashing. These checks enforce the Solana runtime's seed-count and per-seed length limits (preventing oversized `> 32`-byte seeds from hashing like multi-seed partitions), while preventing collisions between different valid `<= 32`-byte seed partitions requires fixed-length boundaries or unambiguous seed namespaces.
   - `is_derived_address` hashes the exact `[seeds..., bump, program_id, "ProgramDerivedAddress"]` preimage; when paired with a program-owned, validated account created via `invoke_signed`, an off-curve address is guaranteed by the runtime.
   - `load_checked_pda*` / `assert_canonical_bump` / `CreateProgramAccount` additionally search `255..=1` and check off-curve status so noncanonical shadow PDAs are rejected.
 - **Verification matrix:**
@@ -97,12 +97,12 @@ Spec cards for the core invariants defined in [Security Model](../security-model
 
 ---
 
-## `SPEC-TOKEN-01` — Post-CPI Token Balance Reconciliation Rejects Shortfalls, Surpluses, and Zero Moves
+## `SPEC-TOKEN-01` — Post-CPI Token Balance Reconciliation: Exact Debits and Bounded Credits
 
 - **Code surface:** `pina::token::verified::reconcile_debit` and `pina::token::verified::reconcile_credit_at_most` in `crates/pina/src/token.rs`.
 - **Guarantees:**
-  - `reconcile_debit(before, after, amount)` returns `Ok(())` **iff** `amount > 0 && before >= after && (before - after) == amount`; otherwise returns `Err(PinaProgramError::UnverifiedTransfer)`.
-  - `reconcile_credit_at_most(before, after, amount)` returns `Ok(())` **iff** `amount > 0 && after > before && (after - before) <= amount`; otherwise returns `Err(PinaProgramError::UnverifiedTransfer)`.
+  - `reconcile_debit(before, after, amount)` enforces exact source debits: it returns `Ok(())` **iff** `amount > 0 && before >= after && (before - after) == amount`, rejecting zero moves, balance increases, shortfalls, and surpluses with `Err(PinaProgramError::UnverifiedTransfer)`.
+  - `reconcile_credit_at_most(before, after, amount)` enforces bounded destination credits (accommodating Token-2022 transfer fees/hooks): it returns `Ok(())` **iff** `amount > 0 && after > before && (after - before) <= amount`, accepting any positive credit up to `amount` while rejecting zero moves, debits, and excess credits with `Err(PinaProgramError::UnverifiedTransfer)`.
 - **Verification matrix:**
   - Kani: `quick_reconcile_debit_iff_exact_nonzero_debit` and `quick_reconcile_credit_at_most_iff_bounded_nonzero_credit` in `crates/pina/src/verification/guards.rs`
   - Unit tests: `crates/pina/tests/verified_transfer.rs`
