@@ -23,6 +23,7 @@
 // External checkers are never vendored into Pina crates (see ADR 0006).
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	existsSync,
 	mkdtempSync,
@@ -151,23 +152,13 @@ function runCommand(
  */
 function normalizeNegativeLddwImmediates(source: string): string {
 	const mask64 = (1n << 64n) - 1n;
-	const negatives = new Set<string>();
-	const pattern = /\.lddw\s+\.\w+\s+\((-\d+)\)/g;
+	const pattern = /((?:\.lddw|\blddw_spec)\s+\.\w+\s+)\((-\d+)\)/g;
 
-	for (const match of source.matchAll(pattern)) {
-		const value = match[1];
-		if (value !== undefined) {
-			negatives.add(value);
-		}
-	}
-
-	let normalized = source;
-	for (const negative of negatives) {
-		const unsigned = (BigInt(negative) & mask64).toString();
-		normalized = normalized.replaceAll(`(${negative})`, `(${unsigned})`);
-	}
-
-	return normalized;
+	return source.replace(
+		pattern,
+		(_whole, prefix: string, negative: string) =>
+			`${prefix}(${(BigInt(negative) & mask64).toString()})`,
+	);
 }
 
 function parseTheoremNames(leanSource: string): {
@@ -332,7 +323,7 @@ function verifyTarget(
 	const qedrecoverBin = join(qedsvmDir, "qedsvm-rs/target/release/qedrecover");
 	const pcsDir = join(workDir, `pcs_${target.id}`);
 
-	runCommand(
+	const traceRun = runCommand(
 		"cargo",
 		[
 			"run",
@@ -352,6 +343,13 @@ function verifyTarget(
 			pcsDir,
 		],
 		WORKSPACE,
+	);
+
+	const traceJson = JSON.parse(traceRun.stdout) as {
+		readonly warnings?: readonly string[];
+	};
+	const divergenceWarnings = (traceJson.warnings ?? []).filter((warning) =>
+		warning.includes("debug information changed code generation")
 	);
 
 	const manifest = JSON.parse(
@@ -376,7 +374,22 @@ function verifyTarget(
 		"pina/trace/build",
 		`${target.programName}.so`,
 	);
+	if (existsSync(releaseSo) && divergenceWarnings.length > 0) {
+		throw new Error(
+			`refusing to lift ${releaseSo} with traced PCs because .text diverged from the traced build:\n${
+				divergenceWarnings.join("\n")
+			}`,
+		);
+	}
 	const soPath = existsSync(releaseSo) ? releaseSo : tracedSo;
+	const liftedSha256 = createHash("sha256")
+		.update(readFileSync(soPath))
+		.digest("hex");
+	if (soPath === tracedSo && liftedSha256 !== manifest.executableSha256) {
+		throw new Error(
+			`traced executable hash mismatch for ${soPath}: manifest recorded ${manifest.executableSha256}, actual is ${liftedSha256}`,
+		);
+	}
 	const idlPath = join(WORKSPACE, target.idlPath);
 	const pcsPath = join(pcsDir, target.pcsFileName);
 	const liftedPath = join(workDir, `${target.moduleName}.lean`);
@@ -452,7 +465,7 @@ function verifyTarget(
 		target: target.id,
 		program: target.programName,
 		instruction: target.instruction,
-		executableSha256: manifest.executableSha256,
+		executableSha256: liftedSha256,
 		tracedSteps: traceEntry.steps,
 		qedrecoverUsed,
 		theorems: theoremAxioms,

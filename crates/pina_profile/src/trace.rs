@@ -230,7 +230,7 @@ pub fn parse_steps(registers: &[u8], instructions: &[u8]) -> Result<Vec<TraceSte
 /// two-slot `lddw` instruction (such as loading a 64-bit immediate program ID).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogicalPcMap {
-	slot_to_logical: Vec<Option<u64>>,
+	slot_to_logical: Vec<u64>,
 	has_wide_instructions: bool,
 }
 
@@ -239,26 +239,25 @@ impl LogicalPcMap {
 	#[must_use]
 	pub fn from_text(text_bytes: &[u8]) -> Self {
 		let (slots, _) = text_bytes.as_chunks::<INSTRUCTION_BYTES>();
-		let mut slot_to_logical = vec![None; slots.len()];
+		let mut slot_to_logical = Vec::with_capacity(slots.len());
 		let mut has_wide_instructions = false;
-		let mut slot = 0_usize;
 		let mut logical = 0_u64;
+		let mut continuation_of: Option<u64> = None;
 
-		while slot < slots.len() {
-			let is_wide = slots[slot][0] == BPF_LD_DW_IMM && slot + 1 < slots.len();
-			let span = if is_wide {
-				has_wide_instructions = true;
-				2
-			} else {
-				1
-			};
-
-			for offset in 0..span {
-				slot_to_logical[slot + offset] = Some(logical);
+		for (slot, raw) in slots.iter().enumerate() {
+			if let Some(previous_logical) = continuation_of.take() {
+				slot_to_logical.push(previous_logical);
+				continue;
 			}
 
-			slot += span;
+			let current_logical = logical;
+			slot_to_logical.push(current_logical);
 			logical += 1;
+
+			if raw[0] == BPF_LD_DW_IMM && slot + 1 < slots.len() {
+				has_wide_instructions = true;
+				continuation_of = Some(current_logical);
+			}
 		}
 
 		Self {
@@ -290,7 +289,7 @@ impl LogicalPcMap {
 	pub fn slot_to_logical(&self, slot: u64) -> Option<u64> {
 		usize::try_from(slot)
 			.ok()
-			.and_then(|index| self.slot_to_logical.get(index).copied().flatten())
+			.and_then(|index| self.slot_to_logical.get(index).copied())
 	}
 
 	/// Whether `.text` contained any two-slot `lddw` (`0x18`) instructions.

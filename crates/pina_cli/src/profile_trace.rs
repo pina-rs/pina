@@ -767,17 +767,10 @@ fn unique_pcs_file_name(program: &str, profile_name: &str, used: &mut BTreeSet<S
 		return initial;
 	}
 
-	let mut suffix = 2_usize;
-
-	loop {
-		let candidate = format!("{stem}_{suffix}.pcs");
-
-		if used.insert(candidate.clone()) {
-			return candidate;
-		}
-
-		suffix += 1;
-	}
+	(2_usize..=used.len().saturating_add(2))
+		.map(|suffix| format!("{stem}_{suffix}.pcs"))
+		.find(|candidate| used.insert(candidate.clone()))
+		.unwrap_or(initial)
 }
 
 /// Render the HTML report around the template.
