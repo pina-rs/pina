@@ -1,5 +1,6 @@
 ---
 pina_cli: minor
+pina_skill: docs
 ---
 
 #### Add `pina spec` for Spec Cards and verifier skeletons
