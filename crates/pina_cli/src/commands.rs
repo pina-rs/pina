@@ -803,7 +803,10 @@ fn run_spec(
 			"✔".green(),
 			escaped_text(&spec.program)
 		);
-		println!("{}", path.display());
+		unwrap_or_exit(write_os_str_line(
+			&mut std::io::stdout().lock(),
+			path.as_os_str(),
+		));
 	} else {
 		print!("{rendered}");
 	}

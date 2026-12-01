@@ -51,7 +51,7 @@ Pina ships bit-precise Kani proof harnesses in `crates/pina/src/kani_proofs.rs` 
 - checked lamport transfer conservation (`checked_send_balances`, matching the production `send_owned` path),
 - zeroed-close lamport preservation (`checked_close_balances`),
 - PDA canonical-bump and seed-length invariants (`validate_pda_seeds`),
-- LEMMA-style `iff` entrypoint-guard models (proving a handler succeeds if and only if every required signer, writable, owner, length, and discriminator predicate holds), and
+- LEMMA-style `iff` entrypoint-guard and precondition models (proving the guard layer accepts an invocation if and only if every required signer, writable, owner, length, and discriminator predicate holds; post-guard failure conditions such as `checked_send_balances`'s `InsufficientFunds` and `ArithmeticOverflow` are proved separately), and
 - bounded compact-layout sizing and state-machine invariants.
 
 Run the Kani suites locally inside the Kani profile:
