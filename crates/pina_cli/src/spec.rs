@@ -1318,8 +1318,14 @@ mod tests {
 		assert!(markdown.contains("**Always serializes with:** read_config, update_config"));
 		assert!(markdown.contains("**May contend with:** read_config"));
 		assert!(markdown.contains("TODO(human)"));
-		// `Note` and `read_config` have migration_version_bytes == 0, so only 2 migration_version rows exist.
-		assert_eq!(markdown.matches("`migration_version`").count(), 2);
+		// `Config` and `update_config` emit non-zero `u8` migration_version rows; `Note` and `read_config` emit none.
+		assert_eq!(
+			markdown
+				.matches("| 1 | 1 | `migration_version` | `u8` |")
+				.count(),
+			2
+		);
+		assert!(!markdown.contains("`u0`"));
 
 		let kani = render_spec(&spec, SpecFormat::Kani).expect("kani");
 		assert!(kani.contains("fn verify_update_config_entrypoint_guards()"));
