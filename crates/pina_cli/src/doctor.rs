@@ -1687,8 +1687,7 @@ mod tests {
 	fn diagnose_sends_cargo_build_sbf_through_the_v3_assessment() {
 		let temp = project_with_crate_types("[\"cdylib\"]", "opt-level = 3\n");
 		let report = diagnose(temp.path());
-		let sbf = check(&report, "tool.cargo-build-sbf")
-			.unwrap_or_else(|| panic!("cargo-build-sbf check missing: {:?}", report.checks));
+		let sbf = check(&report, "tool.cargo-build-sbf").expect("cargo-build-sbf check");
 
 		assert!(
 			sbf.message.contains("`--arch v3`"),
