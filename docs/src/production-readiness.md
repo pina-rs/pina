@@ -62,4 +62,4 @@ Before a public deployment:
 - recovery behavior when the beneficiary ATA cannot be created;
 - adversarial claims before the cliff, after cancellation, at exact boundaries, and against substituted vaults or mints.
 
-The [Security Model](./security-model.md) documents framework-level invariants. The [CI and Releases](./ci-and-releases.md) page describes the repository's verification layers; an application should adopt equivalent gates for its own program logic.
+The [Security Model](./security-model.md) documents framework-level invariants, and the [Spec Cards](./specs/index.md) map each invariant to its enforcing tests, Kani proofs, lints, and trusted computing base. The [CI and Releases](./ci-and-releases.md) page describes the repository's verification layers; an application should adopt equivalent gates for its own program logic.

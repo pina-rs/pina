@@ -54,20 +54,33 @@ pub fn try_find_program_address(seeds: &[&[u8]], program_id: &Address) -> Option
 }
 
 #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+#[inline]
+pub(crate) fn validate_pda_seeds(seeds: &[&[u8]], max_seeds: usize) -> Result<(), ProgramError> {
+	if seeds.len() > max_seeds {
+		return Err(ProgramError::InvalidSeeds);
+	}
+
+	for seed in seeds {
+		if seed.len() > crate::MAX_SEED_LEN {
+			return Err(ProgramError::InvalidSeeds);
+		}
+	}
+
+	Ok(())
+}
+
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 fn host_find_program_address_with_range(
 	seeds: &[&[u8]],
 	program_id: &Address,
 	start_bump: u8,
 ) -> Option<(Address, u8)> {
-	if seeds.len() >= crate::MAX_SEEDS {
+	if validate_pda_seeds(seeds, crate::MAX_SEEDS - 1).is_err() {
 		return None;
 	}
 
 	let mut prefix_hasher = solana_sha256_hasher::Hasher::default();
 	for seed in seeds {
-		if seed.len() > crate::MAX_SEED_LEN {
-			return None;
-		}
 		prefix_hasher.hash(seed);
 	}
 
@@ -139,14 +152,10 @@ pub fn create_program_address(
 
 	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 	{
-		if seeds.len() > crate::MAX_SEEDS {
-			return Err(ProgramError::InvalidSeeds);
-		}
+		validate_pda_seeds(seeds, crate::MAX_SEEDS)?;
+
 		let mut hasher = solana_sha256_hasher::Hasher::default();
 		for seed in seeds {
-			if seed.len() > crate::MAX_SEED_LEN {
-				return Err(ProgramError::InvalidSeeds);
-			}
 			hasher.hash(seed);
 		}
 		hasher.hashv(&[program_id.as_ref(), solana_address::PDA_MARKER.as_slice()]);

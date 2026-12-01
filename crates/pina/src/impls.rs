@@ -1003,7 +1003,6 @@ impl AsTokenAccount for AccountView {
 	}
 }
 
-#[cfg(any(test, kani))]
 #[inline(always)]
 pub(crate) fn checked_send_balances(
 	current: u64,
@@ -1131,26 +1130,30 @@ pub(crate) fn send_lamports_after_owner_check(
 		return Err(ProgramError::InvalidArgument);
 	}
 
-	let Some(new_balance) = sender.lamports().checked_sub(lamports) else {
-		log_restated_failure!(
-			"Could not subtract lamports: insufficient funds",
-			"address: {}",
-			sender.address().as_ref()
-		);
-		log_caller();
+	let (new_balance, new_recipient_balance) =
+		match checked_send_balances(sender.lamports(), recipient.lamports(), lamports) {
+			Ok(balances) => balances,
+			Err(ProgramError::InsufficientFunds) => {
+				log_restated_failure!(
+					"Could not subtract lamports: insufficient funds",
+					"address: {}",
+					sender.address().as_ref()
+				);
+				log_caller();
 
-		return Err(ProgramError::InsufficientFunds);
-	};
-	let Some(new_recipient_balance) = recipient.lamports().checked_add(lamports) else {
-		log_restated_failure!(
-			"Could not add lamports: arithmetic overflow",
-			"address: {}",
-			recipient.address().as_ref()
-		);
-		log_caller();
+				return Err(ProgramError::InsufficientFunds);
+			}
+			Err(error) => {
+				log_restated_failure!(
+					"Could not add lamports: arithmetic overflow",
+					"address: {}",
+					recipient.address().as_ref()
+				);
+				log_caller();
 
-		return Err(ProgramError::ArithmeticOverflow);
-	};
+				return Err(error);
+			}
+		};
 
 	sender.set_lamports(new_balance);
 	recipient.set_lamports(new_recipient_balance);

@@ -39,6 +39,7 @@ impl HasMigrationVersion for ProofVersioned {
 
 #[cfg(feature = "compact")]
 mod compact;
+mod guards;
 #[cfg(feature = "derive")]
 mod zero_copy;
 
