@@ -1400,7 +1400,7 @@ mod tests {
 				discriminator: 0,
 				discriminator_bytes: 1,
 				migration_version_bytes: 0,
-				payload_size: Some(1),
+				payload_size: None,
 				accounts: Vec::new(),
 				arguments: Vec::new(),
 				always_conflicts_with: Vec::new(),
@@ -1417,6 +1417,9 @@ mod tests {
 		assert!(!empty_md.contains("## Custom Errors"));
 		assert!(!empty_md.contains("### Accounts"));
 		assert!(!empty_md.contains("### Write-Lock Conflicts"));
+		assert!(empty_md.contains("dynamic bytes"));
+		let empty_kani = render_spec(&empty_spec, SpecFormat::Kani).expect("empty kani");
+		assert!(!empty_kani.contains("data_len"));
 		let empty_overlay =
 			render_spec(&empty_spec, SpecFormat::QedOverlay).expect("empty overlay");
 		assert!(!empty_overlay.contains("[instruction.account_layouts]"));
@@ -1449,6 +1452,19 @@ mod tests {
 		let target = root.join("nested/spec.md");
 		write_spec_output(&target, b"# Spec\n").expect("write spec");
 		assert_eq!(std::fs::read_to_string(&target).expect("read"), "# Spec\n");
+
+		// A corrupt migrations/manifest.json surfaces as SpecError::Idl.
+		let bad_proj = root.join("bad_mig_proj");
+		crate::init_project(&bad_proj, "bad_mig_prog", false).expect("init temp project");
+		let manifest_path = bad_proj.join("Cargo.toml");
+		let manifest_text = std::fs::read_to_string(&manifest_path).expect("read Cargo.toml");
+		std::fs::write(&manifest_path, format!("{manifest_text}\n[workspace]\n"))
+			.expect("isolate Cargo.toml");
+		std::fs::create_dir_all(bad_proj.join("migrations")).expect("create migrations dir");
+		std::fs::write(bad_proj.join("migrations/manifest.json"), "{invalid json")
+			.expect("write corrupt manifest");
+		let bad_err = spec_project(&bad_proj).expect_err("corrupt migration manifest must fail");
+		assert!(matches!(bad_err, SpecError::Idl(_)));
 
 		#[cfg(unix)]
 		{

@@ -121,6 +121,23 @@ fn writes_output_file_atomically_and_reports_errors() {
 	let contents = fs::read_to_string(&output_path).expect("read written spec file");
 	assert!(contents.contains("# `counter_program` Spec Card"));
 
+	// Writing to a bare filename (empty parent path) skips create_dir_all cleanly.
+	let counter_abs = workspace_root().join("examples/counter_program");
+	let bare = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.current_dir(temp.path())
+		.args([
+			"spec",
+			"--project",
+			counter_abs.to_str().expect("utf-8 counter path"),
+			"--output",
+			"bare.md",
+		])
+		.output()
+		.expect("run pina with bare output filename");
+	assert!(bare.status.success(), "{}", stderr(&bare));
+	assert_eq!(stdout(&bare).trim(), "bare.md");
+	assert!(temp.path().join("bare.md").is_file());
+
 	let unknown_ix = pina(&[
 		"spec",
 		"--project",
