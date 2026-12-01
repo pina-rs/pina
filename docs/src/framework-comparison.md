@@ -25,7 +25,7 @@ Size is the deployed `.so` in bytes. Compute units are measured by executing eac
 
 The comparison is meant to show framework overhead, not build settings, so every row is built as favourably as possible and identically:
 
-- `cargo build-sbf --tools-version v1.58 --lto` (`sbpf-solana-solana` target)
+- `cargo build-sbf --tools-version v1.58 --arch v3 --lto` (`sbpfv3-solana-solana` target)
 - `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, overflow checks off
 - `crate-type = ["cdylib"]` only, which is what lets LTO apply at all
 

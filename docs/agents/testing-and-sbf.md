@@ -13,8 +13,10 @@ cargo build-escrow-program
 This expands to:
 
 ```sh
-cargo build-sbf --manifest-path examples/escrow_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto
+cargo build-sbf --arch v3 --manifest-path examples/escrow_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto
 ```
+
+Every alias passes `--arch v3`. `cargo-build-sbf` 4.4 and newer default to SBPF v3, but 4.3 and older emit v0 unless the flag is present. Platform-tools v1.53 or newer can emit v3; this repository's CI pin is v1.54. Confirm a built program with `readelf -h program.so | grep Flags` (`0x3`).
 
 Aliases for programs that ship `crate-type = ["cdylib"]` only (escrow, multisig, staking-rewards, vesting) end with `--lto`: fat link-time optimization removes 20-37% of the deployed size and lowers measured compute units, and cargo-build-sbf only accepts the flag for those programs. Aliases for programs still carrying `["cdylib", "lib"]` omit it — the flag would be a hard error there.
 

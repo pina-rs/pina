@@ -1,6 +1,6 @@
 # `pina verify`
 
-Verify deployed executables and publish source-build records with the official `solana-verify` 0.5.1 workflow.
+Verify deployed executables and publish source-build records with the official `solana-verify` 0.5.2 workflow.
 
 Start with a deterministic build:
 
@@ -40,9 +40,9 @@ pina verify record \
 
 Before invoking the repository rebuild, Pina verifies that the record's artifact hash matches the deployed program. It then passes the record's public repository, full revision, mount path, workspace path, library name, Cargo features, and default-feature choice to `verify-from-repo`. Arbitrary repository or revision overrides are intentionally unavailable.
 
-Interactive recording prints a plan and requires typing `record`. Automation must pass `--yes`. Submissions to mainnet and unknown remote RPC origins also require `--acknowledge-mainnet`; `--yes` does not imply that acknowledgement. Exports are non-mutating and require neither flag. The authority keypair also pays transaction fees because `solana-verify` 0.5.1 does not support a separate payer.
+Interactive recording prints a plan and requires typing `record`. Automation must pass `--yes`. Submissions to mainnet and unknown remote RPC origins also require `--acknowledge-mainnet`; `--yes` does not imply that acknowledgement. Exports are non-mutating and require neither flag. The authority keypair also pays transaction fees because `solana-verify` 0.5.2 does not support a separate payer.
 
-Pina recognizes the upstream 0.5.1 hash-mismatch transcript as exit code `2`. This guard matters because that upstream release exits successfully when its repository rebuild differs and does not write a verification record.
+Pina recognizes the upstream hash-mismatch transcript (unchanged from 0.5.1) as exit code `2`. This guard matters because that upstream release exits successfully when its repository rebuild differs and does not write a verification record. `record` and `export-pda-tx` pass `--cargo-build-sbf-args=--arch v3` so the repository rebuild is SBPF v3, matching `pina build`.
 
 Repository recording uses upstream clone and Docker behavior and is supported only on Linux and macOS. Read-only comparison and remote-status commands remain available when the exact executable works on another platform.
 
@@ -73,7 +73,7 @@ These commands target the official mainnet remote verifier. `uploader` is the pu
 
 ## Tool and RPC security
 
-Pina requires the exact version string `solana-verify 0.5.1` and never installs it. Select an executable explicitly with `pina verify --solana-verify <COMMAND> ...`.
+Pina requires the exact version string `solana-verify 0.5.2` and never installs it. 0.5.2 is the first release whose Docker image map includes Solana 4.3.0, the SBPF v3 image. Select an executable explicitly with `pina verify --solana-verify <COMMAND> ...`.
 
 Cluster aliases are `mainnet-beta`, `devnet`, `testnet`, and `localnet`. A custom endpoint must be a credential-free HTTPS origin with no path, query, or fragment; loopback HTTP is allowed for local development. RPC endpoints are necessarily passed to `solana-verify` in process arguments, where the operating system's process listing may expose them. Put no credentials or access tokens in an RPC URL.
 

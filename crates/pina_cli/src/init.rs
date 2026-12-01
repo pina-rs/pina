@@ -482,7 +482,7 @@ edition = "2024"
 publish = false
 
 [package.metadata.cli]
-solana = "3.0.0"
+solana = "4.3.0"
 
 [lib]
 # `cdylib` only. A second `lib`/`rlib` crate type makes rustc reject LTO for
@@ -545,8 +545,16 @@ fn readme_template(package_name: &str, sbpf_linker: bool) -> String {
 		 cargo-build-sbf driver, and see the sbpf-linker evaluation for the measured \
 		 caveats."
 	} else {
-		"SBF compilation delegates to the Agave CLI's `cargo-build-sbf` driver. Install the \
-		 Agave CLI (Solana `agave` release) once and keep it on `PATH`."
+		"SBF compilation delegates to the Agave CLI's `cargo-build-sbf` driver and always \
+		 requests SBPF v3 (`--arch v3`). Install cargo-build-sbf 4.4 or newer (Agave 4.4+). \
+		 Older drivers default to SBPF v0, which SIMD-0500 rejects for new deploys and \
+		 upgrades; a driver older than 4.4 still works when it accepts `--arch v3`, and \
+		 `pina doctor` reports that case. `pina build --verify` needs solana-verify 0.5.2. \
+		 Solana Verify reads `[workspace.metadata.cli] solana = \"4.3.0\"` from the Git root \
+		 it mounts, not from `[package.metadata.cli]`. Before verifying a standalone program, \
+		 add that workspace pin at the Git root. A member program must not add its own \
+		 `[workspace]` table; put the pin on the repository root manifest. The package pin \
+		 below records the intended Solana version and does not select the image."
 	};
 	let build_line = "- Build SBF and IDL: `pina build`";
 	format!(
@@ -634,7 +642,7 @@ rustflags = [
 "#
 		.to_owned();
 	}
-	"[alias]\nbuild-program = \"build-sbf --sbf-out-dir target/deploy -F bpf-entrypoint\"\n"
+	"[alias]\nbuild-program = \"build-sbf --arch v3 --sbf-out-dir target/deploy -F bpf-entrypoint\"\n"
 		.to_owned()
 }
 
@@ -923,7 +931,7 @@ mod tests {
 		assert!(cargo.contains("features = [\"account-resize\", \"logs\", \"derive\"]"));
 		assert!(cargo.contains("[package.metadata.cli]"));
 		assert!(!cargo.contains("[workspace"));
-		assert!(cargo.contains("solana = \"3.0.0\""));
+		assert!(cargo.contains("solana = \"4.3.0\""));
 		assert!(!cargo.contains("[workspace.metadata.bin]"));
 		assert!(!cargo.contains("dylint"));
 		assert!(!cargo.contains("[workspace.metadata.dylint]"));
@@ -997,7 +1005,7 @@ mod tests {
 		let config = fs::read_to_string(dir.path.join(".cargo/config.toml"))
 			.unwrap_or_else(|err| panic!("expected .cargo/config.toml to be readable: {err}"));
 		assert!(config.contains("build-program"));
-		assert!(config.contains("build-sbf"));
+		assert!(config.contains("build-sbf --arch v3"));
 		assert!(!config.contains("sbpf-linker"));
 
 		let toolchain = fs::read_to_string(dir.path.join("rust-toolchain.toml"))
@@ -1007,7 +1015,10 @@ mod tests {
 		assert!(toolchain.contains("clippy"));
 		let readme = fs::read_to_string(dir.path.join("README.md"))
 			.unwrap_or_else(|err| panic!("expected README.md to be readable: {err}"));
-		assert!(readme.contains("cargo-build-sbf"));
+		assert!(readme.contains("cargo-build-sbf 4.4"));
+		assert!(readme.contains("`--arch v3`"));
+		assert!(readme.contains("does not select the image"));
+		assert!(readme.contains("Git root"));
 		assert!(readme.contains("Node.js with npm and `npx`"));
 		assert!(readme.contains("pina lint"));
 		assert!(readme.contains("pina lint --fix"));

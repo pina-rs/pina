@@ -5,58 +5,58 @@ expression: "stdout.replace(&native_report, \"[TARGET]/pina/trace/counter_progra
 counter_program: 2 traced paths from 2 recorded invocations
   Each executed SBF instruction costs 1 CU; syscall charges are not included.
 
-increment: 133 CU executed, 2 syscalls
+increment: 141 CU executed, 2 syscalls
   Line                                                      CU  Share
-  core/src/array/equality.rs:150                            32  24.1% ██▍
-  <no line information>                                     24  18.0% █▊
-  core/src/mem/maybe_uninit.rs:475                          14  10.5% █
-  crates/pina/src/entry.rs:316                               5   3.8% ▍
-  crates/pina/src/lib.rs:352                                 5   3.8% ▍
-  core/src/result.rs:2066                                    3   2.3% ▎
-  crates/pina/src/entry.rs:124                               3   2.3% ▎
-  crates/pina/src/entry.rs:307                               3   2.3% ▎
-  examples/counter_program/src/lib.rs:58                     3   2.3% ▎
-  examples/counter_program/src/lib.rs:99                     3   2.3% ▎
-  ... 26 more lines
+  core/src/array/equality.rs:157                            32  22.7% ██▎
+  <no line information>                                     18  12.8% █▎
+  crates/pina/src/pda_sbf.rs:172                            10   7.1% ▊
+  core/src/ptr/mod.rs:547                                    9   6.4% ▋
+  crates/pina/src/migration.rs:248                           6   4.3% ▍
+  crates/pina/src/pda_sbf.rs:150                             6   4.3% ▍
+  src/lib.rs:550                                             4   2.8% ▎
+  core/src/cmp.rs:2011                                       3   2.1% ▎
+  crates/pina/src/traits.rs:194                              3   2.1% ▎
+  src/lib.rs:24                                              3   2.1% ▎
+  ... 35 more lines
   Function                                                Self   Total
-  spec_eq<u8, u8, 32>                                       36      36
-  write<&[u8]>                                              14      14
-  walk_accounts                                             12      16
-  entrypoint                                                 6     133
-  __dispatch_entrypoint                                      5     127
-  parse_exact_accounts<2, false>                             5      21
-  __dispatch                                                 4     120
-  add<u8>                                                    4       4
+  spec_eq<u8, u8, 32>                                       37      37
+  pina::pda_sbf::sbf_verify_pda_short_prefix_addr           18      42
+  copy_nonoverlapping<u8>                                    9       9
+  __dispatch                                                 8     137
+  .., pina::entry::walk::{closure_env#0}<false, true>>       8      12
+  ..t_migration_version<counter_program::CounterState>       6      11
+  cmp                                                        5       5
+  unlikely                                                   5       5
   Syscall                      Calls  Called from
-  sol_log_                         1  src/logger.rs:117
-  sol_sha256                       1  src/lib.rs:67
+  sol_log_                         1  src/lib.rs:24
+  sol_sha256                       1  src/lib.rs:23
 
-initialize: 252 CU executed, 4 syscalls
+initialize: 245 CU executed, 4 syscalls
   Line                                                      CU  Share
-  <no line information>                                     27  10.7% █▏
-  core/src/ptr/mod.rs:542                                   25   9.9% █
-  core/src/array/equality.rs:150                            24   9.5% █
-  crates/pina/src/lib.rs:352                                14   5.6% ▌
-  src/cpi.rs:668                                             8   3.2% ▍
-  core/src/ptr/const_ptr.rs:915                              6   2.4% ▎
-  crates/pina/src/cpi.rs:1514                                6   2.4% ▎
-  crates/pina/src/entry.rs:316                               6   2.4% ▎
-  crates/pina/src/entry.rs:321                               6   2.4% ▎
-  src/cpi.rs:132                                             6   2.4% ▎
-  ... 63 more lines
+  core/src/array/equality.rs:157                            27  11.0% █▏
+  core/src/ptr/mod.rs:547                                   27  11.0% █▏
+  <no line information>                                     16   6.5% ▋
+  core/src/mem/maybe_uninit.rs:564                          13   5.3% ▌
+  src/lib.rs:24                                             12   4.9% ▌
+  crates/pina/src/pda_sbf.rs:172                            10   4.1% ▍
+  src/cpi.rs:668                                             8   3.3% ▍
+  src/lib.rs:122                                             7   2.9% ▎
+  src/lib.rs:550                                             7   2.9% ▎
+  core/src/ptr/const_ptr.rs:863                              6   2.4% ▎
+  ... 52 more lines
   Function                                                Self   Total
-  spec_eq<u8, u8, 32>                                       29      29
-  init_from_account_view                                    20      29
-  copy_nonoverlapping<u8>                                   17      17
-  entrypoint                                                15     252
-  allocate_with_seed_capacity<4>                            15      91
-  walk_accounts                                             14      27
-  hashes_to_program_address                                 12      31
-  invoke_signed_unchecked                                    9       9
+  spec_eq<u8, u8, 32>                                       33      33
+  copy_nonoverlapping<u8>                                   27      27
+  init_from_account_view                                    22      32
+  pina::pda_sbf::sbf_verify_pda_short_prefix_addr           18      42
+  pina::cpi::invoke_system_cpi                              11      67
+  .., pina::entry::walk::{closure_env#0}<false, true>>      11      21
+  entrypoint                                                 8     245
+  invoke_signed_unchecked                                    8      11
   Syscall                      Calls  Called from
-  sol_get_sysvar                   1  src/sysvars/mod.rs:84
-  sol_invoke_signed_c              1  <no line information>
-  sol_log_                         1  src/logger.rs:117
-  sol_sha256                       1  src/lib.rs:67
+  sol_get_sysvar                   1  src/lib.rs:24
+  sol_invoke_signed_c              1  src/lib.rs:24
+  sol_log_                         1  src/lib.rs:24
+  sol_sha256                       1  src/lib.rs:23
 
 HTML report: [TARGET]/pina/trace/counter_program.html

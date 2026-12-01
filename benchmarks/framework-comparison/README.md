@@ -13,7 +13,7 @@ devenv shell -- benchmark:frameworks
 - `programs/<program>/<framework>/` — one standalone crate per row of the table. Each declares its own `[workspace]` so the foreign framework revisions they pin stay out of the root workspace lockfile.
 - `verifier/` — a host-side Mollusk harness that loads a compiled `.so`, runs the full instruction flow, and reports the charged compute units. It also proves every state transition worked, so a fast number from a program that errors out can never be recorded as a result.
 
-`scripts/benchmark-frameworks.ts` drives both: it builds every fixture with `cargo build-sbf --tools-version v1.58 --lto` under one shared release profile, fails if any program overflows SBF's 4,096-byte stack frame, runs the verifier, and rewrites the generated regions of the docs page and the readme. Both cargo invocations pass `--locked`, which pins dependency resolution to the committed lockfiles; the toolchain and build environment can still differ between machines.
+`scripts/benchmark-frameworks.ts` drives both: it builds every fixture with `cargo build-sbf --tools-version v1.58 --arch v3 --lto` under one shared release profile, fails if any program overflows SBF's 4,096-byte stack frame, runs the verifier, and rewrites the generated regions of the docs page and the readme. Both cargo invocations pass `--locked`, which pins dependency resolution to the committed lockfiles; the toolchain and build environment can still differ between machines.
 
 ## Adding a framework or a program
 

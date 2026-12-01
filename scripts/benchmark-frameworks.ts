@@ -28,6 +28,8 @@ import {
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
+import { assertSbpfV3 } from "./sbpf-elf.ts";
+
 /// The programs compared, in report order, spanning tiny (1 ix), small (2 ix),
 /// medium (4 ix), and large (10 ix, 3 PDA types) program sizes.
 const PROGRAMS = ["hello", "counter", "vault", "treasury"];
@@ -376,6 +378,8 @@ function buildProgram(
 			"build-sbf",
 			"--tools-version",
 			toolsVersion,
+			"--arch",
+			"v3",
 			"--lto",
 			...(framework.features
 				? ["--features", framework.features.join(",")]
@@ -409,6 +413,7 @@ function buildProgram(
 			`${program}/${framework.directory} produced no artifact at ${artifact}`,
 		);
 	}
+	assertSbpfV3(artifact);
 	return artifact;
 }
 

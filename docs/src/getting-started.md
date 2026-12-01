@@ -5,7 +5,7 @@
 To write your own program you need the `pina` CLI and the external tools it drives, not this repository:
 
 - [rustup](https://rustup.rs/): the scaffold's `rust-toolchain.toml` selects the pinned nightly.
-- The [Agave CLI](https://docs.anza.xyz/cli/install), which provides `cargo-build-sbf` for `pina build` and `solana` for `pina deploy`.
+- The [Agave CLI](https://docs.anza.xyz/cli/install) 4.4 or newer, which provides `cargo-build-sbf` for `pina build` and `solana` for `pina deploy`. Pina always passes `--arch v3`. Older `cargo-build-sbf` releases default to SBPF v0 unless they accept that flag.
 - Node.js with `npx` when you generate TypeScript or Dart clients.
 - The [Surfpool CLI](https://docs.surfpool.run/toolchain/cli) for `pina test`, `pina dev`, and `pina rehearse` (install Pina's pinned version explicitly into Pina's managed cache with `pina tools install surfpool`).
 
@@ -61,7 +61,7 @@ cargo test
 
 <!-- {/buildAndTestCommands} -->
 
-For a deterministic Docker build suitable for Solana's verified-build workflow, install `solana-verify` 0.5.1, start Docker, commit the complete source tree, and run:
+For a deterministic Docker build suitable for Solana's verified-build workflow, install `solana-verify` 0.5.2, start Docker, commit the complete source tree, and run:
 
 ```bash
 pina build --verify

@@ -28,10 +28,14 @@ use crate::ProfileError;
 /// Directories, relative to the Cargo target directory, where `cargo build-sbf`
 /// leaves the unstripped linker output of a release build.
 ///
-/// Current platform tools use the `sbpf-solana-solana` triple; older releases
-/// used `sbf-solana-solana`.
-pub const UNSTRIPPED_ARTIFACT_DIRS: &[&str] =
-	&["sbpf-solana-solana/release", "sbf-solana-solana/release"];
+/// `--arch v3` uses `sbpfv3-solana-solana`. The unversioned
+/// `sbpf-solana-solana` triple is what the driver uses when the architecture
+/// is omitted, and older releases used `sbf-solana-solana`.
+pub const UNSTRIPPED_ARTIFACT_DIRS: &[&str] = &[
+	"sbpfv3-solana-solana/release",
+	"sbpf-solana-solana/release",
+	"sbf-solana-solana/release",
+];
 
 /// A resolved symbol from the ELF symbol table.
 #[derive(Debug, Clone)]

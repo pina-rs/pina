@@ -45,7 +45,7 @@ Prefer the project-aware build, which uses the discovered program, pinned toolch
 pina build
 ```
 
-`pina build` runs the Agave `cargo build-sbf` driver with the `bpf-entrypoint` feature (plus `--lto` for a `cdylib`-only crate) and then refreshes the IDL. The scaffold's `cargo build-program` alias runs the same driver without the IDL step. Use them when diagnosing a compiler or linker invocation; do not substitute a hand-rolled `--target bpfel-unknown-none` build, which the scaffold configures no linker for.
+`pina build` runs the Agave `cargo build-sbf` driver with `--arch v3` and the `bpf-entrypoint` feature (plus `--lto` for a `cdylib`-only crate) and then refreshes the IDL. The scaffold's `cargo build-program` alias passes `--arch v3` without the IDL step. Confirm `readelf -h program.so` reports `Flags: 0x3`. Use them when diagnosing a compiler or linker invocation; do not substitute a hand-rolled `--target bpfel-unknown-none` build, which the scaffold configures no linker for.
 
 Do not silently skip an SBF-dependent test because the artifact is missing. Build it or report the missing prerequisite.
 

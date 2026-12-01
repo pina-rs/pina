@@ -421,7 +421,7 @@ pub(crate) fn unstripped_artifact(project: &Project) -> Option<PathBuf> {
 		.find(|path| path.is_file())
 }
 
-/// Build a project deterministically through Solana Verify 0.5.1.
+/// Build a project deterministically through Solana Verify 0.5.2.
 ///
 /// The ordinary build API remains unchanged. This function switches only the
 /// SBF compiler backend, publishes a content-addressed Pina build record, and
@@ -701,6 +701,11 @@ fn warn_verified_profile_divergence(project: &Project, size_profile: SizeProfile
 /// `CARGO_PROFILE_RELEASE_LTO`: the SBF toolchain ignores profile overrides,
 /// and `--lto` only compiles when the program crate produces a cdylib without
 /// a second rlib/lib output, so [`library_supports_lto`] gates it.
+///
+/// `--arch v3` is unconditional. `cargo-build-sbf` 4.4 and newer default to
+/// SBPF v3, but 4.3 and older silently emit v0. SIMD-0500 rejects v0, v1, and
+/// v2 deploys once it is active, so the flag is passed even when the installed
+/// driver would have chosen v3 on its own.
 fn build_sbf_args(
 	project: &Project,
 	manifest_path: &Path,
@@ -726,6 +731,8 @@ fn build_sbf_args(
 		args.push(OsString::from("--lto"));
 	}
 
+	args.push(OsString::from("--arch"));
+	args.push(OsString::from("v3"));
 	args
 }
 
@@ -2039,6 +2046,12 @@ exec "{cargo}" "$@"
 
 		let args = build_args_for(&project, SizeProfile::None);
 		assert!(!args.contains(&"--lto".to_owned()));
+		assert_eq!(
+			args.iter()
+				.position(|argument| argument == "--arch")
+				.map(|index| args.get(index + 1).map(String::as_str)),
+			Some(Some("v3"))
+		);
 	}
 
 	#[test]
@@ -2094,6 +2107,12 @@ exec "{cargo}" "$@"
 		fs::write(&artifact, b"elf").unwrap_or_else(|error| panic!("write artifact: {error}"));
 
 		assert_eq!(unstripped_artifact(&project), Some(artifact));
+
+		let v3 = project.target_dir.join("sbpfv3-solana-solana/release");
+		fs::create_dir_all(&v3).unwrap_or_else(|error| panic!("create v3 release: {error}"));
+		let v3_artifact = v3.join(format!("{}.so", project.library_name));
+		fs::write(&v3_artifact, b"v3").unwrap_or_else(|error| panic!("write v3 artifact: {error}"));
+		assert_eq!(unstripped_artifact(&project), Some(v3_artifact));
 	}
 
 	fn profile_env_for(size_profile: SizeProfile) -> Vec<(String, String)> {

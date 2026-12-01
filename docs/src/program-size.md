@@ -4,7 +4,7 @@ Deployed program size determines rent, and rent is paid in SOL. Across tiny (`he
 
 ## Framework comparison
 
-Same toolchain for every row: `cargo-build-sbf --tools-version v1.58 --lto`, `sbpf-solana-solana` target, equivalent program semantics across four sizes — a single-instruction hello world, a 2-instruction PDA counter, a 4-instruction SOL vault, and a 10-instruction 3-PDA treasury.
+Same toolchain for every row: `cargo-build-sbf --tools-version v1.58 --arch v3 --lto`, `sbpfv3-solana-solana` target, equivalent program semantics across four sizes — a single-instruction hello world, a 2-instruction PDA counter, a 4-instruction SOL vault, and a 10-instruction 3-PDA treasury.
 
 | Framework                | Hello world |   Counter |     Vault |   Treasury |
 | ------------------------ | ----------: | --------: | --------: | ---------: |

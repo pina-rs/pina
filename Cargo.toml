@@ -344,6 +344,12 @@ pina_profile = { default-features = false, path = "crates/pina_profile", version
 pina_sdk_ids = { default-features = false, path = "crates/pina_sdk_ids", version = "0.25.1" }
 pina_test = { path = "crates/pina_test", version = "0.25.1" }
 
+# solana-verify selects its Docker image from this pin. 4.3.0 is the first
+# image that builds SBPF v3 with only `--arch v3`; Pina passes that flag.
+# https://solana.com/upgrades/sbpfv3-programs
+[workspace.metadata.cli]
+solana = "4.3.0"
+
 [workspace.metadata.bin]
 # `cargo-expand` is installed directly by `test:all`. The pinned release has no
 # quick-install artifact, and cargo-run-bin cannot combine its Cargo fallback

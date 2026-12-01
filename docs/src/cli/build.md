@@ -14,11 +14,13 @@ pina build [OPTIONS]
 | `--features <FEATURE>`      | none              | Extra Cargo features; repeat or separate by commas.     |
 | `--no-default-features`     | off               | Disable the program's default Cargo features.           |
 | `--verify`                  | off               | Build deterministically through Solana Verify.          |
-| `--solana-verify <COMMAND>` | `solana-verify`   | Select the exact 0.5.1 executable; requires `--verify`. |
+| `--solana-verify <COMMAND>` | `solana-verify`   | Select the exact 0.5.2 executable; requires `--verify`. |
 
 `bpf-entrypoint` is always enabled and deduplicated from explicit features.
 
 SBF compilation delegates to the Agave CLI's `cargo-build-sbf` driver, which owns the SBF toolchain (its own rustc and sbf-linker from platform-tools). The Agave CLI must therefore be installed and on `PATH`; a nightly toolchain with `rust-src` is no longer required.
+
+Every Pina SBF build passes `--arch v3`. `cargo-build-sbf` 4.4 and newer (Agave 4.4+) default to SBPF v3, but 4.3 and older silently emit SBPF v0. Once [SIMD-0500](https://solana.com/upgrades/sbpfv3-programs) is active, the network rejects new deploys and upgrades of v0, v1, and v2 programs. Install cargo-build-sbf 4.4 or newer. A driver older than 4.4 still works when `cargo-build-sbf --help` accepts `--arch v3`; `pina doctor` warns in that case and fails when the flag is missing. Platform-tools v1.53 or newer can emit v3.
 
 ## Outputs
 
@@ -45,21 +47,23 @@ pina build --project ./programs/counter
 
 Prerequisites:
 
-- `solana-verify` must report exactly version `0.5.1`.
+- `solana-verify` must report exactly version `0.5.2`. 0.5.1's Docker image map stops at Solana 4.0.3, so it cannot build the 4.3.0 image below. The command-line behavior otherwise matches 0.5.1.
 - Docker must be installed and running. Solana Verify owns Docker discovery and diagnostics.
 - The project must be in a completely clean Git worktree. Staged, unstaged, and untracked files all cause the command to fail.
 - The Cargo workspace root reported by Cargo metadata must contain a tracked `Cargo.lock`.
-- Pinocchio and modular Solana SDK workspaces should declare the Solana CLI version at the workspace root so Solana Verify can select a pinned build image:
+- Declare the Solana CLI version in the Git root `Cargo.toml`. Solana Verify 0.5.2 reads `[workspace.metadata.cli]` from the repository root it mounts, then falls back to `solana-program` in the workspace `Cargo.lock`. That mount is the Git root, which can differ from a nested Cargo workspace. A pin only in the nested workspace does not select the image. 4.3.0 needs only `--arch v3`; 4.2.0 would also need `--tools-version v1.57`, which Pina does not pass.
 
   ```toml
   [workspace.metadata.cli]
-  solana = "3.0.0"
+  solana = "4.3.0"
   ```
+
+  `pina init` records the same version under `[package.metadata.cli]` and does not add a `[workspace]` table, because that table would make a member crate its own workspace root. The package table does not select the image. A program that is its own Git root should add the workspace pin above before `pina build --verify`. A program inside a larger repository should put the pin in the repository root manifest. Pina always passes `--cargo-build-sbf-args=--arch v3` before `--`. Tokens after `--` are forwarded to `cargo`, not to `cargo-build-sbf`.
 
 Pina copies only files tracked in the Git index into a private snapshot. Ignored files—including `.env`, keypairs, `node_modules`, `.devenv`, and ordinary build output—are not mounted into the container. Tracked symbolic links are rejected instead of followed. Git submodules are not supported in this first version; vendor or replace those inputs with tracked workspace dependencies.
 
 ```bash
-cargo install solana-verify --version 0.5.1 --locked
+cargo install solana-verify --version 0.5.2 --locked
 docker version
 pina build --verify
 ```
@@ -92,7 +96,7 @@ Pina forwards only its validated feature selection to Solana Verify. It intentio
 
 A verified build does not apply the size profile. Solana Verify rebuilds from the recorded Git revision, so the inputs that shape the artifact have to live in the committed source; an override supplied only through environment variables or CLI flags is invisible to anyone reproducing that revision, which would make the verified hash unreproducible. Declare the profile under `[profile.release]` in the workspace manifest — the layout `pina init` generates — so both backends compile identically. When a requested size profile would make the two artifacts differ, `pina build --verify` warns and names the missing setting.
 
-Solana Verify 0.5.1 is supported on Linux and macOS when a compatible executable and Docker runtime are available. Native Windows and FreeBSD execution fail before source staging; use a supported Linux environment instead.
+Solana Verify 0.5.2 is supported on Linux and macOS when a compatible executable and Docker runtime are available. Native Windows and FreeBSD execution fail before source staging; use a supported Linux environment instead.
 
 Project discovery uses the nearest ancestor `pina.toml`. Existing projects without that file fall back to Cargo metadata; an ambiguous workspace root fails with the candidate package names instead of guessing.
 

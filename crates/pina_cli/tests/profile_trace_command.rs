@@ -77,8 +77,8 @@ fn traced_target(release: Release) -> TempDir {
 		Release::Different => {
 			let mut bytes = fs::read(fixtures().join("counter_program.so"))
 				.unwrap_or_else(|error| panic!("read fixture: {error}"));
-			// The first `.text` instruction starts at file offset 0x120.
-			bytes[0x120] ^= 0xff;
+			// The first `.text` instruction starts at file offset 0x220.
+			bytes[0x220] ^= 0xff;
 			let release_program = trace.join("release/counter_program.so");
 			fs::create_dir_all(release_program.parent().unwrap_or(&trace))
 				.unwrap_or_else(|error| panic!("create release dir: {error}"));
@@ -229,7 +229,7 @@ fn changed_code_generation_is_reported() {
 	assert_eq!(json["releaseBuild"]["differingInstructions"], 1);
 	assert!(
 		text(&output.stderr).contains(
-			"debug information changed code generation: 1 of 1334 instruction slots differ"
+			"debug information changed code generation: 1 of 839 instruction slots differ"
 		),
 		"{}",
 		text(&output.stderr)

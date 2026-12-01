@@ -46,19 +46,21 @@ rustflags = [
 # when the program's `[lib] crate-type` is `["cdylib"]` alone — a second
 # rlib/lib output in the same rustc invocation turns `-C lto` into an error —
 # so the flag is carried only by aliases for programs that qualify
-# (escrow today; see docs/src/program-size.md). Fat LTO cut the escrow
+# (escrow today; see docs/src/program-size.md). Every alias also passes
+# `--arch v3`: cargo-build-sbf 4.3 and older default to SBPF v0, which
+# SIMD-0500 rejects for new deploys. Fat LTO cut the escrow
 # example from 73,976 to 46,680 bytes (-37%) and its static CU by 34%.
-build-pina-bpf-program = "build-sbf --manifest-path examples/pina_bpf_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint,cpi-runtime-tests --lto"
-build-escrow-program = "build-sbf --manifest-path examples/escrow_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-heap-alloc-program = "build-sbf --manifest-path examples/heap_alloc_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-migrations-program = "build-sbf --manifest-path examples/migrations_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-multisig-program = "build-sbf --manifest-path examples/multisig_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-optional-accounts-program = "build-sbf --manifest-path examples/optional_accounts_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-privacy-pool-program = "build-sbf --manifest-path examples/privacy_pool_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-profile-program = "build-sbf --manifest-path examples/profile_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-role-registry-program = "build-sbf --manifest-path examples/role_registry_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-staking-rewards-program = "build-sbf --manifest-path examples/staking_rewards_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
-build-vesting-program = "build-sbf --manifest-path examples/vesting_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-pina-bpf-program = "build-sbf --arch v3 --manifest-path examples/pina_bpf_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint,cpi-runtime-tests --lto"
+build-escrow-program = "build-sbf --arch v3 --manifest-path examples/escrow_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-heap-alloc-program = "build-sbf --arch v3 --manifest-path examples/heap_alloc_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-migrations-program = "build-sbf --arch v3 --manifest-path examples/migrations_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-multisig-program = "build-sbf --arch v3 --manifest-path examples/multisig_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-optional-accounts-program = "build-sbf --arch v3 --manifest-path examples/optional_accounts_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-privacy-pool-program = "build-sbf --arch v3 --manifest-path examples/privacy_pool_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-profile-program = "build-sbf --arch v3 --manifest-path examples/profile_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-role-registry-program = "build-sbf --arch v3 --manifest-path examples/role_registry_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-staking-rewards-program = "build-sbf --arch v3 --manifest-path examples/staking_rewards_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-vesting-program = "build-sbf --arch v3 --manifest-path examples/vesting_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 # Upstream sbpf-linker build for the showcase example; deliberately no LTO
 # (see the target comment above). Requires a nightly toolchain with `rust-src`
 # because of build-std. rustc resolves `sbpf-linker` from PATH.

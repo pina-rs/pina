@@ -12,7 +12,7 @@ exit_code: 0
 ----- stdout -----
 Build from an immutable repository revision and record verification metadata.
 
-This writes on-chain state after the official repository build matches the deployed executable. The authority signs and pays transaction fees because solana-verify 0.5.1 does not support a separate payer.
+This writes on-chain state after the official repository build matches the deployed executable. The authority signs and pays transaction fees because solana-verify 0.5.2 does not support a separate payer.
 
 Usage: pina verify record [OPTIONS] --program-id <ADDRESS> --cluster <CLUSTER> --build-record <FILE>
 
@@ -27,7 +27,7 @@ Options:
           Content-addressed record produced by `pina build --verify`
 
       --authority <KEYPAIR>
-          Upgrade-authority keypair. It also pays fees with solana-verify 0.5.1
+          Upgrade-authority keypair. It also pays fees with solana-verify 0.5.2
 
       --export [<AUTHORITY>]
           Export without submitting. Optionally provide a public authority address

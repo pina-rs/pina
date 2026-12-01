@@ -5,7 +5,7 @@ expression: "render(|report, buffer|\n{\n    let mut trimmed = report.clone(); f
 {
   "schemaVersion": 1,
   "program": "counter_program",
-  "executableSha256": "b944b12c0eab509680a1f78c592f43a799cd83278bf51550a08e1575c54fbeaf",
+  "executableSha256": "2b3a9eb5f1f5a764e416d287d7a3acc16603fba6f70c958ecc5138a9b47591b0",
   "lineInfo": true,
   "recordedTraces": 2,
   "skippedTraces": 0,
@@ -19,46 +19,46 @@ expression: "render(|report, buffer|\n{\n    let mut trimmed = report.clone(); f
         "value": 1
       },
       "traceIds": [
-        "027248484d2e1d1b"
+        "25d2edfe5d147761"
       ],
-      "executedInstructions": 133,
+      "executedInstructions": 141,
       "syscallInvocations": 2,
-      "unattributedInstructions": 24,
+      "unattributedInstructions": 18,
       "lines": [
         {
-          "file": "/Users/runner/work/platform-tools/platform-tools/out/rust/library/core/src/array/equality.rs",
-          "line": 150,
+          "file": "/home/runner/work/platform-tools/platform-tools/out/rust/library/core/src/array/equality.rs",
+          "line": 157,
           "executedInstructions": 32,
           "syscalls": []
         },
         {
-          "file": "/Users/runner/work/platform-tools/platform-tools/out/rust/library/core/src/mem/maybe_uninit.rs",
-          "line": 475,
-          "executedInstructions": 14,
+          "file": "crates/pina/src/pda_sbf.rs",
+          "line": 172,
+          "executedInstructions": 10,
           "syscalls": []
         },
         {
-          "file": "crates/pina/src/entry.rs",
-          "line": 316,
-          "executedInstructions": 5,
+          "file": "/home/runner/work/platform-tools/platform-tools/out/rust/library/core/src/ptr/mod.rs",
+          "line": 547,
+          "executedInstructions": 9,
           "syscalls": []
         }
       ],
       "functions": [
         {
           "name": "spec_eq<u8, u8, 32>",
-          "selfInstructions": 36,
-          "inclusiveInstructions": 36
+          "selfInstructions": 37,
+          "inclusiveInstructions": 37
         },
         {
-          "name": "write<&[u8]>",
-          "selfInstructions": 14,
-          "inclusiveInstructions": 14
+          "name": "pina::pda_sbf::sbf_verify_pda_short_prefix_addr",
+          "selfInstructions": 18,
+          "inclusiveInstructions": 42
         },
         {
-          "name": "walk_accounts",
-          "selfInstructions": 12,
-          "inclusiveInstructions": 16
+          "name": "copy_nonoverlapping<u8>",
+          "selfInstructions": 9,
+          "inclusiveInstructions": 9
         }
       ],
       "syscalls": [
@@ -76,22 +76,22 @@ expression: "render(|report, buffer|\n{\n    let mut trimmed = report.clone(); f
           "frames": [
             "entrypoint"
           ],
-          "executedInstructions": 6
+          "executedInstructions": 1
         },
         {
           "frames": [
             "entrypoint",
-            "__dispatch_entrypoint"
+            "__dispatch_entrypoint<u64>"
           ],
-          "executedInstructions": 5
+          "executedInstructions": 1
         },
         {
           "frames": [
             "entrypoint",
-            "__dispatch_entrypoint",
+            "__dispatch_entrypoint<u64>",
             "__dispatch"
           ],
-          "executedInstructions": 4
+          "executedInstructions": 8
         }
       ]
     },
@@ -103,46 +103,46 @@ expression: "render(|report, buffer|\n{\n    let mut trimmed = report.clone(); f
         "value": 0
       },
       "traceIds": [
-        "104412a19b50f671"
+        "74dda133d06d20ea"
       ],
-      "executedInstructions": 252,
+      "executedInstructions": 245,
       "syscallInvocations": 4,
-      "unattributedInstructions": 27,
+      "unattributedInstructions": 16,
       "lines": [
         {
-          "file": "/Users/runner/work/platform-tools/platform-tools/out/rust/library/core/src/ptr/mod.rs",
-          "line": 542,
-          "executedInstructions": 25,
+          "file": "/home/runner/work/platform-tools/platform-tools/out/rust/library/core/src/array/equality.rs",
+          "line": 157,
+          "executedInstructions": 27,
           "syscalls": []
         },
         {
-          "file": "/Users/runner/work/platform-tools/platform-tools/out/rust/library/core/src/array/equality.rs",
-          "line": 150,
-          "executedInstructions": 24,
+          "file": "/home/runner/work/platform-tools/platform-tools/out/rust/library/core/src/ptr/mod.rs",
+          "line": 547,
+          "executedInstructions": 27,
           "syscalls": []
         },
         {
-          "file": "crates/pina/src/lib.rs",
-          "line": 352,
-          "executedInstructions": 14,
+          "file": "/home/runner/work/platform-tools/platform-tools/out/rust/library/core/src/mem/maybe_uninit.rs",
+          "line": 564,
+          "executedInstructions": 13,
           "syscalls": []
         }
       ],
       "functions": [
         {
           "name": "spec_eq<u8, u8, 32>",
-          "selfInstructions": 29,
-          "inclusiveInstructions": 29
-        },
-        {
-          "name": "init_from_account_view",
-          "selfInstructions": 20,
-          "inclusiveInstructions": 29
+          "selfInstructions": 33,
+          "inclusiveInstructions": 33
         },
         {
           "name": "copy_nonoverlapping<u8>",
-          "selfInstructions": 17,
-          "inclusiveInstructions": 17
+          "selfInstructions": 27,
+          "inclusiveInstructions": 27
+        },
+        {
+          "name": "init_from_account_view",
+          "selfInstructions": 22,
+          "inclusiveInstructions": 32
         }
       ],
       "syscalls": [
@@ -168,22 +168,22 @@ expression: "render(|report, buffer|\n{\n    let mut trimmed = report.clone(); f
           "frames": [
             "entrypoint"
           ],
-          "executedInstructions": 15
+          "executedInstructions": 8
         },
         {
           "frames": [
             "entrypoint",
-            "__dispatch_entrypoint"
+            "__dispatch_entrypoint<u64>"
           ],
-          "executedInstructions": 7
+          "executedInstructions": 1
         },
         {
           "frames": [
             "entrypoint",
-            "__dispatch_entrypoint",
+            "__dispatch_entrypoint<u64>",
             "__dispatch"
           ],
-          "executedInstructions": 2
+          "executedInstructions": 5
         }
       ]
     }

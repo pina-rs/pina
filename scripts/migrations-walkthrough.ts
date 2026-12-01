@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 import process from "node:process";
+import { assertSbpfV3 } from "./sbpf-elf.ts";
 
 import {
 	AccountRole,
@@ -504,6 +505,8 @@ function buildSbf(): string {
 		"cargo",
 		[
 			"build-sbf",
+			"--arch",
+			"v3",
 			"--manifest-path",
 			resolve(PROGRAM_DIR, "Cargo.toml"),
 			"--sbf-out-dir",
@@ -516,6 +519,7 @@ function buildSbf(): string {
 	if (!existsSync(artifact)) {
 		throw new Error(`SBF artifact missing: ${artifact}`);
 	}
+	assertSbpfV3(artifact);
 	return artifact;
 }
 

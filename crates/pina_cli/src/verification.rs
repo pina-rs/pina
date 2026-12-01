@@ -25,7 +25,12 @@ use crate::project::ProjectError;
 use crate::verifiable::VerifyBuildError;
 
 /// The supported upstream verification tool release.
-pub const SOLANA_VERIFY_VERSION: &str = "0.5.1";
+///
+/// Shared with `pina build --verify`. 0.5.2 is required because 0.5.1's image
+/// map stops at Solana 4.0.3, so `[workspace.metadata.cli] solana = "4.3.0"`
+/// has no Docker image until this release. The CLI behavior otherwise matches
+/// 0.5.1, including the missing separate-payer flag.
+pub const SOLANA_VERIFY_VERSION: &str = crate::verifiable::SUPPORTED_SOLANA_VERIFY_VERSION;
 
 const MAINNET_RPC: &str = "https://api.mainnet-beta.solana.com";
 const DEVNET_RPC: &str = "https://api.devnet.solana.com";
@@ -1273,6 +1278,9 @@ fn record_arguments(
 		OsString::from("--skip-prompt"),
 		OsString::from("--keypair"),
 		authority.as_os_str().to_owned(),
+		// Same cargo-build-sbf flag `pina build --verify` passes. Tokens after
+		// `--` reach cargo, so `--arch v3` has to travel in this equals form.
+		OsString::from("--cargo-build-sbf-args=--arch v3"),
 	];
 	append_cargo_arguments(&mut arguments, context);
 	arguments
@@ -1367,6 +1375,7 @@ fn export_record(
 		OsString::from(plan.context.revision.as_str()),
 		OsString::from("--program-id"),
 		OsString::from(plan.program_id.to_string()),
+		OsString::from("--cargo-build-sbf-args=--arch v3"),
 	];
 	append_cargo_arguments(&mut arguments, &plan.context);
 	let output = run_checked(executor, "export-pda-tx", &arguments)?;
@@ -1602,7 +1611,7 @@ mod tests {
 	}
 
 	fn version() -> ProcessOutput {
-		output(0, "solana-verify 0.5.1\n", "")
+		output(0, "solana-verify 0.5.2\n", "")
 	}
 
 	fn record_hash() -> String {
@@ -2068,6 +2077,7 @@ mod tests {
 		assert_eq!(result.stdout, b"Cloning repository\nBuilding program\n");
 		assert_eq!(fs::read(output_path).unwrap(), payload.as_bytes());
 		let arguments = &executor.calls.borrow()[2];
+		assert!(arguments.contains(&OsString::from("--cargo-build-sbf-args=--arch v3")));
 		assert!(arguments.contains(&OsString::from("base64")));
 	}
 
@@ -2094,7 +2104,7 @@ mod tests {
 			"packageName": "verify_fixture",
 			"libraryName": "verify_fixture",
 			"executableHash": hash,
-			"solanaVerifyVersion": "0.5.1",
+			"solanaVerifyVersion": "0.5.2",
 			"build": {
 				"mountPath": mount_path,
 				"workspacePath": workspace_path,
@@ -2276,6 +2286,7 @@ mod tests {
 		assert!(result.stdout.is_empty());
 		assert!(result.stderr.is_empty());
 		let arguments = &executor.calls.borrow()[2];
+		assert!(arguments.contains(&OsString::from("--cargo-build-sbf-args=--arch v3")));
 		assert!(arguments.contains(&OsString::from("https://github.com/pina-rs/pina")));
 		assert!(arguments.contains(&OsString::from(REVISION)));
 		assert!(arguments.contains(&OsString::from("crates/workspace with spaces")));
@@ -2332,6 +2343,7 @@ mod tests {
 		execute_record(&executor, &plan).unwrap();
 
 		let arguments = &executor.calls.borrow()[2];
+		assert!(arguments.contains(&OsString::from("--cargo-build-sbf-args=--arch v3")));
 		assert!(arguments.contains(&OsString::from(REVISION)));
 		let keypair_index = arguments
 			.iter()

@@ -197,7 +197,7 @@
 					"canonical_name": "--solana-verify",
 					"hidden": false,
 					"global": false,
-					"summary": "solana-verify 0.5.1 executable. Pina does not install it automatically",
+					"summary": "solana-verify 0.5.2 executable. Pina does not install it automatically",
 					"value": {
 						"kind": "string",
 						"required": false,
@@ -3716,7 +3716,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Verify deployed programs and publish source-build records",
-			"description": "Verify deployed programs and publish source-build records.\n\nUses the official solana-verify 0.5.1 executable. `check` is read-only; `record` is the only subcommand that writes on-chain state. Remote submission and status use the mainnet verifier service.",
+			"description": "Verify deployed programs and publish source-build records.\n\nUses the official solana-verify 0.5.2 executable. `check` is read-only; `record` is the only subcommand that writes on-chain state. Remote submission and status use the mainnet verifier service.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -3733,7 +3733,7 @@
 					"canonical_name": "--solana-verify",
 					"hidden": false,
 					"global": false,
-					"summary": "solana-verify 0.5.1 executable. Pina never installs it",
+					"summary": "solana-verify 0.5.2 executable. Pina never installs it",
 					"value": {
 						"kind": "string",
 						"required": false,
@@ -3834,7 +3834,7 @@
 					"hidden": false,
 					"max_bump": "major",
 					"summary": "Build from an immutable repository revision and record verification metadata",
-					"description": "Build from an immutable repository revision and record verification metadata.\n\nThis writes on-chain state after the official repository build matches the deployed executable. The authority signs and pays transaction fees because solana-verify 0.5.1 does not support a separate payer.",
+					"description": "Build from an immutable repository revision and record verification metadata.\n\nThis writes on-chain state after the official repository build matches the deployed executable. The authority signs and pays transaction fees because solana-verify 0.5.2 does not support a separate payer.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -3896,7 +3896,7 @@
 							"canonical_name": "--authority",
 							"hidden": false,
 							"global": false,
-							"summary": "Upgrade-authority keypair. It also pays fees with solana-verify 0.5.1",
+							"summary": "Upgrade-authority keypair. It also pays fees with solana-verify 0.5.2",
 							"value": {
 								"kind": "string",
 								"required": false,

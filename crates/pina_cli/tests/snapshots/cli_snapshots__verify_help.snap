@@ -11,7 +11,7 @@ exit_code: 0
 ----- stdout -----
 Verify deployed programs and publish source-build records.
 
-Uses the official solana-verify 0.5.1 executable. `check` is read-only; `record` is the only subcommand that writes on-chain state. Remote submission and status use the mainnet verifier service.
+Uses the official solana-verify 0.5.2 executable. `check` is read-only; `record` is the only subcommand that writes on-chain state. Remote submission and status use the mainnet verifier service.
 
 Usage: pina verify [OPTIONS] <COMMAND>
 
@@ -29,7 +29,7 @@ Commands:
 
 Options:
       --solana-verify <COMMAND>
-          solana-verify 0.5.1 executable. Pina never installs it
+          solana-verify 0.5.2 executable. Pina never installs it
 
   -h, --help
           Print help (see a summary with '-h')
