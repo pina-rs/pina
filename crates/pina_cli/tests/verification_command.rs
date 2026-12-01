@@ -27,7 +27,7 @@ if [ "${1:-}" = "--version" ]; then
     printf '%s\n' 'verifier consumed inherited stdin' >&2
     exit 91
   fi
-  printf '%s\n' 'solana-verify 0.5.1'
+  printf '%s\n' 'solana-verify 0.5.2'
   exit 0
 fi
 case " $* " in
@@ -76,7 +76,7 @@ fn create_record_and_keypair(temp: &TempDir) -> (std::path::PathBuf, std::path::
 		"packageName": "fixture",
 		"libraryName": "fixture",
 		"executableHash": hash,
-		"solanaVerifyVersion": "0.5.1",
+		"solanaVerifyVersion": "0.5.2",
 		"build": {
 			"mountPath": ".",
 			"workspacePath": ".",

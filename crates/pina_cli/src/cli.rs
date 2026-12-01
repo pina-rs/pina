@@ -66,7 +66,7 @@ pub(crate) enum Commands {
 		after_help = "Examples:\n  pina build\n  pina build --verify\n  pina build --verify \
 		              --features logs --no-default-features\n  pina build --project \
 		              ./programs/counter\n\nVerified builds:\n  --verify switches the compiler \
-		              backend to solana-verify 0.5.1. Install that exact version and start Docker \
+		              backend to solana-verify 0.5.2. Install that exact version and start Docker \
 		              first. Pina never installs tools. This creates a deterministic build; it \
 		              does not compare with an on-chain program.\n\nProject discovery:\n  Pina \
 		              searches from --project (or the current directory) toward the filesystem \
@@ -118,7 +118,7 @@ pub(crate) enum Commands {
 		#[arg(long)]
 		verify: bool,
 
-		/// solana-verify 0.5.1 executable. Pina does not install it automatically.
+		/// solana-verify 0.5.2 executable. Pina does not install it automatically.
 		#[arg(
 			long,
 			default_value = "solana-verify",
@@ -961,7 +961,7 @@ Network safety:
 
 	/// Verify deployed programs and publish source-build records.
 	///
-	/// Uses the official solana-verify 0.5.1 executable. `check` is read-only;
+	/// Uses the official solana-verify 0.5.2 executable. `check` is read-only;
 	/// `record` is the only subcommand that writes on-chain state. Remote
 	/// submission and status use the mainnet verifier service.
 	#[command(after_help = r#"Examples:
@@ -975,7 +975,7 @@ Network safety:
 		#[command(subcommand)]
 		command: VerifyCommands,
 
-		/// solana-verify 0.5.1 executable. Pina never installs it.
+		/// solana-verify 0.5.2 executable. Pina never installs it.
 		#[arg(
 			long,
 			default_value = "solana-verify",
@@ -1783,7 +1783,7 @@ Output and status:
 	///
 	/// This writes on-chain state after the official repository build matches the
 	/// deployed executable. The authority signs and pays transaction fees because
-	/// solana-verify 0.5.1 does not support a separate payer.
+	/// solana-verify 0.5.2 does not support a separate payer.
 	#[command(after_help = r#"Examples:
   pina verify record --program-id <ADDRESS> --cluster devnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
@@ -1818,7 +1818,7 @@ Safety:
 		#[arg(long, value_name = "FILE")]
 		build_record: PathBuf,
 
-		/// Upgrade-authority keypair. It also pays fees with solana-verify 0.5.1.
+		/// Upgrade-authority keypair. It also pays fees with solana-verify 0.5.2.
 		#[arg(long, value_name = "KEYPAIR", required_unless_present = "export")]
 		authority: Option<PathBuf>,
 

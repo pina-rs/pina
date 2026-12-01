@@ -18,11 +18,20 @@ import {
 	unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+	basename,
+	dirname,
+	isAbsolute,
+	join,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolveCargoTargetDir } from "./cargo-target-dir.ts";
 import { findExecutable } from "./find-executable.ts";
+import { assertSbpfV3 } from "./sbpf-elf.ts";
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(SCRIPT_DIRECTORY, "..");
@@ -982,6 +991,25 @@ function taskTestSurfpool(): void {
 	);
 }
 
+function assertBuiltProgram(manifest: string): void {
+	const name = basename(dirname(manifest));
+	const deploy = join(REPO_ROOT, "target/deploy");
+	const direct = join(deploy, `${name}.so`);
+	const library = join(deploy, `lib${name}.so`);
+
+	if (existsSync(direct)) {
+		assertSbpfV3(direct);
+		return;
+	}
+
+	if (existsSync(library)) {
+		assertSbpfV3(library);
+		return;
+	}
+
+	throw new Error(`no SBF artifact for ${name} in ${deploy}`);
+}
+
 function taskTestProgramE2e(): void {
 	run("cargo", [
 		"test",
@@ -1007,6 +1035,8 @@ function taskTestProgramE2e(): void {
 					toolsFlag,
 					"--tools-version",
 					toolsVersion,
+					"--arch",
+					"v3",
 					"--manifest-path",
 					target.manifest,
 					"--sbf-out-dir",
@@ -1017,10 +1047,12 @@ function taskTestProgramE2e(): void {
 				{ env },
 			);
 			toolsFlag = "--skip-tools-install";
+			assertBuiltProgram(target.manifest);
 		}
 	} else {
 		for (const target of PROGRAM_E2E_SBF_TARGETS) {
 			run("cargo", [target.alias], { env });
+			assertBuiltProgram(target.manifest);
 		}
 	}
 

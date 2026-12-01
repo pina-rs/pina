@@ -62,7 +62,7 @@ Every scaffold starts with the same non-system placeholder address, which nobody
 
 Versions are counted per contract, so the default `u8` width gives each account, instruction, and event 255 versions. Add `--version-type u16` (or `u32`) to that first run only if one contract may need more: the width can change while nothing is published, and freezes at the first deployment.
 
-SBF builds use the Agave CLI's `cargo-build-sbf`, so install the Agave CLI before the first `pina build`. Client generation for TypeScript and Dart needs Node.js with `npx`.
+SBF builds use the Agave CLI's `cargo-build-sbf` and always request SBPF v3 (`--arch v3`), so install cargo-build-sbf 4.4 or newer (Agave 4.4+) before the first `pina build`. The generated `cargo build-program` alias passes the same flag. Client generation for TypeScript and Dart needs Node.js with `npx`.
 
 The scaffold declares no `[workspace]`. When the destination is inside an existing Cargo workspace, `pina init` prints the enclosing manifest: add the program to that workspace's `members`, and declare the dependencies generated Rust clients inherit in its `[workspace.dependencies]`.
 

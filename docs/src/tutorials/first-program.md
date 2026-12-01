@@ -233,12 +233,12 @@ pub mod entrypoint {
 
 <br>
 
-Compile the program for the Solana SBF target with the Agave CLI's `cargo-build-sbf`, which provides the SBF toolchain and linker:
+Compile the program for the Solana SBF target with the Agave CLI's `cargo-build-sbf` 4.4 or newer, which provides the SBF toolchain and linker. The `--arch v3` flag requests SBPF v3 even when an older driver would default to v0:
 
 ```bash
 pina build
 # or, without the IDL refresh:
-cargo build-sbf --sbf-out-dir target/deploy -F bpf-entrypoint
+cargo build-sbf --arch v3 --sbf-out-dir target/deploy -F bpf-entrypoint
 ```
 
 `pina build` also enables fat LTO for a `cdylib`-only crate and writes the program's IDL next to the artifact.

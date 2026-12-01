@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use crate::project::Project;
 use crate::project::sanitize_git_environment;
 
-pub(super) const SUPPORTED_SOLANA_VERIFY_VERSION: &str = "0.5.1";
+pub(super) const SUPPORTED_SOLANA_VERIFY_VERSION: &str = "0.5.2";
 
 const MAX_FEATURE_COUNT: usize = 128;
 const MAX_FEATURE_LENGTH: usize = 128;
@@ -86,7 +86,10 @@ pub enum VerifyBuildError {
 	#[error("Could not stage tracked source files with Git ({status})")]
 	StageTrackedSource { status: String },
 
-	#[error("This host is not supported by solana-verify 0.5.1 ({host})")]
+	#[error(
+		"This host is not supported by solana-verify \
+		 {SUPPORTED_SOLANA_VERIFY_VERSION} ({host})"
+	)]
 	UnsupportedHost { host: &'static str },
 
 	#[error("Verifiable builds reject symbolic links and reparse-point aliases: {path}")]
@@ -832,6 +835,12 @@ fn build_arguments(
 		workspace.as_os_str().to_owned(),
 		OsString::from("--library-name"),
 		OsString::from(library_name),
+		// solana-verify forwards every token after `--` to `cargo`, not to
+		// `cargo build-sbf`. `--arch` has to be a cargo-build-sbf argument.
+		// 0.5.x accepts it through `--cargo-build-sbf-args`, which clap
+		// requires in equals form, and places those tokens before its own
+		// `--`. The 4.3.0 image still defaults to SBPF v0 without the flag.
+		OsString::from("--cargo-build-sbf-args=--arch v3"),
 		OsString::from("--"),
 	];
 	if !features.is_empty() {
@@ -1445,7 +1454,7 @@ mod tests {
 
 	#[test]
 	fn version_check_requires_the_exact_supported_release() {
-		let runner = FakeRunner::with_outputs(vec![output(true, b"solana-verify 0.5.1\r\n")]);
+		let runner = FakeRunner::with_outputs(vec![output(true, b"solana-verify 0.5.2\r\n")]);
 		check_version(OsStr::new("verify tool"), Path::new("project"), &runner)
 			.unwrap_or_else(|error| panic!("version should be accepted: {error}"));
 		assert_eq!(
@@ -1461,7 +1470,7 @@ mod tests {
 
 		for response in [
 			output(true, b"solana-verify 0.5.0\n"),
-			output(false, b"solana-verify 0.5.1\n"),
+			output(false, b"solana-verify 0.5.2\n"),
 		] {
 			let runner = FakeRunner::with_outputs(vec![response]);
 			assert!(matches!(
@@ -1498,6 +1507,7 @@ mod tests {
 				"source with spaces/workspace",
 				"--library-name",
 				"counter_program",
+				"--cargo-build-sbf-args=--arch v3",
 				"--",
 				"--features",
 				"bpf-entrypoint,logs",
@@ -1520,6 +1530,7 @@ mod tests {
 				"source",
 				"--library-name",
 				"counter",
+				"--cargo-build-sbf-args=--arch v3",
 				"--",
 			]
 			.map(OsString::from)
@@ -2020,7 +2031,7 @@ mod tests {
 			.unwrap_or_else(|error| panic!("temp path canonicalization failed: {error}"));
 		let project = test_project(&canonical_temp);
 		let options = VerifyBuildOptions::default();
-		let version = output(true, b"solana-verify 0.5.1");
+		let version = output(true, b"solana-verify 0.5.2");
 		let features = ["bpf-entrypoint".to_owned()];
 
 		let runner =
@@ -2030,7 +2041,7 @@ mod tests {
 			Err(VerifyBuildError::SourceControlRequired)
 		));
 
-		let mut outputs = vec![output(true, b"solana-verify 0.5.1")];
+		let mut outputs = vec![output(true, b"solana-verify 0.5.2")];
 		outputs.extend(git_inspection_outputs(
 			&canonical_temp,
 			b"bad",
@@ -2043,7 +2054,7 @@ mod tests {
 			Err(VerifyBuildError::SourceRevisionUnavailable)
 		));
 
-		let mut outputs = vec![output(true, b"solana-verify 0.5.1")];
+		let mut outputs = vec![output(true, b"solana-verify 0.5.2")];
 		outputs.extend(git_inspection_outputs(
 			&canonical_temp,
 			b"0000000000000000000000000000000000000000",
@@ -2068,7 +2079,7 @@ mod tests {
 		fs::write(canonical_temp.join("Cargo.lock"), "version = 4\n")
 			.unwrap_or_else(|error| panic!("lockfile write failed: {error}"));
 		let outside = TempDir::new().unwrap_or_else(|error| panic!("temp dir failed: {error}"));
-		let mut outputs = vec![output(true, b"solana-verify 0.5.1")];
+		let mut outputs = vec![output(true, b"solana-verify 0.5.2")];
 		outputs.extend(git_inspection_outputs(
 			outside.path(),
 			b"0000000000000000000000000000000000000000",
@@ -2081,7 +2092,7 @@ mod tests {
 			Err(VerifyBuildError::WorkspaceOutsideSource { .. })
 		));
 
-		let mut outputs = vec![output(true, b"solana-verify 0.5.1")];
+		let mut outputs = vec![output(true, b"solana-verify 0.5.2")];
 		outputs.extend(git_inspection_outputs(
 			&canonical_temp,
 			b"0000000000000000000000000000000000000000",
@@ -2104,7 +2115,7 @@ mod tests {
 			"unexpected error: {error:?}"
 		);
 
-		let mut outputs = vec![output(true, b"solana-verify 0.5.1")];
+		let mut outputs = vec![output(true, b"solana-verify 0.5.2")];
 		outputs.extend(git_inspection_outputs(
 			&canonical_temp,
 			b"0000000000000000000000000000000000000000",

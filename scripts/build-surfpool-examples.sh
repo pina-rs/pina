@@ -97,6 +97,7 @@ while IFS= read -r manifest; do
 	"$cargo_build_sbf" \
 		"$tools_install" \
 		--tools-version "$TOOLS_VERSION" \
+		--arch v3 \
 		--manifest-path "$manifest" \
 		--features "$(
 			IFS=,
@@ -108,6 +109,12 @@ while IFS= read -r manifest; do
 	if [[ ! -f "$direct_artifact" && ! -f "$library_artifact" ]]; then
 		echo "cargo-build-sbf did not produce an artifact for ${example_name}" >&2
 		exit 1
+	fi
+	if [[ -f "$direct_artifact" ]]; then
+		node --experimental-strip-types "$ROOT/scripts/sbpf-elf.ts" "$direct_artifact"
+	fi
+	if [[ -f "$library_artifact" ]]; then
+		node --experimental-strip-types "$ROOT/scripts/sbpf-elf.ts" "$library_artifact"
 	fi
 done < <(find "$ROOT/examples" -mindepth 2 -maxdepth 2 -name Cargo.toml -print | sort)
 
@@ -165,6 +172,7 @@ build_standalone() {
 	CARGO_TARGET_DIR="$ROOT/target/surfpool/rehearse-variant-target" "$cargo_build_sbf" \
 		"$tools_install" \
 		--tools-version "$TOOLS_VERSION" \
+		--arch v3 \
 		--manifest-path "$package_dir/Cargo.toml" \
 		--features bpf-entrypoint \
 		--sbf-out-dir "$out"
@@ -182,6 +190,7 @@ if [[ ! -f "$variant_out/counter_program.so" ]]; then
 	echo "cargo-build-sbf did not produce the counter rehearsal variant" >&2
 	exit 1
 fi
+node --experimental-strip-types "$ROOT/scripts/sbpf-elf.ts" "$variant_out/counter_program.so"
 
 counter_id="GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS"
 deploy_id="7v54NWdBtkjuAFJrLGsS2SXnuk8nKam81mZJeeYxVFi9"
@@ -201,3 +210,4 @@ if [[ ! -f "$deploy_out/program/counter_deploy_program.so" ]]; then
 	echo "cargo-build-sbf did not produce the counter deploy rehearsal copy" >&2
 	exit 1
 fi
+node --experimental-strip-types "$ROOT/scripts/sbpf-elf.ts" "$deploy_out/program/counter_deploy_program.so"

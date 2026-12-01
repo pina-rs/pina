@@ -3,7 +3,8 @@
 //! `tests/fixtures/trace/` holds the program built with DWARF line tables
 //! (`counter_program.so` stripped, as the tests loaded it, and
 //! `counter_program.so.debug` unstripped) plus one `initialize` and one
-//! `increment` recording from its Mollusk tests. Regenerate them with
+//! `increment` recording from its Mollusk tests. Both ELFs are SBPF v3
+//! (`e_flags == 0x3`). Regenerate them with
 //! `node scripts/regenerate-trace-fixtures.ts` after changing the program or
 //! the toolchain.
 
@@ -212,8 +213,8 @@ fn mismatched_debug_build_is_rejected() {
 
 	let mut altered = std::fs::read(fixture("counter_program.so.debug"))
 		.unwrap_or_else(|error| panic!("read debug fixture failed: {error}"));
-	// The first `.text` instruction starts at file offset 0x120.
-	altered[0x120] ^= 0xff;
+	// The first `.text` instruction starts at file offset 0x220.
+	altered[0x220] ^= 0xff;
 	let altered_path = other.path().join("altered.so.debug");
 	std::fs::write(&altered_path, altered)
 		.unwrap_or_else(|error| panic!("write altered build failed: {error}"));
@@ -228,4 +229,23 @@ fn mismatched_debug_build_is_rejected() {
 	let missing = TracedProgram::load(&fixture("missing.so"), &altered_path)
 		.expect_err("a missing executable must fail");
 	assert!(matches!(missing, pina_profile::ProfileError::Io { .. }));
+}
+
+/// ELF64 little-endian `e_flags` sits at file offset 48. SBPF v3 is `0x3`.
+#[test]
+fn counter_fixture_is_sbpf_v3() {
+	for name in ["counter_program.so", "counter_program.so.debug"] {
+		let bytes = std::fs::read(fixture(name))
+			.unwrap_or_else(|error| panic!("reading {name} failed: {error}"));
+		assert!(
+			bytes.len() >= 52 && bytes.starts_with(&[0x7f, b'E', b'L', b'F']),
+			"{name} is not an ELF"
+		);
+		let flags = u32::from_le_bytes(
+			bytes[48..52]
+				.try_into()
+				.unwrap_or_else(|_| panic!("{name} flags are truncated")),
+		);
+		assert_eq!(flags, 0x3, "{name} e_flags is {flags:#x}, expected SBPF v3");
+	}
 }

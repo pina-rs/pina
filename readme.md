@@ -96,7 +96,7 @@ Anchor v1 is the current stable line and Anchor v2 its pre-release rewrite; both
 
 <br>
 
-Four programs spanning tiny (`hello`), small (`counter`), medium (`vault`), and large (`treasury`) complexity written in each framework, built with `cargo build-sbf --tools-version v1.58 --lto` under one release profile, and executed in a Mollusk VM. Default Pina produces the smallest `.so` across all four program sizes — smaller even than hand-written Pinocchio (`0.12.0`) — while keeping full program-ID, exact account-count, duplicate-mutable aliasing, pre-funded PDA, and zeroed-close checks. Regenerate with `devenv shell -- benchmark:frameworks`; the full methodology and caveats live in [the framework comparison](https://pina.rs/framework-comparison.html).
+Four programs spanning tiny (`hello`), small (`counter`), medium (`vault`), and large (`treasury`) complexity written in each framework, built with `cargo build-sbf --tools-version v1.58 --arch v3 --lto` under one release profile, and executed in a Mollusk VM. Default Pina produces the smallest `.so` across all four program sizes — smaller even than hand-written Pinocchio (`0.12.0`) — while keeping full program-ID, exact account-count, duplicate-mutable aliasing, pre-funded PDA, and zeroed-close checks. Regenerate with `devenv shell -- benchmark:frameworks`; the full methodology and caveats live in [the framework comparison](https://pina.rs/framework-comparison.html).
 
 <!-- BEGIN GENERATED: readme-framework-comparison -->
 

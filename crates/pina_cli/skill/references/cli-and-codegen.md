@@ -133,7 +133,7 @@ Use the verified-build backend when you need a deterministic SBF artifact:
 pina build --verify
 ```
 
-This requires an exact `solana-verify 0.5.1` installation, a working Docker-compatible daemon, a root `Cargo.lock`, the generated Solana CLI workspace metadata, and a completely clean Git worktree. Pina does not install or update these prerequisites.
+This requires an exact `solana-verify 0.5.2` installation, a working Docker-compatible daemon, a root `Cargo.lock`, `[workspace.metadata.cli] solana = "4.3.0"`, and a completely clean Git worktree. Pina passes `--cargo-build-sbf-args=--arch v3` so the image emits SBPF v3. 0.5.2 is required because 0.5.1 has no Solana 4.3.0 Docker image. Pina does not install or update these prerequisites.
 
 The successful command prints the canonical `target/deploy` artifact, the generated IDL, a content-addressed SBF artifact, and its Pina-local build-record path. Keep the printed record and adjacent SBF together; consumers recompute the executable hash before trusting the record.
 

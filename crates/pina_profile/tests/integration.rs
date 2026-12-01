@@ -168,7 +168,9 @@ fn stripped_artifact_borrows_demangled_symbols_from_the_unstripped_build() {
 	let names = function_names(&profile);
 
 	assert!(names.contains(&"entrypoint"), "{names:?}");
-	assert!(names.contains(&"pina::impls::address_matches"), "{names:?}");
+	// `address_matches` is inlined by the v3 LTO build. A function that remains
+	// a separate symbol proves the unstripped `.symtab` was used.
+	assert!(names.contains(&"pina::cpi::invoke_system_cpi"), "{names:?}");
 	assert!(
 		names.iter().all(|name| !name.starts_with("_ZN")),
 		"{names:?}"
@@ -192,12 +194,9 @@ fn stripped_artifact_without_an_intermediate_uses_exported_symbols() {
 		pina_profile::profile_program(&deploy).unwrap_or_else(|e| panic!("profile failed: {e}"));
 	let names = function_names(&profile);
 
-	assert!(names.contains(&"entrypoint"), "{names:?}");
-	assert!(!names.contains(&"<entire .text>"), "{names:?}");
-	assert!(
-		!names.contains(&"pina::impls::address_matches"),
-		"{names:?}"
-	);
+	// The v3 stripped copy has an empty dynamic symbol table, so there is no
+	// exported `entrypoint` to name and the whole `.text` is one function.
+	assert_eq!(names, ["<entire .text>"]);
 }
 
 #[test]
@@ -221,11 +220,7 @@ fn intermediate_at_the_same_address_with_different_text_is_skipped() {
 		.unwrap_or_else(|error| panic!("profile failed: {error}"));
 	let names = function_names(&profile);
 
-	assert!(names.contains(&"entrypoint"), "{names:?}");
-	assert!(
-		!names.contains(&"pina::impls::address_matches"),
-		"{names:?}"
-	);
+	assert_eq!(names, ["<entire .text>"]);
 }
 
 #[test]
@@ -237,8 +232,7 @@ fn intermediate_with_different_text_is_never_used_for_symbols() {
 		pina_profile::profile_program(&deploy).unwrap_or_else(|e| panic!("profile failed: {e}"));
 	let names = function_names(&profile);
 
-	assert!(names.contains(&"entrypoint"), "{names:?}");
-	assert!(!names.contains(&"unrelated_function"), "{names:?}");
+	assert_eq!(names, ["<entire .text>"]);
 }
 
 #[test]
@@ -248,7 +242,7 @@ fn unreadable_intermediate_is_skipped() {
 	let profile =
 		pina_profile::profile_program(&deploy).unwrap_or_else(|e| panic!("profile failed: {e}"));
 
-	assert!(function_names(&profile).contains(&"entrypoint"));
+	assert_eq!(function_names(&profile), ["<entire .text>"]);
 }
 
 // =========================================================================

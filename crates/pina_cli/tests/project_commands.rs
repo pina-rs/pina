@@ -212,7 +212,7 @@ fn fake_solana_verify(root: &Path) -> PathBuf {
 set -euo pipefail
 
 if [[ "${1:-}" == "--version" ]]; then
-	printf 'solana-verify %s\n' "${FAKE_VERIFY_VERSION:-0.5.1}"
+	printf 'solana-verify %s\n' "${FAKE_VERIFY_VERSION:-0.5.2}"
 	exit 0
 fi
 
@@ -921,6 +921,8 @@ fn build_publishes_custom_library_artifact_and_idl() {
 			"--features".to_owned(),
 			"bpf-entrypoint,cpi,logs".to_owned(),
 			"--no-default-features".to_owned(),
+			"--arch".to_owned(),
+			"v3".to_owned(),
 		]
 	);
 
@@ -1000,7 +1002,7 @@ fn verified_build_uses_solana_verify_and_publishes_hash_bound_outputs() {
 	.unwrap_or_else(|error| panic!("failed to parse manifest: {error}"));
 	assert_eq!(manifest["schemaVersion"], 1);
 	assert_eq!(manifest["libraryName"], "custom_program");
-	assert_eq!(manifest["solanaVerifyVersion"], "0.5.1");
+	assert_eq!(manifest["solanaVerifyVersion"], "0.5.2");
 	assert_eq!(
 		manifest["build"]["features"],
 		serde_json::json!(["bpf-entrypoint", "logs"])
@@ -1065,7 +1067,7 @@ fn build_record_reader_rejects_malformed_and_mismatched_records() {
 		"packageName": "program",
 		"libraryName": "program",
 		"executableHash": hash,
-		"solanaVerifyVersion": "0.5.1",
+		"solanaVerifyVersion": "0.5.2",
 		"build": {
 			"mountPath": ".",
 			"workspacePath": ".",
@@ -1155,7 +1157,7 @@ fn verified_build_fails_closed_without_replacing_existing_outputs() {
 		);
 		let stderr = String::from_utf8_lossy(&output.stderr);
 		match case {
-			"version" => assert!(stderr.contains("requires exactly 0.5.1")),
+			"version" => assert!(stderr.contains("requires exactly 0.5.2")),
 			"failure" => assert!(stderr.contains("failed (exit status: 31)")),
 			"signal" => assert!(stderr.contains("signal")),
 			"dirty" => assert!(stderr.contains("completely clean Git")),

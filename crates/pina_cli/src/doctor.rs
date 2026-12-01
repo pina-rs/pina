@@ -338,6 +338,8 @@ pub fn diagnose(start: &Path) -> DoctorReport {
 	for tool in &tools {
 		if tool.name == "surfpool" {
 			checks.push(surfpool_tool_check(tool, surfpool_origin));
+		} else if tool.name == "cargo-build-sbf" {
+			checks.push(cargo_build_sbf_check(tool));
 		} else {
 			checks.push(DoctorCheck {
 				id: format!("tool.{}", tool.name),
@@ -922,6 +924,188 @@ fn surfpool_tool_check(
 		status,
 		message,
 	}
+}
+
+/// First `cargo-build-sbf` release that defaults `--arch` to SBPF v3.
+///
+/// Agave 4.4.0 and newer emit v3 when the flag is omitted. 4.3 and older
+/// silently emit v0 unless `--arch v3` is passed, and SIMD-0500 rejects those
+/// deploys once the gate is active.
+const CARGO_BUILD_SBF_V3_DEFAULT: (u64, u64) = (4, 4);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SbpfToolchainSupport {
+	Missing,
+	DefaultsToV3,
+	ExplicitArch,
+	Unsupported,
+}
+
+fn cargo_build_sbf_check(tool: &ToolDiagnostic) -> DoctorCheck {
+	cargo_build_sbf_check_with(tool, std::ffi::OsStr::new(tool.name))
+}
+
+fn cargo_build_sbf_check_with(tool: &ToolDiagnostic, executable: &std::ffi::OsStr) -> DoctorCheck {
+	let release = tool
+		.version
+		.as_deref()
+		.and_then(parse_cargo_build_sbf_release);
+	let support = if !tool.available {
+		SbpfToolchainSupport::Missing
+	} else if release.is_some_and(release_defaults_to_sbpf_v3) {
+		SbpfToolchainSupport::DefaultsToV3
+	} else if probe_arch_v3(executable) {
+		SbpfToolchainSupport::ExplicitArch
+	} else {
+		SbpfToolchainSupport::Unsupported
+	};
+	let (status, message) = cargo_build_sbf_assessment(tool, support);
+
+	DoctorCheck {
+		id: format!("tool.{}", tool.name),
+		status,
+		message,
+	}
+}
+
+fn cargo_build_sbf_assessment(
+	tool: &ToolDiagnostic,
+	support: SbpfToolchainSupport,
+) -> (CheckStatus, String) {
+	let version = tool.version.as_deref().unwrap_or("version not reported");
+
+	match support {
+		SbpfToolchainSupport::Missing => {
+			(
+				CheckStatus::Fail,
+				"not available on PATH. Install cargo-build-sbf 4.4 or newer (Agave 4.4+). Pina \
+			 passes `--arch v3`; older drivers default to SBPF v0, which SIMD-0500 rejects for \
+			 new deploys and upgrades."
+					.to_owned(),
+			)
+		}
+		SbpfToolchainSupport::DefaultsToV3 => {
+			(
+				CheckStatus::Pass,
+				format!(
+					"available: {version}; SBPF v3 is the default from cargo-build-sbf 4.4 on, and \
+				 Pina still passes `--arch v3`"
+				),
+			)
+		}
+		SbpfToolchainSupport::ExplicitArch => {
+			(
+				CheckStatus::Warn,
+				format!(
+					"available: {version}; older than cargo-build-sbf 4.4, so it defaults to SBPF \
+				 v0. Pina passes `--arch v3`, which this binary accepts. Upgrade to 4.4 or newer \
+				 (Agave 4.4+) before the SIMD-0500 deploy gate."
+				),
+			)
+		}
+		SbpfToolchainSupport::Unsupported => {
+			(
+				CheckStatus::Fail,
+				format!(
+					"available: {version}; does not accept `--arch v3` and is older than \
+				 cargo-build-sbf 4.4, so it cannot emit SBPF v3. Install cargo-build-sbf 4.4 or \
+				 newer (Agave 4.4+)."
+				),
+			)
+		}
+	}
+}
+
+fn release_defaults_to_sbpf_v3(version: (u64, u64, u64)) -> bool {
+	let (major, minor, _) = version;
+	let (minimum_major, minimum_minor) = CARGO_BUILD_SBF_V3_DEFAULT;
+
+	major > minimum_major || (major == minimum_major && minor >= minimum_minor)
+}
+
+/// Pull `major.minor.patch` from a `cargo-build-sbf --version` line.
+///
+/// Prefer a line that names the driver. `platform-tools` and `rustc` lines
+/// carry their own versions and are not the driver release.
+fn parse_cargo_build_sbf_release(text: &str) -> Option<(u64, u64, u64)> {
+	let mut fallback = None;
+
+	for line in text.lines() {
+		let Some(version) = first_release(line) else {
+			continue;
+		};
+
+		if line.contains("cargo-build-sbf") {
+			return Some(version);
+		}
+
+		if fallback.is_none() && !line.contains("platform-tools") && !line.contains("rustc") {
+			fallback = Some(version);
+		}
+	}
+
+	fallback
+}
+
+fn first_release(line: &str) -> Option<(u64, u64, u64)> {
+	let bytes = line.as_bytes();
+	let mut index = 0;
+
+	while index < bytes.len() {
+		if bytes[index].is_ascii_digit() {
+			let start = index;
+			index += 1;
+
+			while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'.') {
+				index += 1;
+			}
+
+			if let Some(version) = parse_release(&line[start..index]) {
+				return Some(version);
+			}
+		} else {
+			index += 1;
+		}
+	}
+
+	None
+}
+
+fn parse_release(token: &str) -> Option<(u64, u64, u64)> {
+	let mut parts = token.split('.');
+	let major = parts.next()?.parse().ok()?;
+	let minor = parts.next()?.parse().ok()?;
+	let patch = parts.next()?.parse().ok()?;
+
+	if parts.next().is_some() {
+		return None;
+	}
+
+	Some((major, minor, patch))
+}
+
+fn probe_arch_v3(executable: &std::ffi::OsStr) -> bool {
+	let output = capture_command(Command::new(executable).arg("--help"));
+	match output {
+		Ok(output) => arch_flag_supports_v3(&output.stdout, &output.stderr),
+		Err(_) => false,
+	}
+}
+
+fn arch_flag_supports_v3(stdout: &[u8], stderr: &[u8]) -> bool {
+	let mut text = String::from_utf8_lossy(stdout).into_owned();
+	text.push_str(&String::from_utf8_lossy(stderr));
+	let lower = text.to_ascii_lowercase();
+
+	if lower.contains("unexpected argument") && lower.contains("--arch") {
+		return false;
+	}
+
+	if lower.contains("invalid value") && lower.contains("v3") && lower.contains("arch") {
+		return false;
+	}
+
+	lower.contains("--arch") && lower.contains("v3")
 }
 
 fn diagnose_tool(spec: ToolSpec) -> ToolDiagnostic {
@@ -2211,5 +2395,164 @@ mod tests {
 		// Missing both emits both findings.
 		let both = tool_findings(&[tool("cargo", true, false), tool("surfpool", false, false)]);
 		assert_eq!(both.len(), 2);
+	}
+
+	fn cargo_build_sbf_tool(available: bool, version: Option<&str>) -> ToolDiagnostic {
+		ToolDiagnostic {
+			name: "cargo-build-sbf",
+			required: true,
+			available,
+			version: version.map(str::to_owned),
+		}
+	}
+
+	#[test]
+	fn cargo_build_sbf_release_parser_ignores_platform_tools_and_rustc() {
+		assert_eq!(
+			parse_cargo_build_sbf_release(
+				"solana-cargo-build-sbf 4.4.1\nplatform-tools v1.54\nrustc 1.89.0\n"
+			),
+			Some((4, 4, 1))
+		);
+		assert_eq!(
+			parse_cargo_build_sbf_release("cargo-build-sbf 4.2.2\n"),
+			Some((4, 2, 2))
+		);
+		assert_eq!(
+			parse_cargo_build_sbf_release("platform-tools v1.54\nrustc 1.89.0\n"),
+			None
+		);
+		assert_eq!(
+			parse_cargo_build_sbf_release("driver 4.10.0\n"),
+			Some((4, 10, 0))
+		);
+		assert_eq!(parse_cargo_build_sbf_release("no version here"), None);
+		assert_eq!(first_release("build 4.4"), None);
+		assert_eq!(first_release("1.2.3.4"), None);
+		assert_eq!(first_release("build 1.2.3.4 then 4.3.0"), Some((4, 3, 0)));
+	}
+
+	#[test]
+	fn sbpf_v3_default_starts_at_cargo_build_sbf_4_4() {
+		assert!(release_defaults_to_sbpf_v3((4, 4, 0)));
+		assert!(release_defaults_to_sbpf_v3((4, 4, 1)));
+		assert!(release_defaults_to_sbpf_v3((4, 10, 0)));
+		assert!(release_defaults_to_sbpf_v3((5, 0, 0)));
+		assert!(!release_defaults_to_sbpf_v3((4, 3, 9)));
+		assert!(!release_defaults_to_sbpf_v3((3, 9, 0)));
+	}
+
+	#[test]
+	fn arch_v3_help_must_name_the_flag_and_the_value() {
+		assert!(arch_flag_supports_v3(
+			b"--arch <ARCH>  [possible values: v0, v1, v2, v3]",
+			b""
+		));
+		assert!(!arch_flag_supports_v3(
+			b"error: unexpected argument '--arch' found",
+			b""
+		));
+		assert!(!arch_flag_supports_v3(
+			b"error: invalid value 'v3' for '--arch'",
+			b""
+		));
+		assert!(!arch_flag_supports_v3(
+			b"--arch <ARCH> [possible values: v0]",
+			b""
+		));
+		assert!(!arch_flag_supports_v3(b"", b""));
+	}
+
+	#[test]
+	fn cargo_build_sbf_4_4_passes_without_probing() {
+		let check = cargo_build_sbf_check_with(
+			&cargo_build_sbf_tool(true, Some("solana-cargo-build-sbf 4.4.1")),
+			std::ffi::OsStr::new("pina-missing-cargo-build-sbf"),
+		);
+
+		assert_eq!(check.id, "tool.cargo-build-sbf");
+		assert_eq!(check.status, CheckStatus::Pass);
+		assert!(
+			check.message.contains("4.4.1") && check.message.contains("SBPF v3"),
+			"{}",
+			check.message
+		);
+	}
+
+	#[test]
+	fn missing_cargo_build_sbf_fails_with_the_v3_requirement() {
+		let check = cargo_build_sbf_check(&cargo_build_sbf_tool(false, None));
+
+		assert_eq!(check.status, CheckStatus::Fail);
+		assert!(
+			check.message.contains("not available on PATH")
+				&& check.message.contains("4.4")
+				&& check.message.contains("SBPF v0"),
+			"{}",
+			check.message
+		);
+	}
+
+	#[test]
+	fn older_cargo_build_sbf_without_arch_v3_fails() {
+		let check = cargo_build_sbf_check_with(
+			&cargo_build_sbf_tool(true, Some("solana-cargo-build-sbf 4.2.2")),
+			std::ffi::OsStr::new("pina-missing-cargo-build-sbf"),
+		);
+
+		assert_eq!(check.status, CheckStatus::Fail);
+		assert!(
+			check.message.contains("4.2.2") && check.message.contains("`--arch v3`"),
+			"{}",
+			check.message
+		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn older_cargo_build_sbf_that_accepts_arch_v3_warns() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let directory =
+			tempfile::TempDir::new().unwrap_or_else(|error| panic!("temp dir failed: {error}"));
+		let executable = directory.path().join("cargo-build-sbf");
+		std::fs::write(
+			&executable,
+			"#!/bin/sh\nprintf '%s\\n' '--arch <ARCH> v3'\n",
+		)
+		.unwrap_or_else(|error| panic!("write probe failed: {error}"));
+		let mut permissions = std::fs::metadata(&executable)
+			.unwrap_or_else(|error| panic!("stat probe failed: {error}"))
+			.permissions();
+		permissions.set_mode(0o755);
+		std::fs::set_permissions(&executable, permissions)
+			.unwrap_or_else(|error| panic!("chmod probe failed: {error}"));
+
+		let check = cargo_build_sbf_check_with(
+			&cargo_build_sbf_tool(true, Some("solana-cargo-build-sbf 4.3.0")),
+			executable.as_os_str(),
+		);
+
+		assert_eq!(check.status, CheckStatus::Warn, "{}", check.message);
+		assert!(
+			check.message.contains("4.3.0") && check.message.contains("defaults to SBPF"),
+			"{}",
+			check.message
+		);
+		assert!(probe_arch_v3(executable.as_os_str()));
+		assert!(!probe_arch_v3(std::ffi::OsStr::new(
+			"pina-missing-cargo-build-sbf"
+		)));
+	}
+
+	#[test]
+	fn unversioned_driver_without_arch_v3_fails() {
+		let (status, message) = cargo_build_sbf_assessment(
+			&cargo_build_sbf_tool(true, None),
+			SbpfToolchainSupport::Unsupported,
+		);
+
+		assert_eq!(status, CheckStatus::Fail);
+		assert!(message.contains("version not reported"), "{message}");
 	}
 }

@@ -2646,7 +2646,7 @@ mod tests {
 			"packageName": "fixture",
 			"libraryName": "fixture",
 			"executableHash": hash,
-			"solanaVerifyVersion": "0.5.1",
+			"solanaVerifyVersion": "0.5.2",
 			"build": {
 				"mountPath": "mount with spaces\n\u{1b}[33m",
 				"workspacePath": "workspace\n\u{1b}[34m",

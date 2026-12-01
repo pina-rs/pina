@@ -25,6 +25,7 @@ import {
 	loadExampleInventory,
 } from "./example-inventory.ts";
 import { findExecutable } from "./find-executable.ts";
+import { assertSbpfV3 } from "./sbpf-elf.ts";
 
 const TOOLS_VERSION = "v1.54";
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -131,6 +132,8 @@ function buildProgram(
 	const features = ["bpf-entrypoint"];
 	const args = [
 		...(linux ? linuxToolsArgs(installTools) : []),
+		"--arch",
+		"v3",
 		"--manifest-path",
 		program.manifest,
 		"--sbf-out-dir",
@@ -177,6 +180,8 @@ function buildTokenLoaderProgram(
 
 	const args = [
 		...(linux ? linuxToolsArgs(installTools) : []),
+		"--arch",
+		"v3",
 		"--manifest-path",
 		join(generated, "Cargo.toml"),
 		"--sbf-out-dir",
@@ -280,6 +285,7 @@ function main(): number {
 				);
 			}
 
+			assertSbpfV3(cargoArtifact);
 			if (cargoArtifact !== artifact) {
 				copyFileSync(cargoArtifact, artifact);
 			}
@@ -316,6 +322,7 @@ function main(): number {
 				}`,
 			);
 		}
+		assertSbpfV3(tokenLoaderArtifact);
 	}
 	return 0;
 }

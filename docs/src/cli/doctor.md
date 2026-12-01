@@ -18,7 +18,7 @@ The report checks:
 - lint-driver resolution: the active toolchain, the release the shipped lints are verified against, the resolved driver with its own toolchain and how it was obtained, both search paths, and the remedy when nothing matched;
 - canonical SBF artifact and program-keypair paths;
 - source/keypair identity agreement;
-- required Rust/SBF tools (`cargo`, `rustc`, and the Agave `cargo-build-sbf` driver);
+- required Rust/SBF tools (`cargo`, `rustc`, and the Agave `cargo-build-sbf` driver). `tool.cargo-build-sbf` passes when the driver is 4.4 or newer, because that release defaults to SBPF v3. An older driver that accepts `--arch v3` is a warning: Pina still passes the flag, but the driver's own default remains SBPF v0. A missing driver, or one that rejects `--arch v3`, fails the check. Install cargo-build-sbf 4.4 or newer (Agave 4.4+);
 - optional `solana` and `surfpool` tools;
 - Node.js plus an `npx` or pnpm renderer when configured clients require JavaScript tooling.
 
