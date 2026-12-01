@@ -539,7 +539,7 @@ in
           -p pina \
           --lib \
           --no-default-features \
-          --features account-resize,compact \
+          --features account-resize,compact,token,validation \
           --output-format terse \
           --harness quick_
       '';

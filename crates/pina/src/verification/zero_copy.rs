@@ -90,3 +90,43 @@ fn quick_initialized_fixed_accounts_are_canonical() {
 	assert_eq!(bytes[0], ProofKind::State as u8);
 	assert!(bytes[1..].iter().all(|byte| *byte == 0));
 }
+
+#[cfg(feature = "validation")]
+#[pina_macros::account(crate = crate, discriminator = ProofKind, variant = Alternate)]
+struct ProofValidatedState {
+	#[pina(validate(value >= 1 && value <= 100))]
+	pub amount: u16,
+	pub flag: bool,
+}
+
+#[cfg(feature = "validation")]
+fn validated_bytes_are_valid(bytes: &[u8; ProofValidatedState::SIZE]) -> bool {
+	let amount = u16::from_le_bytes([bytes[1], bytes[2]]);
+	bytes[0] == ProofKind::Alternate as u8 && (1..=100).contains(&amount) && bytes[3] <= 1
+}
+
+#[cfg(feature = "validation")]
+#[kani::proof]
+fn quick_declarative_validation_accepts_iff_rules_hold() {
+	let bytes: [u8; ProofValidatedState::SIZE] = kani::any();
+	let result = ProofValidatedState::try_from_bytes(&bytes);
+
+	assert_eq!(result.is_ok(), validated_bytes_are_valid(&bytes));
+	if let Ok(state) = result {
+		let amount = state.amount.get();
+		assert!((1..=100).contains(&amount));
+	}
+}
+
+#[cfg(feature = "validation")]
+#[kani::proof]
+fn quick_failed_declarative_mutable_validation_leaves_bytes_unchanged() {
+	let mut bytes: [u8; ProofValidatedState::SIZE] = kani::any();
+	let before = bytes;
+	let result = ProofValidatedState::try_from_bytes_mut(&mut bytes);
+
+	assert_eq!(result.is_ok(), validated_bytes_are_valid(&before));
+	if result.is_err() {
+		assert_eq!(bytes, before);
+	}
+}

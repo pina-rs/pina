@@ -11,7 +11,7 @@ The [Security Lints](./security-lints.md) page maps these invariants to the comp
 - PDA correctness: seed and bump checks must gate PDA-bound operations.
 - Value correctness: arithmetic and balance mutations must be checked.
 
-See [ADR 0001](./adrs/0001-discriminator-first-layout.md), [ADR 0002](./adrs/0002-zero-copy-account-model.md), and [ADR 0003](./adrs/0003-guard-backed-typed-account-loaders.md) for the durable rationale behind these invariants.
+See [ADR 0001](./adrs/0001-discriminator-first-layout.md), [ADR 0002](./adrs/0002-zero-copy-account-model.md), and [ADR 0003](./adrs/0003-guard-backed-typed-account-loaders.md) for the durable rationale behind these invariants, and [Spec Cards](./specs/index.md) ([Framework Invariants](./specs/framework-invariants.md)) for their machine-checked verification matrix and explicit TCB boundaries.
 
 ## Version-safe binary layout and compatibility
 

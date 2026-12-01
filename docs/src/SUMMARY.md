@@ -65,6 +65,11 @@
 # Security
 
 - [Security Model](./security-model.md)
+- [Spec Cards](./specs/index.md)
+  - [Framework Invariants](./specs/framework-invariants.md)
+  - [Counter Program](./specs/counter-program.md)
+  - [Transfer SOL Program](./specs/transfer-sol-program.md)
+  - [Escrow Program](./specs/escrow-program.md)
 - [PinaPod Safety Boundary](./pinapod-safety-boundary.md)
 - [Security Lints](./security-lints.md)
 - [Lint Reference](./lint-reference.md)
