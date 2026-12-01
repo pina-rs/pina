@@ -1,0 +1,1347 @@
+//! Generate formal specification cards and verifier skeletons from a Pina program.
+//!
+//! `pina spec` reads the program's parsed IR ([`crate::ir::ProgramIr`]),
+//! migration envelope metadata, and static write-lock report
+//! ([`crate::locks::LockReport`]), and renders reviewable specification
+//! artifacts:
+//!
+//! - [`SpecFormat::Markdown`] — human-readable Spec Cards with exact byte
+//!   layouts, PDA seeds, account constraints, write-lock conflicts, and
+//!   explicit `TODO(human)` placeholders for economic invariants.
+//! - [`SpecFormat::Kani`] — `#[cfg(kani)]` guard harnesses and negative-test
+//!   checklists per instruction.
+//! - [`SpecFormat::QedOverlay`] — `qedsvm` v0.11.0 `.qedoverlay.toml` scaffold
+//!   plus account field offset hints for `RefinementDescriptor` JSON.
+//! - [`SpecFormat::Cvlr`] — Certora Solana Prover CVLR rule skeletons (external
+//!   GPLv3 tool; kept strictly out-of-tree).
+//! - [`SpecFormat::Json`] — stable, versioned machine-readable [`ProgramSpec`].
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::Path;
+use std::path::PathBuf;
+
+use atomic_write_file::AtomicWriteFile;
+use heck::ToLowerCamelCase;
+use heck::ToSnakeCase;
+use serde::Serialize;
+
+use crate::error::IdlError;
+use crate::ir::AccountIr;
+use crate::ir::DefaultValueIr;
+use crate::ir::FieldIr;
+use crate::ir::InstructionIr;
+use crate::ir::PdaIr;
+use crate::ir::PdaSeedIr;
+use crate::ir::PinaPodEnumIr;
+use crate::ir::ProgramIr;
+use crate::locks::ConflictKind;
+use crate::locks::LockReport;
+use crate::locks::LocksError;
+use crate::locks::SeedSummary;
+use crate::parse::types::try_rust_type_to_codama_with_pinapod_enums;
+use crate::parse::types::type_node_size;
+use crate::project::Project;
+use crate::project::ProjectError;
+
+/// Schema version of the [`ProgramSpec`] JSON document.
+pub const SPEC_SCHEMA_VERSION: u32 = 1;
+
+/// Output formats supported by `pina spec`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpecFormat {
+	/// Human-readable Markdown Spec Cards.
+	#[default]
+	Markdown,
+	/// Rust `#[cfg(kani)]` entrypoint-guard harnesses and negative-test checklist.
+	Kani,
+	/// `qedsvm` v0.11.0 `.qedoverlay.toml` skeleton with field-offset hints.
+	QedOverlay,
+	/// Certora Solana Prover CVLR rule skeleton.
+	Cvlr,
+	/// Versioned machine-readable JSON document.
+	Json,
+}
+
+/// Exact byte layout of a single account field or instruction argument.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct FieldLayoutSpec {
+	pub name: String,
+	#[serde(rename = "type")]
+	pub rust_type: String,
+	pub offset: Option<usize>,
+	pub size: Option<usize>,
+	pub docs: Vec<String>,
+}
+
+/// On-chain account schema extracted from `#[account]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct AccountSpec {
+	pub name: String,
+	pub discriminator: u64,
+	pub discriminator_bytes: usize,
+	pub migration_version_bytes: usize,
+	pub compact: bool,
+	pub pda: Option<String>,
+	pub total_size: Option<usize>,
+	pub fields: Vec<FieldLayoutSpec>,
+	pub docs: Vec<String>,
+}
+
+/// PDA derivation extracted from `#[pda(...)]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdaSpec {
+	pub name: String,
+	pub seeds: Vec<SeedSummary>,
+}
+
+/// Account slot declaration inside an instruction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)]
+pub struct AccountSlotSpec {
+	pub index: usize,
+	pub name: String,
+	pub writable: bool,
+	pub signer: bool,
+	pub optional: bool,
+	pub is_pda: bool,
+	pub pda: Option<String>,
+	pub fixed_address: Option<String>,
+	pub constraints: Vec<String>,
+	pub docs: Vec<String>,
+}
+
+/// Per-instruction formal specification record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct InstructionSpec {
+	pub id: String,
+	pub name: String,
+	pub rust_name: String,
+	pub discriminator: u64,
+	pub discriminator_bytes: usize,
+	pub migration_version_bytes: usize,
+	pub payload_size: Option<usize>,
+	pub accounts: Vec<AccountSlotSpec>,
+	pub arguments: Vec<FieldLayoutSpec>,
+	pub always_conflicts_with: Vec<String>,
+	pub may_conflicts_with: Vec<String>,
+	pub docs: Vec<String>,
+}
+
+/// Custom program error variant extracted from `#[error]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ErrorSpec {
+	pub name: String,
+	pub code: u32,
+	pub docs: Vec<String>,
+}
+
+/// Fixed-address write-lock hotspot from [`crate::locks`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct HotspotSpec {
+	pub node: String,
+	pub name: String,
+	pub address: Option<String>,
+	pub writers: Vec<String>,
+	pub readers: Vec<String>,
+	pub allowed: bool,
+}
+
+/// Complete specification IR for one Pina program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ProgramSpec {
+	pub schema_version: u32,
+	pub program: String,
+	pub public_key: String,
+	pub accounts: Vec<AccountSpec>,
+	pub pdas: Vec<PdaSpec>,
+	pub instructions: Vec<InstructionSpec>,
+	pub errors: Vec<ErrorSpec>,
+	pub hotspots: Vec<HotspotSpec>,
+}
+
+/// Errors produced by `pina spec`.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SpecError {
+	#[error(transparent)]
+	Project(#[from] ProjectError),
+
+	#[error(transparent)]
+	Idl(#[from] IdlError),
+
+	#[error(transparent)]
+	Locks(#[from] LocksError),
+
+	#[error("no instruction is named {requested:?}; available: {available}")]
+	UnknownInstruction {
+		requested: String,
+		available: String,
+	},
+
+	#[error("failed to serialize program specification: {0}")]
+	Json(#[from] serde_json::Error),
+
+	#[error("refusing to write {path:?}: the path contains a symbolic link or reparse point")]
+	UnsafeOutput { path: PathBuf },
+
+	#[error("failed to write {path:?}: {source}")]
+	Write {
+		path: PathBuf,
+		source: std::io::Error,
+	},
+}
+
+/// Discover the project at or above `start` and build its [`ProgramSpec`].
+///
+/// # Errors
+///
+/// Returns an error when project discovery, source parsing, migration metadata
+/// lookup, or lock analysis fails.
+pub fn spec_project(start: &Path) -> Result<ProgramSpec, SpecError> {
+	let project = Project::discover(start)?;
+	let allow = project.locks_config()?.allow;
+	let ir = crate::parse_program_ir(&project.program_dir, None)?;
+	let migration_width = crate::migrations::idl_migration_metadata(&project.program_dir)
+		.map_err(|error| IdlError::Other(error.to_string()))?
+		.map_or(0, |meta| meta.version_type.bytes());
+	let locks = crate::locks::analyze(&ir, &allow)?;
+
+	Ok(build_spec(&ir, &locks, migration_width))
+}
+
+/// Build a [`ProgramSpec`] from parsed program IR, its lock report, and the
+/// workspace migration envelope byte width (`0` when migrations are not used).
+#[must_use]
+pub fn build_spec(ir: &ProgramIr, locks: &LockReport, migration_width: usize) -> ProgramSpec {
+	let node_addresses: BTreeMap<&str, Option<&str>> = locks
+		.nodes
+		.iter()
+		.map(|node| (node.id.as_str(), node.address.as_deref()))
+		.collect();
+
+	let accounts = ir
+		.accounts
+		.iter()
+		.map(|account| build_account_spec(account, &ir.pinapod_enums, migration_width))
+		.collect();
+	let pdas = ir.pdas.iter().map(build_pda_spec).collect();
+	let spec_prefix = spec_id_prefix(&ir.name);
+	let instructions = ir
+		.instructions
+		.iter()
+		.enumerate()
+		.map(|(index, instruction)| {
+			build_instruction_spec(
+				instruction,
+				index + 1,
+				&spec_prefix,
+				&ir.pinapod_enums,
+				migration_width,
+				locks,
+			)
+		})
+		.collect();
+	let errors = ir
+		.errors
+		.iter()
+		.map(|error| {
+			ErrorSpec {
+				name: error.name.clone(),
+				code: error.code,
+				docs: error.docs.clone(),
+			}
+		})
+		.collect();
+	let hotspots = locks
+		.hotspots
+		.iter()
+		.map(|hotspot| {
+			HotspotSpec {
+				node: hotspot.node.clone(),
+				name: hotspot.name.clone(),
+				address: node_addresses
+					.get(hotspot.node.as_str())
+					.copied()
+					.flatten()
+					.map(str::to_owned),
+				writers: hotspot.writers.clone(),
+				readers: hotspot.readers.clone(),
+				allowed: hotspot.allowed,
+			}
+		})
+		.collect();
+
+	ProgramSpec {
+		schema_version: SPEC_SCHEMA_VERSION,
+		program: ir.name.clone(),
+		public_key: ir.public_key.clone(),
+		accounts,
+		pdas,
+		instructions,
+		errors,
+		hotspots,
+	}
+}
+
+/// Keep only the instruction matching `requested` (in any case style).
+///
+/// # Errors
+///
+/// Returns [`SpecError::UnknownInstruction`] listing all available instruction
+/// names when no instruction matches.
+pub fn filter_instruction(spec: &mut ProgramSpec, requested: &str) -> Result<(), SpecError> {
+	let wanted = requested.to_snake_case();
+	let available = spec
+		.instructions
+		.iter()
+		.map(|instruction| instruction.name.clone())
+		.collect::<Vec<_>>()
+		.join(", ");
+
+	spec.instructions.retain(|instruction| {
+		instruction.name.to_snake_case() == wanted
+			|| instruction.rust_name.to_snake_case() == wanted
+	});
+
+	if spec.instructions.is_empty() {
+		return Err(SpecError::UnknownInstruction {
+			requested: requested.to_owned(),
+			available,
+		});
+	}
+
+	Ok(())
+}
+
+/// Render `spec` in the requested [`SpecFormat`].
+///
+/// # Errors
+///
+/// Returns [`SpecError::Json`] if JSON serialization fails.
+pub fn render_spec(spec: &ProgramSpec, format: SpecFormat) -> Result<String, SpecError> {
+	match format {
+		SpecFormat::Markdown => Ok(render_markdown(spec)),
+		SpecFormat::Kani => Ok(render_kani(spec)),
+		SpecFormat::QedOverlay => Ok(render_qedoverlay(spec)),
+		SpecFormat::Cvlr => Ok(render_cvlr(spec)),
+		SpecFormat::Json => {
+			let mut json = serde_json::to_string_pretty(spec)?;
+			json.push('\n');
+			Ok(json)
+		}
+	}
+}
+
+/// Atomically write `contents` to `path`, refusing paths through symbolic links.
+///
+/// # Errors
+///
+/// Returns [`SpecError::UnsafeOutput`] if any path component is a symbolic link
+/// or reparse point, or [`SpecError::Write`] when creating or writing fails.
+pub fn write_spec_output(path: &Path, contents: &[u8]) -> Result<(), SpecError> {
+	let write_error = |source| {
+		SpecError::Write {
+			path: path.to_path_buf(),
+			source,
+		}
+	};
+
+	if crate::path_security::has_untrusted_link_component(path).map_err(write_error)? {
+		return Err(SpecError::UnsafeOutput {
+			path: path.to_path_buf(),
+		});
+	}
+
+	if let Some(parent) = path.parent()
+		&& !parent.as_os_str().is_empty()
+	{
+		std::fs::create_dir_all(parent).map_err(write_error)?;
+	}
+
+	let mut file = AtomicWriteFile::open(path).map_err(write_error)?;
+	file.write_all(contents).map_err(write_error)?;
+	file.commit().map_err(write_error)
+}
+
+fn spec_id_prefix(program_name: &str) -> String {
+	let trimmed = program_name
+		.strip_suffix("_program")
+		.unwrap_or(program_name);
+	let upper: String = trimmed
+		.chars()
+		.filter(char::is_ascii_alphanumeric)
+		.map(|character| character.to_ascii_uppercase())
+		.collect();
+
+	if upper.is_empty() {
+		"PROG".to_owned()
+	} else {
+		upper
+	}
+}
+
+fn field_size(rust_type: &str, pinapod_enums: &[PinaPodEnumIr]) -> Option<usize> {
+	if let Some(enum_ir) = pinapod_enums.iter().find(|item| item.name == rust_type) {
+		return Some(enum_ir.repr_size);
+	}
+
+	try_rust_type_to_codama_with_pinapod_enums(rust_type, pinapod_enums)
+		.ok()
+		.and_then(|node| type_node_size(&node))
+}
+
+fn layout_fields(
+	fields: &[FieldIr],
+	pinapod_enums: &[PinaPodEnumIr],
+	start_offset: usize,
+) -> (Vec<FieldLayoutSpec>, Option<usize>) {
+	let mut cursor = Some(start_offset);
+	let mut out = Vec::with_capacity(fields.len());
+
+	for field in fields {
+		let size = field_size(&field.rust_type, pinapod_enums);
+		let offset = cursor;
+		cursor = offset.zip(size).and_then(|(off, sz)| off.checked_add(sz));
+		out.push(FieldLayoutSpec {
+			name: field.name.clone(),
+			rust_type: field.rust_type.clone(),
+			offset,
+			size,
+			docs: field.docs.clone(),
+		});
+	}
+
+	(out, cursor)
+}
+
+fn build_account_spec(
+	account: &AccountIr,
+	pinapod_enums: &[PinaPodEnumIr],
+	migration_width: usize,
+) -> AccountSpec {
+	let version_bytes = if account.is_migratable() {
+		migration_width
+	} else {
+		0
+	};
+	let header_size = account.discriminator.repr_size + version_bytes;
+	let (fields, total_size) = layout_fields(&account.fields, pinapod_enums, header_size);
+
+	AccountSpec {
+		name: account.name.clone(),
+		discriminator: account.discriminator.value,
+		discriminator_bytes: account.discriminator.repr_size,
+		migration_version_bytes: version_bytes,
+		compact: account.is_compact(),
+		pda: account.pda_name.clone(),
+		total_size,
+		fields,
+		docs: account.visible_docs(),
+	}
+}
+
+fn build_pda_spec(pda: &PdaIr) -> PdaSpec {
+	let seeds = pda
+		.seeds
+		.iter()
+		.map(|seed| {
+			match seed {
+				PdaSeedIr::Constant { value } => {
+					let hex = value.iter().fold(String::new(), |mut acc, byte| {
+						let _ = write!(acc, "{byte:02x}");
+						acc
+					});
+					let text = std::str::from_utf8(value)
+						.ok()
+						.filter(|text| text.bytes().all(|byte| (0x20..=0x7e).contains(&byte)))
+						.map(str::to_owned);
+					SeedSummary::Constant { hex, text }
+				}
+				PdaSeedIr::Variable { name, rust_type } => {
+					SeedSummary::Variable {
+						name: name.clone(),
+						rust_type: rust_type.clone(),
+					}
+				}
+			}
+		})
+		.collect();
+
+	PdaSpec {
+		name: pda.name.clone(),
+		seeds,
+	}
+}
+
+fn build_instruction_spec(
+	instruction: &InstructionIr,
+	ordinal: usize,
+	spec_prefix: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+	migration_width: usize,
+	locks: &LockReport,
+) -> InstructionSpec {
+	let version_bytes = if instruction.is_migratable() {
+		migration_width
+	} else {
+		0
+	};
+	let header_size = instruction.discriminator.repr_size + version_bytes;
+	let (arguments, payload_size) =
+		layout_fields(&instruction.arguments, pinapod_enums, header_size);
+
+	let accounts = instruction
+		.accounts
+		.iter()
+		.enumerate()
+		.map(|(index, slot)| {
+			let fixed_address = slot.default_value.as_ref().map(|default| {
+				match default {
+					DefaultValueIr::ProgramId(addr) | DefaultValueIr::PublicKey(addr) => {
+						addr.clone()
+					}
+				}
+			});
+			AccountSlotSpec {
+				index,
+				name: slot.name.clone(),
+				writable: slot.is_writable,
+				signer: slot.is_signer,
+				optional: slot.is_optional,
+				is_pda: slot.is_pda,
+				pda: slot.pda_name.clone(),
+				fixed_address,
+				constraints: slot.constraints.clone(),
+				docs: slot.docs.clone(),
+			}
+		})
+		.collect();
+
+	let mut always_set = BTreeSet::new();
+	let mut may_set = BTreeSet::new();
+
+	for conflict in &locks.conflicts {
+		let other = if conflict.instructions[0] == instruction.name {
+			Some(conflict.instructions[1].as_str())
+		} else if conflict.instructions[1] == instruction.name {
+			Some(conflict.instructions[0].as_str())
+		} else {
+			None
+		};
+
+		if let Some(peer) = other {
+			match conflict.kind {
+				ConflictKind::Always => {
+					always_set.insert(peer.to_owned());
+				}
+				ConflictKind::May => {
+					may_set.insert(peer.to_owned());
+				}
+			}
+		}
+	}
+
+	InstructionSpec {
+		id: format!("SPEC-{spec_prefix}-{ordinal:02}"),
+		name: instruction.name.clone(),
+		rust_name: instruction.rust_name.clone(),
+		discriminator: instruction.discriminator.value,
+		discriminator_bytes: instruction.discriminator.repr_size,
+		migration_version_bytes: version_bytes,
+		payload_size,
+		accounts,
+		arguments,
+		always_conflicts_with: always_set.into_iter().collect(),
+		may_conflicts_with: may_set.into_iter().collect(),
+		docs: instruction.visible_docs(),
+	}
+}
+
+fn format_seed(seed: &SeedSummary) -> String {
+	match seed {
+		SeedSummary::Constant {
+			text: Some(text), ..
+		} => format!("b{text:?}"),
+		SeedSummary::Constant { hex, text: None } => format!("0x{hex}"),
+		SeedSummary::Variable { name, rust_type } => format!("{name}: {rust_type}"),
+	}
+}
+
+fn format_opt_usize(value: Option<usize>) -> String {
+	value.map_or_else(|| "dynamic".to_owned(), |number| number.to_string())
+}
+
+fn render_markdown(spec: &ProgramSpec) -> String {
+	let mut out = String::new();
+	let _ = writeln!(out, "# `{}` Spec Card\n", spec.program);
+	let _ = writeln!(
+		out,
+		"> Auto-generated structural Spec Card from `pina spec`. Review every section and replace every `TODO(human)` marker with explicit economic invariants, conservation laws, and failure semantics before relying on this specification.\n"
+	);
+	let _ = writeln!(out, "- **Program:** `{}`", spec.program);
+	let _ = writeln!(out, "- **Program ID:** `{}`", spec.public_key);
+	let _ = writeln!(out, "- **Schema Version:** `{}`", spec.schema_version);
+
+	if !spec.accounts.is_empty() {
+		out.push_str("\n## Account Layouts\n");
+		for account in &spec.accounts {
+			let kind = if account.compact { "compact" } else { "fixed" };
+			let size_note = account
+				.total_size
+				.map_or_else(|| "variable".to_owned(), |size| format!("{size} bytes"));
+			let _ = writeln!(
+				out,
+				"\n### `{}` ({size_note}, {kind}, discriminator = `{}`)\n",
+				account.name, account.discriminator
+			);
+			if let Some(pda) = &account.pda {
+				let _ = writeln!(out, "- **PDA:** `{pda}`\n");
+			}
+			out.push_str("| Offset | Size | Field | Type |\n");
+			out.push_str("| -----: | ---: | ----- | ---- |\n");
+			let _ = writeln!(
+				out,
+				"| 0 | {} | `discriminator` | `u{}` (= `{}`) |",
+				account.discriminator_bytes,
+				account.discriminator_bytes * 8,
+				account.discriminator
+			);
+			if account.migration_version_bytes > 0 {
+				let _ = writeln!(
+					out,
+					"| {} | {} | `migration_version` | `u{}` |",
+					account.discriminator_bytes,
+					account.migration_version_bytes,
+					account.migration_version_bytes * 8
+				);
+			}
+			for field in &account.fields {
+				let _ = writeln!(
+					out,
+					"| {} | {} | `{}` | `{}` |",
+					format_opt_usize(field.offset),
+					format_opt_usize(field.size),
+					field.name,
+					field.rust_type
+				);
+			}
+		}
+	}
+
+	if !spec.pdas.is_empty() {
+		out.push_str("\n## PDA Derivations\n\n");
+		out.push_str("| PDA | Seeds |\n");
+		out.push_str("| --- | ----- |\n");
+		for pda in &spec.pdas {
+			let seeds = pda
+				.seeds
+				.iter()
+				.map(format_seed)
+				.collect::<Vec<_>>()
+				.join(", ");
+			let _ = writeln!(out, "| `{}` | `[{seeds}]` |", pda.name);
+		}
+	}
+
+	if !spec.hotspots.is_empty() {
+		out.push_str("\n## Write-Lock Hotspots\n\n");
+		out.push_str("| Account | Address | Writers | Readers | Allowed |\n");
+		out.push_str("| ------- | ------- | ------- | ------- | ------- |\n");
+		for hotspot in &spec.hotspots {
+			let addr = hotspot.address.as_deref().unwrap_or("—");
+			let writers = hotspot.writers.join(", ");
+			let readers = if hotspot.readers.is_empty() {
+				"—".to_owned()
+			} else {
+				hotspot.readers.join(", ")
+			};
+			let _ = writeln!(
+				out,
+				"| `{}` | `{addr}` | {writers} | {readers} | {} |",
+				hotspot.name, hotspot.allowed
+			);
+		}
+	}
+
+	if !spec.errors.is_empty() {
+		out.push_str("\n## Custom Errors\n\n");
+		out.push_str("| Variant | Code |\n");
+		out.push_str("| ------- | ---: |\n");
+		for error in &spec.errors {
+			let _ = writeln!(out, "| `{}` | `{}` |", error.name, error.code);
+		}
+	}
+
+	for instruction in &spec.instructions {
+		let _ = writeln!(
+			out,
+			"\n---\n\n## `{}` — `{}` (`discriminator = {}`)\n",
+			instruction.id, instruction.name, instruction.discriminator
+		);
+		let _ = writeln!(out, "- **Rust struct:** `{}`", instruction.rust_name);
+		let _ = writeln!(
+			out,
+			"- **Payload size:** {} bytes",
+			format_opt_usize(instruction.payload_size)
+		);
+
+		if !instruction.accounts.is_empty() {
+			out.push_str("\n### Accounts\n\n");
+			out.push_str(
+				"| # | Slot | Signer | Writable | Optional | PDA / Fixed Address | Constraints |\n",
+			);
+			out.push_str(
+				"| -: | ---- | ------ | -------- | -------- | ------------------- | ----------- |\n",
+			);
+			for slot in &instruction.accounts {
+				let binding = slot
+					.pda
+					.as_ref()
+					.map(|pda| format!("pda:`{pda}`"))
+					.or_else(|| slot.fixed_address.as_ref().map(|addr| format!("`{addr}`")))
+					.unwrap_or_else(|| "—".to_owned());
+				let constraints = if slot.constraints.is_empty() {
+					"—".to_owned()
+				} else {
+					slot.constraints.join("; ")
+				};
+				let _ = writeln!(
+					out,
+					"| {} | `{}` | {} | {} | {} | {binding} | {constraints} |",
+					slot.index, slot.name, slot.signer, slot.writable, slot.optional
+				);
+			}
+		}
+
+		out.push_str("\n### Instruction Data\n\n");
+		out.push_str("| Offset | Size | Field | Type |\n");
+		out.push_str("| -----: | ---: | ----- | ---- |\n");
+		let _ = writeln!(
+			out,
+			"| 0 | {} | `discriminator` | `u{}` (= `{}`) |",
+			instruction.discriminator_bytes,
+			instruction.discriminator_bytes * 8,
+			instruction.discriminator
+		);
+		if instruction.migration_version_bytes > 0 {
+			let _ = writeln!(
+				out,
+				"| {} | {} | `migration_version` | `u{}` |",
+				instruction.discriminator_bytes,
+				instruction.migration_version_bytes,
+				instruction.migration_version_bytes * 8
+			);
+		}
+		for arg in &instruction.arguments {
+			let _ = writeln!(
+				out,
+				"| {} | {} | `{}` | `{}` |",
+				format_opt_usize(arg.offset),
+				format_opt_usize(arg.size),
+				arg.name,
+				arg.rust_type
+			);
+		}
+
+		out.push_str("\n### Preconditions (Extracted)\n\n");
+		let _ = writeln!(out, "- `program_id == &ID` (`{}`).", spec.public_key);
+		let _ = writeln!(
+			out,
+			"- Instruction accounts match declared arity (`{}` slots); writable accounts must not alias.",
+			instruction.accounts.len()
+		);
+		for slot in &instruction.accounts {
+			if slot.signer {
+				let _ = writeln!(out, "- `{}.is_signer()` holds.", slot.name);
+			}
+			if slot.writable {
+				let _ = writeln!(out, "- `{}.is_writable()` holds.", slot.name);
+			}
+			if let Some(addr) = &slot.fixed_address {
+				let _ = writeln!(out, "- `{}.address() == {addr}`.", slot.name);
+			}
+			if let Some(pda) = &slot.pda {
+				let _ = writeln!(out, "- `{}` matches PDA `{pda}`.", slot.name);
+			}
+		}
+
+		if !instruction.always_conflicts_with.is_empty()
+			|| !instruction.may_conflicts_with.is_empty()
+		{
+			out.push_str("\n### Write-Lock Conflicts\n\n");
+			if !instruction.always_conflicts_with.is_empty() {
+				let _ = writeln!(
+					out,
+					"- **Always serializes with:** {}",
+					instruction.always_conflicts_with.join(", ")
+				);
+			}
+			if !instruction.may_conflicts_with.is_empty() {
+				let _ = writeln!(
+					out,
+					"- **May contend with:** {}",
+					instruction.may_conflicts_with.join(", ")
+				);
+			}
+		}
+
+		out.push_str("\n### Postconditions & Economic Invariants\n\n");
+		out.push_str("- `TODO(human)`: Specify exact state transitions on `Ok(())`.\n");
+		out.push_str("- `TODO(human)`: Specify conservation laws (lamports, token supply, shares) and unauthorized-caller rejection semantics.\n");
+	}
+
+	out.push_str("\n---\n\n## Trusted Computing Base (TCB) & Scope\n\n");
+	out.push_str("- Generated structural Spec Cards enumerate declared accounts, byte offsets, PDA bindings, and write locks; they do **not** prove economic correctness or replace an independent security audit.\n");
+	out.push_str("- Pair every instruction with negative unit/Mollusk tests, Kani guard proofs (`pina spec --format kani`), and path-scoped sBPF v3 bytecode proofs (`pina profile trace --export-pcs` + `pina spec --format qedoverlay`).\n");
+
+	out
+}
+
+fn render_kani(spec: &ProgramSpec) -> String {
+	let mut out = String::new();
+	let _ = writeln!(
+		out,
+		"// Auto-generated Kani guard & negative-test scaffold for `{}` ({}).",
+		spec.program, spec.public_key
+	);
+	out.push_str(
+		"// Fill in every `TODO(human)` assertion before treating these harnesses as complete.\n\n",
+	);
+	out.push_str("#[cfg(kani)]\nmod verification {\n");
+
+	for instruction in &spec.instructions {
+		let fn_name = instruction.name.to_snake_case();
+		let expected_accounts = instruction.accounts.len();
+		let _ = writeln!(
+			out,
+			"\t/// `{}`: `{}` (discriminator = {}, {} account slot(s)).",
+			instruction.id, instruction.name, instruction.discriminator, expected_accounts
+		);
+		let _ = writeln!(out, "\t#[kani::proof]");
+		let _ = writeln!(out, "\tfn verify_{fn_name}_entrypoint_guards() {{");
+		let _ = writeln!(out, "\t\tlet program_id_matches: bool = kani::any();");
+		let _ = writeln!(out, "\t\tlet account_count: usize = kani::any();");
+		let _ = writeln!(out, "\t\tlet disc: u64 = kani::any();");
+		let mut guard_terms = vec![
+			"program_id_matches".to_owned(),
+			format!("account_count == {expected_accounts}"),
+			format!("disc == {}", instruction.discriminator),
+		];
+		if let Some(payload_size) = instruction.payload_size {
+			let _ = writeln!(out, "\t\tlet data_len: usize = kani::any();");
+			guard_terms.push(format!("data_len == {payload_size}"));
+		}
+		for slot in &instruction.accounts {
+			let slot_ident = slot.name.to_snake_case();
+			if slot.signer {
+				let _ = writeln!(out, "\t\tlet {slot_ident}_is_signer: bool = kani::any();");
+				guard_terms.push(format!("{slot_ident}_is_signer"));
+			}
+			if slot.writable {
+				let _ = writeln!(out, "\t\tlet {slot_ident}_is_writable: bool = kani::any();");
+				guard_terms.push(format!("{slot_ident}_is_writable"));
+			}
+		}
+		let writable_slots: Vec<String> = instruction
+			.accounts
+			.iter()
+			.filter(|slot| slot.writable)
+			.map(|slot| slot.name.to_snake_case())
+			.collect();
+		if writable_slots.len() >= 2 {
+			let _ = writeln!(
+				out,
+				"\t\tlet writable_slots_distinct: bool = kani::any(); // distinct keys across: {}",
+				writable_slots.join(", ")
+			);
+			guard_terms.push("writable_slots_distinct".to_owned());
+		}
+
+		let _ = writeln!(
+			out,
+			"\t\tlet all_preconditions_hold = {};",
+			guard_terms.join(" && ")
+		);
+		out.push_str("\t\t// TODO(human): Invoke the real handler's guard helper and assert:\n");
+		out.push_str("\t\t//   assert_eq!(handler_guards(...).is_ok(), all_preconditions_hold);\n");
+		out.push_str(
+			"\t\t// TODO(human): Assert state-transition postconditions and conservation laws.\n",
+		);
+		out.push_str("\t\tlet _ = all_preconditions_hold;\n");
+		out.push_str("\t}\n\n");
+	}
+
+	out.push_str("}\n\n");
+	out.push_str("// Negative-test checklist (add to tests/ or Surfpool suite):\n");
+	for instruction in &spec.instructions {
+		let _ = writeln!(out, "// - `{}` (`{}`):", instruction.name, instruction.id);
+		out.push_str("//   [ ] wrong program_id -> IncorrectProgramId\n");
+		out.push_str(
+			"//   [ ] wrong discriminator or truncated payload -> InvalidInstructionData\n",
+		);
+		for slot in &instruction.accounts {
+			if slot.signer {
+				let _ = writeln!(
+					out,
+					"//   [ ] `{}` missing signer flag -> MissingRequiredSignature",
+					slot.name
+				);
+			}
+			if slot.writable {
+				let _ = writeln!(
+					out,
+					"//   [ ] `{}` read-only -> AccountNotWritable / InvalidAccountData",
+					slot.name
+				);
+			}
+			if let Some(pda) = &slot.pda {
+				let _ = writeln!(
+					out,
+					"//   [ ] `{}` wrong PDA seeds or non-canonical bump (`{pda}`) -> InvalidSeeds",
+					slot.name
+				);
+			}
+		}
+	}
+
+	out
+}
+
+fn render_qedoverlay(spec: &ProgramSpec) -> String {
+	let mut out = String::new();
+	let _ = writeln!(
+		out,
+		"# Auto-generated qedsvm overlay skeleton for `{}` ({}).",
+		spec.program, spec.public_key
+	);
+	out.push_str("# Consume with out-of-tree `qedrecover` and `qedlift` (MIT).\n");
+	out.push_str("# Replace every `TODO(human)` intrinsic name and CU budget before running.\n\n");
+	out.push_str("schema_version = 1\n");
+	let _ = writeln!(out, "idl = \"codama/idls/{}.json\"\n", spec.program);
+
+	// Map PDA name -> lowerCamelCase IDL account name for automatic layout binding.
+	let pda_to_account: BTreeMap<&str, String> = spec
+		.accounts
+		.iter()
+		.filter_map(|account| {
+			account
+				.pda
+				.as_deref()
+				.map(|pda| (pda, account.name.to_lower_camel_case()))
+		})
+		.collect();
+
+	for instruction in &spec.instructions {
+		let idl_name = instruction.name.to_lower_camel_case();
+		out.push_str("[[instruction]]\n");
+		let _ = writeln!(out, "name = \"{idl_name}\"");
+		let _ = writeln!(
+			out,
+			"refines = \"TODO(human): {}.{}Spec\"",
+			spec.program.to_lower_camel_case(),
+			idl_name
+		);
+		out.push_str("cu_budget = 200000 # TODO(human): tighten to measured CU budget\n");
+
+		let bindings: Vec<(String, String)> = instruction
+			.accounts
+			.iter()
+			.filter_map(|slot| {
+				slot.pda
+					.as_deref()
+					.and_then(|pda| pda_to_account.get(pda))
+					.map(|account| (slot.name.to_lower_camel_case(), account.clone()))
+			})
+			.collect();
+
+		if !bindings.is_empty() {
+			out.push_str("\n[instruction.account_layouts]\n");
+			for (role, layout) in bindings {
+				let _ = writeln!(out, "{role} = \"{layout}\"");
+			}
+		}
+
+		out.push('\n');
+	}
+
+	if !spec.accounts.is_empty() {
+		out.push_str(
+			"# Account field layouts (exact byte offsets for qedsvm RefinementDescriptor JSON):\n",
+		);
+		for account in &spec.accounts {
+			let idl_account = account.name.to_lower_camel_case();
+			let _ = writeln!(
+				out,
+				"#   account `{idl_account}` (size = {}):",
+				format_opt_usize(account.total_size)
+			);
+			for field in &account.fields {
+				let _ = writeln!(
+					out,
+					"#     offset={} size={} name={} type={}",
+					format_opt_usize(field.offset),
+					format_opt_usize(field.size),
+					field.name.to_lower_camel_case(),
+					field.rust_type
+				);
+			}
+		}
+	}
+
+	out
+}
+
+fn render_cvlr(spec: &ProgramSpec) -> String {
+	let mut out = String::new();
+	let _ = writeln!(
+		out,
+		"// Auto-generated Certora Solana Prover (CVLR) rule skeleton for `{}` ({}).",
+		spec.program, spec.public_key
+	);
+	out.push_str(
+		"// Keep Certora CVLR rules in an out-of-tree verification crate (Certora Prover is GPLv3).\n",
+	);
+	out.push_str(
+		"// Replace every `TODO(human)` assertion with domain-specific protocol invariants.\n\n",
+	);
+	out.push_str("use cvlr::prelude::*;\n\n");
+
+	for instruction in &spec.instructions {
+		let rule_name = instruction.name.to_snake_case();
+		let _ = writeln!(
+			out,
+			"/// `{}`: `{}` (discriminator = {}).",
+			instruction.id, instruction.name, instruction.discriminator
+		);
+		let _ = writeln!(out, "#[rule]");
+		let _ = writeln!(out, "pub fn rule_{rule_name}_invariants() {{");
+		out.push_str("\t// Account preconditions (extracted from Pina IR):\n");
+		for slot in &instruction.accounts {
+			let _ = writeln!(
+				out,
+				"\t// slot[{}] `{}`: signer={}, writable={}, optional={}",
+				slot.index, slot.name, slot.signer, slot.writable, slot.optional
+			);
+		}
+		out.push_str(
+			"\t// TODO(human): Initialize symbolic AccountInfo / instruction payload and call entrypoint.\n",
+		);
+		out.push_str(
+			"\t// TODO(human): Replace placeholder with real safety / conservation assertion.\n",
+		);
+		out.push_str("\tcvlr_assert!(false); // TODO(human): replace with real postcondition\n");
+		out.push_str("}\n\n");
+	}
+
+	out
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ir::DiscriminatorIr;
+	use crate::ir::ErrorIr;
+	use crate::ir::InstructionAccountIr;
+
+	fn sample_ir() -> ProgramIr {
+		ProgramIr {
+			docs: vec!["Demo program".to_owned()],
+			name: "demo_program".to_owned(),
+			public_key: "11111111111111111111111111111111".to_owned(),
+			pinapod_enums: vec![PinaPodEnumIr {
+				name: "Status".to_owned(),
+				repr_size: 1,
+				variants: Vec::new(),
+				docs: Vec::new(),
+			}],
+			accounts: vec![
+				AccountIr {
+					name: "Config".to_owned(),
+					fields: vec![
+						FieldIr {
+							name: "status".to_owned(),
+							rust_type: "Status".to_owned(),
+							docs: Vec::new(),
+						},
+						FieldIr {
+							name: "balance".to_owned(),
+							rust_type: "u64".to_owned(),
+							docs: Vec::new(),
+						},
+					],
+					discriminator: DiscriminatorIr {
+						value: 1,
+						repr_size: 1,
+					},
+					docs: vec![crate::ir::MIGRATABLE_DOC_MARKER.to_owned()],
+					pda_name: Some("config".to_owned()),
+				},
+				AccountIr {
+					name: "Note".to_owned(),
+					fields: vec![FieldIr {
+						name: "body".to_owned(),
+						rust_type: "String<64>".to_owned(),
+						docs: Vec::new(),
+					}],
+					discriminator: DiscriminatorIr {
+						value: 2,
+						repr_size: 1,
+					},
+					docs: vec![crate::ir::COMPACT_ACCOUNT_DOC_MARKER.to_owned()],
+					pda_name: None,
+				},
+			],
+			instructions: vec![
+				InstructionIr {
+					name: "update_config".to_owned(),
+					rust_name: "UpdateConfigInstruction".to_owned(),
+					accounts: vec![
+						InstructionAccountIr {
+							name: "admin".to_owned(),
+							is_writable: true,
+							is_signer: true,
+							is_optional: false,
+							default_value: None,
+							is_pda: false,
+							pda_name: None,
+							constraints: vec!["signer".to_owned()],
+							docs: Vec::new(),
+						},
+						InstructionAccountIr {
+							name: "config".to_owned(),
+							is_writable: true,
+							is_signer: false,
+							is_optional: false,
+							default_value: None,
+							is_pda: true,
+							pda_name: Some("config".to_owned()),
+							constraints: Vec::new(),
+							docs: Vec::new(),
+						},
+						InstructionAccountIr {
+							name: "system_program".to_owned(),
+							is_writable: false,
+							is_signer: false,
+							is_optional: false,
+							default_value: Some(DefaultValueIr::ProgramId(
+								"11111111111111111111111111111111".to_owned(),
+							)),
+							is_pda: false,
+							pda_name: None,
+							constraints: Vec::new(),
+							docs: Vec::new(),
+						},
+					],
+					arguments: vec![FieldIr {
+						name: "amount".to_owned(),
+						rust_type: "u64".to_owned(),
+						docs: Vec::new(),
+					}],
+					discriminator: DiscriminatorIr {
+						value: 1,
+						repr_size: 1,
+					},
+					docs: vec![crate::ir::MIGRATABLE_DOC_MARKER.to_owned()],
+				},
+				InstructionIr {
+					name: "read_config".to_owned(),
+					rust_name: "ReadConfigInstruction".to_owned(),
+					accounts: vec![
+						InstructionAccountIr {
+							name: "config".to_owned(),
+							is_writable: false,
+							is_signer: false,
+							is_optional: false,
+							default_value: None,
+							is_pda: true,
+							pda_name: Some("config".to_owned()),
+							constraints: Vec::new(),
+							docs: Vec::new(),
+						},
+						InstructionAccountIr {
+							name: "user_vault".to_owned(),
+							is_writable: true,
+							is_signer: false,
+							is_optional: true,
+							default_value: None,
+							is_pda: true,
+							pda_name: Some("vault".to_owned()),
+							constraints: Vec::new(),
+							docs: Vec::new(),
+						},
+					],
+					arguments: Vec::new(),
+					discriminator: DiscriminatorIr {
+						value: 2,
+						repr_size: 1,
+					},
+					docs: Vec::new(),
+				},
+			],
+			events: Vec::new(),
+			errors: vec![ErrorIr {
+				name: "Unauthorized".to_owned(),
+				code: 0,
+				docs: vec!["Caller is not admin.".to_owned()],
+			}],
+			pdas: vec![
+				PdaIr {
+					name: "config".to_owned(),
+					seeds: vec![
+						PdaSeedIr::Constant {
+							value: b"config".to_vec(),
+						},
+						PdaSeedIr::Constant {
+							value: vec![0x00, 0xff],
+						},
+					],
+				},
+				PdaIr {
+					name: "vault".to_owned(),
+					seeds: vec![
+						PdaSeedIr::Constant {
+							value: b"vault".to_vec(),
+						},
+						PdaSeedIr::Variable {
+							name: "owner".to_owned(),
+							rust_type: "Address".to_owned(),
+						},
+					],
+				},
+			],
+		}
+	}
+
+	#[test]
+	fn build_spec_computes_exact_offsets_hotspots_and_conflicts() {
+		let ir = sample_ir();
+		let locks = crate::locks::analyze(&ir, &[]).expect("locks analysis");
+		let spec = build_spec(&ir, &locks, 1);
+
+		assert_eq!(spec.schema_version, SPEC_SCHEMA_VERSION);
+		assert_eq!(spec.accounts[0].total_size, Some(11)); // 1 disc + 1 ver + 1 enum + 8 u64
+		assert_eq!(spec.accounts[0].fields[0].offset, Some(2));
+		assert_eq!(spec.accounts[0].fields[0].size, Some(1));
+		assert_eq!(spec.accounts[0].fields[1].offset, Some(3));
+		assert_eq!(spec.accounts[0].fields[1].size, Some(8));
+		assert!(spec.accounts[1].compact);
+		assert_eq!(spec.accounts[1].migration_version_bytes, 0);
+
+		assert_eq!(spec.instructions[0].id, "SPEC-DEMO-01");
+		assert_eq!(spec.instructions[0].payload_size, Some(10)); // 1 disc + 1 ver + 8 u64
+		assert_eq!(
+			spec.instructions[0].always_conflicts_with,
+			vec!["read_config", "update_config"]
+		);
+		assert_eq!(
+			spec.instructions[1].always_conflicts_with,
+			vec!["update_config"]
+		);
+		assert_eq!(spec.instructions[1].may_conflicts_with, vec!["read_config"]);
+		assert_eq!(spec.hotspots.len(), 1);
+		assert_eq!(spec.hotspots[0].name, "config");
+		assert_eq!(spec.hotspots[0].readers, vec!["read_config"]);
+		assert_eq!(spec_id_prefix("___"), "PROG");
+	}
+
+	#[test]
+	fn all_five_formats_render_and_filter_instruction_works() {
+		let ir = sample_ir();
+		let locks = crate::locks::analyze(&ir, &[]).expect("locks analysis");
+		let mut spec = build_spec(&ir, &locks, 1);
+
+		let markdown = render_spec(&spec, SpecFormat::Markdown).expect("markdown");
+		assert!(markdown.contains("# `demo_program` Spec Card"));
+		assert!(markdown.contains("`SPEC-DEMO-01` — `update_config`"));
+		assert!(markdown.contains("| 3 | 8 | `balance` | `u64` |"));
+		assert!(markdown.contains("0x00ff"));
+		assert!(markdown.contains("TODO(human)"));
+		assert!(markdown.contains("Always serializes with:"));
+		assert!(markdown.contains("May contend with:"));
+
+		let kani = render_spec(&spec, SpecFormat::Kani).expect("kani");
+		assert!(kani.contains("fn verify_update_config_entrypoint_guards()"));
+		assert!(kani.contains("writable_slots_distinct"));
+		assert!(kani.contains("TODO(human)"));
+
+		let overlay = render_spec(&spec, SpecFormat::QedOverlay).expect("qedoverlay");
+		assert!(overlay.contains("schema_version = 1"));
+		assert!(overlay.contains("name = \"updateConfig\""));
+		assert!(overlay.contains("config = \"config\""));
+		assert!(overlay.contains("offset=3 size=8 name=balance type=u64"));
+
+		let cvlr = render_spec(&spec, SpecFormat::Cvlr).expect("cvlr");
+		assert!(cvlr.contains("pub fn rule_update_config_invariants()"));
+		assert!(cvlr.contains("cvlr_assert!(false);"));
+
+		let json = render_spec(&spec, SpecFormat::Json).expect("json");
+		let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+		assert_eq!(parsed["schemaVersion"], 1);
+		assert_eq!(parsed["program"], "demo_program");
+
+		filter_instruction(&mut spec, "UpdateConfig").expect("filter matches");
+		assert_eq!(spec.instructions.len(), 1);
+		assert_eq!(spec.instructions[0].name, "update_config");
+
+		// Also cover hotspot with no readers in Markdown.
+		spec.hotspots[0].readers.clear();
+		let markdown_no_readers = render_spec(&spec, SpecFormat::Markdown).expect("markdown");
+		assert!(markdown_no_readers.contains("| — | false |"));
+
+		let missing = filter_instruction(&mut spec, "nonexistent")
+			.expect_err("unknown instruction must fail");
+		assert!(matches!(missing, SpecError::UnknownInstruction { .. }));
+	}
+
+	#[test]
+	fn spec_project_matches_counter_program_layout_and_write_refuses_links() {
+		let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.parent()
+			.and_then(Path::parent)
+			.expect("workspace root");
+		let counter_dir = workspace_root.join("examples/counter_program");
+		let spec = spec_project(&counter_dir).expect("counter spec");
+
+		assert_eq!(spec.program, "counter_program");
+		assert_eq!(spec.accounts.len(), 1);
+		assert_eq!(spec.accounts[0].name, "CounterState");
+		assert_eq!(spec.accounts[0].total_size, Some(11));
+		assert_eq!(spec.accounts[0].fields[1].name, "count");
+		assert_eq!(spec.accounts[0].fields[1].offset, Some(3));
+		assert_eq!(spec.accounts[0].fields[1].size, Some(8));
+
+		let temp = tempfile::tempdir().expect("temp dir");
+		let root = std::fs::canonicalize(temp.path()).expect("canon");
+		let target = root.join("nested/spec.md");
+		write_spec_output(&target, b"# Spec\n").expect("write spec");
+		assert_eq!(std::fs::read_to_string(&target).expect("read"), "# Spec\n");
+
+		#[cfg(unix)]
+		{
+			let link = root.join("link");
+			std::os::unix::fs::symlink(root.join("nested"), &link).expect("symlink");
+			let refused = write_spec_output(&link.join("spec.md"), b"no")
+				.expect_err("symlinked output must fail");
+			assert!(matches!(refused, SpecError::UnsafeOutput { .. }));
+		}
+	}
+}

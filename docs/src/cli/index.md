@@ -35,6 +35,7 @@ The shortcut runs `cargo run -p pina_cli -- ...` against the checked-out source.
 | [`pina lint`](./lint.md)               | Run the official security lints via the lint driver            | Compiler diagnostics and optional fixes   |
 | [`pina locks`](./locks.md)             | Report write-lock hotspots and conflicting instructions        | Text or JSON                              |
 | [`pina map`](./map.md)                 | Chart instructions, account locks, and conflicts               | Self-contained HTML or JSON               |
+| [`pina spec`](./spec.md)               | Generate formal Spec Cards and verifier skeletons              | Markdown, Kani, qedoverlay, CVLR, or JSON |
 | [`pina build`](./build.md)             | Build SBF, optionally with deterministic verification inputs   | SBF, IDL, and optional build-record files |
 | [`pina verify`](./verify.md)           | Compare deployments and record verified source                 | Status or transaction                     |
 | [`pina generate`](./generate.md)       | Generate configured client ecosystems                          | Generated clients                         |
@@ -74,6 +75,7 @@ pina init --help
 pina lint --help
 pina locks --help
 pina map --help
+pina spec --help
 pina keys --help
 pina doctor --help
 pina tools --help
@@ -96,6 +98,7 @@ Long help includes the input contract, output behavior, defaults, and copyable e
 | `lint`            | Completion summary                | Cargo progress and lint diagnostics                     |
 | `locks`           | Lock report or JSON               | Errors and denied hotspots                              |
 | `map`             | Written HTML path, or JSON        | Progress and errors                                     |
+| `spec`            | Rendered spec, or written path    | Progress (with `--output`) and errors                   |
 | `build`           | Published artifact summary        | Cargo output and errors                                 |
 | `verify check`    | Matching hash                     | Mismatch hashes and errors                              |
 | `verify record`   | Upstream streamed progress        | Upstream diagnostics and errors                         |

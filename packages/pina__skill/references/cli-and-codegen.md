@@ -19,6 +19,7 @@ pina init --help
 pina lint --help
 pina locks --help
 pina map --help
+pina spec --help
 pina test --help
 pina dev --help
 pina keys --help
@@ -124,6 +125,20 @@ pina locks --deny-hotspots
 A writable PDA whose seeds are all constants has one address, so every instruction that writes it serializes all of its traffic across the cluster. `pina locks` lists these hotspots with their derived addresses, writers, and readers, then an instruction conflict matrix (`●` always, `◐` may, `·` none). Fix a hotspot by sharding the PDA with a variable seed, moving hot fields into per-user accounts, or declaring accounts an instruction only reads as read-only. Accept an intentional singleton, such as an admin configuration, by listing its name in `[locks] allow` in `pina.toml`; an entry that names no hotspot fails the command. `--deny-hotspots` exits with status 1 on any hotspot that is not allowed.
 
 `pina map` renders the same analysis as one self-contained HTML page (default `<target>/pina/map.html`; stdout is only the path, so `open "$(pina map)"` works) for a human to explore: a lock chart of instructions against accounts, hotspot plates, conflict tracing, and per-instruction and per-account detail. Agents should read `pina map --json` or `pina locks --json` rather than the HTML.
+
+## Formal specifications
+
+Generate Spec Cards and verifier skeletons from the program's parsed IR, migration envelopes, and static lock analysis:
+
+```sh
+pina spec
+pina spec --format kani --instruction increment
+pina spec --format qedoverlay --output ./proofs/program.qedoverlay.toml
+pina spec --format cvlr --output ./certora/spec.rs
+pina spec --format json
+```
+
+`pina spec` computes exact PinaPod field byte offsets (including discriminators and migration-version widths), PDA derivations, account constraints, and write-lock hotspots, while leaving economic invariants as explicit `TODO(human)` markers. Never fabricate protocol economics automatically. Keep external GPLv3/AGPL verification tools strictly out-of-tree.
 
 ## Deterministic build artifacts
 
@@ -242,9 +257,10 @@ pina profile trace
 pina profile trace --filter increment --instruction increment
 pina profile trace --json > trace.json
 pina profile trace --folded > stacks.folded
+pina profile trace --export-pcs ./target/pcs
 ```
 
-The program's `mollusk-svm` dev-dependency must enable `features = ["register-tracing"]`; when no trace is recorded, the error prints the exact line to add. Tests must load the program by name so `SBF_OUT_DIR` can point at the traced build. Every executed SBF instruction costs 1 CU; syscalls are listed by name and call site but their runtime charges are not included. Read the hottest lines and inclusive function costs before changing code, and treat a "debug information changed code generation" warning as a sign that counts are approximate for the deployed build. `--trace-dir <target>/pina/trace/traces` re-analyzes the last run without rebuilding.
+The program's `mollusk-svm` dev-dependency must enable `features = ["register-tracing"]`; when no trace is recorded, the error prints the exact line to add. Tests must load the program by name so `SBF_OUT_DIR` can point at the traced build. Every executed SBF instruction costs 1 CU; syscalls are listed by name and call site but their runtime charges are not included. Read the hottest lines and inclusive function costs before changing code, and treat a "debug information changed code generation" warning as a sign that counts are approximate for the deployed build. `--trace-dir <target>/pina/trace/traces` re-analyzes the last run without rebuilding. `--export-pcs <DIR>` writes one logical-PC `.pcs` file per traced execution path (collapsing two-slot `lddw` instructions through `pina_profile::trace::LogicalPcMap`) plus `manifest.json` for out-of-tree sBPF v3 bytecode verifiers such as `qedsvm`.
 
 # Verified deployments
 

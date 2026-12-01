@@ -252,6 +252,46 @@ pub(crate) enum Commands {
 		json: bool,
 	},
 
+	/// Generate formal specification cards and verifier skeletons from the current program.
+	///
+	/// Parses the program's accounts, PDAs, instructions, errors, migration
+	/// envelopes, and static write-lock report into reviewable verification
+	/// artifacts: Markdown Spec Cards (`markdown`), Rust `#[cfg(kani)]` guard
+	/// harnesses (`kani`), `qedsvm` v0.11.0 `.qedoverlay.toml` scaffolds
+	/// (`qedoverlay`), Certora CVLR rule skeletons (`cvlr`), or versioned JSON
+	/// (`json`). Economic invariants remain explicit `TODO(human)` markers.
+	#[command(
+		after_help = "Examples:\n  pina spec\n  pina spec --project ./examples/counter_program\n  \
+		              pina spec --format kani --instruction increment\n  pina spec --format \
+		              qedoverlay --output ./proofs/program.qedoverlay.toml\n  pina spec --format \
+		              cvlr --output ./certora/spec.rs\n  pina spec --format json\n\nOutput:\n  \
+		              Writes to stdout unless --output names a destination file. When --output is \
+		              supplied, stdout carries only the written path and progress goes to stderr."
+	)]
+	Spec {
+		/// Directory inside the project to discover. Defaults to the current directory.
+		#[arg(
+			short,
+			long,
+			default_value = ".",
+			hide_default_value = true,
+			value_name = "DIR"
+		)]
+		project: PathBuf,
+
+		/// Specification output format.
+		#[arg(long, value_enum, default_value = "markdown", value_name = "FORMAT")]
+		format: SpecFormatArg,
+
+		/// Restrict output to a single instruction (any case style).
+		#[arg(long, value_name = "NAME")]
+		instruction: Option<String>,
+
+		/// Write the rendered specification atomically to FILE instead of stdout.
+		#[arg(short, long, value_name = "FILE")]
+		output: Option<PathBuf>,
+	},
+
 	/// Create and verify checked-in ABI migrations.
 	///
 	/// `create` snapshots the current desired schema. It rewrites an unpublished
@@ -1977,6 +2017,34 @@ impl ManagedToolArg {
 	pub(crate) const fn into_tool(self) -> pina_cli::tools::ManagedTool {
 		match self {
 			Self::Surfpool => pina_cli::tools::ManagedTool::Surfpool,
+		}
+	}
+}
+
+/// Output formats supported by `pina spec`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum SpecFormatArg {
+	/// Human-readable Markdown Spec Cards with exact byte offsets and TODO(human) invariants.
+	Markdown,
+	/// Rust `#[cfg(kani)]` entrypoint-guard harnesses and negative-test checklist.
+	Kani,
+	/// `qedsvm` v0.11.0 `.qedoverlay.toml` skeleton with account field offset hints.
+	#[value(name = "qedoverlay", alias = "qed-overlay")]
+	QedOverlay,
+	/// Certora Solana Prover CVLR rule skeleton (out-of-tree GPLv3 verifier).
+	Cvlr,
+	/// Stable, versioned machine-readable JSON document.
+	Json,
+}
+
+impl SpecFormatArg {
+	pub(crate) const fn into_format(self) -> pina_cli::spec::SpecFormat {
+		match self {
+			Self::Markdown => pina_cli::spec::SpecFormat::Markdown,
+			Self::Kani => pina_cli::spec::SpecFormat::Kani,
+			Self::QedOverlay => pina_cli::spec::SpecFormat::QedOverlay,
+			Self::Cvlr => pina_cli::spec::SpecFormat::Cvlr,
+			Self::Json => pina_cli::spec::SpecFormat::Json,
 		}
 	}
 }

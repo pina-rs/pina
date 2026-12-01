@@ -23,6 +23,7 @@ use crate::cli::MigrationCommands;
 use crate::cli::ProfileCommands;
 use crate::cli::SkillCommands;
 use crate::cli::SnapshotViewArg;
+use crate::cli::SpecFormatArg;
 use crate::cli::SurfpoolCluster;
 use crate::cli::ToolsCommands;
 use crate::cli::VerifyCommands;
@@ -65,6 +66,12 @@ pub(crate) fn run(cli: Cli) {
 			output,
 			json,
 		} => run_map(&project, output, json),
+		Commands::Spec {
+			project,
+			format,
+			instruction,
+			output,
+		} => run_spec(&project, format, instruction.as_deref(), output.as_deref()),
 		Commands::Snapshot { view, save } => run_snapshot(view, save),
 		Commands::Migrations { command } => run_migrations(command),
 		Commands::Abi { command } => run_abi(command),
@@ -773,6 +780,33 @@ fn run_map(project: &Path, output: Option<PathBuf>, json: bool) {
 		escaped_text(&project_map.map.locks.program)
 	);
 	println!("{}", path.display());
+}
+
+fn run_spec(
+	project: &Path,
+	format: SpecFormatArg,
+	instruction: Option<&str>,
+	output: Option<&Path>,
+) {
+	let mut spec = unwrap_or_exit(pina_cli::spec::spec_project(project));
+
+	if let Some(requested) = instruction {
+		unwrap_or_exit(pina_cli::spec::filter_instruction(&mut spec, requested));
+	}
+
+	let rendered = unwrap_or_exit(pina_cli::spec::render_spec(&spec, format.into_format()));
+
+	if let Some(path) = output {
+		unwrap_or_exit(pina_cli::spec::write_spec_output(path, rendered.as_bytes()));
+		eprintln!(
+			"{} Wrote the specification for {}",
+			"✔".green(),
+			escaped_text(&spec.program)
+		);
+		println!("{}", path.display());
+	} else {
+		print!("{rendered}");
+	}
 }
 
 fn run_doctor(path: &Path, json: bool) {
