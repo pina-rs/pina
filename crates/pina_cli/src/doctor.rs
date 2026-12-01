@@ -1055,27 +1055,8 @@ fn parse_cargo_build_sbf_release(text: &str) -> Option<(u64, u64, u64)> {
 }
 
 fn first_release(line: &str) -> Option<(u64, u64, u64)> {
-	let bytes = line.as_bytes();
-	let mut index = 0;
-
-	while index < bytes.len() {
-		if bytes[index].is_ascii_digit() {
-			let start = index;
-			index += 1;
-
-			while index < bytes.len() && (bytes[index].is_ascii_digit() || bytes[index] == b'.') {
-				index += 1;
-			}
-
-			if let Some(version) = parse_release(&line[start..index]) {
-				return Some(version);
-			}
-		} else {
-			index += 1;
-		}
-	}
-
-	None
+	line.split(|character: char| !(character.is_ascii_digit() || character == '.'))
+		.find_map(parse_release)
 }
 
 fn parse_release(token: &str) -> Option<(u64, u64, u64)> {
@@ -1700,6 +1681,20 @@ mod tests {
 
 	fn check<'a>(report: &'a DoctorReport, id: &str) -> Option<&'a DoctorCheck> {
 		report.checks.iter().find(|check| check.id == id)
+	}
+
+	#[test]
+	fn diagnose_sends_cargo_build_sbf_through_the_v3_assessment() {
+		let temp = project_with_crate_types("[\"cdylib\"]", "opt-level = 3\n");
+		let report = diagnose(temp.path());
+		let sbf = check(&report, "tool.cargo-build-sbf")
+			.unwrap_or_else(|| panic!("cargo-build-sbf check missing: {:?}", report.checks));
+
+		assert!(
+			sbf.message.contains("`--arch v3`"),
+			"the cargo-build-sbf row must use the v3 assessment, not the generic tool message: {}",
+			sbf.message
+		);
 	}
 
 	#[test]
