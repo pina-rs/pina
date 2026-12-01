@@ -959,7 +959,7 @@ fn cargo_build_sbf_check_with(tool: &ToolDiagnostic, executable: &std::ffi::OsSt
 	} else {
 		SbpfToolchainSupport::Unsupported
 	};
-	let (status, message) = cargo_build_sbf_assessment(tool, support);
+	let (status, message) = cargo_build_sbf_assessment(tool, support, release.is_some());
 
 	DoctorCheck {
 		id: format!("tool.{}", tool.name),
@@ -971,6 +971,7 @@ fn cargo_build_sbf_check_with(tool: &ToolDiagnostic, executable: &std::ffi::OsSt
 fn cargo_build_sbf_assessment(
 	tool: &ToolDiagnostic,
 	support: SbpfToolchainSupport,
+	release_known: bool,
 ) -> (CheckStatus, String) {
 	let version = tool.version.as_deref().unwrap_or("version not reported");
 
@@ -994,24 +995,30 @@ fn cargo_build_sbf_assessment(
 			)
 		}
 		SbpfToolchainSupport::ExplicitArch => {
-			(
-				CheckStatus::Warn,
-				format!(
-					"available: {version}; older than cargo-build-sbf 4.4, so it defaults to SBPF \
-				 v0. Pina passes `--arch v3`, which this binary accepts. Upgrade to 4.4 or newer \
-				 (Agave 4.4+) before the SIMD-0500 deploy gate."
-				),
-			)
+			let detail = if release_known {
+				"older than cargo-build-sbf 4.4, so it defaults to SBPF v0. Pina passes `--arch \
+				 v3`, which this binary accepts. Upgrade to 4.4 or newer (Agave 4.4+) before the \
+				 SIMD-0500 deploy gate."
+			} else {
+				"the reported version is not a cargo-build-sbf release, so its default \
+				 architecture is unknown. Pina passes `--arch v3`, which this binary accepts. \
+				 Upgrade to cargo-build-sbf 4.4 or newer (Agave 4.4+) before the SIMD-0500 deploy \
+				 gate."
+			};
+
+			(CheckStatus::Warn, format!("available: {version}; {detail}"))
 		}
 		SbpfToolchainSupport::Unsupported => {
-			(
-				CheckStatus::Fail,
-				format!(
-					"available: {version}; does not accept `--arch v3` and is older than \
-				 cargo-build-sbf 4.4, so it cannot emit SBPF v3. Install cargo-build-sbf 4.4 or \
+			let detail = if release_known {
+				"does not accept `--arch v3` and is older than cargo-build-sbf 4.4, so it cannot \
+				 emit SBPF v3. Install cargo-build-sbf 4.4 or newer (Agave 4.4+)."
+			} else {
+				"does not accept `--arch v3`, and the reported version is not a cargo-build-sbf \
+				 release, so its default architecture is unknown. Install cargo-build-sbf 4.4 or \
 				 newer (Agave 4.4+)."
-				),
-			)
+			};
+
+			(CheckStatus::Fail, format!("available: {version}; {detail}"))
 		}
 	}
 }
@@ -2546,12 +2553,29 @@ mod tests {
 
 	#[test]
 	fn unversioned_driver_without_arch_v3_fails() {
+		let check = cargo_build_sbf_check_with(
+			&cargo_build_sbf_tool(true, Some("cargo-build-sbf (no release)")),
+			std::ffi::OsStr::new("pina-missing-cargo-build-sbf"),
+		);
 		let (status, message) = cargo_build_sbf_assessment(
 			&cargo_build_sbf_tool(true, None),
-			SbpfToolchainSupport::Unsupported,
+			SbpfToolchainSupport::ExplicitArch,
+			false,
 		);
 
-		assert_eq!(status, CheckStatus::Fail);
-		assert!(message.contains("version not reported"), "{message}");
+		assert_eq!(check.status, CheckStatus::Fail);
+		assert!(
+			check.message.contains("no release")
+				&& check.message.contains("default architecture is unknown")
+				&& !check.message.contains("older than"),
+			"{}",
+			check.message
+		);
+		assert_eq!(status, CheckStatus::Warn);
+		assert!(
+			message.contains("version not reported")
+				&& message.contains("default architecture is unknown"),
+			"{message}"
+		);
 	}
 }

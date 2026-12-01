@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
 	assertSbpfV3,
@@ -33,6 +35,7 @@ test("readElfFlags reads a little-endian ELF64 e_flags field", () => {
 	short[2] = 0x4c;
 	short[3] = 0x46;
 	assert.throws(() => readElfFlags(short), /truncated/);
+	assert.throws(() => readElfFlags(Buffer.alloc(3)), /truncated/);
 	const classMismatch = elf(3);
 	classMismatch[4] = 1;
 	assert.throws(() => readElfFlags(classMismatch), /unsupported ELF class/);
@@ -49,4 +52,19 @@ test("assertSbpfV3 accepts only e_flags 0x3", () => {
 	writeFileSync(stale, elf(0));
 	assert.throws(() => assertSbpfV3(stale), /e_flags is 0x0, expected 0x3/);
 	assert.throws(() => assertSbpfV3InDirectory(directory), /legacy\.so/);
+});
+
+test("sbpf-elf CLI requires a program path", () => {
+	const script = join(
+		dirname(fileURLToPath(import.meta.url)),
+		"../sbpf-elf.ts",
+	);
+	const result = spawnSync(
+		process.execPath,
+		["--experimental-strip-types", script],
+		{ encoding: "utf8" },
+	);
+
+	assert.equal(result.status, 1);
+	assert.match(result.stderr ?? "", /Usage: sbpf-elf\.ts <program\.so>/);
 });

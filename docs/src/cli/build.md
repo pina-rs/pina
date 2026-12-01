@@ -51,14 +51,14 @@ Prerequisites:
 - Docker must be installed and running. Solana Verify owns Docker discovery and diagnostics.
 - The project must be in a completely clean Git worktree. Staged, unstaged, and untracked files all cause the command to fail.
 - The Cargo workspace root reported by Cargo metadata must contain a tracked `Cargo.lock`.
-- Declare the Solana CLI version at the workspace root so Solana Verify selects the SBPF v3 image. 4.3.0 needs only `--arch v3`; 4.2.0 would also need `--tools-version v1.57`, which Pina does not pass.
+- Declare the Solana CLI version in the Git root `Cargo.toml`. Solana Verify 0.5.2 reads `[workspace.metadata.cli]` from the repository root it mounts, then falls back to `solana-program` in the workspace `Cargo.lock`. That mount is the Git root, which can differ from a nested Cargo workspace. A pin only in the nested workspace does not select the image. 4.3.0 needs only `--arch v3`; 4.2.0 would also need `--tools-version v1.57`, which Pina does not pass.
 
   ```toml
   [workspace.metadata.cli]
   solana = "4.3.0"
   ```
 
-  `pina init` writes the same pin under `[package.metadata.cli]` because a `[workspace]` table would make a member crate its own workspace root. Solana Verify reads `[workspace.metadata.cli]` from the workspace root it mounts, so a program that is itself the workspace root should use the workspace table. Pina always passes `--cargo-build-sbf-args=--arch v3` before `--`. Tokens after `--` are forwarded to `cargo`, not to `cargo-build-sbf`.
+  `pina init` records the same version under `[package.metadata.cli]` and does not add a `[workspace]` table, because that table would make a member crate its own workspace root. The package table does not select the image. A program that is its own Git root should add the workspace pin above before `pina build --verify`. A program inside a larger repository should put the pin in the repository root manifest. Pina always passes `--cargo-build-sbf-args=--arch v3` before `--`. Tokens after `--` are forwarded to `cargo`, not to `cargo-build-sbf`.
 
 Pina copies only files tracked in the Git index into a private snapshot. Ignored files—including `.env`, keypairs, `node_modules`, `.devenv`, and ordinary build output—are not mounted into the container. Tracked symbolic links are rejected instead of followed. Git submodules are not supported in this first version; vendor or replace those inputs with tracked workspace dependencies.
 
