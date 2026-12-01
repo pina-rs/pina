@@ -2520,13 +2520,12 @@ mod tests {
 			&executable,
 			"#!/bin/sh\nprintf '%s\\n' '--arch <ARCH> v3'\n",
 		)
-		.unwrap_or_else(|error| panic!("write probe failed: {error}"));
+		.expect("write probe");
 		let mut permissions = std::fs::metadata(&executable)
-			.unwrap_or_else(|error| panic!("stat probe failed: {error}"))
+			.expect("stat probe")
 			.permissions();
 		permissions.set_mode(0o755);
-		std::fs::set_permissions(&executable, permissions)
-			.unwrap_or_else(|error| panic!("chmod probe failed: {error}"));
+		std::fs::set_permissions(&executable, permissions).expect("chmod probe");
 
 		let check = cargo_build_sbf_check_with(
 			&cargo_build_sbf_tool(true, Some("solana-cargo-build-sbf 4.3.0")),
