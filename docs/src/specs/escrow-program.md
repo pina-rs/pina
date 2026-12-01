@@ -33,7 +33,7 @@ Spec card for [`examples/escrow_program`](https://github.com/pina-rs/pina/tree/m
   - `maker`, `mint_a`, `mint_b`, `vault`, `maker_ata_b`, and `taker_ata_a` / `taker_ata_b` match the addresses and mints recorded in `EscrowState` (no substitution).
 - **Postconditions on `Ok(())`:**
   - `taker` transfers `escrow.amount_b` of `mint_b` to `maker_ata_b`.
-  - `escrow` PDA signs release of `escrow.amount_a` (full vault balance) of `mint_a` to `taker_ata_a`.
+  - `escrow` PDA signs release of the full current `vault` balance (`vault.amount()`) of `mint_a` to `taker_ata_a`.
   - `vault` token account is closed with rent returned to `maker`.
   - `escrow` state account is zeroed and closed (`close_account_zeroed`) with rent returned to `maker`, preventing replay or resurrection.
 
