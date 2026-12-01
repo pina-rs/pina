@@ -46,7 +46,7 @@ Fill in every `TODO(human)` economic invariant — conservation of value, author
 
 ## Step 2: Prove guards and arithmetic with Kani
 
-Pina ships bit-precise Kani proof harnesses in `crates/pina/src/kani_proofs.rs` covering:
+Pina ships bit-precise Kani proof harnesses under `crates/pina/src/verification/` (`guards.rs`, `entrypoint.rs`, `zero_copy.rs`, and `compact.rs`) covering:
 
 - checked lamport transfer conservation (`checked_send_balances`, matching the production `send_owned` path),
 - zeroed-close lamport preservation (`checked_close_balances`),
@@ -61,7 +61,7 @@ devenv --profile kani shell -- test:kani:quick
 devenv --profile kani shell -- test:kani:compact
 ```
 
-Pair Kani with stateful `proptest` suites (such as `examples/prop_amm_program/tests/proptests.rs` and `examples/escrow_program/tests/proptests.rs`) that exercise arbitrary multi-instruction sequences and verify that rejected operations leave every account byte and lamport balance untouched.
+Pair Kani with stateful `proptest` suites (such as `crates/pina/tests/prop_stateful.rs` and `crates/pina/tests/prop_utils.rs`) that exercise arbitrary multi-instruction sequences and verify that rejected operations leave every account byte and lamport balance untouched.
 
 ## Step 3: Prove compiled sBPF v3 bytecode with `qedsvm` (Lean 4)
 
