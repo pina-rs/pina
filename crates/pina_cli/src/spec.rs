@@ -24,6 +24,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use atomic_write_file::AtomicWriteFile;
+use codama_nodes::CamelCaseString;
 use codama_nodes::CountNode;
 use codama_nodes::NestedTypeNodeTrait;
 use codama_nodes::TypeNode;
@@ -408,7 +409,7 @@ fn resolved_type_node_size(node: &TypeNode, pinapod_enums: &[PinaPodEnumIr]) -> 
 		TypeNode::Link(link) => {
 			pinapod_enums
 				.iter()
-				.find(|item| item.name.to_lower_camel_case() == link.name.as_ref())
+				.find(|item| CamelCaseString::new(&item.name) == link.name)
 				.map(|item| item.repr_size)
 		}
 		TypeNode::Array(array) => {
@@ -1343,13 +1344,21 @@ mod tests {
 				variants: Vec::new(),
 				docs: Vec::new(),
 			},
+			PinaPodEnumIr {
+				name: "XMLState".to_owned(),
+				repr_size: 4,
+				variants: Vec::new(),
+				docs: Vec::new(),
+			},
 		];
 
-		// Direct enum, fixed array, nested fixed array, and fixed option sizing.
+		// Direct enum, acronym enum, fixed array, nested fixed array, and fixed option sizing.
 		assert_eq!(field_size("Status", &enums, false), Some(1));
 		assert_eq!(field_size("OrderKind", &enums, false), Some(2));
+		assert_eq!(field_size("XMLState", &enums, false), Some(4));
 		assert_eq!(field_size("[Status; 4]", &enums, false), Some(4));
 		assert_eq!(field_size("[OrderKind; 4]", &enums, false), Some(8));
+		assert_eq!(field_size("[XMLState; 2]", &enums, false), Some(8));
 		assert_eq!(field_size("[[OrderKind; 2]; 3]", &enums, false), Some(12));
 		assert_eq!(field_size("Option<OrderKind>", &enums, false), Some(3));
 
