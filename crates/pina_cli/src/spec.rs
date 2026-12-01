@@ -1245,13 +1245,18 @@ mod tests {
 		assert_eq!(spec.accounts[0].fields[1].size, Some(8));
 		assert!(spec.accounts[1].compact);
 		assert_eq!(spec.accounts[1].migration_version_bytes, 0);
+		assert_eq!(spec.accounts[1].fields[0].offset, Some(1));
+		assert_eq!(spec.accounts[1].total_size, Some(66));
 
 		assert_eq!(spec.instructions[0].id, "SPEC-DEMO-01");
+		assert_eq!(spec.instructions[1].id, "SPEC-DEMO-02");
 		assert_eq!(spec.instructions[0].payload_size, Some(10)); // 1 disc + 1 ver + 8 u64
+		assert_eq!(spec.instructions[1].payload_size, Some(1)); // 1 disc + 0 ver + 0 args
 		assert_eq!(
 			spec.instructions[0].always_conflicts_with,
 			vec!["read_config", "update_config"]
 		);
+		assert!(spec.instructions[0].may_conflicts_with.is_empty());
 		assert_eq!(
 			spec.instructions[1].always_conflicts_with,
 			vec!["update_config"]
@@ -1261,6 +1266,21 @@ mod tests {
 		assert_eq!(spec.hotspots[0].name, "config");
 		assert_eq!(spec.hotspots[0].readers, vec!["read_config"]);
 		assert_eq!(spec_id_prefix("___"), "PROG");
+
+		// Verify ASCII printability boundaries in build_pda_spec (0x1f/0x7f -> hex, 0x20..=0x7e -> text).
+		let boundary_pda = build_pda_spec(&PdaIr {
+			name: "edge".to_owned(),
+			seeds: vec![
+				PdaSeedIr::Constant {
+					value: vec![0x20, 0x7e],
+				},
+				PdaSeedIr::Constant { value: vec![0x1f] },
+				PdaSeedIr::Constant { value: vec![0x7f] },
+			],
+		});
+		assert_eq!(format_seed(&boundary_pda.seeds[0]), "b\" ~\"");
+		assert_eq!(format_seed(&boundary_pda.seeds[1]), "0x1f");
+		assert_eq!(format_seed(&boundary_pda.seeds[2]), "0x7f");
 	}
 
 	#[test]
@@ -1271,26 +1291,67 @@ mod tests {
 
 		let markdown = render_spec(&spec, SpecFormat::Markdown).expect("markdown");
 		assert!(markdown.contains("# `demo_program` Spec Card"));
-		assert!(markdown.contains("`SPEC-DEMO-01` — `update_config`"));
+		assert!(markdown.contains("## Account Layouts"));
+		assert!(markdown.contains("| 0 | 1 | `discriminator` | `u8` (= `1`) |"));
+		assert!(markdown.contains("| 1 | 1 | `migration_version` | `u8` |"));
 		assert!(markdown.contains("| 3 | 8 | `balance` | `u64` |"));
-		assert!(markdown.contains("0x00ff"));
+		assert!(markdown.contains("## PDA Derivations"));
+		assert!(markdown.contains("b\"config\", 0x00ff"));
+		assert!(markdown.contains("owner: Address"));
+		assert!(markdown.contains("## Write-Lock Hotspots"));
+		assert!(markdown.contains("| `config` |"));
+		assert!(markdown.contains("| read_config | false |"));
+		assert!(markdown.contains("## Custom Errors"));
+		assert!(markdown.contains("| `Unauthorized` | `0` |"));
+		assert!(markdown.contains("`SPEC-DEMO-01` — `update_config`"));
+		assert!(markdown.contains("### Accounts"));
+		assert!(markdown.contains("| 0 | `admin` | true | true | false | — | signer |"));
+		assert!(markdown.contains(
+			"| 2 | `system_program` | false | false | false | `11111111111111111111111111111111` | — |"
+		));
+		assert!(markdown.contains("- `admin.is_signer()` holds."));
+		assert!(markdown.contains("- `config.is_writable()` holds."));
+		assert!(
+			markdown.contains("- `system_program.address() == 11111111111111111111111111111111`.")
+		);
+		assert!(markdown.contains("- `config` matches PDA `config`."));
+		assert!(markdown.contains("**Always serializes with:** read_config, update_config"));
+		assert!(markdown.contains("**May contend with:** read_config"));
 		assert!(markdown.contains("TODO(human)"));
-		assert!(markdown.contains("Always serializes with:"));
-		assert!(markdown.contains("May contend with:"));
+		// `Note` and `read_config` have migration_version_bytes == 0, so only 2 migration_version rows exist.
+		assert_eq!(markdown.matches("`migration_version`").count(), 2);
 
 		let kani = render_spec(&spec, SpecFormat::Kani).expect("kani");
 		assert!(kani.contains("fn verify_update_config_entrypoint_guards()"));
+		assert!(kani.contains("admin_is_signer"));
+		assert!(kani.contains("config_is_writable"));
+		assert!(!kani.contains("system_program_is_signer"));
+		assert!(!kani.contains("system_program_is_writable"));
 		assert!(kani.contains("writable_slots_distinct"));
+		assert_eq!(kani.matches("writable_slots_distinct").count(), 2); // 1 decl + 1 term on update_config only
+		assert!(kani.contains("MissingRequiredSignature"));
+		assert!(kani.contains("AccountNotWritable"));
+		assert!(kani.contains("InvalidSeeds"));
 		assert!(kani.contains("TODO(human)"));
+
+		// Verify 3 writable slots also trigger writable_slots_distinct (`>= 2`, not `== 2`).
+		let mut three_writable = spec.clone();
+		three_writable.instructions[0].accounts[2].writable = true;
+		let kani_three = render_spec(&three_writable, SpecFormat::Kani).expect("kani 3 writable");
+		assert!(kani_three.contains("distinct keys across: admin, config, system_program"));
 
 		let overlay = render_spec(&spec, SpecFormat::QedOverlay).expect("qedoverlay");
 		assert!(overlay.contains("schema_version = 1"));
 		assert!(overlay.contains("name = \"updateConfig\""));
+		assert!(overlay.contains("[instruction.account_layouts]"));
 		assert!(overlay.contains("config = \"config\""));
+		assert!(overlay.contains("# Account field layouts"));
 		assert!(overlay.contains("offset=3 size=8 name=balance type=u64"));
 
 		let cvlr = render_spec(&spec, SpecFormat::Cvlr).expect("cvlr");
 		assert!(cvlr.contains("pub fn rule_update_config_invariants()"));
+		assert!(cvlr.contains("slot[0] `admin`: signer=true, writable=true, optional=false"));
+		assert!(cvlr.contains("slot[1] `user_vault`: signer=false, writable=true, optional=true"));
 		assert!(cvlr.contains("cvlr_assert!(false);"));
 
 		let json = render_spec(&spec, SpecFormat::Json).expect("json");
@@ -1298,14 +1359,62 @@ mod tests {
 		assert_eq!(parsed["schemaVersion"], 1);
 		assert_eq!(parsed["program"], "demo_program");
 
+		// Filter by rust_name (distinct from IDL name).
+		let mut by_rust = spec.clone();
+		filter_instruction(&mut by_rust, "ReadConfigInstruction").expect("filter by rust_name");
+		assert_eq!(by_rust.instructions.len(), 1);
+		assert_eq!(by_rust.instructions[0].name, "read_config");
+
+		// Filter by IDL name.
 		filter_instruction(&mut spec, "UpdateConfig").expect("filter matches");
 		assert_eq!(spec.instructions.len(), 1);
 		assert_eq!(spec.instructions[0].name, "update_config");
 
-		// Also cover hotspot with no readers in Markdown.
+		// Also cover hotspot with no readers and instruction with only `may` conflicts.
 		spec.hotspots[0].readers.clear();
-		let markdown_no_readers = render_spec(&spec, SpecFormat::Markdown).expect("markdown");
-		assert!(markdown_no_readers.contains("| — | false |"));
+		spec.instructions[0].always_conflicts_with.clear();
+		spec.instructions[0].may_conflicts_with = vec!["peer_ix".to_owned()];
+		let markdown_may_only = render_spec(&spec, SpecFormat::Markdown).expect("markdown");
+		assert!(markdown_may_only.contains("| — | false |"));
+		assert!(markdown_may_only.contains("### Write-Lock Conflicts"));
+		assert!(!markdown_may_only.contains("**Always serializes with:**"));
+		assert!(markdown_may_only.contains("**May contend with:** peer_ix"));
+
+		// Verify empty sections are omitted cleanly across Markdown and QedOverlay.
+		let empty_spec = ProgramSpec {
+			schema_version: SPEC_SCHEMA_VERSION,
+			program: "empty_program".to_owned(),
+			public_key: "11111111111111111111111111111111".to_owned(),
+			accounts: Vec::new(),
+			pdas: Vec::new(),
+			instructions: vec![InstructionSpec {
+				id: "SPEC-EMPTY-01".to_owned(),
+				name: "noop".to_owned(),
+				rust_name: "Noop".to_owned(),
+				discriminator: 0,
+				discriminator_bytes: 1,
+				migration_version_bytes: 0,
+				payload_size: Some(1),
+				accounts: Vec::new(),
+				arguments: Vec::new(),
+				always_conflicts_with: Vec::new(),
+				may_conflicts_with: Vec::new(),
+				docs: Vec::new(),
+			}],
+			errors: Vec::new(),
+			hotspots: Vec::new(),
+		};
+		let empty_md = render_spec(&empty_spec, SpecFormat::Markdown).expect("empty md");
+		assert!(!empty_md.contains("## Account Layouts"));
+		assert!(!empty_md.contains("## PDA Derivations"));
+		assert!(!empty_md.contains("## Write-Lock Hotspots"));
+		assert!(!empty_md.contains("## Custom Errors"));
+		assert!(!empty_md.contains("### Accounts"));
+		assert!(!empty_md.contains("### Write-Lock Conflicts"));
+		let empty_overlay =
+			render_spec(&empty_spec, SpecFormat::QedOverlay).expect("empty overlay");
+		assert!(!empty_overlay.contains("[instruction.account_layouts]"));
+		assert!(!empty_overlay.contains("# Account field layouts"));
 
 		let missing = filter_instruction(&mut spec, "nonexistent")
 			.expect_err("unknown instruction must fail");
