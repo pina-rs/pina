@@ -101,6 +101,7 @@ pina profile trace [OPTIONS]
 | `--json`               | off     | Emit the versioned JSON document.                                             |
 | `--folded`             | off     | Emit folded stacks for speedscope, inferno, or `flamegraph.pl`.               |
 | `-o, --output <FILE>`  | stdout  | Write the selected output to a file.                                          |
+| `--export-pcs <DIR>`   | none    | Export logical PC `.pcs` traces and `manifest.json` for external verifiers.   |
 
 ```bash
 pina profile trace
@@ -109,7 +110,12 @@ pina profile trace --filter increment --instruction increment
 pina profile trace --json --output ./trace.json
 pina profile trace --folded > ./stacks.folded
 pina profile trace --trace-dir ./target/pina/trace/traces
+pina profile trace --export-pcs ./target/pina/trace/pcs
 ```
+
+### Exporting `.pcs` traces for bytecode verifiers
+
+Passing `--export-pcs <DIR>` writes one `<program>_<path>.pcs` file per traced path (filtered by `--instruction` when specified) together with a versioned `manifest.json` index. Each `.pcs` file starts with `#`-prefixed metadata comments (`program`, `path`, `executable_sha256`, `trace_ids`, `pc_mode`) followed by one decimal logical program counter per line. Raw 8-byte slot PCs recorded by Mollusk are mapped to logical instruction indices (collapsing two-slot `lddw` instructions such as 64-bit immediate loads), matching the trace input format consumed by external sBPF bytecode verifiers such as `qedsvm` (`qedrecover --trace` and `qedlift --trace` / `--transition`).
 
 ### Setup
 

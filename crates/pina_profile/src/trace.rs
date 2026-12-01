@@ -33,6 +33,9 @@ pub const REGISTER_SET_BYTES: usize = REGISTERS_PER_STEP * 8;
 /// Bytes per recorded SBF instruction.
 pub const INSTRUCTION_BYTES: usize = 8;
 
+/// SBF `lddw` opcode (`LD_DW_IMM`), which spans two 8-byte instruction slots.
+const BPF_LD_DW_IMM: u8 = 0x18;
+
 /// One executed SBF instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceStep {
@@ -218,6 +221,138 @@ pub fn parse_steps(registers: &[u8], instructions: &[u8]) -> Result<Vec<TraceSte
 	Ok(steps)
 }
 
+/// Mapping between raw 8-byte `.text` instruction slot indices (recorded in
+/// Mollusk register traces) and logical instruction indices (where 16-byte
+/// `lddw` instructions occupy one index instead of two slots).
+///
+/// External sBPF bytecode verifiers such as `qedsvm` index decoded
+/// instructions logically, so raw slot PCs drift from logical PCs after any
+/// two-slot `lddw` instruction (such as loading a 64-bit immediate program ID).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogicalPcMap {
+	slot_to_logical: Vec<Option<u64>>,
+	has_wide_instructions: bool,
+}
+
+impl LogicalPcMap {
+	/// Build a slot-to-logical PC mapping from raw `.text` section bytes.
+	#[must_use]
+	pub fn from_text(text_bytes: &[u8]) -> Self {
+		let (slots, _) = text_bytes.as_chunks::<INSTRUCTION_BYTES>();
+		let mut slot_to_logical = vec![None; slots.len()];
+		let mut has_wide_instructions = false;
+		let mut slot = 0_usize;
+		let mut logical = 0_u64;
+
+		while slot < slots.len() {
+			let is_wide = slots[slot][0] == BPF_LD_DW_IMM && slot + 1 < slots.len();
+			let span = if is_wide {
+				has_wide_instructions = true;
+				2
+			} else {
+				1
+			};
+
+			for offset in 0..span {
+				slot_to_logical[slot + offset] = Some(logical);
+			}
+
+			slot += span;
+			logical += 1;
+		}
+
+		Self {
+			slot_to_logical,
+			has_wide_instructions,
+		}
+	}
+
+	/// Build a slot-to-logical PC mapping from a compiled SBF ELF binary.
+	///
+	/// # Errors
+	///
+	/// Returns [`crate::ProfileError`] when `path` cannot be read or parsed as
+	/// an SBF ELF with a `.text` section.
+	pub fn from_elf(path: &Path) -> Result<Self, crate::ProfileError> {
+		let bytes = std::fs::read(path).map_err(|source| {
+			crate::ProfileError::Io {
+				path: path.to_path_buf(),
+				source,
+			}
+		})?;
+		let elf_info = crate::elf::parse_elf(&bytes, path)?;
+
+		Ok(Self::from_text(&elf_info.text_bytes))
+	}
+
+	/// Convert a raw 8-byte instruction slot index into its logical index.
+	#[must_use]
+	pub fn slot_to_logical(&self, slot: u64) -> Option<u64> {
+		usize::try_from(slot)
+			.ok()
+			.and_then(|index| self.slot_to_logical.get(index).copied().flatten())
+	}
+
+	/// Whether `.text` contained any two-slot `lddw` (`0x18`) instructions.
+	#[must_use]
+	pub fn has_wide_instructions(&self) -> bool {
+		self.has_wide_instructions
+	}
+}
+
+/// Convert a recorded trace's slot PCs into logical instruction indices.
+///
+/// # Errors
+///
+/// Returns [`TraceError::Malformed`] when any step records a PC outside the
+/// binary's `.text` section.
+pub fn logical_pcs(
+	trace: &RecordedTrace,
+	pc_map: &LogicalPcMap,
+	binary_path: &Path,
+) -> Result<Vec<u64>, TraceError> {
+	trace
+		.steps
+		.iter()
+		.enumerate()
+		.map(|(step_index, step)| {
+			let slot = step.pc();
+			pc_map.slot_to_logical(slot).ok_or_else(|| {
+				TraceError::Malformed {
+					path: binary_path.to_path_buf(),
+					message: format!(
+						"trace {} step {step_index} recorded PC {slot} outside .text",
+						trace.id
+					),
+				}
+			})
+		})
+		.collect()
+}
+
+/// Format logical program counters as a `.pcs` trace file: optional `#`-prefixed
+/// metadata comment lines followed by one decimal PC per line.
+///
+/// Blank lines and `#`-prefixed comments are skipped by external bytecode
+/// verifiers such as `qedrecover` and `qedlift`.
+#[must_use]
+pub fn format_pcs(pcs: &[u64], comments: &[&str]) -> String {
+	use std::fmt::Write as _;
+
+	let mut output = String::with_capacity(pcs.len() * 6 + comments.len() * 48);
+
+	for comment in comments {
+		let sanitized = comment.replace(['\r', '\n'], " ");
+		let _ = writeln!(output, "# {sanitized}");
+	}
+
+	for pc in pcs {
+		let _ = writeln!(output, "{pc}");
+	}
+
+	output
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -343,5 +478,111 @@ mod tests {
 		let error = read_optional(directory.path()).expect_err("directory read must fail");
 
 		assert!(matches!(error, TraceError::Io { .. }));
+	}
+
+	#[test]
+	fn logical_pc_map_tracks_single_and_wide_instructions() {
+		let nop = [0xb7, 0, 0, 0, 0, 0, 0, 0];
+		let lddw_lo = [BPF_LD_DW_IMM, 1, 0, 0, 1, 0, 0, 0];
+		let lddw_hi = [0, 0, 0, 0, 2, 0, 0, 0];
+		let exit = [0x95, 0, 0, 0, 0, 0, 0, 0];
+
+		let narrow_text = [nop, exit].concat();
+		let narrow_map = LogicalPcMap::from_text(&narrow_text);
+		assert!(!narrow_map.has_wide_instructions());
+		assert_eq!(narrow_map.slot_to_logical(0), Some(0));
+		assert_eq!(narrow_map.slot_to_logical(1), Some(1));
+		assert_eq!(narrow_map.slot_to_logical(2), None);
+
+		// Slot 0 = nop (logical 0), slots 1..=2 = lddw (logical 1), slot 3 = exit (logical 2).
+		let wide_text = [nop, lddw_lo, lddw_hi, exit].concat();
+		let wide_map = LogicalPcMap::from_text(&wide_text);
+		assert!(wide_map.has_wide_instructions());
+		assert_eq!(wide_map.slot_to_logical(0), Some(0));
+		assert_eq!(wide_map.slot_to_logical(1), Some(1));
+		assert_eq!(wide_map.slot_to_logical(2), Some(1));
+		assert_eq!(wide_map.slot_to_logical(3), Some(2));
+		assert_eq!(wide_map.slot_to_logical(4), None);
+
+		// A trailing lone lddw slot does not panic or read out of bounds.
+		let trailing_lddw = LogicalPcMap::from_text(&lddw_lo);
+		assert!(!trailing_lddw.has_wide_instructions());
+		assert_eq!(trailing_lddw.slot_to_logical(0), Some(0));
+	}
+
+	#[test]
+	fn logical_pc_map_from_elf_handles_valid_and_invalid_inputs() {
+		let fixture =
+			Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/trace/counter_program.so");
+		let map = ok(LogicalPcMap::from_elf(&fixture), "parse fixture ELF");
+		assert!(map.has_wide_instructions());
+		assert_eq!(map.slot_to_logical(0), Some(0));
+		assert_eq!(map.slot_to_logical(3), Some(3));
+		assert_eq!(map.slot_to_logical(4), Some(3));
+		assert_eq!(map.slot_to_logical(5), Some(4));
+
+		let missing = LogicalPcMap::from_elf(Path::new("/nonexistent/program.so"))
+			.expect_err("missing ELF must fail");
+		assert!(matches!(missing, crate::ProfileError::Io { .. }));
+	}
+
+	#[test]
+	fn logical_pcs_maps_steps_and_rejects_out_of_bounds_pc() {
+		let nop = [0xb7, 0, 0, 0, 0, 0, 0, 0];
+		let lddw_lo = [BPF_LD_DW_IMM, 1, 0, 0, 1, 0, 0, 0];
+		let lddw_hi = [0, 0, 0, 0, 2, 0, 0, 0];
+		let exit = [0x95, 0, 0, 0, 0, 0, 0, 0];
+		let map = LogicalPcMap::from_text(&[nop, lddw_lo, lddw_hi, exit].concat());
+
+		let trace = RecordedTrace {
+			id: "00000000000000aa".to_owned(),
+			program_id: None,
+			executable_sha256: None,
+			steps: vec![
+				TraceStep {
+					registers: registers_with_pc(0),
+					instruction: nop,
+				},
+				TraceStep {
+					registers: registers_with_pc(1),
+					instruction: lddw_lo,
+				},
+				TraceStep {
+					registers: registers_with_pc(3),
+					instruction: exit,
+				},
+			],
+		};
+
+		let mapped = ok(
+			logical_pcs(&trace, &map, Path::new("demo.so")),
+			"valid trace must map",
+		);
+		assert_eq!(mapped, vec![0, 1, 2]);
+
+		let oob_trace = RecordedTrace {
+			steps: vec![TraceStep {
+				registers: registers_with_pc(99),
+				instruction: exit,
+			}],
+			..trace
+		};
+		let error = logical_pcs(&oob_trace, &map, Path::new("demo.so"))
+			.expect_err("out-of-bounds PC must fail");
+		assert!(
+			matches!(error, TraceError::Malformed { .. })
+				&& error.to_string().contains("PC 99 outside .text"),
+			"{error}"
+		);
+	}
+
+	#[test]
+	fn format_pcs_renders_comments_and_decimal_pcs() {
+		let rendered = format_pcs(&[0, 1, 42], &["program: counter", "note:\nwith\rnewline"]);
+		assert_eq!(
+			rendered,
+			"# program: counter\n# note: with newline\n0\n1\n42\n"
+		);
+		assert_eq!(format_pcs(&[7], &[]), "7\n");
 	}
 }

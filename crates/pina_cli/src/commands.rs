@@ -209,6 +209,7 @@ pub(crate) fn run(cli: Cli) {
 					json,
 					folded,
 					output,
+					export_pcs,
 				}) => {
 					run_profile_trace(
 						&pina_cli::profile_trace::TraceOptions {
@@ -219,6 +220,7 @@ pub(crate) fn run(cli: Cli) {
 						instruction.as_deref(),
 						trace_format(json, folded),
 						output.as_deref(),
+						export_pcs.as_deref(),
 					);
 				}
 			}
@@ -2246,6 +2248,7 @@ fn run_profile_trace(
 	instruction: Option<&str>,
 	format: TraceFormat,
 	output: Option<&Path>,
+	export_pcs: Option<&Path>,
 ) {
 	use pina_cli::profile_trace;
 
@@ -2281,6 +2284,22 @@ fn run_profile_trace(
 			profile_trace::write_output(path, &rendered).unwrap_or_else(|error| exit(error));
 		}
 		None => unwrap_or_exit(std::io::stdout().lock().write_all(&rendered)),
+	}
+
+	if let Some(pcs_dir) = export_pcs {
+		let source_traces = options.trace_dir.as_deref().unwrap_or(&run.layout.traces);
+		let manifest = profile_trace::export_pcs_traces(&run, source_traces, pcs_dir)
+			.unwrap_or_else(|error| exit(error));
+		let noun = if manifest.traces.len() == 1 {
+			"trace"
+		} else {
+			"traces"
+		};
+		eprintln!(
+			"Exported {} .pcs {noun} to {}",
+			manifest.traces.len(),
+			pcs_dir.display()
+		);
 	}
 
 	if format == TraceFormat::Text {

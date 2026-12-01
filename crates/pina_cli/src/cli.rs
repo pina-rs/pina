@@ -1202,10 +1202,11 @@ pub(crate) enum ProfileCommands {
 		              ./programs/counter_program\n  pina profile trace --filter increment \
 		              --instruction increment\n  pina profile trace --json -o ./trace.json\n  pina \
 		              profile trace --folded > ./stacks.folded\n  pina profile trace --trace-dir \
-		              ./target/pina/trace/traces\n\nCost model:\n  Every executed SBF \
-		              instruction costs 1 CU. The runtime charges syscalls separately; they are \
-		              listed by name and call site but their charges are not included.\n\nSetup:\n  \
-		              Enable tracing in the program's Cargo.toml:\n    [dev-dependencies]\n    \
+		              ./target/pina/trace/traces\n  pina profile trace --export-pcs \
+		              ./target/pina/trace/pcs\n\nCost model:\n  Every executed SBF instruction \
+		              costs 1 CU. The runtime charges syscalls separately; they are listed by name \
+		              and call site but their charges are not included.\n\nSetup:\n  Enable \
+		              tracing in the program's Cargo.toml:\n    [dev-dependencies]\n    \
 		              mollusk-svm = { version = \"0.15\", features = [\"register-tracing\"] }"
 	)]
 	Trace {
@@ -1243,6 +1244,11 @@ pub(crate) enum ProfileCommands {
 		/// Write the selected output to FILE instead of stdout.
 		#[arg(short, long, value_name = "FILE")]
 		output: Option<PathBuf>,
+
+		/// Export per-path logical PC traces (`<program>_<path>.pcs` and `manifest.json`) to DIR
+		/// for external sBPF bytecode verifiers such as `qedsvm`.
+		#[arg(long, value_name = "DIR")]
+		export_pcs: Option<PathBuf>,
 	},
 }
 
