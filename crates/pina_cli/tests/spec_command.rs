@@ -187,3 +187,34 @@ fn refuses_symlink_output_without_modifying_target() {
 	assert!(stderr(&output).contains("symbolic link or reparse point"));
 	assert_eq!(fs::read(&victim).expect("read victim"), b"do not touch");
 }
+
+#[cfg(unix)]
+#[test]
+fn preserves_non_utf8_output_path_bytes_on_stdout() {
+	use std::ffi::OsStr;
+	use std::os::unix::ffi::OsStrExt;
+
+	let temp = tempfile::tempdir().expect("create temp dir");
+	let counter_abs = workspace_root().join("examples/counter_program");
+	let raw_name = b"spec-\xff.md";
+	let output_name = OsStr::from_bytes(raw_name);
+
+	let output = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.current_dir(temp.path())
+		.arg("spec")
+		.arg("--project")
+		.arg(&counter_abs)
+		.arg("--output")
+		.arg(output_name)
+		.output()
+		.expect("run pina with non-utf8 output path");
+
+	assert!(output.status.success(), "{}", stderr(&output));
+	let mut expected_stdout = raw_name.to_vec();
+	expected_stdout.push(b'\n');
+	assert_eq!(output.stdout, expected_stdout);
+	let written_path = temp.path().join(output_name);
+	assert!(written_path.is_file());
+	let contents = fs::read_to_string(&written_path).expect("read written spec file");
+	assert!(contents.contains("# `counter_program` Spec Card"));
+}

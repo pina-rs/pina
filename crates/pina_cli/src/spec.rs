@@ -24,6 +24,9 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use atomic_write_file::AtomicWriteFile;
+use codama_nodes::CountNode;
+use codama_nodes::NestedTypeNodeTrait;
+use codama_nodes::TypeNode;
 use heck::ToLowerCamelCase;
 use heck::ToSnakeCase;
 use serde::Serialize;
@@ -41,6 +44,7 @@ use crate::locks::ConflictKind;
 use crate::locks::LockReport;
 use crate::locks::LocksError;
 use crate::locks::SeedSummary;
+use crate::parse::types::compact_tail_schema;
 use crate::parse::types::try_rust_type_to_codama_with_pinapod_enums;
 use crate::parse::types::type_node_size;
 use crate::project::Project;
@@ -399,26 +403,54 @@ fn spec_id_prefix(program_name: &str) -> String {
 	}
 }
 
-fn field_size(rust_type: &str, pinapod_enums: &[PinaPodEnumIr]) -> Option<usize> {
-	if let Some(enum_ir) = pinapod_enums.iter().find(|item| item.name == rust_type) {
-		return Some(enum_ir.repr_size);
+fn resolved_type_node_size(node: &TypeNode, pinapod_enums: &[PinaPodEnumIr]) -> Option<usize> {
+	match node {
+		TypeNode::Link(link) => {
+			pinapod_enums
+				.iter()
+				.find(|item| item.name.to_lower_camel_case() == link.name.as_ref())
+				.map(|item| item.repr_size)
+		}
+		TypeNode::Array(array) => {
+			match array.count.as_ref() {
+				CountNode::Fixed(count) => {
+					let count = usize::try_from(count.value).ok()?;
+					resolved_type_node_size(&array.item, pinapod_enums)?.checked_mul(count)
+				}
+				_ => None,
+			}
+		}
+		TypeNode::Option(option) if option.fixed == Some(true) => {
+			let prefix = TypeNode::Number(option.prefix.get_nested_type_node().clone());
+			let prefix_size = type_node_size(&prefix)?;
+			let item_size = resolved_type_node_size(&option.item, pinapod_enums)?;
+			prefix_size.checked_add(item_size)
+		}
+		_ => type_node_size(node),
+	}
+}
+
+fn field_size(rust_type: &str, pinapod_enums: &[PinaPodEnumIr], is_compact: bool) -> Option<usize> {
+	if is_compact && compact_tail_schema(rust_type).ok().flatten().is_some() {
+		return None;
 	}
 
 	try_rust_type_to_codama_with_pinapod_enums(rust_type, pinapod_enums)
 		.ok()
-		.and_then(|node| type_node_size(&node))
+		.and_then(|node| resolved_type_node_size(&node, pinapod_enums))
 }
 
 fn layout_fields(
 	fields: &[FieldIr],
 	pinapod_enums: &[PinaPodEnumIr],
 	start_offset: usize,
+	is_compact: bool,
 ) -> (Vec<FieldLayoutSpec>, Option<usize>) {
 	let mut cursor = Some(start_offset);
 	let mut out = Vec::with_capacity(fields.len());
 
 	for field in fields {
-		let size = field_size(&field.rust_type, pinapod_enums);
+		let size = field_size(&field.rust_type, pinapod_enums, is_compact);
 		let offset = cursor;
 		cursor = offset.zip(size).and_then(|(off, sz)| off.checked_add(sz));
 		out.push(FieldLayoutSpec {
@@ -444,14 +476,16 @@ fn build_account_spec(
 		0
 	};
 	let header_size = account.discriminator.repr_size + version_bytes;
-	let (fields, total_size) = layout_fields(&account.fields, pinapod_enums, header_size);
+	let is_compact = account.is_compact();
+	let (fields, total_size) =
+		layout_fields(&account.fields, pinapod_enums, header_size, is_compact);
 
 	AccountSpec {
 		name: account.name.clone(),
 		discriminator: account.discriminator.value,
 		discriminator_bytes: account.discriminator.repr_size,
 		migration_version_bytes: version_bytes,
-		compact: account.is_compact(),
+		compact: is_compact,
 		pda: account.pda_name.clone(),
 		total_size,
 		fields,
@@ -507,7 +541,7 @@ fn build_instruction_spec(
 	};
 	let header_size = instruction.discriminator.repr_size + version_bytes;
 	let (arguments, payload_size) =
-		layout_fields(&instruction.arguments, pinapod_enums, header_size);
+		layout_fields(&instruction.arguments, pinapod_enums, header_size, false);
 
 	let accounts = instruction
 		.accounts
@@ -779,7 +813,9 @@ fn render_markdown(spec: &ProgramSpec) -> String {
 			if let Some(addr) = &slot.fixed_address {
 				let _ = writeln!(out, "- `{}.address() == {addr}`.", slot.name);
 			}
-			if let Some(pda) = &slot.pda {
+			if slot.is_pda
+				&& let Some(pda) = &slot.pda
+			{
 				let _ = writeln!(out, "- `{}` matches PDA `{pda}`.", slot.name);
 			}
 		}
@@ -913,7 +949,9 @@ fn render_kani(spec: &ProgramSpec) -> String {
 					slot.name
 				);
 			}
-			if let Some(pda) = &slot.pda {
+			if slot.is_pda
+				&& let Some(pda) = &slot.pda
+			{
 				let _ = writeln!(
 					out,
 					"//   [ ] `{}` wrong PDA seeds or non-canonical bump (`{pda}`) -> InvalidSeeds",
@@ -1246,7 +1284,8 @@ mod tests {
 		assert!(spec.accounts[1].compact);
 		assert_eq!(spec.accounts[1].migration_version_bytes, 0);
 		assert_eq!(spec.accounts[1].fields[0].offset, Some(1));
-		assert_eq!(spec.accounts[1].total_size, Some(66));
+		assert_eq!(spec.accounts[1].fields[0].size, None);
+		assert_eq!(spec.accounts[1].total_size, None);
 
 		assert_eq!(spec.instructions[0].id, "SPEC-DEMO-01");
 		assert_eq!(spec.instructions[1].id, "SPEC-DEMO-02");
@@ -1281,6 +1320,180 @@ mod tests {
 		assert_eq!(format_seed(&boundary_pda.seeds[0]), "b\" ~\"");
 		assert_eq!(format_seed(&boundary_pda.seeds[1]), "0x1f");
 		assert_eq!(format_seed(&boundary_pda.seeds[2]), "0x7f");
+	}
+
+	#[test]
+	fn resolves_nested_enum_containers_compact_tails_and_enforced_pda_guards() {
+		use codama_nodes::ArrayTypeNode;
+		use codama_nodes::DefinedTypeLinkNode;
+		use codama_nodes::NumberFormat;
+		use codama_nodes::NumberTypeNode;
+		use codama_nodes::OptionTypeNode;
+
+		let enums = vec![
+			PinaPodEnumIr {
+				name: "Status".to_owned(),
+				repr_size: 1,
+				variants: Vec::new(),
+				docs: Vec::new(),
+			},
+			PinaPodEnumIr {
+				name: "OrderKind".to_owned(),
+				repr_size: 2,
+				variants: Vec::new(),
+				docs: Vec::new(),
+			},
+		];
+
+		// Direct enum, fixed array, nested fixed array, and fixed option sizing.
+		assert_eq!(field_size("Status", &enums, false), Some(1));
+		assert_eq!(field_size("OrderKind", &enums, false), Some(2));
+		assert_eq!(field_size("[Status; 4]", &enums, false), Some(4));
+		assert_eq!(field_size("[OrderKind; 4]", &enums, false), Some(8));
+		assert_eq!(field_size("[[OrderKind; 2]; 3]", &enums, false), Some(12));
+		assert_eq!(field_size("Option<OrderKind>", &enums, false), Some(3));
+
+		// Unwrapped Link inside Option and non-fixed Option/Array nodes.
+		let fixed_opt_link: TypeNode = OptionTypeNode {
+			fixed: Some(true),
+			prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+			item: Box::new(DefinedTypeLinkNode::new("OrderKind").into()),
+		}
+		.into();
+		assert_eq!(resolved_type_node_size(&fixed_opt_link, &enums), Some(3));
+
+		let fixed_opt_array: TypeNode = OptionTypeNode {
+			fixed: Some(true),
+			prefix: NumberTypeNode::le(NumberFormat::U16).into(),
+			item: Box::new(ArrayTypeNode::fixed(DefinedTypeLinkNode::new("OrderKind"), 3).into()),
+		}
+		.into();
+		assert_eq!(resolved_type_node_size(&fixed_opt_array, &enums), Some(8));
+
+		let dynamic_opt_link: TypeNode = OptionTypeNode {
+			fixed: None,
+			prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+			item: Box::new(DefinedTypeLinkNode::new("OrderKind").into()),
+		}
+		.into();
+		assert_eq!(resolved_type_node_size(&dynamic_opt_link, &enums), None);
+
+		let remainder_array: TypeNode =
+			ArrayTypeNode::remainder(DefinedTypeLinkNode::new("Status")).into();
+		assert_eq!(resolved_type_node_size(&remainder_array, &enums), None);
+
+		// Compact vs non-compact field sizing (fixed-capacity String<N> vs dynamic compact tail).
+		assert_eq!(field_size("String<64>", &enums, false), Some(65));
+		assert_eq!(field_size("String<64>", &enums, true), None);
+		assert_eq!(field_size("u32", &enums, true), Some(4));
+
+		// Account with enum array keeps exact offsets for every following field.
+		let enum_account = build_account_spec(
+			&AccountIr {
+				name: "OrderBook".to_owned(),
+				fields: vec![
+					FieldIr {
+						name: "statuses".to_owned(),
+						rust_type: "[Status; 4]".to_owned(),
+						docs: Vec::new(),
+					},
+					FieldIr {
+						name: "kind".to_owned(),
+						rust_type: "OrderKind".to_owned(),
+						docs: Vec::new(),
+					},
+					FieldIr {
+						name: "trailing".to_owned(),
+						rust_type: "u64".to_owned(),
+						docs: Vec::new(),
+					},
+				],
+				discriminator: DiscriminatorIr {
+					value: 3,
+					repr_size: 1,
+				},
+				docs: Vec::new(),
+				pda_name: None,
+			},
+			&enums,
+			0,
+		);
+		assert_eq!(enum_account.fields[0].offset, Some(1));
+		assert_eq!(enum_account.fields[0].size, Some(4));
+		assert_eq!(enum_account.fields[1].offset, Some(5));
+		assert_eq!(enum_account.fields[1].size, Some(2));
+		assert_eq!(enum_account.fields[2].offset, Some(7));
+		assert_eq!(enum_account.fields[2].size, Some(8));
+		assert_eq!(enum_account.total_size, Some(15));
+
+		// Real compact example keeps fixed header offsets while marking dynamic tails variable.
+		let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.parent()
+			.and_then(Path::parent)
+			.expect("workspace root");
+		let compact_spec = spec_project(&workspace_root.join("examples/compact_accounts_program"))
+			.expect("compact_accounts_program spec");
+		let journal = &compact_spec.accounts[0];
+		assert_eq!(journal.name, "Journal");
+		assert!(journal.compact);
+		assert_eq!(journal.total_size, None);
+		assert_eq!(journal.fields[0].offset, Some(2));
+		assert_eq!(journal.fields[0].size, Some(1));
+		assert_eq!(journal.fields[3].name, "featured_entry");
+		assert_eq!(journal.fields[3].offset, Some(39));
+		assert_eq!(journal.fields[3].size, Some(9));
+		assert_eq!(journal.fields[4].name, "title");
+		assert_eq!(journal.fields[4].offset, Some(48));
+		assert_eq!(journal.fields[4].size, None);
+		assert_eq!(journal.fields[5].offset, None);
+		assert_eq!(journal.fields[5].size, None);
+
+		// Slots with pda hints (is_pda = false) keep qedoverlay layout bindings
+		// without claiming enforced PDA seed checks in Markdown or Kani output.
+		let mut ir = sample_ir();
+		ir.instructions[0].arguments.push(FieldIr {
+			name: "memo".to_owned(),
+			rust_type: "String<16>".to_owned(),
+			docs: Vec::new(),
+		});
+		ir.instructions[1].accounts.push(InstructionAccountIr {
+			name: "hinted_config".to_owned(),
+			is_writable: false,
+			is_signer: false,
+			is_optional: false,
+			default_value: None,
+			is_pda: false,
+			pda_name: Some("config".to_owned()),
+			constraints: Vec::new(),
+			docs: Vec::new(),
+		});
+		ir.instructions[1].accounts.push(InstructionAccountIr {
+			name: "unnamed_pda".to_owned(),
+			is_writable: false,
+			is_signer: false,
+			is_optional: false,
+			default_value: None,
+			is_pda: true,
+			pda_name: None,
+			constraints: Vec::new(),
+			docs: Vec::new(),
+		});
+		let locks = crate::locks::analyze(&ir, &[]).expect("locks analysis");
+		let spec = build_spec(&ir, &locks, 1);
+		assert_eq!(spec.instructions[0].payload_size, Some(27)); // 1 disc + 1 ver + 8 u64 + 17 String<16>
+
+		let markdown = render_spec(&spec, SpecFormat::Markdown).expect("markdown");
+		assert!(markdown.contains("- `config` matches PDA `config`."));
+		assert!(!markdown.contains("- `hinted_config` matches PDA `config`."));
+		assert!(!markdown.contains("- `unnamed_pda` matches PDA"));
+
+		let kani = render_spec(&spec, SpecFormat::Kani).expect("kani");
+		assert!(kani.contains("`config` wrong PDA seeds or non-canonical bump (`config`)"));
+		assert!(!kani.contains("`hinted_config` wrong PDA seeds"));
+		assert!(!kani.contains("`unnamed_pda` wrong PDA seeds"));
+
+		let overlay = render_spec(&spec, SpecFormat::QedOverlay).expect("qedoverlay");
+		assert!(overlay.contains("hintedConfig = \"config\""));
 	}
 
 	#[test]
