@@ -26,13 +26,13 @@ const SYSVAR_OWNER: Address = address!("Sysvar1111111111111111111111111111111111
 /// Mirrors the exact contiguous `[RuntimeAccount | data...]` layout Pinocchio's
 /// `AccountView` expects without invoking heap allocation or runtime syscalls.
 #[repr(C)]
-struct ProofAccount<const N: usize> {
-	header: RuntimeAccount,
-	data: [u8; N],
+pub(super) struct ProofAccount<const N: usize> {
+	pub(super) header: RuntimeAccount,
+	pub(super) data: [u8; N],
 }
 
 impl<const N: usize> ProofAccount<N> {
-	fn symbolic(data_len: u64) -> Self {
+	pub(super) fn symbolic(data_len: u64) -> Self {
 		let is_signer: bool = kani::any();
 		let is_writable: bool = kani::any();
 		let executable: bool = kani::any();
@@ -57,7 +57,7 @@ impl<const N: usize> ProofAccount<N> {
 		}
 	}
 
-	fn view(&mut self) -> AccountView {
+	pub(super) fn view(&mut self) -> AccountView {
 		// SAFETY: `ProofAccount<N>` is `repr(C)` and `data` immediately follows
 		// `header`. Callers keep `header.data_len <= N` before dereferencing
 		// account bytes through the returned `AccountView`.
