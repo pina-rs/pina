@@ -2,11 +2,13 @@
 
 ## Choose the smallest useful layer
 
-- Pure parsing, arithmetic, and state-transition logic: ordinary Rust unit tests.
+- Pure parsing, arithmetic, and state-transition logic: ordinary Rust unit tests and stateful `proptest` suites.
 - Account metadata, instruction execution, and expected `ProgramError` values: Mollusk or the project's established VM harness.
 - Entrypoint, deployment, linker, or serialized-program behavior: an SBF build plus an integration test.
 - Public macro or IDL changes: fixture tests and generated-artifact drift checks.
 - Layout or borrowing invariants: focused boundary tests; use Miri only when the repository already supports it or the task specifically warrants it.
+- Bit-precise guard, checked-math, and compact-sizing invariants: `#[cfg(kani)]` proof harnesses (scaffolded with `pina spec --format kani`).
+- Compiled sBPF v3 bytecode proofs: export logical-PC traces via `pina profile trace --export-pcs <DIR>` and scaffold overlays via `pina spec --format qedoverlay` (or `--format cvlr` for out-of-tree Certora CVLR). Keep external verifiers out-of-tree and never claim a proof covers properties outside its TCB or replaces an audit.
 
 Test the rejected path as well as the successful path for authorization and validation changes. Verify that failed instructions leave relevant account data and lamports unchanged.
 

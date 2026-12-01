@@ -52,7 +52,7 @@ Read [references/program-authoring.md](references/program-authoring.md) before c
 - Project creation, dependency features, entrypoint wiring, or workspace layout: read [references/project-setup.md](references/project-setup.md).
 - Accounts, instructions, discriminators, PDAs, declarative `#[pina(validate(...))]` rules, manual validation, CPI, resize, or close behavior: read [references/program-authoring.md](references/program-authoring.md).
 - Version envelopes, the `--auto` policy and version width, `pina migrations` create/check/status workflows, publication state, budget failures, or legacy adoption: read [references/migrations.md](references/migrations.md).
-- CLI discovery, project diagnostics, program keys, IDL extraction, Codama client generation, terminal docs, completions, or profiling: read [references/cli-and-codegen.md](references/cli-and-codegen.md).
-- Unit, Mollusk, SBF, generated-artifact, or release checks: read [references/testing.md](references/testing.md).
+- CLI discovery, project diagnostics, program keys, IDL extraction, Codama client generation, formal spec scaffolding (`pina spec`), terminal docs, completions, or profiling (`pina profile trace --export-pcs`): read [references/cli-and-codegen.md](references/cli-and-codegen.md).
+- Unit, Mollusk, SBF, Kani, proptest, bytecode-proof (`qedsvm`), generated-artifact, or release checks: read [references/testing.md](references/testing.md).
 
 Do not load every reference for routine edits.

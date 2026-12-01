@@ -1,6 +1,6 @@
 # Spec Cards
 
-A **Spec Card** turns prose from Pina's [Security Model](../security-model.md) and [Production Readiness](../production-readiness.md) guide into explicit, reviewable invariants tied directly to the verification layers that enforce them.
+A **Spec Card** turns prose from Pina's [Security Model](../security-model.md) and [Production Readiness](../production-readiness.md) guide into explicit, reviewable invariants tied directly to the verification layers that enforce them. Generate a starting Spec Card or verifier skeleton for any Pina program with [`pina spec`](../cli/spec.md), and see [Provable Programs](../provable-programs.md) for the end-to-end verification workflow.
 
 Every Spec Card states:
 

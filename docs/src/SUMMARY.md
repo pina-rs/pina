@@ -29,6 +29,7 @@
   - [Run Security Lints](./cli/lint.md)
   - [Report Write Locks](./cli/locks.md)
   - [Map a Program](./cli/map.md)
+  - [Generate Formal Specs](./cli/spec.md)
   - [Build a Program](./cli/build.md)
   - [Manage ABI migrations](./cli/migrations.md)
   - [Verify a Deployed Program](./cli/verify.md)
@@ -65,6 +66,7 @@
 # Security
 
 - [Security Model](./security-model.md)
+- [Provable Programs](./provable-programs.md)
 - [Spec Cards](./specs/index.md)
   - [Framework Invariants](./specs/framework-invariants.md)
   - [Counter Program](./specs/counter-program.md)

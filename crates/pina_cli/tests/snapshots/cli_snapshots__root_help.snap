@@ -23,6 +23,8 @@ Commands:
           Report which instructions can never run in parallel
   map
           Render an interactive map of the program's instructions and account locks
+  spec
+          Generate formal specification cards and verifier skeletons from the current program
   migrations
           Create and verify checked-in ABI migrations
   abi

@@ -1,0 +1,54 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - spec
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Generate formal specification cards and verifier skeletons from the current program.
+
+Parses the program's accounts, PDAs, instructions, errors, migration envelopes, and static write-lock report into reviewable verification artifacts: Markdown Spec Cards (`markdown`), Rust `#[cfg(kani)]` guard harnesses (`kani`), `qedsvm` v0.11.0 `.qedoverlay.toml` scaffolds (`qedoverlay`), Certora CVLR rule skeletons (`cvlr`), or versioned JSON (`json`). Economic invariants remain explicit `TODO(human)` markers.
+
+Usage: pina spec [OPTIONS]
+
+Options:
+  -p, --project <DIR>
+          Directory inside the project to discover. Defaults to the current directory
+
+      --format <FORMAT>
+          Specification output format
+
+          Possible values:
+          - markdown:   Human-readable Markdown Spec Cards with exact byte offsets and TODO(human) invariants
+          - kani:       Rust `#[cfg(kani)]` entrypoint-guard harnesses and negative-test checklist
+          - qedoverlay: `qedsvm` v0.11.0 `.qedoverlay.toml` skeleton with account field offset hints
+          - cvlr:       Certora Solana Prover CVLR rule skeleton (out-of-tree GPLv3 verifier)
+          - json:       Stable, versioned machine-readable JSON document
+          
+          [default: markdown]
+
+      --instruction <NAME>
+          Restrict output to a single instruction (any case style)
+
+  -o, --output <FILE>
+          Write the rendered specification atomically to FILE instead of stdout
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  pina spec
+  pina spec --project ./examples/counter_program
+  pina spec --format kani --instruction increment
+  pina spec --format qedoverlay --output ./proofs/program.qedoverlay.toml
+  pina spec --format cvlr --output ./certora/spec.rs
+  pina spec --format json
+
+Output:
+  Writes to stdout unless --output names a destination file. When --output is supplied, stdout carries only the written path and progress goes to stderr.
+
+----- stderr -----

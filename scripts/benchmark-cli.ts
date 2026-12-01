@@ -35,6 +35,10 @@ const COMMANDS = [
 		// cache, so a tree written by an older revision would abort the run.
 		clean: "target/benchmark/clients/cli-rust",
 	},
+	{
+		id: "spec generation (JSON)",
+		args: ["spec", "--project", "examples/counter_program", "--format", "json"],
+	},
 ] as const;
 
 interface HyperfineResult {
