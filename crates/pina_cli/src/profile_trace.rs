@@ -596,6 +596,183 @@ pub fn write_html_report(run: &TraceRun) -> Result<PathBuf, TraceError> {
 	Ok(run.layout.report.clone())
 }
 
+/// Schema version of the `manifest.json` written by [`export_pcs_traces`].
+pub const PCS_MANIFEST_SCHEMA_VERSION: u32 = 1;
+
+/// One exported `.pcs` trace file recorded in [`PcsExportManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedPcsTrace {
+	/// Display label from [`TraceReport::instructions`].
+	pub name: String,
+	/// Resolved instruction name, when matched.
+	pub instruction: Option<String>,
+	/// File name relative to the export directory (`<program>_<path>.pcs`).
+	pub file: String,
+	/// Recording ids that followed this exact execution path.
+	pub trace_ids: Vec<String>,
+	/// Number of logical program-counter steps written to the `.pcs` file.
+	pub steps: usize,
+}
+
+/// Summary document written to `manifest.json` alongside exported `.pcs` files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcsExportManifest {
+	/// Always [`PCS_MANIFEST_SCHEMA_VERSION`].
+	pub schema_version: u32,
+	/// Program name.
+	pub program: String,
+	/// Lowercase hex SHA-256 of the traced `.so` executable.
+	pub executable_sha256: String,
+	/// Whether `.text` contained two-slot `lddw` instructions remapped to logical PCs.
+	pub remapped_wide_instructions: bool,
+	/// How the traced build's `.text` compares with the release build, when known.
+	pub release_build: Option<ReleaseComparison>,
+	/// Exported per-path `.pcs` files in report order.
+	pub traces: Vec<ExportedPcsTrace>,
+}
+
+/// Export one logical-PC `.pcs` file per path in `run.report` plus a
+/// `manifest.json` index into `output_dir`.
+///
+/// File names follow `<program>_<path>.pcs` (compatible with `qedrecover
+/// --trace` and `qedlift --trace` / `--transition`), with raw 8-byte slot PCs
+/// mapped to logical instruction indices via
+/// [`pina_profile::trace::LogicalPcMap`].
+///
+/// # Errors
+///
+/// Returns an error when `output_dir` traverses a link, cannot be created, the
+/// traced ELF or trace files cannot be read, a profile's recording is missing,
+/// a recorded PC lies outside `.text`, or any file write fails.
+pub fn export_pcs_traces(
+	run: &TraceRun,
+	trace_dir: &Path,
+	output_dir: &Path,
+) -> Result<PcsExportManifest, TraceError> {
+	if crate::path_security::has_untrusted_link_component(output_dir)
+		.map_err(prepare_error(output_dir))?
+	{
+		return Err(TraceError::UnsafeOutput {
+			path: output_dir.to_path_buf(),
+		});
+	}
+
+	std::fs::create_dir_all(output_dir).map_err(prepare_error(output_dir))?;
+
+	let pc_map = pina_profile::trace::LogicalPcMap::from_elf(&run.layout.program)?;
+	let recorded = pina_profile::trace::read_trace_dir(trace_dir)?;
+	let matching: BTreeMap<&str, &pina_profile::trace::RecordedTrace> = recorded
+		.iter()
+		.filter(|trace| {
+			trace.executable_sha256.as_deref() == Some(run.report.executable_sha256.as_str())
+		})
+		.map(|trace| (trace.id.as_str(), trace))
+		.collect();
+
+	let mut used_names = BTreeSet::new();
+	let mut exported = Vec::with_capacity(run.report.instructions.len());
+
+	for profile in &run.report.instructions {
+		let trace = profile
+			.trace_ids
+			.first()
+			.and_then(|id| matching.get(id.as_str()).copied())
+			.ok_or_else(|| {
+				pina_profile::trace::TraceError::Malformed {
+					path: trace_dir.to_path_buf(),
+					message: format!(
+						"recorded trace for {:?} is missing from {}",
+						profile.name,
+						trace_dir.display()
+					),
+				}
+			})?;
+		let pcs = pina_profile::trace::logical_pcs(trace, &pc_map, &run.layout.program)?;
+		let file = unique_pcs_file_name(&run.report.program, &profile.name, &mut used_names);
+		let program_line = format!("program: {}", run.report.program);
+		let path_line = format!("path: {}", profile.name);
+		let sha_line = format!("executable_sha256: {}", run.report.executable_sha256);
+		let ids_line = format!("trace_ids: {}", profile.trace_ids.join(", "));
+		let contents = pina_profile::trace::format_pcs(
+			&pcs,
+			&[
+				&program_line,
+				&path_line,
+				&sha_line,
+				&ids_line,
+				"pc_mode: logical",
+			],
+		);
+
+		write_output(&output_dir.join(&file), contents.as_bytes())?;
+		exported.push(ExportedPcsTrace {
+			name: profile.name.clone(),
+			instruction: profile.instruction.clone(),
+			file,
+			trace_ids: profile.trace_ids.clone(),
+			steps: pcs.len(),
+		});
+	}
+
+	let manifest = PcsExportManifest {
+		schema_version: PCS_MANIFEST_SCHEMA_VERSION,
+		program: run.report.program.clone(),
+		executable_sha256: run.report.executable_sha256.clone(),
+		remapped_wide_instructions: pc_map.has_wide_instructions(),
+		release_build: run.report.release_build,
+		traces: exported,
+	};
+	let mut manifest_json =
+		serde_json::to_string_pretty(&manifest).map_err(TraceError::SerializeReport)?;
+	manifest_json.push('\n');
+	write_output(&output_dir.join("manifest.json"), manifest_json.as_bytes())?;
+
+	Ok(manifest)
+}
+
+fn sanitize_pcs_segment(raw: &str) -> String {
+	let mut segment = String::with_capacity(raw.len());
+	let mut previous_underscore = true;
+
+	for character in raw.chars() {
+		if character.is_ascii_alphanumeric() {
+			segment.push(character.to_ascii_lowercase());
+			previous_underscore = false;
+		} else if !previous_underscore {
+			segment.push('_');
+			previous_underscore = true;
+		}
+	}
+
+	let trimmed = segment.trim_end_matches('_');
+
+	if trimmed.is_empty() {
+		"path".to_owned()
+	} else {
+		trimmed.to_owned()
+	}
+}
+
+fn unique_pcs_file_name(program: &str, profile_name: &str, used: &mut BTreeSet<String>) -> String {
+	let stem = format!(
+		"{}_{}",
+		sanitize_pcs_segment(program),
+		sanitize_pcs_segment(profile_name),
+	);
+	let initial = format!("{stem}.pcs");
+
+	if used.insert(initial.clone()) {
+		return initial;
+	}
+
+	(2_usize..=used.len().saturating_add(2))
+		.map(|suffix| format!("{stem}_{suffix}.pcs"))
+		.find(|candidate| used.insert(candidate.clone()))
+		.unwrap_or(initial)
+}
+
 /// Render the HTML report around the template.
 ///
 /// The data is embedded as JSON in a `<script type="application/json">`
@@ -1156,5 +1333,106 @@ mod tests {
 			),
 			"{warning}"
 		);
+	}
+
+	#[test]
+	fn pcs_file_name_sanitizes_and_disambiguates_collisions() {
+		assert_eq!(sanitize_pcs_segment("Counter-Program"), "counter_program");
+		assert_eq!(sanitize_pcs_segment("increment #2"), "increment_2");
+		assert_eq!(sanitize_pcs_segment("---"), "path");
+
+		let mut used = BTreeSet::new();
+		assert_eq!(
+			unique_pcs_file_name("counter_program", "increment", &mut used),
+			"counter_program_increment.pcs"
+		);
+		assert_eq!(
+			unique_pcs_file_name("counter_program", "increment", &mut used),
+			"counter_program_increment_2.pcs"
+		);
+		assert_eq!(
+			unique_pcs_file_name("counter_program", "increment", &mut used),
+			"counter_program_increment_3.pcs"
+		);
+	}
+
+	#[test]
+	fn export_pcs_traces_writes_files_and_fails_closed_on_links_or_missing_traces() {
+		let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.parent()
+			.and_then(Path::parent)
+			.expect("workspace root");
+		let fixtures = workspace_root.join("crates/pina_profile/tests/fixtures/trace");
+		let counter_dir = workspace_root.join("examples/counter_program");
+
+		let temp = tempfile::tempdir().expect("temp dir");
+		let target_dir = fs::canonicalize(temp.path()).expect("canon");
+		let mut project = Project::discover(&counter_dir).expect("discover");
+		project.target_dir = target_dir.join("target");
+		let layout = TraceLayout::new(&project);
+		fs::create_dir_all(&layout.program_dir).expect("mkdir");
+		fs::copy(fixtures.join("counter_program.so"), &layout.program).expect("copy .so");
+		fs::copy(
+			fixtures.join("counter_program.so.debug"),
+			&layout.debug_program,
+		)
+		.expect("copy debug .so");
+
+		let program =
+			TracedProgram::load(&layout.program, &layout.debug_program).expect("load program");
+		let traces_dir = fixtures.join("traces");
+		let recorded = pina_profile::trace::read_trace_dir(&traces_dir).expect("read traces");
+		let mut trace_report = pina_profile::trace_report::analyze_traces(&recorded, &program);
+		let mut warnings = Vec::new();
+		name_instructions(&project, &mut trace_report, &mut warnings);
+
+		let run = TraceRun {
+			workspace: project.workspace_layout().expect("workspace"),
+			project,
+			layout,
+			report: trace_report,
+			warnings,
+		};
+
+		let export_dir = target_dir.join("pcs-out");
+		let manifest = export_pcs_traces(&run, &traces_dir, &export_dir).expect("export pcs");
+		assert_eq!(manifest.schema_version, PCS_MANIFEST_SCHEMA_VERSION);
+		assert_eq!(manifest.program, "counter_program");
+		assert!(manifest.remapped_wide_instructions);
+		assert_eq!(manifest.traces.len(), 2);
+		assert_eq!(manifest.traces[0].file, "counter_program_increment.pcs");
+		assert_eq!(manifest.traces[1].file, "counter_program_initialize.pcs");
+
+		let increment_pcs = fs::read_to_string(export_dir.join("counter_program_increment.pcs"))
+			.expect("read increment.pcs");
+		assert!(increment_pcs.contains("# program: counter_program"));
+		assert!(increment_pcs.contains("# pc_mode: logical"));
+		let pc_lines: Vec<u64> = increment_pcs
+			.lines()
+			.filter(|line| !line.starts_with('#') && !line.is_empty())
+			.map(|line| line.parse::<u64>().expect("parse pc"))
+			.collect();
+		assert_eq!(pc_lines.len(), manifest.traces[0].steps);
+		assert!(export_dir.join("manifest.json").is_file());
+
+		// Missing recording in trace_dir must fail closed.
+		let empty_traces = target_dir.join("empty-traces");
+		fs::create_dir_all(&empty_traces).expect("mkdir");
+		let missing_error = export_pcs_traces(&run, &empty_traces, &target_dir.join("pcs-missing"))
+			.expect_err("missing trace recording must fail");
+		assert!(
+			matches!(missing_error, TraceError::Trace(_))
+				&& missing_error.to_string().contains("is missing"),
+			"{missing_error}"
+		);
+
+		#[cfg(unix)]
+		{
+			let linked = target_dir.join("pcs-link");
+			std::os::unix::fs::symlink(&export_dir, &linked).expect("symlink");
+			let refused = export_pcs_traces(&run, &traces_dir, &linked)
+				.expect_err("symlinked export dir must be refused");
+			assert!(matches!(refused, TraceError::UnsafeOutput { .. }));
+		}
 	}
 }

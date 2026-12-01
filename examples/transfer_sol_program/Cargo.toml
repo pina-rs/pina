@@ -22,5 +22,15 @@ bpf-entrypoint = []
 [dependencies]
 pina = { workspace = true, features = ["logs", "derive"] }
 
+[dev-dependencies]
+# The tests/ integration tests include src/lib.rs with #[path] (the program
+# is a cdylib only), so the pina features the included source needs must be
+# visible to the test targets too.
+mollusk-svm = { workspace = true, default-features = true, features = ["register-tracing"] }
+pina = { workspace = true, features = ["logs", "derive"] }
+solana-account = { workspace = true, default-features = true }
+solana-instruction = { workspace = true, default-features = true }
+solana-pubkey = { workspace = true, default-features = true }
+
 [lints]
 workspace = true

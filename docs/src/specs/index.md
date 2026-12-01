@@ -37,4 +37,5 @@ Keep these boundaries explicit on every program built with Pina:
 - [Framework Invariants](./framework-invariants.md) — core guarantees in `crates/pina`
 - [Counter Program](./counter-program.md) — `examples/counter_program` (`Initialize`, `Increment`)
 - [Transfer SOL Program](./transfer-sol-program.md) — `examples/transfer_sol_program` (`CpiTransfer`, `DirectTransfer`)
+- [Prop AMM Program](./prop-amm-program.md) — `examples/prop_amm_program` (`Initialize`, `Update`, `RotateAuthority`)
 - [Escrow Program](./escrow-program.md) — `examples/escrow_program` (`Make`, `Take`, `Cancel`)

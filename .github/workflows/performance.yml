@@ -48,7 +48,6 @@ jobs:
     timeout-minutes: 25
     runs-on: ubuntu-24.04
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/performance-build/programs
       XDG_CACHE_HOME: ${{ github.workspace }}/.cache
     steps:
       - name: checkout repository
@@ -92,8 +91,13 @@ jobs:
         run: git worktree add --detach ../pina-performance-base "$BASE_SHA"
         shell: bash
 
+      # Separate target dirs: sharing one makes cargo reuse the base build's
+      # pina_profile rlib for the head build when only content (not mtime)
+      # differs, failing the head pina_cli build on new pina_profile symbols.
       - name: profile base programs
         if: ${{ steps.base-profiles-cache.outputs.cache-hit != 'true' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/performance-build/programs/base
         run: |
           node ./scripts/profile-tracked-examples.ts \
             "$GITHUB_WORKSPACE/../pina-performance-base" \
@@ -101,6 +105,8 @@ jobs:
         shell: bash
 
       - name: profile head programs
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/performance-build/programs/head
         run: |
           node ./scripts/profile-tracked-examples.ts \
             "$GITHUB_WORKSPACE" \

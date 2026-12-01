@@ -40,6 +40,9 @@ Options:
   -o, --output <FILE>
           Write the selected output to FILE instead of stdout
 
+      --export-pcs <DIR>
+          Export per-path logical PC traces (`<program>_<path>.pcs` and `manifest.json`) to DIR for external sBPF bytecode verifiers such as `qedsvm`
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -50,6 +53,7 @@ Examples:
   pina profile trace --json -o ./trace.json
   pina profile trace --folded > ./stacks.folded
   pina profile trace --trace-dir ./target/pina/trace/traces
+  pina profile trace --export-pcs ./target/pina/trace/pcs
 
 Cost model:
   Every executed SBF instruction costs 1 CU. The runtime charges syscalls separately; they are listed by name and call site but their charges are not included.

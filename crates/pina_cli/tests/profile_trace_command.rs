@@ -623,3 +623,59 @@ fn workflow_labels_traces_by_id_when_the_program_cannot_be_parsed() {
 		"{json}"
 	);
 }
+
+#[test]
+fn export_pcs_writes_per_path_traces_and_respects_instruction_filter() {
+	let target = traced_target(Release::Identical);
+	let export_all = target.path().join("pcs-all");
+	let output = run(trace_command(target.path(), &fixtures().join("traces"))
+		.arg("--json")
+		.arg("--export-pcs")
+		.arg(&export_all));
+	let stderr = text(&output.stderr);
+	assert!(output.status.success(), "stderr: {stderr}");
+	assert!(
+		stderr.contains("Exported 2 .pcs traces"),
+		"stderr: {stderr}"
+	);
+	assert!(export_all.join("counter_program_increment.pcs").is_file());
+	assert!(export_all.join("counter_program_initialize.pcs").is_file());
+
+	let manifest: serde_json::Value = serde_json::from_str(
+		&fs::read_to_string(export_all.join("manifest.json"))
+			.unwrap_or_else(|error| panic!("read manifest: {error}")),
+	)
+	.unwrap_or_else(|error| panic!("parse manifest: {error}"));
+	assert_eq!(manifest["schemaVersion"], 1);
+	assert_eq!(manifest["program"], "counter_program");
+	assert_eq!(manifest["remappedWideInstructions"], true);
+	assert_eq!(manifest["releaseBuild"]["identicalText"], true);
+	assert_eq!(manifest["traces"].as_array().map(Vec::len), Some(2));
+
+	// Filtering with --instruction exports only the matching .pcs trace.
+	let export_one = target.path().join("pcs-one");
+	let filtered = run(trace_command(target.path(), &fixtures().join("traces"))
+		.args(["--json", "--instruction", "increment", "--export-pcs"])
+		.arg(&export_one));
+	let filtered_stderr = text(&filtered.stderr);
+	assert!(filtered.status.success(), "stderr: {filtered_stderr}");
+	assert!(
+		filtered_stderr.contains("Exported 1 .pcs trace "),
+		"stderr: {filtered_stderr}"
+	);
+	assert!(export_one.join("counter_program_increment.pcs").is_file());
+	assert!(!export_one.join("counter_program_initialize.pcs").exists());
+
+	// A regular file blocking the --export-pcs directory fails cleanly.
+	let blocked = target.path().join("blocked-pcs");
+	fs::write(&blocked, b"not a directory").expect("write blocking file");
+	let failed = run(trace_command(target.path(), &fixtures().join("traces"))
+		.args(["--json", "--export-pcs"])
+		.arg(&blocked));
+	assert_eq!(failed.status.code(), Some(1));
+	assert!(
+		text(&failed.stderr).contains("failed to prepare"),
+		"stderr: {}",
+		text(&failed.stderr)
+	);
+}
