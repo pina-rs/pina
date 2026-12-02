@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolveCargoTargetDir } from "./cargo-target-dir.ts";
 import { findExecutable } from "./find-executable.ts";
-import { assertSbpfV3 } from "./sbpf-elf.ts";
+import { assertSbpfV0, assertSbpfV3 } from "./sbpf-elf.ts";
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(SCRIPT_DIRECTORY, "..");
@@ -133,6 +133,67 @@ const PROGRAM_E2E_SBF_TARGETS: ReadonlyArray<{
 		alias: "build-vesting-program",
 	},
 ];
+
+const RELEASE_SBF_ARCH = "v3";
+const RELEASE_SBF_OUT_DIR = "target/deploy";
+
+/**
+ * `@blueshift-gg/quasar-svm` 0.1.12 is the newest published package. Its
+ * native loader (0.1.5) rejects SBPF v3 ELFs with
+ * `FailedToParse("invalid file header")`, and `QuasarSvmConfig` only toggles
+ * bundled SPL programs. These are the programs `codama/tests/quasar-svm`
+ * loads from disk. Program-e2e rebuilds them with `--arch v0` into a
+ * separate directory. Release builds and the other e2e suites keep the v3
+ * artifacts in `target/deploy`. Explicit `v0` is required: cargo-build-sbf
+ * 4.4 and newer default to v3 when `--arch` is omitted.
+ */
+const QUASAR_SVM_SBF_ARCH = "v0";
+export const QUASAR_SVM_SBF_OUT_DIR = "target/deploy-quasar-svm";
+const QUASAR_SVM_SBF_MANIFESTS = [
+	"examples/escrow_program/Cargo.toml",
+	"examples/role_registry_program/Cargo.toml",
+	"examples/staking_rewards_program/Cargo.toml",
+	"examples/vesting_program/Cargo.toml",
+] as const;
+
+export function programE2eCargoBuildSbfArgs(input: {
+	toolsFlag: string;
+	toolsVersion: string;
+	arch: string;
+	manifest: string;
+	outDir: string;
+	features: string;
+}): string[] {
+	return [
+		input.toolsFlag,
+		"--tools-version",
+		input.toolsVersion,
+		"--arch",
+		input.arch,
+		"--manifest-path",
+		input.manifest,
+		"--sbf-out-dir",
+		input.outDir,
+		"--features",
+		input.features,
+	];
+}
+
+export function quasarSvmSbfTargets(): Array<
+	(typeof PROGRAM_E2E_SBF_TARGETS)[number]
+> {
+	const targets = PROGRAM_E2E_SBF_TARGETS.filter((target) =>
+		(QUASAR_SVM_SBF_MANIFESTS as readonly string[]).includes(target.manifest)
+	);
+
+	if (targets.length !== QUASAR_SVM_SBF_MANIFESTS.length) {
+		throw new Error(
+			"quasar-svm SBF manifests are missing from PROGRAM_E2E_SBF_TARGETS",
+		);
+	}
+
+	return targets;
+}
 
 interface RunOptions {
 	cwd?: string;
@@ -991,33 +1052,39 @@ function taskTestSurfpool(): void {
 	);
 }
 
-function assertBuiltProgram(manifest: string): void {
+function sbfArtifactPath(outDir: string, manifest: string): string {
 	const name = basename(dirname(manifest));
-	const deploy = join(REPO_ROOT, "target/deploy");
+	const deploy = isAbsolute(outDir) ? outDir : join(REPO_ROOT, outDir);
 	const direct = join(deploy, `${name}.so`);
 	const library = join(deploy, `lib${name}.so`);
 
 	if (existsSync(direct)) {
-		assertSbpfV3(direct);
-		return;
+		return direct;
 	}
 
 	if (existsSync(library)) {
-		assertSbpfV3(library);
-		return;
+		return library;
 	}
 
 	throw new Error(`no SBF artifact for ${name} in ${deploy}`);
 }
 
-function taskTestProgramE2e(): void {
-	run("cargo", [
-		"test",
-		"--locked",
-		...PROGRAM_E2E_UNIT_PACKAGES.flatMap((pkg) => ["-p", pkg]),
-	]);
+function assertBuiltProgram(manifest: string): void {
+	assertSbpfV3(sbfArtifactPath(RELEASE_SBF_OUT_DIR, manifest));
+}
 
-	const env = ensureHomeOutsideRepo(process.env);
+function assertQuasarSvmProgram(manifest: string): void {
+	assertSbpfV0(sbfArtifactPath(QUASAR_SVM_SBF_OUT_DIR, manifest));
+	assertBuiltProgram(manifest);
+}
+
+function buildProgramE2eSbfTargets(
+	env: NodeJS.ProcessEnv,
+	targets: ReadonlyArray<(typeof PROGRAM_E2E_SBF_TARGETS)[number]>,
+	arch: string,
+	outDir: string,
+	verify: (manifest: string) => void,
+): void {
 	const toolsVersion = env.SBF_TOOLS_VERSION ?? SBF_TOOLS_VERSION_DEFAULT;
 
 	if (process.platform === "linux") {
@@ -1028,33 +1095,79 @@ function taskTestProgramE2e(): void {
 		let toolsFlag = preinstalled
 			? "--skip-tools-install"
 			: "--force-tools-install";
-		for (const target of PROGRAM_E2E_SBF_TARGETS) {
+
+		for (const target of targets) {
 			run(
 				executable,
-				[
+				programE2eCargoBuildSbfArgs({
 					toolsFlag,
-					"--tools-version",
 					toolsVersion,
-					"--arch",
-					"v3",
-					"--manifest-path",
-					target.manifest,
-					"--sbf-out-dir",
-					"target/deploy",
-					"--features",
-					target.features,
-				],
+					arch,
+					manifest: target.manifest,
+					outDir,
+					features: target.features,
+				}),
 				{ env },
 			);
 			toolsFlag = "--skip-tools-install";
-			assertBuiltProgram(target.manifest);
+			verify(target.manifest);
 		}
-	} else {
-		for (const target of PROGRAM_E2E_SBF_TARGETS) {
-			run("cargo", [target.alias], { env });
-			assertBuiltProgram(target.manifest);
-		}
+
+		return;
 	}
+
+	if (arch === RELEASE_SBF_ARCH && outDir === RELEASE_SBF_OUT_DIR) {
+		for (const target of targets) {
+			run("cargo", [target.alias], { env });
+			verify(target.manifest);
+		}
+
+		return;
+	}
+
+	const located = findExecutable("cargo-build-sbf", env);
+	if (located === undefined) {
+		throw new Error("cargo-build-sbf is not available on PATH");
+	}
+
+	let toolsFlag = hasCompletePreinstalledPlatformTools(env, toolsVersion)
+		? "--skip-tools-install"
+		: "--force-tools-install";
+
+	for (const target of targets) {
+		run(
+			located,
+			programE2eCargoBuildSbfArgs({
+				toolsFlag,
+				toolsVersion,
+				arch,
+				manifest: target.manifest,
+				outDir,
+				features: target.features,
+			}),
+			{ env },
+		);
+		toolsFlag = "--skip-tools-install";
+		verify(target.manifest);
+	}
+}
+
+function taskTestProgramE2e(): void {
+	run("cargo", [
+		"test",
+		"--locked",
+		...PROGRAM_E2E_UNIT_PACKAGES.flatMap((pkg) => ["-p", pkg]),
+	]);
+
+	const env = ensureHomeOutsideRepo(process.env);
+
+	buildProgramE2eSbfTargets(
+		env,
+		PROGRAM_E2E_SBF_TARGETS,
+		RELEASE_SBF_ARCH,
+		RELEASE_SBF_OUT_DIR,
+		assertBuiltProgram,
+	);
 
 	run(
 		"cargo",
@@ -1138,6 +1251,15 @@ function taskTestProgramE2e(): void {
 		{ cwd: litesvmDir, env: sbfEnv },
 	);
 
+	const quasarOutDir = join(REPO_ROOT, QUASAR_SVM_SBF_OUT_DIR);
+	buildProgramE2eSbfTargets(
+		env,
+		quasarSvmSbfTargets(),
+		QUASAR_SVM_SBF_ARCH,
+		quasarOutDir,
+		assertQuasarSvmProgram,
+	);
+
 	const quasarSvmDir = join(REPO_ROOT, "codama/tests/quasar-svm");
 	run("pnpm", ["--dir", quasarSvmDir, "install", "--frozen-lockfile"], { env });
 	run(
@@ -1148,7 +1270,7 @@ function taskTestProgramE2e(): void {
 			"--pool",
 			"threads",
 		],
-		{ cwd: quasarSvmDir, env: sbfEnv },
+		{ cwd: quasarSvmDir, env: { ...env, SBF_OUT_DIR: quasarOutDir } },
 	);
 }
 

@@ -7,9 +7,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+	assertSbpfV0,
 	assertSbpfV3,
 	assertSbpfV3InDirectory,
 	readElfFlags,
+	SBPF_V0_FLAGS,
 	SBPF_V3_FLAGS,
 } from "../sbpf-elf.ts";
 
@@ -39,6 +41,17 @@ test("readElfFlags reads a little-endian ELF64 e_flags field", () => {
 	const classMismatch = elf(3);
 	classMismatch[4] = 1;
 	assert.throws(() => readElfFlags(classMismatch), /unsupported ELF class/);
+});
+
+test("assertSbpfV0 accepts only e_flags 0x0", () => {
+	const directory = mkdtempSync(join(tmpdir(), "sbpf-v0-"));
+	const program = join(directory, "escrow_program.so");
+	writeFileSync(program, elf(SBPF_V0_FLAGS));
+	assert.doesNotThrow(() => assertSbpfV0(program));
+
+	const v3 = join(directory, "v3.so");
+	writeFileSync(v3, elf(SBPF_V3_FLAGS));
+	assert.throws(() => assertSbpfV0(v3), /e_flags is 0x3, expected 0x0/);
 });
 
 test("assertSbpfV3 accepts only e_flags 0x3", () => {
