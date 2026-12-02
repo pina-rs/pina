@@ -12,6 +12,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+export const SBPF_V0_FLAGS = 0x0;
 export const SBPF_V3_FLAGS = 0x3;
 
 const ELF_MAGIC = [0x7f, 0x45, 0x4c, 0x46];
@@ -50,14 +51,24 @@ export function readElfFlags(bytes: Uint8Array): number {
 	);
 }
 
-export function assertSbpfV3(file: string): void {
+function assertSbpfFlags(file: string, expected: number, label: string): void {
 	const flags = readElfFlags(readFileSync(file));
 
-	if (flags !== SBPF_V3_FLAGS) {
+	if (flags !== expected) {
+		const actual = `0x${flags.toString(16)}`;
+		const wanted = `0x${expected.toString(16)}`;
 		throw new Error(
-			`${file} ELF e_flags is 0x${flags.toString(16)}, expected 0x3 (SBPF v3)`,
+			`${file} ELF e_flags is ${actual}, expected ${wanted} (${label})`,
 		);
 	}
+}
+
+export function assertSbpfV0(file: string): void {
+	assertSbpfFlags(file, SBPF_V0_FLAGS, "SBPF v0");
+}
+
+export function assertSbpfV3(file: string): void {
+	assertSbpfFlags(file, SBPF_V3_FLAGS, "SBPF v3");
 }
 
 export function assertSbpfV3InDirectory(directory: string): string[] {
