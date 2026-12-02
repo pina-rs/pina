@@ -41,7 +41,9 @@ pub mod tools;
 pub mod ui;
 pub mod verification;
 pub mod verify_audit;
+pub mod verify_builder;
 pub mod verify_schema;
+pub mod verify_toolchains;
 pub mod workflow;
 
 mod dart_client;

@@ -53,6 +53,10 @@ const COMMANDS = [
 			"--json",
 		],
 	},
+	{
+		id: "verify toolchains (JSON)",
+		args: ["verify", "toolchains", "--json"],
+	},
 ] as const;
 
 interface HyperfineResult {

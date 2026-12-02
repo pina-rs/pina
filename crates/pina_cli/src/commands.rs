@@ -39,15 +39,40 @@ pub(crate) fn run(cli: Cli) {
 			overflow_checks,
 			verify,
 			solana_verify,
+			toolchain_catalog,
+			platform_tools,
+			agave,
+			sbpf_arch,
+			container_runtime,
+			local_builder,
 		} => {
-			run_build(
-				project,
-				features,
-				no_default_features,
-				size_profile(no_lto, no_size_profile, overflow_checks),
-				verify,
-				solana_verify,
-			);
+			let profile = size_profile(no_lto, no_size_profile, overflow_checks);
+			if verify && solana_verify.is_none() {
+				let mut native_verify =
+					pina_cli::verify_builder::NativeVerifyBuildOptions::default();
+				native_verify.toolchain_catalog = toolchain_catalog;
+				native_verify.platform_tools = platform_tools;
+				native_verify.agave = agave;
+				native_verify.sbpf_arch = sbpf_arch;
+				native_verify.container_runtime = container_runtime;
+				native_verify.local_builder = local_builder;
+				run_native_verified_build(
+					project,
+					features,
+					no_default_features,
+					profile,
+					&native_verify,
+				);
+			} else {
+				run_build(
+					project,
+					features,
+					no_default_features,
+					profile,
+					verify,
+					solana_verify.unwrap_or_else(|| std::ffi::OsString::from("solana-verify")),
+				);
+			}
 		}
 		Commands::Lint {
 			project,
@@ -1172,7 +1197,29 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 		VerifyCommands::AuditBuild { project, json } => {
 			run_verify_audit_build(&project, json);
 		}
+		VerifyCommands::Toolchains { catalog, json } => {
+			run_verify_toolchains(catalog.as_deref(), json);
+		}
 	}
+}
+
+fn run_verify_toolchains(catalog: Option<&Path>, json: bool) {
+	let loaded =
+		pina_cli::verify_toolchains::load_toolchain_catalog(catalog).unwrap_or_else(|error| {
+			eprintln!("{} {error}", "Error".red().bold());
+			std::process::exit(1);
+		});
+
+	if json {
+		let encoded = serde_json::to_string_pretty(&loaded).unwrap_or_default();
+		println!("{encoded}");
+		return;
+	}
+
+	print!(
+		"{}",
+		pina_cli::verify_toolchains::render_toolchain_catalog_text(&loaded)
+	);
 }
 
 fn run_verify_schema(document: Option<&str>, version: Option<&str>, list: bool) {
@@ -1541,6 +1588,36 @@ fn size_profile(
 	}
 
 	SizeProfile::Production
+}
+
+fn run_native_verified_build(
+	project: PathBuf,
+	features: Vec<String>,
+	no_default_features: bool,
+	size_profile: pina_cli::build::SizeProfile,
+	native_verify: &pina_cli::verify_builder::NativeVerifyBuildOptions,
+) {
+	let options = pina_cli::build::BuildOptions {
+		project_dir: project,
+		features,
+		no_default_features,
+		size_profile,
+	};
+	let verified = match pina_cli::build::build_project_verified_native(&options, native_verify) {
+		Ok(verified) => verified,
+		Err(error) => {
+			eprintln!("{} {}", "Error".red().bold(), error);
+			std::process::exit(1);
+		}
+	};
+	println!("{} Built {}", "✔".green(), verified.build.package_name);
+	println!("  SBF  {}", verified.build.sbf_artifact.display());
+	println!("  IDL  {}", verified.build.idl.display());
+	println!("  Verified SBF {}", verified.verifiable_artifact.display());
+	println!(
+		"  Build record {}",
+		verified.verification_manifest.display()
+	);
 }
 
 fn run_build(
