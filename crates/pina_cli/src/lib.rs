@@ -165,11 +165,17 @@ pub fn serialize_codama_root(root: &RootNode, pretty: bool) -> Result<String, se
 
 /// Convert a Codama [`RootNode`] to [`serde_json::Value`] without
 /// monomorphizing `serde_json::value::Serializer` for the Codama AST.
+///
+/// Generated in-memory roots may nest arrays arbitrarily deeply, so the
+/// internal parse disables `serde_json`'s default 128-level recursion limit
+/// while disk-backed IDL reads continue to enforce it.
 pub(crate) fn codama_root_to_value(
 	root: &RootNode,
 ) -> Result<serde_json::Value, serde_json::Error> {
 	let encoded = serialize_codama_root_pretty(root)?;
-	serde_json::from_str(&encoded)
+	let mut deserializer = serde_json::Deserializer::from_str(&encoded);
+	deserializer.disable_recursion_limit();
+	serde::Deserialize::deserialize(&mut deserializer)
 }
 
 fn compact_json(pretty: &str) -> String {
@@ -200,8 +206,14 @@ fn compact_json(pretty: &str) -> String {
 
 #[cfg(test)]
 mod codama_serde_tests {
+	use codama_nodes::ArrayTypeNode;
+	use codama_nodes::DefinedTypeNode;
+	use codama_nodes::FixedCountNode;
+	use codama_nodes::NumberFormat;
+	use codama_nodes::NumberTypeNode;
 	use codama_nodes::ProgramNode;
 	use codama_nodes::RootNode;
+	use codama_nodes::TypeNode;
 
 	use super::*;
 
@@ -229,5 +241,18 @@ mod codama_serde_tests {
 
 		let value = codama_root_to_value(&root).unwrap();
 		assert_eq!(value["program"]["name"], "demo");
+
+		// Verify deeply nested generated types beyond serde_json's 128-level limit still convert.
+		let mut nested: TypeNode = NumberTypeNode::le(NumberFormat::U8).into();
+		for _ in 0..140 {
+			nested = ArrayTypeNode::new(nested, FixedCountNode::new(1)).into();
+		}
+		let mut deep_program = ProgramNode::new("deep", "11111111111111111111111111111111");
+		deep_program
+			.defined_types
+			.push(DefinedTypeNode::new("DeepArray", nested));
+		let deep_root = RootNode::new(deep_program);
+		let deep_value = codama_root_to_value(&deep_root).unwrap();
+		assert_eq!(deep_value["program"]["name"], "deep");
 	}
 }

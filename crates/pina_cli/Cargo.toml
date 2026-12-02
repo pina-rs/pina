@@ -42,7 +42,7 @@ quote = { workspace = true, default-features = true }
 same-file = { workspace = true, default-features = true }
 semver = { workspace = true, default-features = true }
 serde = { workspace = true, features = ["derive"], default-features = true }
-serde_json = { workspace = true, default-features = true }
+serde_json = { workspace = true, default-features = true, features = ["unbounded_depth"] }
 sha2 = { workspace = true, default-features = true }
 solana-address = { workspace = true }
 syn = { workspace = true, default-features = true, features = ["full", "visit", "printing"] }

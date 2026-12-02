@@ -476,6 +476,7 @@ fn spawn_mock_rpc(accounts: std::collections::HashMap<String, (String, bool, Vec
 			let mut stream = reader.into_inner();
 			let _ = stream.write_all(http.as_bytes());
 			let _ = stream.flush();
+			let _ = stream.shutdown(std::net::Shutdown::Write);
 		}
 	});
 
@@ -638,6 +639,31 @@ fn native_check_verifies_programs_buffers_json_and_legacy_conflict() {
 		.unwrap();
 	assert_eq!(bad_elf.status.code(), Some(1));
 	assert!(String::from_utf8_lossy(&bad_elf.stderr).contains("invalid local SBF executable"));
+
+	// Send a truncated-body probe to confirm the mock server recovers and serves subsequent requests.
+	let endpoint = rpc_url.trim_start_matches("http://");
+	let mut truncated = std::net::TcpStream::connect(endpoint).unwrap();
+	truncated
+		.write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50\r\n\r\nshort")
+		.unwrap();
+	drop(truncated);
+
+	let missing_addr = solana_address::Address::new_from_array([99_u8; 32]).to_string();
+	let missing_account = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--program-id",
+			&missing_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_match.to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(missing_account.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&missing_account.stderr).contains("not found"));
 
 	let verifier = fake_verifier(&temp);
 	let legacy_conflict = Command::new(env!("CARGO_BIN_EXE_pina"))

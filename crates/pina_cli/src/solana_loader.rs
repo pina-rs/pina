@@ -598,19 +598,44 @@ mod tests {
 	}
 
 	fn serve_rpc(responses: Vec<String>) -> (String, thread::JoinHandle<()>) {
+		use std::io::BufRead as _;
+		use std::io::BufReader;
+		use std::net::Shutdown;
+
 		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
 		let addr = listener.local_addr().unwrap();
 		let handle = thread::spawn(move || {
 			for body in responses {
-				let (mut stream, _) = listener.accept().unwrap();
-				let mut buf = [0_u8; 4096];
-				let _ = stream.read(&mut buf);
+				let (stream, _) = listener.accept().unwrap();
+				let mut reader = BufReader::new(stream);
+				let mut content_length = 0_usize;
+				let mut line = String::new();
+				while reader.read_line(&mut line).unwrap_or(0) > 0 {
+					let trimmed = line.trim_end_matches(['\r', '\n']);
+					if trimmed.is_empty() {
+						break;
+					}
+					if let Some((key, value)) = trimmed.split_once(':')
+						&& key.eq_ignore_ascii_case("content-length")
+					{
+						content_length = value.trim().parse().unwrap_or(0);
+					}
+					line.clear();
+				}
+				if content_length > 0 {
+					let mut req_body = vec![0_u8; content_length];
+					let _ = reader.read_exact(&mut req_body);
+				}
+
+				let mut stream = reader.into_inner();
 				let reply = format!(
 					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
 					 {}\r\nConnection: close\r\n\r\n{body}",
 					body.len()
 				);
 				let _ = stream.write_all(reply.as_bytes());
+				let _ = stream.flush();
+				let _ = stream.shutdown(Shutdown::Write);
 			}
 		});
 

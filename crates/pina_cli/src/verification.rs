@@ -3103,6 +3103,7 @@ mod tests {
 				let mut stream = reader.into_inner();
 				let _ = stream.write_all(http.as_bytes());
 				let _ = stream.flush();
+				let _ = stream.shutdown(std::net::Shutdown::Write);
 			}
 		});
 
