@@ -622,10 +622,8 @@ mod tests {
 					}
 					line.clear();
 				}
-				if content_length > 0 {
-					let mut req_body = vec![0_u8; content_length];
-					let _ = reader.read_exact(&mut req_body);
-				}
+				let mut req_body = vec![0_u8; content_length];
+				let _ = reader.read_exact(&mut req_body);
 
 				let mut stream = reader.into_inner();
 				let reply = format!(
