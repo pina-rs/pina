@@ -398,3 +398,267 @@ fn audit_sec_18_an_arbitrary_byte_payload_is_not_a_verification_transaction() {
 		"the rejection must name the unparseable transaction, got: {stderr}"
 	);
 }
+
+fn minimal_sbf_elf(sbpf_version: u32, payload: &[u8]) -> Vec<u8> {
+	let mut bytes = vec![0u8; 64];
+	bytes[0..4].copy_from_slice(b"\x7fELF");
+	bytes[4] = 2; // ELFCLASS64
+	bytes[5] = 1; // ELFDATA2LSB
+	bytes[6] = 1; // EV_CURRENT
+	bytes[18..20].copy_from_slice(&263u16.to_le_bytes()); // EM_SBPF
+	bytes[48..52].copy_from_slice(&sbpf_version.to_le_bytes());
+	bytes.extend_from_slice(payload);
+	bytes
+}
+
+fn spawn_mock_rpc(accounts: std::collections::HashMap<String, (String, bool, Vec<u8>)>) -> String {
+	use std::io::BufRead;
+	use std::io::BufReader;
+	use std::io::Read;
+	use std::net::TcpListener;
+
+	let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+	let port = listener.local_addr().unwrap().port();
+
+	std::thread::spawn(move || {
+		for stream in listener.incoming().flatten() {
+			let mut reader = BufReader::new(stream);
+			let mut content_length = 0usize;
+			let mut line = String::new();
+			while reader.read_line(&mut line).unwrap_or(0) > 0 {
+				let trimmed = line.trim_end_matches(['\r', '\n']);
+				if trimmed.is_empty() {
+					break;
+				}
+				if let Some((key, value)) = trimmed.split_once(':')
+					&& key.eq_ignore_ascii_case("content-length")
+				{
+					content_length = value.trim().parse().unwrap_or(0);
+				}
+				line.clear();
+			}
+
+			let mut body = vec![0u8; content_length];
+			if reader.read_exact(&mut body).is_err() {
+				continue;
+			}
+			let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+			let id = req["id"].clone();
+			let pubkey = req["params"][0].as_str().unwrap_or_default();
+			let value = if let Some((owner, executable, data)) = accounts.get(pubkey) {
+				let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+				serde_json::json!({
+					"data": [encoded, "base64"],
+					"executable": executable,
+					"lamports": 1_000_000,
+					"owner": owner,
+					"rentEpoch": 0,
+					"space": data.len(),
+				})
+			} else {
+				serde_json::Value::Null
+			};
+			let response_json = serde_json::json!({
+				"jsonrpc": "2.0",
+				"id": id,
+				"result": {
+					"context": { "slot": 100 },
+					"value": value,
+				}
+			})
+			.to_string();
+			let http = format!(
+				"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+				 {}\r\nConnection: close\r\n\r\n{}",
+				response_json.len(),
+				response_json
+			);
+			let mut stream = reader.into_inner();
+			let _ = stream.write_all(http.as_bytes());
+			let _ = stream.flush();
+		}
+	});
+
+	format!("http://127.0.0.1:{port}")
+}
+
+#[test]
+fn native_check_verifies_programs_buffers_json_and_legacy_conflict() {
+	let temp = TempDir::new().unwrap();
+	let elf = minimal_sbf_elf(3, b"pina-native-verify-payload");
+	let mut padded_elf = elf.clone();
+	padded_elf.extend_from_slice(&[0u8; 64]);
+
+	let local_match = temp.path().join("match.so");
+	let local_mismatch = temp.path().join("mismatch.so");
+	let local_bad = temp.path().join("bad.so");
+	fs::write(&local_match, &elf).unwrap();
+	fs::write(&local_mismatch, minimal_sbf_elf(3, b"different-payload")).unwrap();
+	fs::write(&local_bad, b"not-an-elf").unwrap();
+
+	let program_addr = "SysvarC1ock11111111111111111111111111111111";
+	let programdata_addr = "SysvarRent111111111111111111111111111111111";
+	let buffer_addr = "SysvarS1otHashes111111111111111111111111111";
+	let authority_bytes = [7u8; 32];
+	let programdata_bytes = bs58::decode(programdata_addr).into_vec().unwrap();
+
+	let mut program_account = Vec::with_capacity(36);
+	program_account.extend_from_slice(&2u32.to_le_bytes());
+	program_account.extend_from_slice(&programdata_bytes);
+
+	let mut programdata_account = Vec::with_capacity(45 + padded_elf.len());
+	programdata_account.extend_from_slice(&3u32.to_le_bytes());
+	programdata_account.extend_from_slice(&999u64.to_le_bytes());
+	programdata_account.push(1);
+	programdata_account.extend_from_slice(&authority_bytes);
+	programdata_account.extend_from_slice(&padded_elf);
+
+	let mut buffer_account = Vec::with_capacity(37 + padded_elf.len());
+	buffer_account.extend_from_slice(&1u32.to_le_bytes());
+	buffer_account.push(1);
+	buffer_account.extend_from_slice(&authority_bytes);
+	buffer_account.extend_from_slice(&padded_elf);
+
+	let loader = "BPFLoaderUpgradeab1e11111111111111111111111".to_owned();
+	let mut accounts = std::collections::HashMap::new();
+	accounts.insert(
+		program_addr.to_owned(),
+		(loader.clone(), true, program_account),
+	);
+	accounts.insert(
+		programdata_addr.to_owned(),
+		(loader.clone(), false, programdata_account),
+	);
+	accounts.insert(buffer_addr.to_owned(), (loader, false, buffer_account));
+
+	let rpc_url = spawn_mock_rpc(accounts);
+
+	let matched = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--program-id",
+			program_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_match.to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(matched.status.code(), Some(0));
+	let stdout = String::from_utf8_lossy(&matched.stdout);
+	assert!(stdout.contains("Program executable matches"), "{stdout}");
+	assert!(stdout.contains("SBPF      v3"), "{stdout}");
+	assert!(stdout.contains("Slot      999"), "{stdout}");
+
+	let matched_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--program-id",
+			program_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_match.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(matched_json.status.code(), Some(0));
+	let parsed: serde_json::Value = serde_json::from_slice(&matched_json.stdout).unwrap();
+	assert_eq!(parsed["schemaVersion"], "1.0.0");
+	assert_eq!(parsed["matched"], true);
+	assert_eq!(parsed["loader"], "bpf_loader_upgradeable");
+	assert_eq!(parsed["deployedSlot"], 999);
+
+	let mismatch_text = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--program-id",
+			program_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_mismatch.to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(mismatch_text.status.code(), Some(2));
+	assert!(String::from_utf8_lossy(&mismatch_text.stderr).contains("Program executables differ"));
+
+	let mismatch_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--program-id",
+			program_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_mismatch.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(mismatch_json.status.code(), Some(2));
+	let parsed_mismatch: serde_json::Value = serde_json::from_slice(&mismatch_json.stdout).unwrap();
+	assert_eq!(parsed_mismatch["matched"], false);
+
+	let buffer_match = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--buffer",
+			buffer_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_match.to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(buffer_match.status.code(), Some(0));
+	assert!(String::from_utf8_lossy(&buffer_match.stdout).contains("Buffer executable matches"));
+
+	let bad_elf = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--program-id",
+			program_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_bad.to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(bad_elf.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&bad_elf.stderr).contains("invalid local SBF executable"));
+
+	let verifier = fake_verifier(&temp);
+	let legacy_conflict = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			verifier.to_str().unwrap(),
+			"check",
+			"--program-id",
+			program_addr,
+			"--cluster",
+			&rpc_url,
+			"--program",
+			local_match.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_conflict.status.code(), Some(1));
+	assert!(
+		String::from_utf8_lossy(&legacy_conflict.stderr)
+			.contains("--buffer and --json require Pina's native verifier")
+	);
+}

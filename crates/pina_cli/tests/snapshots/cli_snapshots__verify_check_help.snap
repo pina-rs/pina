@@ -10,15 +10,18 @@ info:
 success: true
 exit_code: 0
 ----- stdout -----
-Compare a local SBF executable with a deployed program.
+Compare a local SBF executable with a deployed program or buffer.
 
-Uses solana-verify's trailing-zero-aware executable and deployed-program hashes. Exits 0 on a match, 2 on a mismatch, and 1 on an operational error.
+Fetches on-chain bytecode natively over JSON-RPC (BPF Loader v2, Upgradeable BPF Loader v3, Buffer accounts, and Loader v4) and compares trailing-zero-stripped SHA-256 digests. Exits 0 on a match, 2 on a mismatch, and 1 on an operational error.
 
-Usage: pina verify check [OPTIONS] --program-id <ADDRESS> --cluster <CLUSTER>
+Usage: pina verify check [OPTIONS] --cluster <CLUSTER>
 
 Options:
       --program-id <ADDRESS>
-          Deployed program address
+          Deployed program address. Conflicts with --buffer
+
+      --buffer <ADDRESS>
+          Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with --program-id
 
       --cluster <CLUSTER>
           Solana cluster alias or HTTP(S) RPC URL. Always explicit
@@ -29,19 +32,24 @@ Options:
   -p, --project <DIR>
           Directory used to discover the executable. Defaults to the current directory
 
+      --json
+          Emit the comparison report as structured JSON
+
   -h, --help
           Print help (see a summary with '-h')
 
 Examples:
   pina verify check --program-id <ADDRESS> --cluster devnet
-  pina verify check --program-id <ADDRESS> --cluster mainnet-beta \
+  pina verify check --program-id <ADDRESS> --cluster mainnet \
     --program ./target/deploy/my_program.so
+  pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
   pina verify check --program-id <ADDRESS> --cluster https://rpc.example.com \
     --project ./programs/my_program
 
 Output and status:
   Exit 0 means the executables match. Exit 2 means the comparison completed but
-  hashes differ. Exit 1 means validation, RPC, or tool failure. Custom RPC URLs
-  must be credential-free origins because RPC URLs are visible in process argv.
+  hashes differ. Exit 1 means validation, RPC, or ELF failure. Cluster aliases
+  are mainnet (mainnet-beta accepted as an alias), devnet, testnet, and
+  localnet.
 
 ----- stderr -----

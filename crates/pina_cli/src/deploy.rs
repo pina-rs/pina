@@ -36,7 +36,7 @@ use crate::rehearse::RehearseNetwork;
 const LOCALNET_URL: &str = "http://127.0.0.1:8899";
 const DEVNET_URL: &str = "https://api.devnet.solana.com";
 const TESTNET_URL: &str = "https://api.testnet.solana.com";
-const MAINNET_URL: &str = "https://api.mainnet-beta.solana.com";
+const MAINNET_URL: &str = "https://api.mainnet.solana.com";
 const MAX_KEYPAIR_FILE_BYTES: u64 = 4 * 1024;
 
 /// A named Solana cluster or an explicit RPC endpoint.
@@ -70,7 +70,7 @@ impl DeploymentTarget {
 			"localnet" => Self::Cluster(Cluster::Localnet),
 			"devnet" => Self::Cluster(Cluster::Devnet),
 			"testnet" => Self::Cluster(Cluster::Testnet),
-			"mainnet-beta" => Self::Cluster(Cluster::MainnetBeta),
+			"mainnet" | "mainnet-beta" => Self::Cluster(Cluster::MainnetBeta),
 			url => Self::RpcUrl(url.to_owned()),
 		}
 	}
@@ -1373,7 +1373,7 @@ impl ResolvedTarget {
 			// A bare word is a mistyped cluster name far more often than a URL.
 			return Err(DeployError::InvalidRpcUrl {
 				url: diagnostic_url,
-				reason: "expected a named cluster (`localnet`, `devnet`, `testnet`, or \
+				reason: "expected a named cluster (`localnet`, `devnet`, `testnet`, `mainnet`, or \
 				         `mainnet-beta`) or an http(s) URL"
 					.to_owned(),
 			});
@@ -2060,6 +2060,10 @@ mod tests {
 		assert_eq!(
 			DeploymentTarget::from_cluster_arg("testnet"),
 			DeploymentTarget::Cluster(Cluster::Testnet)
+		);
+		assert_eq!(
+			DeploymentTarget::from_cluster_arg("mainnet"),
+			DeploymentTarget::Cluster(Cluster::MainnetBeta)
 		);
 		assert_eq!(
 			DeploymentTarget::from_cluster_arg("mainnet-beta"),

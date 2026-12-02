@@ -11,13 +11,13 @@ exit_code: 0
 ----- stdout -----
 Verify deployed programs and publish source-build records.
 
-Uses the official solana-verify 0.5.2 executable. `check` is read-only; `record` is the only subcommand that writes on-chain state. Remote submission and status use the mainnet verifier service.
+`check` compares local SBF executables against deployed programs or pre-deploy buffers natively over JSON-RPC without external tools. `record` writes on-chain verification metadata; `submit` and `status` query the remote verifier.
 
 Usage: pina verify [OPTIONS] <COMMAND>
 
 Commands:
   check
-          Compare a local SBF executable with a deployed program
+          Compare a local SBF executable with a deployed program or buffer
   record
           Build from an immutable repository revision and record verification metadata
   submit
@@ -29,13 +29,14 @@ Commands:
 
 Options:
       --solana-verify <COMMAND>
-          solana-verify 0.5.2 executable. Pina never installs it
+          Legacy solana-verify 0.5.2 executable. Pina never installs it
 
   -h, --help
           Print help (see a summary with '-h')
 
 Examples:
   pina verify check --program-id <ADDRESS> --cluster devnet
+  pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
   pina verify record --program-id <ADDRESS> --cluster devnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./authority.json --yes

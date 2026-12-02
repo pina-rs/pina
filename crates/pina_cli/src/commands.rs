@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use atomic_write_file::AtomicWriteFile;
 use clap::CommandFactory;
 use clap_complete::generate;
-use comfy_table::Table;
 use owo_colors::OwoColorize;
 use pina_cli::abi;
 use pina_cli::skill::SkillAction;
@@ -1103,16 +1102,26 @@ fn unwrap_or_exit<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
 	}
 }
 
-fn run_verify(command: VerifyCommands, solana_verify: std::ffi::OsString) {
-	let executor = pina_cli::verification::SystemVerifyExecutor::new(solana_verify);
-
+fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>) {
 	match command {
 		VerifyCommands::Check {
 			program_id,
+			buffer,
 			cluster,
 			program,
 			project,
-		} => run_verify_check(&executor, program_id, &cluster, program, project),
+			json,
+		} => {
+			run_verify_check(
+				solana_verify,
+				program_id,
+				buffer,
+				&cluster,
+				program,
+				project,
+				json,
+			);
+		}
 		VerifyCommands::Record {
 			program_id,
 			cluster,
@@ -1124,6 +1133,7 @@ fn run_verify(command: VerifyCommands, solana_verify: std::ffi::OsString) {
 			yes,
 			acknowledge_mainnet,
 		} => {
+			let executor = legacy_verify_executor(solana_verify);
 			run_verify_record(
 				&executor,
 				program_id,
@@ -1141,11 +1151,13 @@ fn run_verify(command: VerifyCommands, solana_verify: std::ffi::OsString) {
 			program_id,
 			uploader,
 		} => {
+			let executor = legacy_verify_executor(solana_verify);
 			let output = pina_cli::verification::submit_program(&executor, &program_id, &uploader)
 				.unwrap_or_else(|error| exit_verify_error(error));
 			write_process_output(&output, true);
 		}
 		VerifyCommands::Status { program_id } => {
+			let executor = legacy_verify_executor(solana_verify);
 			let output = pina_cli::verification::status_program(&executor, &program_id)
 				.unwrap_or_else(|error| exit_verify_error(error));
 			write_process_output(&output, true);
@@ -1153,39 +1165,155 @@ fn run_verify(command: VerifyCommands, solana_verify: std::ffi::OsString) {
 	}
 }
 
+fn legacy_verify_executor(
+	solana_verify: Option<std::ffi::OsString>,
+) -> pina_cli::verification::SystemVerifyExecutor {
+	pina_cli::verification::SystemVerifyExecutor::new(
+		solana_verify.unwrap_or_else(|| std::ffi::OsString::from("solana-verify")),
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_verify_check(
-	executor: &pina_cli::verification::SystemVerifyExecutor,
-	program_id: String,
+	solana_verify: Option<std::ffi::OsString>,
+	program_id: Option<String>,
+	buffer: Option<String>,
 	cluster: &str,
 	program: Option<PathBuf>,
 	project: PathBuf,
+	json: bool,
 ) {
 	let cluster = cluster
 		.parse::<pina_cli::verification::Cluster>()
 		.unwrap_or_else(|error| exit_verify_error(error));
-	let result = pina_cli::verification::check_program(
-		executor,
-		&pina_cli::verification::CheckOptions {
-			program_id,
+
+	if let Some(executable) = solana_verify {
+		if buffer.is_some() || json {
+			eprintln!(
+				"{} --buffer and --json require Pina's native verifier; omit --solana-verify",
+				"Error".red().bold()
+			);
+			std::process::exit(1);
+		}
+
+		let executor = pina_cli::verification::SystemVerifyExecutor::new(executable);
+		let program_id = program_id.unwrap_or_default();
+		let result = pina_cli::verification::check_program(
+			&executor,
+			&pina_cli::verification::CheckOptions {
+				program_id,
+				cluster,
+				program,
+				project_dir: project,
+			},
+		)
+		.unwrap_or_else(|error| exit_verify_error(error));
+
+		match result {
+			pina_cli::verification::CheckResult::Match { hash } => {
+				println!("{} Program executable matches", "✔".green());
+				println!("  Hash {hash}");
+			}
+			pina_cli::verification::CheckResult::Mismatch { local, deployed } => {
+				eprintln!("{} Program executables differ", "Error".red().bold());
+				eprintln!("  Local    {local}");
+				eprintln!("  Deployed {deployed}");
+				std::process::exit(2);
+			}
+		}
+
+		return;
+	}
+
+	let (target_address, is_buffer) = if let Some(address) = buffer {
+		(address, true)
+	} else {
+		(program_id.unwrap_or_default(), false)
+	};
+	let report =
+		pina_cli::verification::check_program_native(&pina_cli::verification::NativeCheckOptions {
+			target_address,
+			is_buffer,
 			cluster,
 			program,
 			project_dir: project,
-		},
-	)
-	.unwrap_or_else(|error| exit_verify_error(error));
+		})
+		.unwrap_or_else(|error| {
+			eprintln!("{} {error}", "Error".red().bold());
+			std::process::exit(error.exit_code());
+		});
 
-	match result {
-		pina_cli::verification::CheckResult::Match { hash } => {
-			println!("{} Program executable matches", "✔".green());
-			println!("  Hash {hash}");
+	let rendered = format_native_check_report(&report, json);
+
+	if json || report.matched {
+		print!("{rendered}");
+	} else {
+		eprint!("{rendered}");
+	}
+
+	if !report.matched {
+		std::process::exit(2);
+	}
+}
+
+fn format_native_check_report(
+	report: &pina_cli::verification::NativeCheckReport,
+	json: bool,
+) -> String {
+	use std::fmt::Write as _;
+
+	if json {
+		let mut encoded = serde_json::to_string_pretty(report).unwrap_or_default();
+		encoded.push('\n');
+		return encoded;
+	}
+
+	let subject = if report.is_buffer {
+		"Buffer"
+	} else {
+		"Program"
+	};
+	let mut out = String::new();
+
+	if report.matched {
+		let _ = writeln!(out, "{} {subject} executable matches", "✔".green());
+	} else {
+		let _ = writeln!(out, "{} {subject} executables differ", "Error".red().bold());
+	}
+
+	let _ = writeln!(out, "  Target    {}", report.target);
+	let _ = writeln!(out, "  Cluster   {}", report.cluster);
+	let _ = writeln!(out, "  Loader    {}", report.loader);
+
+	if let Some(programdata) = &report.programdata_address {
+		let _ = writeln!(out, "  Data      {programdata}");
+	}
+	if let Some(slot) = report.deployed_slot {
+		let _ = writeln!(out, "  Slot      {slot}");
+	}
+
+	match (&report.upgrade_authority, report.mutable) {
+		(Some(authority), _) => {
+			let _ = writeln!(out, "  Authority {authority}");
 		}
-		pina_cli::verification::CheckResult::Mismatch { local, deployed } => {
-			eprintln!("{} Program executables differ", "Error".red().bold());
-			eprintln!("  Local    {local}");
-			eprintln!("  Deployed {deployed}");
-			std::process::exit(2);
+		(None, false) => {
+			let _ = writeln!(out, "  Authority immutable");
+		}
+		(None, true) => {
+			let _ = writeln!(out, "  Authority none");
 		}
 	}
+
+	let _ = writeln!(out, "  SBPF      v{}", report.deployed_elf.sbpf_version);
+
+	if report.matched {
+		let _ = writeln!(out, "  Hash      {}", report.deployed_hash);
+	} else {
+		let _ = writeln!(out, "  Local     {}", report.local_hash);
+		let _ = writeln!(out, "  Deployed  {}", report.deployed_hash);
+	}
+
+	out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1864,25 +1992,26 @@ pub(crate) fn run_idl(path: &Path, output: Option<&Path>, name: Option<&str>, pr
 		}
 	};
 
-	let mut table = Table::new();
-	table.load_style(comfy_table::presets::UTF8_FULL_CONDENSED);
-	table.set_header(vec!["Component", "Count"]);
-	table.add_row(vec![
-		"Instructions",
-		&root.program.instructions.len().to_string(),
-	]);
-	table.add_row(vec!["Accounts", &root.program.accounts.len().to_string()]);
-	table.add_row(vec!["PDAs", &root.program.pdas.len().to_string()]);
-	table.add_row(vec!["Errors", &root.program.errors.len().to_string()]);
+	let table = pina_cli::ui::render_table(
+		&["Component", "Count"],
+		&[
+			vec![
+				"Instructions".to_owned(),
+				root.program.instructions.len().to_string(),
+			],
+			vec![
+				"Accounts".to_owned(),
+				root.program.accounts.len().to_string(),
+			],
+			vec!["PDAs".to_owned(), root.program.pdas.len().to_string()],
+			vec!["Errors".to_owned(), root.program.errors.len().to_string()],
+		],
+	);
 
 	eprintln!("{}", "IDL generation complete".green().bold());
 	eprintln!("{table}");
 
-	let json = if pretty {
-		serde_json::to_string_pretty(&root)
-	} else {
-		serde_json::to_string(&root)
-	};
+	let json = pina_cli::serialize_codama_root(&root, pretty);
 
 	// The IDL model contains no fallible map keys or custom serializers.
 	let json = json.unwrap_or_else(|error| panic!("IDL serialization failed: {error}"));
@@ -2141,9 +2270,7 @@ fn render_docs_to(
 	is_terminal: bool,
 ) -> std::io::Result<()> {
 	if is_terminal {
-		let skin = termimad::MadSkin::default();
-		skin.write_text_on(writer, content)
-			.map_err(std::io::Error::other)?;
+		pina_cli::ui::render_markdown_tty(writer, content)?;
 	} else {
 		writer.write_all(content.as_bytes())?;
 		if !content.ends_with('\n') {
@@ -3483,5 +3610,87 @@ mod tools_command_render_tests {
 			assert!(write_os_str_line(&mut raw, &non_utf8).is_ok());
 			assert_eq!(raw, b"/tmp/\xff\n");
 		}
+	}
+}
+
+#[cfg(test)]
+mod native_verify_command_render_tests {
+	use pina_cli::verification::ElfSummary;
+	use pina_cli::verification::NativeCheckReport;
+
+	use super::*;
+
+	fn sample_report(matched: bool, is_buffer: bool) -> NativeCheckReport {
+		NativeCheckReport {
+			schema_version: pina_cli::verification::NATIVE_CHECK_SCHEMA_VERSION.to_owned(),
+			cluster: "mainnet".to_owned(),
+			target: "11111111111111111111111111111111".to_owned(),
+			is_buffer,
+			matched,
+			loader: "bpf_loader_upgradeable".to_owned(),
+			local_hash: "a".repeat(64),
+			deployed_hash: if matched {
+				"a".repeat(64)
+			} else {
+				"b".repeat(64)
+			},
+			programdata_address: Some("SysvarRent111111111111111111111111111111111".to_owned()),
+			deployed_slot: Some(42),
+			upgrade_authority: Some("SysvarC1ock11111111111111111111111111111111".to_owned()),
+			mutable: true,
+			local_elf: ElfSummary {
+				size_bytes: 128,
+				trimmed_size_bytes: 100,
+				sbpf_version: 3,
+			},
+			deployed_elf: ElfSummary {
+				size_bytes: 256,
+				trimmed_size_bytes: 100,
+				sbpf_version: 3,
+			},
+		}
+	}
+
+	#[test]
+	fn formats_native_check_reports_for_text_and_json() {
+		let _default_executor = legacy_verify_executor(None);
+		let _custom_executor = legacy_verify_executor(Some(std::ffi::OsString::from("custom")));
+
+		let matched = sample_report(true, false);
+		let rendered_match = format_native_check_report(&matched, false);
+		assert!(rendered_match.contains("Program executable matches"));
+		assert!(rendered_match.contains("Target    11111111111111111111111111111111"));
+		assert!(rendered_match.contains("Cluster   mainnet"));
+		assert!(rendered_match.contains("Loader    bpf_loader_upgradeable"));
+		assert!(rendered_match.contains("Data      SysvarRent111111111111111111111111111111111"));
+		assert!(rendered_match.contains("Slot      42"));
+		assert!(rendered_match.contains("Authority SysvarC1ock11111111111111111111111111111111"));
+		assert!(rendered_match.contains("SBPF      v3"));
+		assert!(rendered_match.contains(&format!("Hash      {}", "a".repeat(64))));
+
+		let json = format_native_check_report(&matched, true);
+		let parsed: serde_json::Value =
+			serde_json::from_str(&json).unwrap_or_else(|error| panic!("parse json: {error}"));
+		assert_eq!(parsed["schemaVersion"], "1.0.0");
+		assert_eq!(parsed["matched"], true);
+		assert_eq!(parsed["deployedElf"]["sbpfVersion"], 3);
+
+		let mut immutable_buffer = sample_report(false, true);
+		immutable_buffer.programdata_address = None;
+		immutable_buffer.deployed_slot = None;
+		immutable_buffer.upgrade_authority = None;
+		immutable_buffer.mutable = false;
+		let rendered_mismatch = format_native_check_report(&immutable_buffer, false);
+		assert!(rendered_mismatch.contains("Buffer executables differ"));
+		assert!(rendered_mismatch.contains("Authority immutable"));
+		assert!(rendered_mismatch.contains(&format!("Local     {}", "a".repeat(64))));
+		assert!(rendered_mismatch.contains(&format!("Deployed  {}", "b".repeat(64))));
+		assert!(!rendered_mismatch.contains("Data "));
+		assert!(!rendered_mismatch.contains("Slot "));
+
+		let mut mutable_no_auth = immutable_buffer;
+		mutable_no_auth.mutable = true;
+		let rendered_no_auth = format_native_check_report(&mutable_no_auth, false);
+		assert!(rendered_no_auth.contains("Authority none"));
 	}
 }

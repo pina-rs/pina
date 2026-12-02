@@ -272,8 +272,8 @@ pub fn validate_dart_client_idls(
 		})?;
 
 		validate_supported_types(&idl, idl_path)?;
-		let root: RootNode =
-			serde_json::from_value(idl).map_err(|error| dart_error(idl_path, error.to_string()))?;
+		let root = crate::parse_codama_root(&idl_source)
+			.map_err(|error| dart_error(idl_path, error.to_string()))?;
 		CompactCapacityIndex::read(&root.program).map_err(|error| dart_error(idl_path, error))?;
 	}
 
@@ -1355,6 +1355,17 @@ mod tests {
 				.contains("unhardened migrationVersion decoder"),
 			"the failure must come from the version check, not a missing file: {source}"
 		);
+	}
+
+	#[test]
+	fn validate_dart_client_idls_rejects_non_codama_root_json() {
+		let temporary = tempfile::tempdir().unwrap();
+		let idl = temporary.path().join("broken.json");
+		std::fs::write(&idl, r#"{"standard":"codama"}"#).unwrap();
+
+		let error = validate_dart_client_idls(temporary.path(), &["broken".to_owned()], &[&idl])
+			.unwrap_err();
+		assert!(matches!(error, CodamaError::DartClientValidation { .. }));
 	}
 
 	#[test]

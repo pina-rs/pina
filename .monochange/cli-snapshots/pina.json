@@ -446,6 +446,96 @@
 		},
 		{
 			"path": [
+				"spec"
+			],
+			"hidden": false,
+			"max_bump": "major",
+			"summary": "Generate formal specification cards and verifier skeletons from the current program",
+			"description": "Generate formal specification cards and verifier skeletons from the current program.\n\nParses the program's accounts, PDAs, instructions, errors, migration envelopes, and static write-lock report into reviewable verification artifacts: Markdown Spec Cards (`markdown`), Rust `#[cfg(kani)]` guard harnesses (`kani`), `qedsvm` v0.11.0 `.qedoverlay.toml` scaffolds (`qedoverlay`), Certora CVLR rule skeletons (`cvlr`), or versioned JSON (`json`). Economic invariants remain explicit `TODO(human)` markers.",
+			"parser": {
+				"flags_are_posix_noncompliant": false,
+				"options_must_precede_arguments": false,
+				"option_arg_separators": [
+					" ",
+					"="
+				]
+			},
+			"options": [
+				{
+					"names": [
+						"--project",
+						"-p"
+					],
+					"canonical_name": "--project",
+					"hidden": false,
+					"global": false,
+					"summary": "Directory inside the project to discover. Defaults to the current directory",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false,
+						"default": "."
+					}
+				},
+				{
+					"names": [
+						"--format"
+					],
+					"canonical_name": "--format",
+					"hidden": false,
+					"global": false,
+					"summary": "Specification output format",
+					"value": {
+						"kind": "enum",
+						"required": false,
+						"repeatable": true,
+						"variadic": false,
+						"enum_values": [
+							"markdown",
+							"kani",
+							"qedoverlay",
+							"cvlr",
+							"json"
+						],
+						"default": "markdown"
+					}
+				},
+				{
+					"names": [
+						"--instruction"
+					],
+					"canonical_name": "--instruction",
+					"hidden": false,
+					"global": false,
+					"summary": "Restrict output to a single instruction (any case style)",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--output",
+						"-o"
+					],
+					"canonical_name": "--output",
+					"hidden": false,
+					"global": false,
+					"summary": "Write the rendered specification atomically to FILE instead of stdout",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				}
+			]
+		},
+		{
+			"path": [
 				"migrations"
 			],
 			"hidden": false,
@@ -3529,6 +3619,21 @@
 								"repeatable": true,
 								"variadic": false
 							}
+						},
+						{
+							"names": [
+								"--export-pcs"
+							],
+							"canonical_name": "--export-pcs",
+							"hidden": false,
+							"global": false,
+							"summary": "Export per-path logical PC traces (`<program>_<path>.pcs` and `manifest.json`) to DIR for external sBPF bytecode verifiers such as `qedsvm`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
 						}
 					]
 				}
@@ -3716,7 +3821,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Verify deployed programs and publish source-build records",
-			"description": "Verify deployed programs and publish source-build records.\n\nUses the official solana-verify 0.5.2 executable. `check` is read-only; `record` is the only subcommand that writes on-chain state. Remote submission and status use the mainnet verifier service.",
+			"description": "Verify deployed programs and publish source-build records.\n\n`check` compares local SBF executables against deployed programs or pre-deploy buffers natively over JSON-RPC without external tools. `record` writes on-chain verification metadata; `submit` and `status` query the remote verifier.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -3733,13 +3838,12 @@
 					"canonical_name": "--solana-verify",
 					"hidden": false,
 					"global": false,
-					"summary": "solana-verify 0.5.2 executable. Pina never installs it",
+					"summary": "Legacy solana-verify 0.5.2 executable. Pina never installs it",
 					"value": {
 						"kind": "string",
 						"required": false,
 						"repeatable": true,
-						"variadic": false,
-						"default": "solana-verify"
+						"variadic": false
 					}
 				}
 			],
@@ -3751,8 +3855,8 @@
 					],
 					"hidden": false,
 					"max_bump": "major",
-					"summary": "Compare a local SBF executable with a deployed program",
-					"description": "Compare a local SBF executable with a deployed program.\n\nUses solana-verify's trailing-zero-aware executable and deployed-program hashes. Exits 0 on a match, 2 on a mismatch, and 1 on an operational error.",
+					"summary": "Compare a local SBF executable with a deployed program or buffer",
+					"description": "Compare a local SBF executable with a deployed program or buffer.\n\nFetches on-chain bytecode natively over JSON-RPC (BPF Loader v2, Upgradeable BPF Loader v3, Buffer accounts, and Loader v4) and compares trailing-zero-stripped SHA-256 digests. Exits 0 on a match, 2 on a mismatch, and 1 on an operational error.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -3769,10 +3873,25 @@
 							"canonical_name": "--program-id",
 							"hidden": false,
 							"global": false,
-							"summary": "Deployed program address",
+							"summary": "Deployed program address. Conflicts with --buffer",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--buffer"
+							],
+							"canonical_name": "--buffer",
+							"hidden": false,
+							"global": false,
+							"summary": "Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with --program-id",
+							"value": {
+								"kind": "string",
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -3822,6 +3941,25 @@
 								"repeatable": true,
 								"variadic": false,
 								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the comparison report as structured JSON",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
 							}
 						}
 					]

@@ -240,7 +240,6 @@ cargo_metadata = { default-features = false, version = "^0.23" }
 clap = { default-features = false, version = "^4", features = ["derive", "std"] }
 clap_complete = { default-features = false, version = "^4" }
 codama-nodes = { default-features = false, version = "0.13.2" }
-comfy-table = { default-features = false, version = "^8.0.0" }
 darling = { default-features = false, version = "0.24.0" }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 
@@ -263,7 +262,6 @@ fs2 = { default-features = false, version = "^0.4" }
 getrandom = { default-features = false, version = "0.4.2" }
 gimli = { default-features = false, version = "^0.34.0" }
 heck = { default-features = false, version = "^0.5" }
-http = { default-features = false, version = "^1" }
 insta = { default-features = false, version = "^1" }
 insta-cmd = { default-features = false, version = "^0.7.0" }
 macrotest = { default-features = false, version = "^1.2" }
@@ -322,7 +320,6 @@ solana-sha256-hasher = { version = "^3", default-features = false }
 solana-system-interface = { version = "^3", default-features = false }
 syn = { default-features = false, version = "^3", features = ["full"] }
 tempfile = { default-features = false, version = "^3" }
-termimad = { default-features = false, version = "^0.35.1" }
 thiserror = { default-features = false, version = "^2" }
 tokio = { default-features = false, version = "^1.53.3" }
 toml = { default-features = false, version = "^1", features = ["parse", "serde"] }

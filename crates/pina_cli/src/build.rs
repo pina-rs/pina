@@ -265,7 +265,7 @@ fn build_with_measurements(
 			source,
 		}
 	})?;
-	let json = serde_json::to_string_pretty(&idl)
+	let json = crate::serialize_codama_root_pretty(&idl)
 		.map_err(|source| serialize_idl_error(&project.package_name, source))?;
 
 	std::fs::create_dir_all(&project.idl_dir).map_err(|source| {
@@ -501,7 +501,7 @@ fn publish_verified_build(
 				source,
 			}
 		})?;
-	let json = serde_json::to_string_pretty(&idl)
+	let json = crate::serialize_codama_root_pretty(&idl)
 		.map_err(|source| serialize_idl_error(&project.package_name, source))?;
 	let idl_path = project
 		.idl_dir
@@ -1041,7 +1041,7 @@ fn build_project_upstream_with(
 				source,
 			}
 		})?;
-	let json = serde_json::to_string_pretty(&idl)
+	let json = crate::serialize_codama_root_pretty(&idl)
 		.map_err(|source| serialize_idl_error(&project.package_name, source))?;
 
 	std::fs::create_dir_all(&project.idl_dir).map_err(|source| {

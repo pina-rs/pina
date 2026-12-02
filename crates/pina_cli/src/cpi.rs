@@ -185,7 +185,7 @@ pub fn generate_cpi_crate_from_reader_with_config(
 	let path = PathBuf::from("<stdin>");
 	let input = read_bounded(reader, &path)?;
 	let value = parse_json(&input, &path)?;
-	let Some(root) = parse_codama(&value, &path)? else {
+	let Some(root) = parse_codama(&input, &value, &path)? else {
 		return Err(CpiGenerateError::ExpectedCodamaStdin);
 	};
 
@@ -232,7 +232,7 @@ fn read_bounded(mut reader: impl Read, path: &Path) -> Result<Vec<u8>, CpiGenera
 pub fn normalize_idl(input: &[u8], path: &Path, npx: &str) -> Result<RootNode, CpiGenerateError> {
 	let value = parse_json(input, path)?;
 
-	match parse_codama(&value, path)? {
+	match parse_codama(input, &value, path)? {
 		Some(root) => Ok(root),
 		None => convert_anchor(path, npx),
 	}
@@ -247,8 +247,15 @@ fn parse_json(input: &[u8], path: &Path) -> Result<Value, CpiGenerateError> {
 	})
 }
 
-fn parse_codama(value: &Value, path: &Path) -> Result<Option<RootNode>, CpiGenerateError> {
-	match serde_json::from_value::<RootNode>(value.clone()) {
+fn parse_codama(
+	input: &[u8],
+	value: &Value,
+	path: &Path,
+) -> Result<Option<RootNode>, CpiGenerateError> {
+	// `parse_json` already validated UTF-8, so `from_utf8` succeeds on every valid JSON input.
+	let text = std::str::from_utf8(input).unwrap_or_default();
+
+	match crate::parse_codama_root(text) {
 		Ok(root) => Ok(Some(root)),
 		Err(source) if value.get("standard").and_then(Value::as_str) == Some("codama") => {
 			Err(CpiGenerateError::InvalidCodama {
@@ -271,7 +278,8 @@ fn convert_anchor(path: &Path, npx: &str) -> Result<RootNode, CpiGenerateError> 
 		return Err(converter_failure(&output, command_name));
 	}
 
-	serde_json::from_slice(&output.stdout).map_err(|source| {
+	let text = std::str::from_utf8(&output.stdout).unwrap_or_default();
+	crate::parse_codama_root(text).map_err(|source| {
 		CpiGenerateError::InvalidConvertedIdl {
 			path: path.to_path_buf(),
 			source,
@@ -481,11 +489,18 @@ mod tests {
 		assert!(matches!(malformed, CpiGenerateError::InvalidJson { .. }));
 
 		let invalid_codama = serde_json::json!({ "standard": "codama" });
-		let error = parse_codama(&invalid_codama, path).expect_err("invalid root must fail");
+		let invalid_bytes = serde_json::to_vec(&invalid_codama).expect("serialize invalid codama");
+		let error = parse_codama(&invalid_bytes, &invalid_codama, path)
+			.expect_err("invalid root must fail");
 		assert!(matches!(error, CpiGenerateError::InvalidCodama { .. }));
 
 		let anchor = serde_json::json!({ "version": "0.1.0" });
-		assert!(parse_codama(&anchor, path).unwrap_or(None).is_none());
+		let anchor_bytes = serde_json::to_vec(&anchor).expect("serialize anchor");
+		assert!(
+			parse_codama(&anchor_bytes, &anchor, path)
+				.unwrap_or(None)
+				.is_none()
+		);
 
 		let oversized = Cursor::new(vec![0u8; (MAX_IDL_BYTES + 1) as usize]);
 		assert!(matches!(

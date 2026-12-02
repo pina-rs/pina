@@ -37,7 +37,7 @@ impl RpcEndpoint {
 			Network::Localnet => ("http://127.0.0.1:8899", "localnet"),
 			Network::Devnet => ("https://api.devnet.solana.com", "devnet"),
 			Network::Testnet => ("https://api.testnet.solana.com", "testnet"),
-			Network::Mainnet => ("https://api.mainnet-beta.solana.com", "mainnet"),
+			Network::Mainnet => ("https://api.mainnet.solana.com", "mainnet"),
 		};
 
 		Self {

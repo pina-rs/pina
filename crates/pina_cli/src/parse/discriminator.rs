@@ -24,7 +24,7 @@ pub struct DiscriminatorVariant {
 	pub value: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct DiscriminatorArgs {
 	primitive: Option<syn::Expr>,
 	entrypoint: bool,
@@ -490,16 +490,14 @@ mod tests {
 
 	#[test]
 	fn argument_scanner_rejects_a_duplicate_flag() {
-		let error = parse_discriminator_args("final, final")
-			.expect_err("a repeated argument must be rejected");
+		let error = parse_discriminator_args("final, final").err().unwrap();
 
 		assert!(error.to_string().contains("duplicate `final` argument"));
 	}
 
 	#[test]
 	fn argument_scanner_rejects_an_unknown_argument() {
-		let error = parse_discriminator_args("disptach = true")
-			.expect_err("an unknown argument must be rejected");
+		let error = parse_discriminator_args("disptach = true").err().unwrap();
 
 		assert!(error.to_string().contains("unknown discriminator argument"));
 	}

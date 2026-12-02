@@ -10,6 +10,7 @@ repository.workspace = true
 description = "Codama Rust renderer that generates standalone Pina CPI clients"
 
 [dependencies]
+bs58 = { workspace = true, default-features = true }
 cap-fs-ext = { workspace = true, default-features = true }
 cap-std = { workspace = true, default-features = true }
 cap-tempfile = { workspace = true, default-features = true }
@@ -17,7 +18,6 @@ clap = { workspace = true, default-features = true, features = ["derive", "std"]
 codama-nodes = { workspace = true, default-features = true }
 heck = { workspace = true, default-features = true }
 serde_json = { workspace = true, default-features = true }
-solana-pubkey = { workspace = true, default-features = true }
 syn = { workspace = true, default-features = true }
 thiserror = { workspace = true, default-features = true }
 

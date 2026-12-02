@@ -52,11 +52,11 @@ Examples:
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./upgrade-authority.json --yes
 
-  pina verify record --program-id <ADDRESS> --cluster mainnet-beta \
+  pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./upgrade-authority.json --yes --acknowledge-mainnet
 
-  pina verify record --program-id <ADDRESS> --cluster mainnet-beta \
+  pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --export <MULTISIG_ADDRESS> --output ./verification.tx \
     --export-encoding base64
