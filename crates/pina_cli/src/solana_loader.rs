@@ -553,7 +553,7 @@ pub fn executable_hash_file(path: &Path) -> io::Result<String> {
 			hasher.update(&buffer[..=last_nonzero]);
 			pending_zeroes = read - last_nonzero - 1;
 		} else {
-			pending_zeroes += read;
+			pending_zeroes = pending_zeroes.saturating_add(read);
 		}
 	}
 
