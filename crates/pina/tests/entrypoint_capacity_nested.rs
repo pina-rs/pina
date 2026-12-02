@@ -60,7 +60,7 @@ impl<'a> ProcessAccountInfos<'a> for PairAccounts<'a> {
 	}
 }
 
-nostd_entrypoint!(
+nostd_entrypoint_legacy!(
 	Instruction::process_instruction,
 	Instruction::ENTRYPOINT_ACCOUNT_CAPACITY
 );

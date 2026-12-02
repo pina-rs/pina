@@ -106,6 +106,8 @@ impl RemoteCluster {
 			.args([
 				"start",
 				"--offline",
+				"--feature",
+				"ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK",
 				"--no-tui",
 				"--no-studio",
 				"--no-deploy",
@@ -114,6 +116,7 @@ impl RemoteCluster {
 			.args(["--port", &port.to_string()])
 			.args(["--ws-port", &free_port().to_string()])
 			.args(["--studio-port", &free_port().to_string()])
+			.args(["--tpu-quic-port", "0"])
 			.arg("--log-path")
 			.arg(directory.path().join("logs"))
 			.stdin(Stdio::null())

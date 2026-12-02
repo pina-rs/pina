@@ -631,12 +631,16 @@ fn serialize(slots: &[Slot], data: &[u8], program_id: &Address) -> (Vec<u64>, us
 	}
 	let data_len_offset = total_bytes;
 	let data_offset = data_len_offset + size_of::<u64>();
-	total_bytes = data_offset + data.len() + size_of::<Address>();
+	let after_program_id = data_offset + data.len() + size_of::<Address>();
+	let ptr_table_offset = after_program_id.next_multiple_of(size_of::<u64>());
+	let final_bytes =
+		ptr_table_offset + slots.len() * size_of::<*mut pinocchio::account::RuntimeAccount>();
 
-	let mut words = std::vec![0_u64; total_bytes.div_ceil(size_of::<u64>())];
+	let mut words = std::vec![0_u64; final_bytes.div_ceil(size_of::<u64>())];
 	let base = words.as_mut_ptr().cast::<u8>();
-	// SAFETY: `words` is allocated for `total_bytes` aligned to 8 bytes and all
-	// offsets below stay strictly within `0..total_bytes`.
+	let mut record_offsets = Vec::with_capacity(slots.len());
+	// SAFETY: `words` is allocated for `final_bytes` aligned to 8 bytes and all
+	// offsets below stay strictly within `0..final_bytes`.
 	unsafe {
 		let write_slice = |cursor: &mut usize, src: &[u8]| {
 			core::ptr::copy_nonoverlapping(src.as_ptr(), base.add(*cursor), src.len());
@@ -652,6 +656,7 @@ fn serialize(slots: &[Slot], data: &[u8], program_id: &Address) -> (Vec<u64>, us
 					writable,
 					data,
 				} => {
+					record_offsets.push(cursor);
 					let mut header = [0_u8; 88];
 					header[0] = NON_DUP_MARKER;
 					header[2] = u8::from(*writable);
@@ -665,6 +670,11 @@ fn serialize(slots: &[Slot], data: &[u8], program_id: &Address) -> (Vec<u64>, us
 					cursor += padded + size_of::<u64>();
 				}
 				Slot::Duplicate(index) => {
+					let target = record_offsets
+						.get(usize::from(*index))
+						.copied()
+						.unwrap_or(0);
+					record_offsets.push(target);
 					write_slice(&mut cursor, &[*index, 0, 0, 0, 0, 0, 0, 0]);
 				}
 			}
@@ -675,7 +685,17 @@ fn serialize(slots: &[Slot], data: &[u8], program_id: &Address) -> (Vec<u64>, us
 		debug_assert_eq!(cursor, data_offset);
 		write_slice(&mut cursor, data);
 		write_slice(&mut cursor, program_id.as_ref());
-		debug_assert_eq!(cursor, total_bytes);
+		debug_assert_eq!(cursor, after_program_id);
+
+		let ptr_table = base
+			.add(ptr_table_offset)
+			.cast::<*mut pinocchio::account::RuntimeAccount>();
+		for (i, &offset) in record_offsets.iter().enumerate() {
+			ptr_table.add(i).write(
+				base.add(offset)
+					.cast::<pinocchio::account::RuntimeAccount>(),
+			);
+		}
 	}
 
 	(words, data_offset)
@@ -685,8 +705,18 @@ fn run_dispatch(ix: AliasInstruction, slots: &[Slot]) -> (u64, Option<Vec<u8>>) 
 	let data = [ix as u8];
 	let (mut input, offset) = serialize(slots, &data, &ID);
 	let ptr = input.as_mut_ptr().cast::<u8>();
-	// SAFETY: `ptr` holds a complete loader input and `offset` points to `data`.
+	// SAFETY: `ptr` holds a complete SIMD-0449 loader input and `offset` points to `data`.
 	let status = unsafe { entrypoint(ptr, ptr.add(offset)) };
+	(status, LAST_SEEN.take())
+}
+
+fn run_dispatch_legacy(ix: AliasInstruction, slots: &[Slot]) -> (u64, Option<Vec<u8>>) {
+	let data = [ix as u8];
+	let (mut input, offset) = serialize(slots, &data, &ID);
+	let ptr = input.as_mut_ptr().cast::<u8>();
+	// SAFETY: `ptr` holds a complete loader input and `offset` points to `data`.
+	let status =
+		unsafe { __dispatch_entrypoint(ptr, ptr.add(offset), AliasInstruction::__dispatch) };
 	(status, LAST_SEEN.take())
 }
 
@@ -716,11 +746,19 @@ fn invalid_data_err() -> u64 {
 
 fn assert_both_reject(ix: AliasInstruction, slots: &[Slot], expected: &ProgramError) {
 	assert_eq!(run_dispatch(ix, slots), (u64::from(expected.clone()), None));
+	assert_eq!(
+		run_dispatch_legacy(ix, slots),
+		(u64::from(expected.clone()), None)
+	);
 	assert_eq!(run_direct(ix, slots), Err(expected.clone()));
 }
 
 fn assert_both_accept(ix: AliasInstruction, slots: &[Slot], expected: Vec<u8>) {
 	assert_eq!(run_dispatch(ix, slots), (SUCCESS, Some(expected.clone())));
+	assert_eq!(
+		run_dispatch_legacy(ix, slots),
+		(SUCCESS, Some(expected.clone()))
+	);
 	assert_eq!(run_direct(ix, slots), Ok(Some(expected)));
 }
 
@@ -1157,9 +1195,9 @@ fn error_precedence_reports_non_writable_before_duplicate_and_rejects_forward_ma
 		&ProgramError::InvalidAccountData,
 	);
 
-	// Malformed forward duplicate marker is rejected during loader walk.
+	// Malformed forward duplicate marker is rejected during legacy loader walk.
 	assert_eq!(
-		run_dispatch(AliasInstruction::MutPair, &[rw(1), Slot::Duplicate(1)]),
+		run_dispatch_legacy(AliasInstruction::MutPair, &[rw(1), Slot::Duplicate(1)]),
 		(invalid_data_err(), None)
 	);
 

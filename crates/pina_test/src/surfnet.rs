@@ -38,7 +38,14 @@ use solana_signer::Signer as _;
 use tempfile::TempDir;
 
 /// The pinned Surfpool CLI release version supported by `pina_test`.
-pub const SURFPOOL_VERSION: &str = "1.7.0";
+pub const SURFPOOL_VERSION: &str = "1.8.0";
+
+/// Feature gate ID for SIMD-0449 (direct account pointers in program input).
+///
+/// Surfpool's offline mode leaves this feature disabled by default through
+/// v1.8.0, so `pina_test` activates it via `--feature` whenever the Surfpool
+/// CLI supports that flag.
+pub(crate) const SIMD_0449_FEATURE_ID: &str = "ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK";
 
 /// Environment variable overriding the Surfpool CLI executable path.
 pub const PINA_SURFPOOL_ENV: &str = "PINA_SURFPOOL";
@@ -147,6 +154,8 @@ pub(crate) struct SurfpoolCapabilities {
 	pub(crate) genesis_hash: bool,
 	/// Whether `surfpool start` accepts `--tpu-quic-port <PORT>` (Surfpool 1.8+).
 	pub(crate) tpu_quic_port: bool,
+	/// Whether `surfpool start` accepts `--feature <FEATURE_PUBKEY>`.
+	pub(crate) feature_flag: bool,
 }
 
 /// Loopback ports allocated for one isolated Surfpool instance.
@@ -186,6 +195,7 @@ pub(crate) struct SurfnetLaunch<'a> {
 	pub(crate) airdrop_lamports: u64,
 	pub(crate) genesis_hash: Option<Hash>,
 	pub(crate) tpu_quic_port_ephemeral: bool,
+	pub(crate) enable_simd_0449: bool,
 	pub(crate) directory: &'a Path,
 	pub(crate) ready_timeout: Duration,
 }
@@ -231,6 +241,7 @@ impl ManagedSurfnet {
 			airdrop_lamports: TEST_PAYER_AIRDROP_LAMPORTS,
 			genesis_hash,
 			tpu_quic_port_ephemeral: capabilities.tpu_quic_port,
+			enable_simd_0449: capabilities.feature_flag,
 			directory: &directory,
 			ready_timeout: READY_TIMEOUT,
 		};
@@ -698,6 +709,7 @@ pub(crate) fn parse_capabilities(stdout: &str, stderr: &str) -> SurfpoolCapabili
 	SurfpoolCapabilities {
 		genesis_hash: has_flag("--genesis-hash"),
 		tpu_quic_port: has_flag("--tpu-quic-port"),
+		feature_flag: has_flag("--feature "),
 	}
 }
 
@@ -750,6 +762,11 @@ pub(crate) fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 	if launch.tpu_quic_port_ephemeral {
 		arguments.push(OsString::from("--tpu-quic-port"));
 		arguments.push(OsString::from("0"));
+	}
+
+	if launch.enable_simd_0449 {
+		arguments.push(OsString::from("--feature"));
+		arguments.push(OsString::from(SIMD_0449_FEATURE_ID));
 	}
 
 	if let Some(genesis_hash) = launch.genesis_hash {
@@ -1217,6 +1234,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(Hash::new_unique()),
 			tpu_quic_port_ephemeral: false,
+			enable_simd_0449: false,
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1245,6 +1263,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			enable_simd_0449: false,
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1283,6 +1302,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			enable_simd_0449: false,
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1304,6 +1324,7 @@ mod tests {
 			airdrop_lamports: 0,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			enable_simd_0449: false,
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1325,6 +1346,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			enable_simd_0449: false,
 			directory: temp.path(),
 			ready_timeout: Duration::from_millis(120),
 		};

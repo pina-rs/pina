@@ -17,7 +17,7 @@ import {
 	getUtf8Encoder,
 	lamports,
 } from "@solana/kit";
-import { FailedTransactionMetadata, LiteSVM } from "litesvm";
+import { FailedTransactionMetadata, FeatureSet, LiteSVM } from "litesvm";
 import { describe, expect, test } from "vitest";
 import {
 	decodeRegistryConfig,
@@ -41,7 +41,9 @@ function loadProgram(): { svm: LiteSVM; programAddress: Address } | null {
 	const soPath = findProgramBinary(PROGRAM_NAME);
 	if (!soPath) return null;
 
-	const svm = new LiteSVM();
+	const svm = new LiteSVM()
+		.withFeatureSet(FeatureSet.allEnabled())
+		.withBuiltins();
 	svm.addProgramFromFile(
 		ROLE_REGISTRY_PROGRAM_PROGRAM_ADDRESS,
 		soPath,

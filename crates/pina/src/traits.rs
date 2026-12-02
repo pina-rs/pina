@@ -1913,7 +1913,7 @@ fn reject_duplicate_pair(account: AccountView) -> u8 {
 	ALIAS_ERR_DUPLICATE
 }
 
-const fn nth_set_bit(mut mask: u64, mut n: usize) -> usize {
+pub(crate) const fn nth_set_bit(mut mask: u64, mut n: usize) -> usize {
 	while n > 0 {
 		mask &= mask.wrapping_sub(1);
 		n -= 1;

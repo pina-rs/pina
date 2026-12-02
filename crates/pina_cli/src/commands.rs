@@ -3548,13 +3548,13 @@ mod tools_command_render_tests {
 			pina_cli::tools::InstallOutcome {
 				tool: pina_cli::tools::ManagedTool::Surfpool,
 				version: pina_cli::tools::SURFPOOL_VERSION,
-				path: PathBuf::from("/cache/1.7.0/surfpool"),
+				path: PathBuf::from("/cache/1.8.0/surfpool"),
 				status: pina_cli::tools::InstallStatus::Installed,
 			},
 			pina_cli::tools::InstallOutcome {
 				tool: pina_cli::tools::ManagedTool::Surfpool,
 				version: pina_cli::tools::SURFPOOL_VERSION,
-				path: PathBuf::from("/cache/1.7.0/surfpool"),
+				path: PathBuf::from("/cache/1.8.0/surfpool"),
 				status: pina_cli::tools::InstallStatus::AlreadyInstalled,
 			},
 		]);
@@ -3564,9 +3564,9 @@ mod tools_command_render_tests {
 		let managed_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
 			name: "surfpool",
 			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
-			managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			managed_path: Some(PathBuf::from("/cache/1.8.0/surfpool")),
 			installed: true,
-			active_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			active_path: Some(PathBuf::from("/cache/1.8.0/surfpool")),
 			origin: Some(pina_cli::tools::ToolOrigin::ManagedCache),
 		}]);
 		assert!(managed_rendered.contains("installed"));
@@ -3576,7 +3576,7 @@ mod tools_command_render_tests {
 		let path_rendered = render_tool_statuses(&[pina_cli::tools::ToolStatus {
 			name: "surfpool",
 			pinned_version: pina_cli::tools::SURFPOOL_VERSION,
-			managed_path: Some(PathBuf::from("/cache/1.7.0/surfpool")),
+			managed_path: Some(PathBuf::from("/cache/1.8.0/surfpool")),
 			installed: false,
 			active_path: Some(PathBuf::from("/usr/bin/surfpool")),
 			origin: Some(pina_cli::tools::ToolOrigin::Path),

@@ -131,11 +131,11 @@ impl CounterInstruction {
     /// declares an unbounded trailing slice cannot inflate the cap.
     ///
     /// This is the count a program declares, not a security boundary. Passing
-    /// it to `nostd_entrypoint!` would size the runtime's account array to
+    /// it to `nostd_entrypoint_legacy!` would size the runtime's account array to
     /// exactly the widest instruction, and the loader *skips* any account
     /// beyond that array instead of failing, so `finish_exact` would no longer
     /// see — or reject — an extra trailing account. Pass
-    /// [`Self::ENTRYPOINT_ACCOUNT_CAPACITY`] to bound the array safely.
+    /// [`Self::ENTRYPOINT_ACCOUNT_CAPACITY`] to bound the legacy array safely.
     pub const MAX_INSTRUCTION_ACCOUNTS: usize = {
         const fn maximum(values: [usize; 2]) -> usize {
             let mut index = 0;
@@ -175,9 +175,9 @@ impl CounterInstruction {
             ::pina::pinocchio::MAX_TX_ACCOUNTS,
         )
     };
-    /// The account-array size to pass to `nostd_entrypoint!` as its second
-    /// argument: one slot more than any route can accept, or the transaction
-    /// maximum when a route accepts any number of accounts.
+    /// The account-array size to pass to `nostd_entrypoint_legacy!` as its
+    /// second argument: one slot more than any route can accept, or the
+    /// transaction maximum when a route accepts any number of accounts.
     ///
     /// Each route contributes its accounts struct's `ACCOUNT_LIMIT`, not its
     /// declared `ACCOUNT_BOUND`: a `#[pina(remaining)]` slice, directly or in
@@ -185,14 +185,14 @@ impl CounterInstruction {
     /// limit all make it the transaction maximum, so such a route sees every
     /// account it is sent.
     ///
-    /// Pinocchio's deserializer walks accounts five at a time, so an array
-    /// of five or fewer slots drops that loop and shrinks the deployed
+    /// Pinocchio's legacy deserializer walks accounts five at a time, so an
+    /// array of five or fewer slots drops that loop and shrinks the deployed
     /// program. A larger bounded array keeps the loop and adds one that
     /// skips accounts past the array, so it grows the program; measure
     /// before passing a capacity above five.
     ///
-    /// The loader skips accounts beyond the entrypoint's array rather than
-    /// rejecting them, and the spare slot is what keeps a smaller array
+    /// The loader skips accounts beyond the legacy entrypoint's array rather
+    /// than rejecting them, and the spare slot is what keeps a smaller array
     /// safe: every instruction whose accounts struct ends with
     /// `finish_exact` still sees the first extra account and rejects it
     /// with `TooManyAccountKeys`, exactly as it would with the full array.
@@ -285,9 +285,10 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
             }
         }
     }
-    /// The dispatch-first router behind `dispatch_entrypoint!`: validates
-    /// the configured program ID policy and discriminator, then parses
-    /// only the routed struct's accounts from the loader's input.
+    /// The legacy dispatch-first router behind
+    /// `dispatch_entrypoint_legacy!`: validates the configured program
+    /// ID policy and discriminator, then parses only the routed
+    /// struct's accounts from the loader's input.
     #[doc(hidden)]
     #[inline(always)]
     pub fn __dispatch(
@@ -547,6 +548,289 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(CounterInstruction::proce
             }
         }
     }
+    /// The SIMD-0449 dispatch-first router behind
+    /// `dispatch_entrypoint!`: validates the configured program ID
+    /// policy and discriminator, then slices the routed struct's
+    /// accounts directly from the loader's account-pointer table.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn __dispatch_direct<'a>(
+        input: ::pina::DirectEntrypointInput<'a>,
+        program_id: &'a ::pina::Address,
+        data: &'a [u8],
+    ) -> u64 {
+        const SHARED_WALK: bool = false;
+        const SHARED_ERROR: bool = false;
+        if ::pina::pinocchio::hint::unlikely(program_id.ne(&ID)) {
+            return ::pina::__error_to_u64(::pina::ProgramError::IncorrectProgramId);
+        }
+        let __pina_disc = match <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
+            data,
+        ) {
+            ::core::result::Result::Ok(disc) => disc,
+            ::core::result::Result::Err(err) => return ::pina::__error_to_u64(err),
+        };
+        const __PINA_DISC_0: u8 = CounterInstruction::Initialize as u8;
+        const __PINA_DISC_1: u8 = CounterInstruction::Increment as u8;
+        match __pina_disc {
+            __PINA_DISC_0 => {
+                const LIMIT: usize = {
+                    const fn __pina_account_limit<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_LIMIT
+                    }
+                    __pina_account_limit::<'static, InitializeAccounts>()
+                };
+                const MINIMUM: usize = {
+                    const fn __pina_account_minimum<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_MINIMUM
+                    }
+                    __pina_account_minimum::<'static, InitializeAccounts>()
+                };
+                const SLOTS: usize = if LIMIT <= ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    LIMIT
+                } else {
+                    CounterInstruction::ENTRYPOINT_ACCOUNT_CAPACITY
+                };
+                const MODE: u8 = if LIMIT > ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    ::pina::ROUTE_UNBOUNDED
+                } else if MINIMUM == LIMIT {
+                    ::pina::ROUTE_EXACT
+                } else {
+                    ::pina::ROUTE_BOUNDED
+                };
+                const USE_PRECHECKED: bool = MODE == ::pina::ROUTE_EXACT && SLOTS <= 64
+                    && <InitializeAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, InitializeAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, InitializeAccounts>()
+                } else {
+                    0
+                };
+                const NEEDS_DUP_CHECK: bool = <InitializeAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_needs_dup_check<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            !layout.static_layout || layout.needs_alias_check()
+                        }
+                        __pina_needs_dup_check::<'static, InitializeAccounts>()
+                    };
+                let mut __pina_single = ::core::mem::MaybeUninit::<
+                    ::pina::AccountView,
+                >::uninit();
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut __pina_single)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(status) => return status,
+                    };
+                    match <InitializeAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
+                        program_id,
+                        route,
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                } else {
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, NEEDS_DUP_CHECK, SHARED_WALK>()
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <InitializeAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <InitializeAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <InitializeAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                };
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <InitializeAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
+                )
+            }
+            __PINA_DISC_1 => {
+                const LIMIT: usize = {
+                    const fn __pina_account_limit<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_LIMIT
+                    }
+                    __pina_account_limit::<'static, IncrementAccounts>()
+                };
+                const MINIMUM: usize = {
+                    const fn __pina_account_minimum<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_MINIMUM
+                    }
+                    __pina_account_minimum::<'static, IncrementAccounts>()
+                };
+                const SLOTS: usize = if LIMIT <= ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    LIMIT
+                } else {
+                    CounterInstruction::ENTRYPOINT_ACCOUNT_CAPACITY
+                };
+                const MODE: u8 = if LIMIT > ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    ::pina::ROUTE_UNBOUNDED
+                } else if MINIMUM == LIMIT {
+                    ::pina::ROUTE_EXACT
+                } else {
+                    ::pina::ROUTE_BOUNDED
+                };
+                const USE_PRECHECKED: bool = MODE == ::pina::ROUTE_EXACT && SLOTS <= 64
+                    && <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, IncrementAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, IncrementAccounts>()
+                } else {
+                    0
+                };
+                const NEEDS_DUP_CHECK: bool = <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_needs_dup_check<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            !layout.static_layout || layout.needs_alias_check()
+                        }
+                        __pina_needs_dup_check::<'static, IncrementAccounts>()
+                    };
+                let mut __pina_single = ::core::mem::MaybeUninit::<
+                    ::pina::AccountView,
+                >::uninit();
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut __pina_single)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(status) => return status,
+                    };
+                    match <IncrementAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
+                        program_id,
+                        route,
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                } else {
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, NEEDS_DUP_CHECK, SHARED_WALK>()
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <IncrementAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                };
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <IncrementAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
+                )
+            }
+            _ => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::pina::__error_to_u64(::pina::ProgramError::InvalidInstructionData)
+            }
+        }
+    }
 }
 #[repr(u8)]
 #[non_exhaustive]
@@ -680,11 +964,11 @@ impl OverrideInstruction {
     /// declares an unbounded trailing slice cannot inflate the cap.
     ///
     /// This is the count a program declares, not a security boundary. Passing
-    /// it to `nostd_entrypoint!` would size the runtime's account array to
+    /// it to `nostd_entrypoint_legacy!` would size the runtime's account array to
     /// exactly the widest instruction, and the loader *skips* any account
     /// beyond that array instead of failing, so `finish_exact` would no longer
     /// see — or reject — an extra trailing account. Pass
-    /// [`Self::ENTRYPOINT_ACCOUNT_CAPACITY`] to bound the array safely.
+    /// [`Self::ENTRYPOINT_ACCOUNT_CAPACITY`] to bound the legacy array safely.
     pub const MAX_INSTRUCTION_ACCOUNTS: usize = {
         const fn maximum(values: [usize; 2]) -> usize {
             let mut index = 0;
@@ -724,9 +1008,9 @@ impl OverrideInstruction {
             ::pina::pinocchio::MAX_TX_ACCOUNTS,
         )
     };
-    /// The account-array size to pass to `nostd_entrypoint!` as its second
-    /// argument: one slot more than any route can accept, or the transaction
-    /// maximum when a route accepts any number of accounts.
+    /// The account-array size to pass to `nostd_entrypoint_legacy!` as its
+    /// second argument: one slot more than any route can accept, or the
+    /// transaction maximum when a route accepts any number of accounts.
     ///
     /// Each route contributes its accounts struct's `ACCOUNT_LIMIT`, not its
     /// declared `ACCOUNT_BOUND`: a `#[pina(remaining)]` slice, directly or in
@@ -734,14 +1018,14 @@ impl OverrideInstruction {
     /// limit all make it the transaction maximum, so such a route sees every
     /// account it is sent.
     ///
-    /// Pinocchio's deserializer walks accounts five at a time, so an array
-    /// of five or fewer slots drops that loop and shrinks the deployed
+    /// Pinocchio's legacy deserializer walks accounts five at a time, so an
+    /// array of five or fewer slots drops that loop and shrinks the deployed
     /// program. A larger bounded array keeps the loop and adds one that
     /// skips accounts past the array, so it grows the program; measure
     /// before passing a capacity above five.
     ///
-    /// The loader skips accounts beyond the entrypoint's array rather than
-    /// rejecting them, and the spare slot is what keeps a smaller array
+    /// The loader skips accounts beyond the legacy entrypoint's array rather
+    /// than rejecting them, and the spare slot is what keeps a smaller array
     /// safe: every instruction whose accounts struct ends with
     /// `finish_exact` still sees the first extra account and rejects it
     /// with `TooManyAccountKeys`, exactly as it would with the full array.
@@ -834,9 +1118,10 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
             }
         }
     }
-    /// The dispatch-first router behind `dispatch_entrypoint!`: validates
-    /// the configured program ID policy and discriminator, then parses
-    /// only the routed struct's accounts from the loader's input.
+    /// The legacy dispatch-first router behind
+    /// `dispatch_entrypoint_legacy!`: validates the configured program
+    /// ID policy and discriminator, then parses only the routed
+    /// struct's accounts from the loader's input.
     #[doc(hidden)]
     #[inline(always)]
     pub fn __dispatch(
@@ -1054,6 +1339,289 @@ Pass this to `nostd_entrypoint!` as `nostd_entrypoint!(OverrideInstruction::proc
                 } else {
                     let route = match input
                         .parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <UntouchedAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <UntouchedAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <UntouchedAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                };
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <UntouchedAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
+                )
+            }
+            _ => {
+                ::pina::__log_remap_custom_error(
+                    ::pina::PinaProgramError::InvalidDiscriminator as u32,
+                );
+                ::pina::__error_to_u64(::pina::ProgramError::InvalidInstructionData)
+            }
+        }
+    }
+    /// The SIMD-0449 dispatch-first router behind
+    /// `dispatch_entrypoint!`: validates the configured program ID
+    /// policy and discriminator, then slices the routed struct's
+    /// accounts directly from the loader's account-pointer table.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn __dispatch_direct<'a>(
+        input: ::pina::DirectEntrypointInput<'a>,
+        program_id: &'a ::pina::Address,
+        data: &'a [u8],
+    ) -> u64 {
+        const SHARED_WALK: bool = false;
+        const SHARED_ERROR: bool = false;
+        if ::pina::pinocchio::hint::unlikely(program_id.ne(&ID)) {
+            return ::pina::__error_to_u64(::pina::ProgramError::IncorrectProgramId);
+        }
+        let __pina_disc = match <u8 as ::pina::IntoDiscriminator>::discriminator_from_bytes(
+            data,
+        ) {
+            ::core::result::Result::Ok(disc) => disc,
+            ::core::result::Result::Err(err) => return ::pina::__error_to_u64(err),
+        };
+        const __PINA_DISC_0: u8 = OverrideInstruction::Routed as u8;
+        const __PINA_DISC_1: u8 = OverrideInstruction::Untouched as u8;
+        match __pina_disc {
+            __PINA_DISC_0 => {
+                const LIMIT: usize = {
+                    const fn __pina_account_limit<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_LIMIT
+                    }
+                    __pina_account_limit::<'static, IncrementAccounts>()
+                };
+                const MINIMUM: usize = {
+                    const fn __pina_account_minimum<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_MINIMUM
+                    }
+                    __pina_account_minimum::<'static, IncrementAccounts>()
+                };
+                const SLOTS: usize = if LIMIT <= ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    LIMIT
+                } else {
+                    OverrideInstruction::ENTRYPOINT_ACCOUNT_CAPACITY
+                };
+                const MODE: u8 = if LIMIT > ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    ::pina::ROUTE_UNBOUNDED
+                } else if MINIMUM == LIMIT {
+                    ::pina::ROUTE_EXACT
+                } else {
+                    ::pina::ROUTE_BOUNDED
+                };
+                const USE_PRECHECKED: bool = MODE == ::pina::ROUTE_EXACT && SLOTS <= 64
+                    && <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, IncrementAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, IncrementAccounts>()
+                } else {
+                    0
+                };
+                const NEEDS_DUP_CHECK: bool = <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_needs_dup_check<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            !layout.static_layout || layout.needs_alias_check()
+                        }
+                        __pina_needs_dup_check::<'static, IncrementAccounts>()
+                    };
+                let mut __pina_single = ::core::mem::MaybeUninit::<
+                    ::pina::AccountView,
+                >::uninit();
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut __pina_single)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(status) => return status,
+                    };
+                    match <IncrementAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
+                        program_id,
+                        route,
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                } else {
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, NEEDS_DUP_CHECK, SHARED_WALK>()
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    };
+                    let parsed = if const {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    } {
+                        <IncrementAccounts as ::pina::TryFromAccountInfos>::try_from_route(
+                            program_id,
+                            route,
+                        )
+                    } else {
+                        <IncrementAccounts as ::core::convert::TryFrom<
+                            (&::pina::Address, &mut [::pina::AccountView]),
+                        >>::try_from((program_id, route.into_accounts()))
+                    };
+                    match parsed {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                };
+                ::pina::__result_to_u64::<
+                    SHARED_ERROR,
+                >(
+                    <IncrementAccounts as ::pina::ProcessAccountInfos>::process(
+                        __pina_accounts,
+                        data,
+                    ),
+                )
+            }
+            __PINA_DISC_1 => {
+                const LIMIT: usize = {
+                    const fn __pina_account_limit<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_LIMIT
+                    }
+                    __pina_account_limit::<'static, UntouchedAccounts>()
+                };
+                const MINIMUM: usize = {
+                    const fn __pina_account_minimum<'a, T>() -> usize
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ACCOUNT_MINIMUM
+                    }
+                    __pina_account_minimum::<'static, UntouchedAccounts>()
+                };
+                const SLOTS: usize = if LIMIT <= ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    LIMIT
+                } else {
+                    OverrideInstruction::ENTRYPOINT_ACCOUNT_CAPACITY
+                };
+                const MODE: u8 = if LIMIT > ::pina::pinocchio::MAX_TX_ACCOUNTS {
+                    ::pina::ROUTE_UNBOUNDED
+                } else if MINIMUM == LIMIT {
+                    ::pina::ROUTE_EXACT
+                } else {
+                    ::pina::ROUTE_BOUNDED
+                };
+                const USE_PRECHECKED: bool = MODE == ::pina::ROUTE_EXACT && SLOTS <= 64
+                    && <UntouchedAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_simple_mut_64<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            layout.static_layout && layout.is_simple_mut_64()
+                        }
+                        __pina_simple_mut_64::<'static, UntouchedAccounts>()
+                    };
+                const MUT_MASK: u64 = if USE_PRECHECKED {
+                    const fn __pina_mut_mask<'a, T>() -> u64
+                    where
+                        T: ::pina::ParseAccounts<'a>,
+                    {
+                        <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT.mut_mask[0]
+                    }
+                    __pina_mut_mask::<'static, UntouchedAccounts>()
+                } else {
+                    0
+                };
+                const NEEDS_DUP_CHECK: bool = <UntouchedAccounts as ::pina::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+                    && {
+                        const fn __pina_needs_dup_check<'a, T>() -> bool
+                        where
+                            T: ::pina::ParseAccounts<'a>,
+                        {
+                            let layout = <T as ::pina::ParseAccounts<'a>>::ALIAS_LAYOUT;
+                            !layout.static_layout || layout.needs_alias_check()
+                        }
+                        __pina_needs_dup_check::<'static, UntouchedAccounts>()
+                    };
+                let mut __pina_single = ::core::mem::MaybeUninit::<
+                    ::pina::AccountView,
+                >::uninit();
+                let __pina_accounts = if const { USE_PRECHECKED } {
+                    let route = match input
+                        .parse_exact_route_with_mut::<
+                            SLOTS,
+                            SHARED_WALK,
+                            MUT_MASK,
+                        >(&mut __pina_single)
+                    {
+                        ::core::result::Result::Ok(route) => route,
+                        ::core::result::Result::Err(status) => return status,
+                    };
+                    match <UntouchedAccounts as ::pina::TryFromAccountInfos>::__try_from_prechecked_route(
+                        program_id,
+                        route,
+                    ) {
+                        ::core::result::Result::Ok(accounts) => accounts,
+                        ::core::result::Result::Err(err) => {
+                            return ::pina::__error_to_u64(err);
+                        }
+                    }
+                } else {
+                    let route = match input
+                        .parse_route::<SLOTS, MODE, NEEDS_DUP_CHECK, SHARED_WALK>()
                     {
                         ::core::result::Result::Ok(route) => route,
                         ::core::result::Result::Err(err) => {

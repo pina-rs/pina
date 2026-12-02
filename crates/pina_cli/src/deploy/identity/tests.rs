@@ -33,7 +33,7 @@ fn reads_the_genesis_hash_and_whether_the_endpoint_is_surfpool() {
 
 	let surfnet = endpoint(
 		json!(MAINNET_GENESIS),
-		json!({ "surfnet-version": "1.7.0", "solana-core": "3.0.0" }),
+		json!({ "surfnet-version": "1.8.0", "solana-core": "3.0.0" }),
 	);
 	assert_eq!(
 		probe(&surfnet.url),
