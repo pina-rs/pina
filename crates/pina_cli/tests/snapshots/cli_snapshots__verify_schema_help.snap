@@ -1,0 +1,46 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - verify
+    - schema
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Print or list versioned JSON Schemas (Draft 2020-12) for verification documents.
+
+Every verification document emitted by `pina verify` carries both a permanent `$schema` URI and a strict `SemVer` `schemaVersion`. Major bumps are breaking (consumers fail closed); minor bumps are additive.
+
+Usage: pina verify schema [OPTIONS] [DOCUMENT]
+
+Arguments:
+  [DOCUMENT]
+          Schema document name (`verdict`, `build-record`, `toolchain-catalog`, or `build-audit`)
+
+Options:
+      --version <SEMVER>
+          Assert that this Pina build ships the exact `MAJOR.MINOR.PATCH` schema version
+
+      --list
+          List all embedded verification JSON Schemas and their current versions
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  pina verify schema --list
+  pina verify schema verdict
+  pina verify schema verdict --version 1.0.0
+  pina verify schema build-record --version 2.0.0
+  pina verify schema build-audit
+
+Documents:
+  verdict            Multidimensional Trust Verdict (`pina verify program --json`)
+  build-record       Verified build provenance receipt (in-toto v1 Statement)
+  toolchain-catalog  Pinned Agave / cargo-build-sbf / platform-tools catalog
+  build-audit        Zero-execution build-time attack surface audit
+
+----- stderr -----

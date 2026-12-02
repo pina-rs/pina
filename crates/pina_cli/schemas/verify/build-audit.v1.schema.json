@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pina.rs/schemas/verify/v1/build-audit.schema.json",
+  "title": "Pina Build-Time Attack Surface Audit (v1)",
+  "description": "Zero-execution static inventory of every build.rs script, proc-macro crate, [build-dependencies] edge, non-registry dependency, and [patch] override in a Solana program's Cargo dependency closure. Emitted by `pina verify audit-build --json`.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "$schema",
+    "schemaVersion",
+    "packageName",
+    "totalPackages",
+    "riskLevel",
+    "buildScripts",
+    "procMacros",
+    "buildDependencies",
+    "nonRegistryDependencies",
+    "patches",
+    "findings"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "const": "https://pina.rs/schemas/verify/v1/build-audit.schema.json"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+    },
+    "packageName": { "type": "string", "minLength": 1 },
+    "cargoLockSha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+    "totalPackages": { "type": "integer", "minimum": 1 },
+    "riskLevel": {
+      "type": "string",
+      "enum": ["clean", "review_recommended", "elevated_risk"]
+    },
+    "buildScripts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["package", "version", "sourceKind", "scriptPath", "isWorkspaceMember"],
+        "properties": {
+          "package": { "type": "string" },
+          "version": { "type": "string" },
+          "sourceKind": { "type": "string", "enum": ["registry", "git", "path", "unknown"] },
+          "source": { "type": ["string", "null"] },
+          "scriptPath": { "type": "string" },
+          "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+          "isWorkspaceMember": { "type": "boolean" }
+        }
+      }
+    },
+    "procMacros": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["package", "version", "sourceKind", "isWorkspaceMember"],
+        "properties": {
+          "package": { "type": "string" },
+          "version": { "type": "string" },
+          "sourceKind": { "type": "string", "enum": ["registry", "git", "path", "unknown"] },
+          "source": { "type": ["string", "null"] },
+          "isWorkspaceMember": { "type": "boolean" }
+        }
+      }
+    },
+    "buildDependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["fromPackage", "toPackage", "toVersion", "sourceKind"],
+        "properties": {
+          "fromPackage": { "type": "string" },
+          "toPackage": { "type": "string" },
+          "toVersion": { "type": "string" },
+          "sourceKind": { "type": "string", "enum": ["registry", "git", "path", "unknown"] }
+        }
+      }
+    },
+    "nonRegistryDependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["package", "version", "sourceKind", "inWorkspace"],
+        "properties": {
+          "package": { "type": "string" },
+          "version": { "type": "string" },
+          "sourceKind": { "type": "string", "enum": ["git", "path", "unknown"] },
+          "source": { "type": ["string", "null"] },
+          "inWorkspace": { "type": "boolean" }
+        }
+      }
+    },
+    "patches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["registry", "crateName", "detail"],
+        "properties": {
+          "registry": { "type": "string" },
+          "crateName": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["severity", "code", "message"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["info", "warning", "high"] },
+          "code": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

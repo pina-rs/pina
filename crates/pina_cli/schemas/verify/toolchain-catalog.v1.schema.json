@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pina.rs/schemas/verify/v1/toolchain-catalog.schema.json",
+  "title": "Pina SBF Verified Toolchain Catalog (v1)",
+  "description": "Pinned mapping of Agave releases, decoupled cargo-build-sbf / sbpf-linker drivers, and anza-xyz/platform-tools archives with exact SHA-256 digests and compiler metadata.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "$schema",
+    "schemaVersion",
+    "defaultPlatformTools",
+    "defaultDriverVersion",
+    "platformTools",
+    "agaveMap"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "const": "https://pina.rs/schemas/verify/v1/toolchain-catalog.schema.json"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+    },
+    "defaultPlatformTools": { "type": "string", "minLength": 1 },
+    "defaultDriverVersion": { "type": "string", "minLength": 1 },
+    "platformTools": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "version",
+          "rustVersion",
+          "llvmMajor",
+          "linuxX8664Url",
+          "linuxX8664Sha256",
+          "supportsSbpfV3"
+        ],
+        "properties": {
+          "version": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+$" },
+          "rustVersion": { "type": "string", "minLength": 1 },
+          "llvmMajor": { "type": "integer", "minimum": 15 },
+          "linuxX8664Url": { "type": "string", "format": "uri" },
+          "linuxX8664Sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "supportsSbpfV3": { "type": "boolean" },
+          "builderImage": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "agaveMap": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["agaveVersion", "driverVersion", "platformToolsVersion"],
+        "properties": {
+          "agaveVersion": { "type": "string", "minLength": 1 },
+          "driverVersion": { "type": "string", "minLength": 1 },
+          "platformToolsVersion": { "type": "string", "pattern": "^v[0-9]+\\.[0-9]+$" }
+        }
+      }
+    }
+  }
+}
