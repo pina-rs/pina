@@ -17,7 +17,6 @@ use std::process::Stdio;
 use std::str::FromStr;
 
 use atomic_write_file::AtomicWriteFile;
-use codama_nodes::RootNode;
 use ed25519_dalek::SigningKey;
 use flate2::read::ZlibDecoder;
 use serde::Serialize;
@@ -197,7 +196,7 @@ pub fn load_local_idl(
 	} else {
 		let project = Project::discover(project_dir)?;
 		let root = generate_idl(&project.program_dir, Some(&project.library_name))?;
-		let value = serde_json::to_value(root)
+		let value = crate::codama_root_to_value(&root)
 			.unwrap_or_else(|error| panic!("Codama RootNode serialization failed: {error}"));
 
 		(
@@ -255,7 +254,7 @@ pub fn resolve_program_id(
 /// fragments, which are rejected to keep secrets out of subprocess arguments.
 pub fn rpc_url(cluster: &str) -> Result<String, IdlMetadataError> {
 	let known = match cluster {
-		"mainnet" | "mainnet-beta" => Some("https://api.mainnet-beta.solana.com"),
+		"mainnet" | "mainnet-beta" => Some("https://api.mainnet.solana.com"),
 		"devnet" => Some("https://api.devnet.solana.com"),
 		"testnet" => Some("https://api.testnet.solana.com"),
 		"localnet" | "localhost" => Some("http://127.0.0.1:8899"),
@@ -637,7 +636,8 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), IdlMetadataError
 }
 
 fn idl_program_id(value: &Value, path: &Path) -> Result<String, IdlMetadataError> {
-	let root: RootNode = serde_json::from_value(value.clone()).map_err(|error| {
+	let encoded = serde_json::to_string(value).unwrap_or_default();
+	let root = crate::parse_codama_root(&encoded).map_err(|error| {
 		IdlMetadataError::InvalidIdl {
 			path: path.to_path_buf(),
 			reason: error.to_string(),
@@ -927,6 +927,15 @@ mod tests {
 
 	#[test]
 	fn cluster_aliases_and_safe_urls_are_accepted() {
+		assert_eq!(
+			rpc_url("mainnet").unwrap_or_else(|error| panic!("mainnet failed: {error}")),
+			"https://api.mainnet.solana.com"
+		);
+		assert_eq!(
+			rpc_url("mainnet-beta").unwrap_or_else(|error| panic!("mainnet-beta failed: {error}")),
+			"https://api.mainnet.solana.com"
+		);
+		assert_eq!(cluster_display("mainnet"), "mainnet");
 		assert_eq!(
 			rpc_url("devnet").unwrap_or_else(|error| panic!("devnet failed: {error}")),
 			"https://api.devnet.solana.com"

@@ -159,7 +159,7 @@ fn endpoints_resolve_clusters_and_label_custom_urls_by_origin() {
 	for (cluster, url, label) in [
 		(
 			RehearseCluster::Mainnet,
-			"https://api.mainnet-beta.solana.com",
+			"https://api.mainnet.solana.com",
 			"mainnet",
 		),
 		(

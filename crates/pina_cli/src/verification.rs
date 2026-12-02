@@ -32,7 +32,7 @@ use crate::verifiable::VerifyBuildError;
 /// 0.5.1, including the missing separate-payer flag.
 pub const SOLANA_VERIFY_VERSION: &str = crate::verifiable::SUPPORTED_SOLANA_VERIFY_VERSION;
 
-const MAINNET_RPC: &str = "https://api.mainnet-beta.solana.com";
+const MAINNET_RPC: &str = "https://api.mainnet.solana.com";
 const DEVNET_RPC: &str = "https://api.devnet.solana.com";
 const TESTNET_RPC: &str = "https://api.testnet.solana.com";
 const LOCALNET_RPC: &str = "http://localhost:8899";
@@ -45,10 +45,11 @@ pub struct Cluster {
 	rpc: String,
 	name: String,
 	mainnet_risk: bool,
+	loopback: bool,
 }
 
 impl Cluster {
-	/// Return the RPC value passed to `solana-verify`.
+	/// Return the RPC value used for Solana verification requests.
 	#[must_use]
 	pub fn rpc(&self) -> &str {
 		&self.rpc
@@ -60,10 +61,16 @@ impl Cluster {
 		&self.name
 	}
 
-	/// Whether this is the canonical mainnet endpoint.
+	/// Whether this is the canonical mainnet endpoint or an unknown remote RPC.
 	#[must_use]
 	pub const fn requires_mainnet_acknowledgement(&self) -> bool {
 		self.mainnet_risk
+	}
+
+	/// Whether this endpoint targets a loopback interface.
+	#[must_use]
+	pub(crate) const fn is_loopback(&self) -> bool {
+		self.loopback
 	}
 }
 
@@ -81,11 +88,11 @@ impl FromStr for Cluster {
 	type Err = VerifyError;
 
 	fn from_str(value: &str) -> Result<Self, Self::Err> {
-		let (rpc, name, mainnet_risk) = match value {
-			"mainnet" | "mainnet-beta" => (MAINNET_RPC, "mainnet-beta", true),
-			"devnet" => (DEVNET_RPC, "devnet", false),
-			"testnet" => (TESTNET_RPC, "testnet", false),
-			"localnet" | "localhost" => (LOCALNET_RPC, "localnet", false),
+		let (rpc, name, mainnet_risk, loopback) = match value {
+			"mainnet" | "mainnet-beta" => (MAINNET_RPC, "mainnet", true, false),
+			"devnet" => (DEVNET_RPC, "devnet", false, false),
+			"testnet" => (TESTNET_RPC, "testnet", false, false),
+			"localnet" | "localhost" => (LOCALNET_RPC, "localnet", false, true),
 			_ => return parse_custom_rpc(value),
 		};
 
@@ -93,6 +100,7 @@ impl FromStr for Cluster {
 			rpc: rpc.to_owned(),
 			name: name.to_owned(),
 			mainnet_risk,
+			loopback,
 		})
 	}
 }
@@ -124,6 +132,7 @@ fn parse_custom_rpc(value: &str) -> Result<Cluster, VerifyError> {
 		rpc: value.to_owned(),
 		name,
 		mainnet_risk: !loopback,
+		loopback,
 	})
 }
 
@@ -704,6 +713,201 @@ pub fn check_program(
 	}
 
 	Ok(CheckResult::Mismatch { local, deployed })
+}
+
+/// `SemVer` schema version emitted by `pina verify check --json`.
+pub const NATIVE_CHECK_SCHEMA_VERSION: &str = "1.0.0";
+
+/// Default RPC timeout for native deployed-program verification checks.
+const NATIVE_CHECK_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Inputs for a native RPC executable comparison against a deployed program or buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeCheckOptions {
+	/// Base58 address of the deployed program or pre-deploy buffer account.
+	pub target_address: String,
+	/// When `true`, inspect `target_address` as an Upgradeable BPF Loader v3 buffer account.
+	pub is_buffer: bool,
+	/// Solana cluster alias or RPC URL.
+	pub cluster: Cluster,
+	/// Explicit local `.so` path. When `None`, discovers `target/deploy/<library>.so`.
+	pub program: Option<PathBuf>,
+	/// Project directory used when `program` is `None`.
+	pub project_dir: PathBuf,
+}
+
+/// Structured ELF64 header summary included in [`NativeCheckReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElfSummary {
+	/// Raw ELF byte length.
+	pub size_bytes: usize,
+	/// Byte length after removing trailing zero padding.
+	pub trimmed_size_bytes: usize,
+	/// SBPF ISA version (`0`..=`3`) read from ELF `e_flags`.
+	pub sbpf_version: u32,
+}
+
+impl From<crate::solana_loader::SbfElfInfo> for ElfSummary {
+	fn from(info: crate::solana_loader::SbfElfInfo) -> Self {
+		Self {
+			size_bytes: info.size_bytes,
+			trimmed_size_bytes: info.trimmed_size_bytes,
+			sbpf_version: info.sbpf_version,
+		}
+	}
+}
+
+/// Result of comparing a local SBF executable against an on-chain program or buffer over JSON-RPC.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeCheckReport {
+	/// `SemVer` schema version of this report.
+	pub schema_version: String,
+	/// Safe cluster display label (never embeds URL credentials or queries).
+	pub cluster: String,
+	/// Base58 address inspected on-chain.
+	pub target: String,
+	/// Whether `target` was inspected as a pre-deploy buffer account.
+	pub is_buffer: bool,
+	/// Whether the local and on-chain executable hashes match.
+	pub matched: bool,
+	/// Solana loader governing the on-chain account.
+	pub loader: String,
+	/// Lowercase hex SHA-256 of the local executable (trailing zeroes stripped).
+	pub local_hash: String,
+	/// Lowercase hex SHA-256 of the on-chain executable (trailing zeroes stripped).
+	pub deployed_hash: String,
+	/// Associated `ProgramData` address when `loader` is `bpf_loader_upgradeable`.
+	pub programdata_address: Option<String>,
+	/// Slot at which the bytecode was last deployed, if tracked by the loader.
+	pub deployed_slot: Option<u64>,
+	/// Upgrade or buffer authority address, or `None` when immutable/frozen.
+	pub upgrade_authority: Option<String>,
+	/// Whether the on-chain executable can still be replaced.
+	pub mutable: bool,
+	/// ELF64 header summary of the local `.so` artifact.
+	pub local_elf: ElfSummary,
+	/// ELF64 header summary of the on-chain executable bytes.
+	pub deployed_elf: ElfSummary,
+}
+
+/// Errors produced by [`check_program_native`].
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum NativeCheckError {
+	#[error("invalid Solana account address")]
+	InvalidAddress,
+
+	#[error(transparent)]
+	Project(#[from] ProjectError),
+
+	#[error("program executable does not exist: {0}")]
+	MissingProgram(PathBuf),
+
+	#[error("could not read local executable {path}: {source}")]
+	ReadProgram {
+		path: PathBuf,
+		source: std::io::Error,
+	},
+
+	#[error("invalid local SBF executable {path}: {reason}")]
+	InvalidLocalElf { path: PathBuf, reason: String },
+
+	#[error("{0}")]
+	OnChain(String),
+}
+
+impl NativeCheckError {
+	/// Return the documented process exit code (`1` for operational errors).
+	#[must_use]
+	pub const fn exit_code(&self) -> i32 {
+		1
+	}
+}
+
+/// Compare a local SBF executable with an on-chain program or buffer natively over JSON-RPC.
+///
+/// Requires no external `solana-verify` binary. Supports BPF Loader v2,
+/// Upgradeable BPF Loader v3 (`Program` + `ProgramData` and `Buffer`), and
+/// Loader v4.
+///
+/// # Errors
+///
+/// Returns [`NativeCheckError`] for invalid addresses, missing or malformed
+/// local artifacts, project discovery failures, or RPC/loader failures.
+pub fn check_program_native(
+	options: &NativeCheckOptions,
+) -> Result<NativeCheckReport, NativeCheckError> {
+	check_program_native_with_timeout(options, NATIVE_CHECK_RPC_TIMEOUT)
+}
+
+pub(crate) fn check_program_native_with_timeout(
+	options: &NativeCheckOptions,
+	timeout: std::time::Duration,
+) -> Result<NativeCheckReport, NativeCheckError> {
+	let target =
+		Address::from_str(&options.target_address).map_err(|_| NativeCheckError::InvalidAddress)?;
+	let executable = resolve_native_executable(options)?;
+	let local_bytes = fs::read(&executable).map_err(|source| {
+		if source.kind() == std::io::ErrorKind::NotFound {
+			NativeCheckError::MissingProgram(executable.clone())
+		} else {
+			NativeCheckError::ReadProgram {
+				path: executable.clone(),
+				source,
+			}
+		}
+	})?;
+	let local_elf = crate::solana_loader::inspect_sbf_elf(&local_bytes).map_err(|error| {
+		NativeCheckError::InvalidLocalElf {
+			path: executable,
+			reason: error.to_string(),
+		}
+	})?;
+	let local_hash = crate::solana_loader::executable_hash_bytes(&local_bytes);
+	let client = crate::rehearse::rpc::JsonRpc::new(
+		options.cluster.rpc(),
+		timeout,
+		options.cluster.is_loopback(),
+	);
+	let deployed =
+		crate::solana_loader::fetch_deployed_program(&client, &target, options.is_buffer)
+			.map_err(|error| NativeCheckError::OnChain(error.to_string()))?;
+	let matched = local_hash == deployed.executable_hash;
+
+	Ok(NativeCheckReport {
+		schema_version: NATIVE_CHECK_SCHEMA_VERSION.to_owned(),
+		cluster: options.cluster.display_name().to_owned(),
+		target: target.to_string(),
+		is_buffer: options.is_buffer,
+		matched,
+		loader: deployed.loader.as_str().to_owned(),
+		local_hash,
+		deployed_hash: deployed.executable_hash,
+		programdata_address: deployed
+			.programdata_address
+			.map(|address| address.to_string()),
+		deployed_slot: deployed.deployed_slot,
+		upgrade_authority: deployed
+			.upgrade_authority
+			.map(|address| address.to_string()),
+		mutable: deployed.mutable,
+		local_elf: ElfSummary::from(local_elf),
+		deployed_elf: ElfSummary::from(deployed.elf),
+	})
+}
+
+fn resolve_native_executable(options: &NativeCheckOptions) -> Result<PathBuf, NativeCheckError> {
+	if let Some(path) = &options.program {
+		return Ok(path.clone());
+	}
+
+	let project = Project::discover(&options.project_dir)?;
+	Ok(project
+		.target_dir
+		.join("deploy")
+		.join(format!("{}.so", project.library_name)))
 }
 
 /// Record or export repository verification metadata through `solana-verify`.
@@ -1638,27 +1842,29 @@ mod tests {
 
 	#[test]
 	fn validates_cluster_aliases_and_redacts_custom_rpc() {
-		assert!(
-			Cluster::from_str("mainnet-beta")
-				.unwrap()
-				.requires_mainnet_acknowledgement()
-		);
+		for alias in ["mainnet", "mainnet-beta"] {
+			let mainnet = Cluster::from_str(alias).unwrap();
+			assert_eq!(mainnet.rpc(), MAINNET_RPC);
+			assert_eq!(mainnet.display_name(), "mainnet");
+			assert!(mainnet.requires_mainnet_acknowledgement());
+			assert!(!mainnet.is_loopback());
+		}
 		assert_eq!(Cluster::from_str("devnet").unwrap().rpc(), DEVNET_RPC);
 		assert_eq!(Cluster::from_str("testnet").unwrap().rpc(), TESTNET_RPC);
-		assert_eq!(Cluster::from_str("localhost").unwrap().rpc(), LOCALNET_RPC);
+		let local = Cluster::from_str("localhost").unwrap();
+		assert_eq!(local.rpc(), LOCALNET_RPC);
+		assert!(local.is_loopback());
 		let custom = Cluster::from_str("https://rpc.example.com").unwrap();
 		assert_eq!(custom.display_name(), "https://rpc.example.com");
 		assert!(custom.requires_mainnet_acknowledgement());
+		assert!(!custom.is_loopback());
 		assert!(!format!("{custom:?}").contains("token"));
 		assert!(Cluster::from_str("https://user:pass@example.com/rpc?token=secret").is_err());
 		assert!(Cluster::from_str("http://rpc.example.com").is_err());
 		assert!(Cluster::from_str("file:///tmp/rpc").is_err());
-		assert_eq!(
-			Cluster::from_str("http://[::1]:8899")
-				.unwrap()
-				.display_name(),
-			"http://[::1]:8899"
-		);
+		let ipv6_local = Cluster::from_str("http://[::1]:8899").unwrap();
+		assert_eq!(ipv6_local.display_name(), "http://[::1]:8899");
+		assert!(ipv6_local.is_loopback());
 	}
 
 	#[test]
@@ -2819,5 +3025,284 @@ mod tests {
 
 		let error = read_streaming_to(input.as_slice(), BrokenWriter).unwrap_err();
 		assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+	}
+
+	fn minimal_sbf_elf_for_test(sbpf_version: u32, payload: &[u8]) -> Vec<u8> {
+		let mut bytes = vec![0u8; 64];
+		bytes[0..4].copy_from_slice(b"\x7fELF");
+		bytes[4] = 2;
+		bytes[5] = 1;
+		bytes[6] = 1;
+		bytes[18..20].copy_from_slice(&263u16.to_le_bytes());
+		bytes[48..52].copy_from_slice(&sbpf_version.to_le_bytes());
+		bytes.extend_from_slice(payload);
+		bytes
+	}
+
+	fn spawn_native_check_rpc(
+		accounts: std::collections::HashMap<String, (String, bool, Vec<u8>)>,
+	) -> String {
+		use std::io::BufRead;
+		use std::io::BufReader;
+		use std::net::TcpListener;
+
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+
+		std::thread::spawn(move || {
+			for stream in listener.incoming().flatten() {
+				let mut reader = BufReader::new(stream);
+				let mut content_length = 0usize;
+				let mut line = String::new();
+				while reader.read_line(&mut line).unwrap_or(0) > 0 {
+					let trimmed = line.trim_end_matches(['\r', '\n']);
+					if trimmed.is_empty() {
+						break;
+					}
+					if let Some((key, value)) = trimmed.split_once(':')
+						&& key.eq_ignore_ascii_case("content-length")
+					{
+						content_length = value.trim().parse().unwrap_or(0);
+					}
+					line.clear();
+				}
+
+				let mut body = vec![0u8; content_length];
+				let _ = reader.read_exact(&mut body);
+				let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+				let id = req["id"].clone();
+				let pubkey = req["params"][0].as_str().unwrap_or_default();
+				let value = if let Some((owner, executable, data)) = accounts.get(pubkey) {
+					let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+					serde_json::json!({
+						"data": [encoded, "base64"],
+						"executable": executable,
+						"lamports": 1_000_000,
+						"owner": owner,
+						"rentEpoch": 0,
+						"space": data.len(),
+					})
+				} else {
+					serde_json::Value::Null
+				};
+				let response_json = serde_json::json!({
+					"jsonrpc": "2.0",
+					"id": id,
+					"result": {
+						"context": { "slot": 100 },
+						"value": value,
+					}
+				})
+				.to_string();
+				let http = format!(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+					 {}\r\nConnection: close\r\n\r\n{}",
+					response_json.len(),
+					response_json
+				);
+				let mut stream = reader.into_inner();
+				let _ = stream.write_all(http.as_bytes());
+				let _ = stream.flush();
+				let _ = stream.shutdown(std::net::Shutdown::Write);
+			}
+		});
+
+		format!("http://127.0.0.1:{port}")
+	}
+
+	#[test]
+	fn native_check_verifies_programs_buffers_discovery_and_errors() {
+		let temp = TempDir::new().unwrap();
+		let elf = minimal_sbf_elf_for_test(3, b"native-check-payload");
+		let mut padded_elf = elf.clone();
+		padded_elf.extend_from_slice(&[0u8; 32]);
+
+		let local_match = temp.path().join("match.so");
+		let local_mismatch = temp.path().join("mismatch.so");
+		let local_bad = temp.path().join("bad.so");
+		fs::write(&local_match, &elf).unwrap();
+		fs::write(&local_mismatch, minimal_sbf_elf_for_test(2, b"other")).unwrap();
+		fs::write(&local_bad, b"not-an-elf").unwrap();
+
+		let program_addr = "SysvarC1ock11111111111111111111111111111111";
+		let programdata_addr = "SysvarRent111111111111111111111111111111111";
+		let buffer_addr = "SysvarS1otHashes111111111111111111111111111";
+		let authority = Address::from([9u8; 32]);
+		let programdata_bytes = bs58::decode(programdata_addr).into_vec().unwrap();
+
+		let mut program_account = Vec::with_capacity(36);
+		program_account.extend_from_slice(&2u32.to_le_bytes());
+		program_account.extend_from_slice(&programdata_bytes);
+
+		let mut programdata_account = Vec::with_capacity(45 + padded_elf.len());
+		programdata_account.extend_from_slice(&3u32.to_le_bytes());
+		programdata_account.extend_from_slice(&777u64.to_le_bytes());
+		programdata_account.push(1);
+		programdata_account.extend_from_slice(authority.as_ref());
+		programdata_account.extend_from_slice(&padded_elf);
+
+		let mut buffer_account = Vec::with_capacity(37 + padded_elf.len());
+		buffer_account.extend_from_slice(&1u32.to_le_bytes());
+		buffer_account.push(0);
+		buffer_account.extend_from_slice(&[0u8; 32]);
+		buffer_account.extend_from_slice(&padded_elf);
+
+		let loader = "BPFLoaderUpgradeab1e11111111111111111111111".to_owned();
+		let mut accounts = std::collections::HashMap::new();
+		accounts.insert(
+			program_addr.to_owned(),
+			(loader.clone(), true, program_account),
+		);
+		accounts.insert(
+			programdata_addr.to_owned(),
+			(loader.clone(), false, programdata_account),
+		);
+		accounts.insert(buffer_addr.to_owned(), (loader, false, buffer_account));
+
+		let rpc_url = spawn_native_check_rpc(accounts);
+		let cluster = Cluster::from_str(&rpc_url).unwrap();
+
+		let matched = check_program_native(&NativeCheckOptions {
+			target_address: program_addr.to_owned(),
+			is_buffer: false,
+			cluster: cluster.clone(),
+			program: Some(local_match.clone()),
+			project_dir: temp.path().to_path_buf(),
+		})
+		.unwrap();
+		assert_eq!(matched.schema_version, NATIVE_CHECK_SCHEMA_VERSION);
+		assert!(matched.matched);
+		assert_eq!(matched.loader, "bpf_loader_upgradeable");
+		assert_eq!(
+			matched.programdata_address.as_deref(),
+			Some(programdata_addr)
+		);
+		assert_eq!(matched.deployed_slot, Some(777));
+		assert_eq!(
+			matched.upgrade_authority.as_deref(),
+			Some(authority.to_string().as_str())
+		);
+		assert!(matched.mutable);
+		assert_eq!(matched.local_elf.sbpf_version, 3);
+		assert_eq!(matched.deployed_elf.sbpf_version, 3);
+		assert_eq!(matched.local_hash, matched.deployed_hash);
+
+		let mismatch = check_program_native_with_timeout(
+			&NativeCheckOptions {
+				target_address: program_addr.to_owned(),
+				is_buffer: false,
+				cluster: cluster.clone(),
+				program: Some(local_mismatch),
+				project_dir: temp.path().to_path_buf(),
+			},
+			std::time::Duration::from_secs(5),
+		)
+		.unwrap();
+		assert!(!mismatch.matched);
+		assert_ne!(mismatch.local_hash, mismatch.deployed_hash);
+
+		let buffer_report = check_program_native(&NativeCheckOptions {
+			target_address: buffer_addr.to_owned(),
+			is_buffer: true,
+			cluster: cluster.clone(),
+			program: Some(local_match.clone()),
+			project_dir: temp.path().to_path_buf(),
+		})
+		.unwrap();
+		assert!(buffer_report.matched);
+		assert!(buffer_report.is_buffer);
+		assert_eq!(buffer_report.loader, "bpf_loader_upgradeable_buffer");
+		assert_eq!(buffer_report.programdata_address, None);
+		assert_eq!(buffer_report.upgrade_authority, None);
+		assert!(!buffer_report.mutable);
+
+		// Project discovery resolves `target/deploy/<library>.so`.
+		let project_dir = temp.path().join("demo");
+		fs::create_dir_all(project_dir.join("src")).unwrap();
+		fs::create_dir_all(project_dir.join("target/deploy")).unwrap();
+		fs::write(
+			project_dir.join("Cargo.toml"),
+			"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+		)
+		.unwrap();
+		fs::write(project_dir.join("src/lib.rs"), "").unwrap();
+		fs::write(project_dir.join("target/deploy/demo.so"), &elf).unwrap();
+		let discovered = check_program_native(&NativeCheckOptions {
+			target_address: program_addr.to_owned(),
+			is_buffer: false,
+			cluster: cluster.clone(),
+			program: None,
+			project_dir: project_dir.clone(),
+		})
+		.unwrap();
+		assert!(discovered.matched);
+
+		// Error paths and exit code coverage.
+		let invalid_addr = check_program_native(&NativeCheckOptions {
+			target_address: "not-base58!!!".to_owned(),
+			is_buffer: false,
+			cluster: cluster.clone(),
+			program: Some(local_match.clone()),
+			project_dir: temp.path().to_path_buf(),
+		})
+		.unwrap_err();
+		assert!(matches!(invalid_addr, NativeCheckError::InvalidAddress));
+		assert_eq!(invalid_addr.exit_code(), 1);
+
+		let missing_program = check_program_native(&NativeCheckOptions {
+			target_address: program_addr.to_owned(),
+			is_buffer: false,
+			cluster: cluster.clone(),
+			program: Some(temp.path().join("absent.so")),
+			project_dir: temp.path().to_path_buf(),
+		})
+		.unwrap_err();
+		assert!(matches!(
+			missing_program,
+			NativeCheckError::MissingProgram(_)
+		));
+
+		let unreadable = check_program_native(&NativeCheckOptions {
+			target_address: program_addr.to_owned(),
+			is_buffer: false,
+			cluster: cluster.clone(),
+			program: Some(temp.path().to_path_buf()),
+			project_dir: temp.path().to_path_buf(),
+		})
+		.unwrap_err();
+		assert!(matches!(unreadable, NativeCheckError::ReadProgram { .. }));
+
+		let invalid_elf = check_program_native(&NativeCheckOptions {
+			target_address: program_addr.to_owned(),
+			is_buffer: false,
+			cluster: cluster.clone(),
+			program: Some(local_bad),
+			project_dir: temp.path().to_path_buf(),
+		})
+		.unwrap_err();
+		assert!(matches!(
+			invalid_elf,
+			NativeCheckError::InvalidLocalElf { .. }
+		));
+
+		let on_chain_err = check_program_native(&NativeCheckOptions {
+			target_address: PROGRAM_ID.to_owned(),
+			is_buffer: false,
+			cluster: cluster.clone(),
+			program: Some(local_match),
+			project_dir: temp.path().to_path_buf(),
+		})
+		.unwrap_err();
+		assert!(matches!(on_chain_err, NativeCheckError::OnChain(_)));
+
+		let missing_project = check_program_native(&NativeCheckOptions {
+			target_address: program_addr.to_owned(),
+			is_buffer: false,
+			cluster,
+			program: None,
+			project_dir: temp.path().join("no-cargo-here"),
+		})
+		.unwrap_err();
+		assert!(matches!(missing_project, NativeCheckError::Project(_)));
 	}
 }

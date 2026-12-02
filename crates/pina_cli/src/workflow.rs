@@ -267,23 +267,19 @@ pub(crate) fn validate_surfpool_network(network: &SurfpoolNetwork) -> Result<(),
 		return Ok(());
 	};
 
-	if value.contains('#') || value.chars().any(char::is_control) {
+	if value.contains('#')
+		|| value.chars().any(char::is_control)
+		|| value
+			.split_once("://")
+			.is_none_or(|(_, rest)| rest.starts_with('/'))
+	{
 		return Err(WorkflowError::UnsafeSurfpoolRpcUrl);
 	}
 
-	let endpoint = value
-		.parse::<http::Uri>()
-		.map_err(|_| WorkflowError::UnsafeSurfpoolRpcUrl)?;
-	let scheme = endpoint
-		.scheme_str()
-		.ok_or(WorkflowError::UnsafeSurfpoolRpcUrl)?;
-	let authority = endpoint
-		.authority()
-		.ok_or(WorkflowError::UnsafeSurfpoolRpcUrl)?;
-	let safe_scheme = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
-	let safe = safe_scheme
-		&& !authority.host().is_empty()
-		&& !authority.as_str().contains('@')
+	let endpoint = url::Url::parse(value).map_err(|_| WorkflowError::UnsafeSurfpoolRpcUrl)?;
+	let safe = matches!(endpoint.scheme(), "http" | "https")
+		&& endpoint.username().is_empty()
+		&& endpoint.password().is_none()
 		&& endpoint.query().is_none();
 
 	if !safe {
@@ -874,7 +870,9 @@ mod tests {
 			"rpc.example",
 			"ftp://rpc.example",
 			"https:///missing-host",
+			"https://[invalid",
 			"https://agent:private-secret@rpc.example",
+			"https://:private-secret@rpc.example",
 			"https://rpc.example/?token=private-secret",
 			"https://rpc.example/#private-secret",
 			"https://rpc.example/\u{1b}private-secret",

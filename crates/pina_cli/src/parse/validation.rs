@@ -143,13 +143,13 @@ pub(crate) struct FieldFacts {
 /// A `process` body that passes an account field to one of these helpers is
 /// analysed through the helper's body too. A name declared more than once is
 /// ambiguous and never followed.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct HelperFunctions<'file> {
 	by_name: HashMap<String, Option<Helper<'file>>>,
 }
 
 /// A module-level function and the index of the file that declares it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 struct Helper<'file> {
 	function: &'file syn::ItemFn,
 	file: usize,

@@ -384,7 +384,7 @@ fn fetch_url(url: &str) -> Result<Vec<u8>, ImportError> {
 
 		let location = response
 			.headers()
-			.get(http::header::LOCATION)
+			.get("location")
 			.and_then(|value| value.to_str().ok())
 			.ok_or_else(|| {
 				ImportError::Fetch {
@@ -459,9 +459,10 @@ fn normalize_to_codama(bytes: &[u8], npx: &str) -> Result<Value, ImportError> {
 	let value: Value =
 		serde_json::from_slice(bytes).map_err(|source| ImportError::InvalidJson { source })?;
 
-	if serde_json::from_value::<codama_nodes::RootNode>(value.clone()).is_ok()
-		|| value.get("standard").and_then(Value::as_str) == Some("codama")
-	{
+	let parsed_codama =
+		std::str::from_utf8(bytes).is_ok_and(|text| crate::parse_codama_root(text).is_ok());
+
+	if parsed_codama || value.get("standard").and_then(Value::as_str) == Some("codama") {
 		return Ok(value);
 	}
 
@@ -479,7 +480,7 @@ fn normalize_to_codama(bytes: &[u8], npx: &str) -> Result<Value, ImportError> {
 		}
 	})?;
 
-	serde_json::to_value(root).map_err(|source| ImportError::InvalidJson { source })
+	crate::codama_root_to_value(&root).map_err(|source| ImportError::InvalidJson { source })
 }
 
 /// Overrides a converted root's program ID with the address the caller passed.
@@ -495,7 +496,9 @@ fn apply_program_id(root: &Value, program_id: &str) -> Result<codama_nodes::Root
 		Value::String(program_id.to_string()),
 	);
 
-	serde_json::from_value(root).map_err(|source| ImportError::InvalidJson { source })
+	let serialized =
+		serde_json::to_string(&root).map_err(|source| ImportError::InvalidJson { source })?;
+	crate::parse_codama_root(&serialized).map_err(|source| ImportError::InvalidJson { source })
 }
 
 /// Strips the query and fragment from a URL for display and persistence.

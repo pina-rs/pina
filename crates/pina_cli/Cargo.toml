@@ -25,13 +25,11 @@ cargo_metadata = { workspace = true, default-features = true }
 clap = { workspace = true, default-features = true }
 clap_complete = { workspace = true, default-features = true }
 codama-nodes = { workspace = true, default-features = true }
-comfy-table = { workspace = true, default-features = true }
-ed25519-dalek = { workspace = true, default-features = true }
+ed25519-dalek = { workspace = true }
 flate2 = { workspace = true, default-features = true }
 fs2 = { workspace = true, default-features = true }
 getrandom = { workspace = true, default-features = true }
 heck = { workspace = true, default-features = true }
-http = { workspace = true, default-features = true }
 monochange_snapshot = { workspace = true, default-features = true }
 owo-colors = { workspace = true, default-features = true }
 pina_abi = { workspace = true }
@@ -44,15 +42,14 @@ quote = { workspace = true, default-features = true }
 same-file = { workspace = true, default-features = true }
 semver = { workspace = true, default-features = true }
 serde = { workspace = true, features = ["derive"], default-features = true }
-serde_json = { workspace = true, default-features = true }
+serde_json = { workspace = true, default-features = true, features = ["unbounded_depth"] }
 sha2 = { workspace = true, default-features = true }
-solana-address = { workspace = true, default-features = true }
-syn = { workspace = true, default-features = true, features = ["full", "extra-traits", "visit", "printing"] }
+solana-address = { workspace = true }
+syn = { workspace = true, default-features = true, features = ["full", "visit", "printing"] }
 tempfile = { workspace = true, default-features = true }
-termimad = { workspace = true, default-features = true }
 thiserror = { workspace = true, default-features = true }
-toml = { workspace = true, default-features = true }
-ureq = { workspace = true, default-features = true }
+toml = { workspace = true, features = ["display"] }
+ureq = { workspace = true }
 url = { workspace = true, default-features = true }
 walkdir = { workspace = true, default-features = true }
 

@@ -1250,51 +1250,16 @@ fn sha256_file(path: &Path) -> Result<String, VerifyBuildError> {
 }
 
 fn executable_hash(path: &Path) -> Result<String, VerifyBuildError> {
-	let mut file = std::fs::File::open(path).map_err(|source| {
+	crate::solana_loader::executable_hash_file(path).map_err(|source| {
 		VerifyBuildError::Hash {
 			path: path.to_path_buf(),
 			source,
 		}
-	})?;
-	let mut hasher = Sha256::new();
-	let mut buffer = [0_u8; 16 * 1024];
-	let zeroes = [0_u8; 16 * 1024];
-	let mut pending_zeroes = 0_usize;
-
-	loop {
-		let read = file.read(&mut buffer).map_err(|source| {
-			VerifyBuildError::Hash {
-				path: path.to_path_buf(),
-				source,
-			}
-		})?;
-		if read == 0 {
-			break;
-		}
-		if let Some(last_nonzero) = buffer[..read].iter().rposition(|byte| *byte != 0) {
-			while pending_zeroes > 0 {
-				let count = pending_zeroes.min(zeroes.len());
-				hasher.update(&zeroes[..count]);
-				pending_zeroes -= count;
-			}
-			hasher.update(&buffer[..=last_nonzero]);
-			pending_zeroes = read - last_nonzero - 1;
-		} else {
-			pending_zeroes += read;
-		}
-	}
-
-	Ok(hex_encode(&hasher.finalize()))
+	})
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
-	const HEX: &[u8; 16] = b"0123456789abcdef";
-	let mut out = String::with_capacity(bytes.len() * 2);
-	for byte in bytes {
-		out.push(HEX[usize::from(byte >> 4)] as char);
-		out.push(HEX[usize::from(byte & 0x0f)] as char);
-	}
-	out
+	crate::solana_loader::hex_encode(bytes)
 }
 
 fn portable_path(path: &Path) -> String {

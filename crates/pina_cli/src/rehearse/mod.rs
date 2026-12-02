@@ -39,8 +39,6 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::Value;
 use serde_json::json;
-use sha2::Digest as _;
-use sha2::Sha256;
 
 use self::catalog::ProgramCatalog;
 pub use self::report::AccountChange;
@@ -131,7 +129,7 @@ impl RehearseCluster {
 
 	const fn rpc_url(self) -> &'static str {
 		match self {
-			Self::Mainnet => "https://api.mainnet-beta.solana.com",
+			Self::Mainnet => "https://api.mainnet.solana.com",
 			Self::Devnet => "https://api.devnet.solana.com",
 			Self::Testnet => "https://api.testnet.solana.com",
 			Self::Localnet => "http://127.0.0.1:8899",
@@ -1053,27 +1051,14 @@ fn fork_error(method: &'static str, error: &RpcError) -> RehearseError {
 }
 
 /// SHA-256 of an executable with trailing zero padding removed, matching
-/// `solana-verify`, so a deployed program's zero-padded program data and its
-/// local `.so` hash the same.
+/// Solana's canonical verifiable-build semantics so a deployed program's
+/// zero-padded program data and its local `.so` hash the same.
 fn executable_sha256(bytes: &[u8]) -> String {
-	let end = bytes
-		.iter()
-		.rposition(|byte| *byte != 0)
-		.map_or(0, |last| last + 1);
-
-	hex(&Sha256::digest(&bytes[..end]))
+	crate::solana_loader::executable_hash_bytes(bytes)
 }
 
 fn hex(bytes: &[u8]) -> String {
-	use std::fmt::Write as _;
-
-	bytes.iter().fold(
-		String::with_capacity(bytes.len() * 2),
-		|mut output, byte| {
-			let _ = write!(output, "{byte:02x}");
-			output
-		},
-	)
+	crate::solana_loader::hex_encode(bytes)
 }
 
 #[cfg(test)]

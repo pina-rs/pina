@@ -1,5 +1,3 @@
-use std::str::FromStr;
-
 use codama_nodes::Number;
 use heck::ToShoutySnakeCase;
 use heck::ToSnakeCase;
@@ -105,15 +103,27 @@ pub(crate) fn render_doc(doc: &str, indent_level: usize) -> Vec<String> {
 }
 
 pub(crate) fn canonical_pubkey(value: &str, context: &str) -> Result<String> {
-	solana_pubkey::Pubkey::from_str(value)
-		.map(|public_key| public_key.to_string())
-		.map_err(|error| {
-			RenderError::UnsupportedValue {
-				context: context.to_string(),
-				kind: "publicKeyValueNode",
-				reason: format!("invalid public key: {error}"),
-			}
-		})
+	let mut bytes = [0_u8; 32];
+	let decoded = bs58::decode(value).onto(&mut bytes).map_err(|error| {
+		RenderError::UnsupportedValue {
+			context: context.to_string(),
+			kind: "publicKeyValueNode",
+			reason: format!("invalid public key: {error}"),
+		}
+	})?;
+
+	if decoded != bytes.len() {
+		return Err(RenderError::UnsupportedValue {
+			context: context.to_string(),
+			kind: "publicKeyValueNode",
+			reason: format!(
+				"invalid public key: expected {} bytes, decoded {decoded}",
+				bytes.len()
+			),
+		});
+	}
+
+	Ok(bs58::encode(bytes).into_string())
 }
 
 pub(crate) fn cast_unsigned(value: &Number, max: u128, context: &str) -> Result<u128> {
@@ -196,6 +206,8 @@ mod tests {
 			"11111111111111111111111111111111"
 		);
 		assert!(canonical_pubkey("invalid", "test").is_err());
+		assert!(canonical_pubkey("1111", "test").is_err());
+		assert!(canonical_pubkey("111111111111111111111111111111111111111111111", "test").is_err());
 		assert_eq!(
 			cast_unsigned(&Number::SignedInteger(7), 7, "test")
 				.unwrap_or_else(|error| panic!("positive integer should cast: {error}")),

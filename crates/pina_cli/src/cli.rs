@@ -1001,11 +1001,13 @@ Network safety:
 
 	/// Verify deployed programs and publish source-build records.
 	///
-	/// Uses the official solana-verify 0.5.2 executable. `check` is read-only;
-	/// `record` is the only subcommand that writes on-chain state. Remote
-	/// submission and status use the mainnet verifier service.
+	/// `check` compares local SBF executables against deployed programs or
+	/// pre-deploy buffers natively over JSON-RPC without external tools. `record`
+	/// writes on-chain verification metadata; `submit` and `status` query the
+	/// remote verifier.
 	#[command(after_help = r#"Examples:
   pina verify check --program-id <ADDRESS> --cluster devnet
+  pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
   pina verify record --program-id <ADDRESS> --cluster devnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./authority.json --yes
@@ -1015,14 +1017,9 @@ Network safety:
 		#[command(subcommand)]
 		command: VerifyCommands,
 
-		/// solana-verify 0.5.2 executable. Pina never installs it.
-		#[arg(
-			long,
-			default_value = "solana-verify",
-			hide_default_value = true,
-			value_name = "COMMAND"
-		)]
-		solana_verify: OsString,
+		/// Legacy solana-verify 0.5.2 executable. Pina never installs it.
+		#[arg(long, value_name = "COMMAND")]
+		solana_verify: Option<OsString>,
 	},
 
 	/// Deploy a compiled Pina program through the Solana CLI.
@@ -1786,25 +1783,43 @@ pub(crate) enum MigrationCommands {
 /// Deployed-program verification operations.
 #[derive(Subcommand, Debug)]
 pub(crate) enum VerifyCommands {
-	/// Compare a local SBF executable with a deployed program.
+	/// Compare a local SBF executable with a deployed program or buffer.
 	///
-	/// Uses solana-verify's trailing-zero-aware executable and deployed-program
-	/// hashes. Exits 0 on a match, 2 on a mismatch, and 1 on an operational error.
+	/// Fetches on-chain bytecode natively over JSON-RPC (BPF Loader v2,
+	/// Upgradeable BPF Loader v3, Buffer accounts, and Loader v4) and compares
+	/// trailing-zero-stripped SHA-256 digests. Exits 0 on a match, 2 on a
+	/// mismatch, and 1 on an operational error.
 	#[command(after_help = r#"Examples:
   pina verify check --program-id <ADDRESS> --cluster devnet
-  pina verify check --program-id <ADDRESS> --cluster mainnet-beta \
+  pina verify check --program-id <ADDRESS> --cluster mainnet \
     --program ./target/deploy/my_program.so
+  pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
   pina verify check --program-id <ADDRESS> --cluster https://rpc.example.com \
     --project ./programs/my_program
 
 Output and status:
   Exit 0 means the executables match. Exit 2 means the comparison completed but
-  hashes differ. Exit 1 means validation, RPC, or tool failure. Custom RPC URLs
-  must be credential-free origins because RPC URLs are visible in process argv."#)]
+  hashes differ. Exit 1 means validation, RPC, or ELF failure. Cluster aliases
+  are mainnet (mainnet-beta accepted as an alias), devnet, testnet, and
+  localnet."#)]
 	Check {
-		/// Deployed program address.
-		#[arg(long, value_name = "ADDRESS")]
-		program_id: String,
+		/// Deployed program address. Conflicts with --buffer.
+		#[arg(
+			long,
+			value_name = "ADDRESS",
+			required_unless_present = "buffer",
+			conflicts_with = "buffer"
+		)]
+		program_id: Option<String>,
+
+		/// Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with --program-id.
+		#[arg(
+			long,
+			value_name = "ADDRESS",
+			required_unless_present = "program_id",
+			conflicts_with = "program_id"
+		)]
+		buffer: Option<String>,
 
 		/// Solana cluster alias or HTTP(S) RPC URL. Always explicit.
 		#[arg(long, value_name = "CLUSTER")]
@@ -1823,6 +1838,10 @@ Output and status:
 			value_name = "DIR"
 		)]
 		project: PathBuf,
+
+		/// Emit the comparison report as structured JSON.
+		#[arg(long)]
+		json: bool,
 	},
 
 	/// Build from an immutable repository revision and record verification metadata.
@@ -1835,11 +1854,11 @@ Output and status:
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./upgrade-authority.json --yes
 
-  pina verify record --program-id <ADDRESS> --cluster mainnet-beta \
+  pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./upgrade-authority.json --yes --acknowledge-mainnet
 
-  pina verify record --program-id <ADDRESS> --cluster mainnet-beta \
+  pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --export <MULTISIG_ADDRESS> --output ./verification.tx \
     --export-encoding base64

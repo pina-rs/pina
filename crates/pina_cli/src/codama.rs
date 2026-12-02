@@ -1117,7 +1117,7 @@ fn generate_plan(plan: &GenerationPlan) -> Result<Vec<PathBuf>, CodamaError> {
 				}
 			},
 		)?;
-		let idl_json = serde_json::to_string_pretty(&idl).map_err(|source| {
+		let idl_json = crate::serialize_codama_root_pretty(&idl).map_err(|source| {
 			CodamaError::SerializeIdl {
 				example: example.clone(),
 				source,

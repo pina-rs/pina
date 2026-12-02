@@ -34,8 +34,11 @@ pub mod profile_trace;
 pub mod project;
 pub mod rehearse;
 pub mod skill;
+pub(crate) mod solana_loader;
 pub mod spec;
 pub mod tools;
+#[doc(hidden)]
+pub mod ui;
 pub mod verification;
 pub mod workflow;
 
@@ -128,4 +131,128 @@ pub(crate) fn parse_program_ir(
 	let auto = migrations::manifest_auto_policy(program_path);
 
 	parse_program_with_auto(program_path, name_override, &auto)
+}
+
+/// Deserialize a Codama [`RootNode`] through a single `serde_json::from_str`
+/// monomorphization so the CLI binary does not duplicate the large Codama
+/// deserializer across `from_slice` and `from_value`.
+#[inline(never)]
+pub(crate) fn parse_codama_root(input: &str) -> Result<RootNode, serde_json::Error> {
+	serde_json::from_str(input)
+}
+
+/// Serialize a Codama [`RootNode`] with pretty formatting through a single
+/// monomorphization so neither library CGUs nor the `pina` binary duplicate
+/// the Codama serializer.
+#[doc(hidden)]
+#[inline(never)]
+pub fn serialize_codama_root_pretty(root: &RootNode) -> Result<String, serde_json::Error> {
+	serde_json::to_string_pretty(root)
+}
+
+/// Serialize a Codama [`RootNode`] in either pretty or compact JSON while
+/// preserving exact field order and reusing [`serialize_codama_root_pretty`].
+#[doc(hidden)]
+pub fn serialize_codama_root(root: &RootNode, pretty: bool) -> Result<String, serde_json::Error> {
+	let encoded = serialize_codama_root_pretty(root)?;
+
+	if pretty {
+		Ok(encoded)
+	} else {
+		Ok(compact_json(&encoded))
+	}
+}
+
+/// Convert a Codama [`RootNode`] to [`serde_json::Value`] without
+/// monomorphizing `serde_json::value::Serializer` for the Codama AST.
+///
+/// Generated in-memory roots may nest arrays arbitrarily deeply, so the
+/// internal parse disables `serde_json`'s default 128-level recursion limit
+/// while disk-backed IDL reads continue to enforce it.
+pub(crate) fn codama_root_to_value(
+	root: &RootNode,
+) -> Result<serde_json::Value, serde_json::Error> {
+	let encoded = serialize_codama_root_pretty(root)?;
+	let mut deserializer = serde_json::Deserializer::from_str(&encoded);
+	deserializer.disable_recursion_limit();
+	serde::Deserialize::deserialize(&mut deserializer)
+}
+
+fn compact_json(pretty: &str) -> String {
+	let mut out = String::with_capacity(pretty.len());
+	let mut in_string = false;
+	let mut escaped = false;
+
+	for ch in pretty.chars() {
+		if in_string {
+			out.push(ch);
+			if escaped {
+				escaped = false;
+			} else if ch == '\\' {
+				escaped = true;
+			} else if ch == '"' {
+				in_string = false;
+			}
+		} else if ch == '"' {
+			in_string = true;
+			out.push(ch);
+		} else if !ch.is_ascii_whitespace() {
+			out.push(ch);
+		}
+	}
+
+	out
+}
+
+#[cfg(test)]
+mod codama_serde_tests {
+	use codama_nodes::ArrayTypeNode;
+	use codama_nodes::DefinedTypeNode;
+	use codama_nodes::FixedCountNode;
+	use codama_nodes::NumberFormat;
+	use codama_nodes::NumberTypeNode;
+	use codama_nodes::ProgramNode;
+	use codama_nodes::RootNode;
+	use codama_nodes::TypeNode;
+
+	use super::*;
+
+	#[test]
+	fn compact_json_preserves_strings_escapes_and_field_order() {
+		let pretty = "{\n  \"b\": \"hello \\\"world\\\" \\\\ \",\n  \"a\": [1, 2, true]\n}";
+		assert_eq!(
+			compact_json(pretty),
+			"{\"b\":\"hello \\\"world\\\" \\\\ \",\"a\":[1,2,true]}"
+		);
+	}
+
+	#[test]
+	fn serialize_and_value_helpers_round_trip_root_node() {
+		let root = RootNode::new(ProgramNode::new("demo", "11111111111111111111111111111111"));
+		let pretty = serialize_codama_root(&root, true).unwrap();
+		let compact = serialize_codama_root(&root, false).unwrap();
+		let expected_compact = serde_json::to_string(&root).unwrap();
+
+		assert!(pretty.contains('\n'));
+		assert_eq!(compact, expected_compact);
+
+		let parsed = parse_codama_root(&compact).unwrap();
+		assert_eq!(parsed.program.name.as_ref(), "demo");
+
+		let value = codama_root_to_value(&root).unwrap();
+		assert_eq!(value["program"]["name"], "demo");
+
+		// Verify deeply nested generated types beyond serde_json's 128-level limit still convert.
+		let mut nested: TypeNode = NumberTypeNode::le(NumberFormat::U8).into();
+		for _ in 0..140 {
+			nested = ArrayTypeNode::new(nested, FixedCountNode::new(1)).into();
+		}
+		let mut deep_program = ProgramNode::new("deep", "11111111111111111111111111111111");
+		deep_program
+			.defined_types
+			.push(DefinedTypeNode::new("DeepArray", nested));
+		let deep_root = RootNode::new(deep_program);
+		let deep_value = codama_root_to_value(&deep_root).unwrap();
+		assert_eq!(deep_value["program"]["name"], "deep");
+	}
 }

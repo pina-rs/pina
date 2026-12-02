@@ -136,7 +136,7 @@ impl RuleKind {
 }
 
 /// A declared account rule with its location.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct DeclaredRule {
 	pub(crate) kind: RuleKind,
 	pub(crate) value: Option<syn::Expr>,
@@ -169,7 +169,7 @@ pub(crate) enum FieldKind {
 	Remaining { mutable: bool, distinct: bool },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct LayoutField {
 	pub(crate) name: String,
 	pub(crate) kind: FieldKind,
@@ -178,7 +178,7 @@ pub(crate) struct LayoutField {
 }
 
 /// The slot layout and rules of one `#[derive(Accounts)]` struct.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct AccountsLayout {
 	pub(crate) name: String,
 	pub(crate) location: Location,

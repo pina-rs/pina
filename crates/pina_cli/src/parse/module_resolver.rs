@@ -9,12 +9,21 @@ use std::path::PathBuf;
 use crate::error::IdlError;
 
 /// A resolved source file with its parsed AST.
-#[derive(Debug)]
 pub struct ResolvedFile {
 	/// Path to the source file (relative or absolute).
 	pub path: PathBuf,
 	/// Parsed AST.
 	pub file: syn::File,
+}
+
+impl std::fmt::Debug for ResolvedFile {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter
+			.debug_struct("ResolvedFile")
+			.field("path", &self.path)
+			.field("items", &self.file.items.len())
+			.finish()
+	}
 }
 
 #[derive(Debug)]
@@ -440,5 +449,19 @@ mod tests {
 			fields.contains("MISSING"),
 			"an unresolvable capacity must stay for the grammar to name: {fields}"
 		);
+	}
+
+	#[test]
+	fn resolved_file_debug_formats_path_and_item_count() {
+		let file = syn::parse_str::<syn::File>("pub struct Counter;").expect("parse");
+		let resolved = ResolvedFile {
+			path: PathBuf::from("src/lib.rs"),
+			file,
+		};
+		let formatted = format!("{resolved:?}");
+
+		assert!(formatted.contains("ResolvedFile"));
+		assert!(formatted.contains("src/lib.rs"));
+		assert!(formatted.contains("items: 1"));
 	}
 }

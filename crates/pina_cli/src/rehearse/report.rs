@@ -624,25 +624,29 @@ impl RehearsalReport {
 			return;
 		}
 
-		let mut table = comfy_table::Table::new();
-		table.load_style(comfy_table::presets::UTF8_FULL_CONDENSED);
-		table.set_header(vec![
-			"Instruction",
-			"Samples",
-			"Baseline min/median/max",
-			"Candidate min/median/max",
-			"Median delta",
-		]);
-
-		for row in &self.instructions {
-			table.add_row(vec![
-				terminal_text(&row.name),
-				row.samples.to_string(),
-				stats(row.baseline),
-				stats(row.candidate),
-				signed(row.median_delta),
-			]);
-		}
+		let rows = self
+			.instructions
+			.iter()
+			.map(|row| {
+				vec![
+					terminal_text(&row.name),
+					row.samples.to_string(),
+					stats(row.baseline),
+					stats(row.candidate),
+					signed(row.median_delta),
+				]
+			})
+			.collect::<Vec<_>>();
+		let table = crate::ui::render_table(
+			&[
+				"Instruction",
+				"Samples",
+				"Baseline min/median/max",
+				"Candidate min/median/max",
+				"Median delta",
+			],
+			&rows,
+		);
 
 		let _ = writeln!(output);
 		let _ = writeln!(

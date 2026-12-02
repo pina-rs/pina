@@ -596,7 +596,7 @@ fn invalid_rpc_targets_fail_before_the_build_boundary() {
 
 	// A mistyped cluster name names the accepted spellings instead of a URL
 	// parser error.
-	for cluster in ["mainnet", "Localnet", "localhost"] {
+	for cluster in ["Mainnet", "Localnet", "localhost"] {
 		let output = fixture
 			.command()
 			.args(["--cluster", cluster, "--build"])
@@ -661,14 +661,18 @@ fn non_tty_remote_deployment_fails_before_child_execution() {
 fn every_named_remote_cluster_can_be_planned_without_execution() {
 	let fixture = ProjectFixture::new();
 
-	for cluster in ["testnet", "mainnet-beta"] {
+	for (cluster, expected) in [
+		("testnet", "testnet"),
+		("mainnet", "mainnet-beta"),
+		("mainnet-beta", "mainnet-beta"),
+	] {
 		let output = fixture
 			.command()
 			.args(["--cluster", cluster, "--dry-run"])
 			.output()
 			.unwrap_or_else(|error| panic!("plan {cluster} deployment: {error}"));
 		assert!(output.status.success());
-		assert!(String::from_utf8_lossy(&output.stdout).contains(cluster));
+		assert!(String::from_utf8_lossy(&output.stdout).contains(expected));
 	}
 }
 
