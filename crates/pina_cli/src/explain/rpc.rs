@@ -126,7 +126,7 @@ pub(crate) fn get_transaction(
 		"getTransaction",
 		&json!([
 			signature,
-			{ "encoding": "json", "maxSupportedTransactionVersion": 0, "commitment": "confirmed" }
+			{ "encoding": "json", "maxSupportedTransactionVersion": 1, "commitment": "confirmed" }
 		]),
 	)?;
 

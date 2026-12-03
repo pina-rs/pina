@@ -139,6 +139,11 @@ const int multisigProgramErrorProposalExpired = 0x1f; // 31
 /// Message: "A spending-limit action moves vault funds and requires a governed"
 const int multisigProgramErrorSpendingLimitRequiresProposal = 0x20; // 32
 
+/// An off-chain Ed25519 approval signature is missing, malformed, or
+/// does not verify against the member's key and proposal payload.
+/// Message: "An off-chain Ed25519 approval signature is missing, malformed, or"
+const int multisigProgramErrorInvalidSignature = 0x21; // 33
+
 /// Map of error codes to human-readable messages.
 const Map<int, String> _multisigProgramErrorMessages = {
   multisigProgramErrorNotAmember: 'The signer is not a member of the multisig.',
@@ -204,6 +209,8 @@ const Map<int, String> _multisigProgramErrorMessages = {
       'The proposal\'s recorded lifetime has elapsed.',
   multisigProgramErrorSpendingLimitRequiresProposal:
       'A spending-limit action moves vault funds and requires a governed',
+  multisigProgramErrorInvalidSignature:
+      'An off-chain Ed25519 approval signature is missing, malformed, or',
 };
 
 /// Get the error message for a MultisigProgram program error code.

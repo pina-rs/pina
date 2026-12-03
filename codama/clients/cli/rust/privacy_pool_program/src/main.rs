@@ -142,6 +142,12 @@ enum Command {
 	SetPolicy(commands::SetPolicyArgs),
 
 	VerifyPolicy(commands::VerifyPolicyArgs),
+	/// Off-chain Ed25519 batch custodian approval arguments.
+	///
+	/// Carries up to [`CUSTODIAN_COUNT`] (3) custodian approvals in a single
+	/// instruction so any relayer can submit 2-of-3 compliance signatures in one
+	/// Transaction V1 without custodians signing the Solana transaction header.
+	ApproveDisclosureSigned(commands::ApproveDisclosureSignedArgs),
 	/// Fetch and decode a program account.
 	#[command(subcommand)]
 	Fetch(fetch::Command),
@@ -188,6 +194,9 @@ fn run(cli: Cli) -> Result<(), context::CliError> {
 		Command::WithdrawToken(args) => commands::withdraw_token::run(&context, args),
 		Command::SetPolicy(args) => commands::set_policy::run(&context, args),
 		Command::VerifyPolicy(args) => commands::verify_policy::run(&context, args),
+		Command::ApproveDisclosureSigned(args) => {
+			commands::approve_disclosure_signed::run(&context, args)
+		}
 		Command::Fetch(command) => fetch::run(&context, command),
 	}
 }

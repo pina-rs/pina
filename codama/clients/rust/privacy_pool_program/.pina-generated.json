@@ -18,6 +18,7 @@
 		"src/generated/events/mod.rs",
 		"src/generated/events/note_encrypted_event.rs",
 		"src/generated/instructions/approve_disclosure.rs",
+		"src/generated/instructions/approve_disclosure_signed.rs",
 		"src/generated/instructions/cancel_disclosure.rs",
 		"src/generated/instructions/challenge_disclosure.rs",
 		"src/generated/instructions/deposit.rs",

@@ -26,26 +26,27 @@ A programmable, tiered-disclosure privacy pool: a multi-asset UTXO shielded-pool
 
 <br>
 
-| Instruction           | Description                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------- |
-| `Initialize`          | Creates config, SOL vault, frontier tree, registries, and log using compile-time `ZERO_HASHES`.         |
-| `SetVerificationKey`  | Installs or rotates a single-input Groth16 verifying key for `VK_SLOT_JOIN_SPLIT` or `VK_SLOT_POLICY`.  |
-| `SetCustodians`       | Rotates the three-member disclosure committee.                                                          |
-| `RegisterRequester`   | Grants an entity a maximum disclosure tier.                                                             |
-| `Deposit`             | Escrows a variable amount of SOL, updates the frontier tree, and emits `NoteEncryptedEvent`.            |
-| `Withdraw`            | Verifies a 2-in-2-out join-split proof, nullifies inputs, pays recipient + relayer, emits change note.  |
-| `Transfer`            | Spends 1–2 UTXOs into 1–2 UTXOs with optional relayer fee and emits `NoteEncryptedEvent` per output.    |
-| `RequestDisclosure`   | Authenticates `(commitment, view_pubkey)` via Merkle proof and files a tiered disclosure request.       |
-| `GrantDisclosure`     | The note's authenticated view key consents (tier 0).                                                    |
-| `ChallengeDisclosure` | The note's authenticated view key freezes a tier-1 request during its challenge window.                 |
-| `ResolveChallenge`    | The authority resolves a challenged request.                                                            |
-| `ApproveDisclosure`   | A custodian approves; at quorum the request executes and appends a salted `scope_hash` log entry.       |
-| `CancelDisclosure`    | The requester withdraws a pending request.                                                              |
-| `RegisterAsset`       | Permissionlessly registers an SPL Token or Token-2022 mint and its program-controlled escrow account.   |
-| `DepositToken`        | Escrows a variable amount of SPL/Token-2022 tokens, updates the frontier tree, emits encrypted note.    |
-| `WithdrawToken`       | Verifies a join-split proof for `asset_id(mint)`, pays recipient + relayer in tokens, emits change.     |
-| `SetPolicy`           | Configures Custom Ring policy flags (`POLICY_PAUSED`, `POLICY_REQUIRE_COSIGNER`) and co-signer address. |
-| `VerifyPolicy`        | Verifies a 128-byte compressed Custom Ring ZK policy proof on `VK_SLOT_POLICY` (composable via CPI).    |
+| Instruction               | Description                                                                                             |
+| ------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Initialize`              | Creates config, SOL vault, frontier tree, registries, and log using compile-time `ZERO_HASHES`.         |
+| `SetVerificationKey`      | Installs or rotates a single-input Groth16 verifying key for `VK_SLOT_JOIN_SPLIT` or `VK_SLOT_POLICY`.  |
+| `SetCustodians`           | Rotates the three-member disclosure committee.                                                          |
+| `RegisterRequester`       | Grants an entity a maximum disclosure tier.                                                             |
+| `Deposit`                 | Escrows a variable amount of SOL, updates the frontier tree, and emits `NoteEncryptedEvent`.            |
+| `Withdraw`                | Verifies a 2-in-2-out join-split proof, nullifies inputs, pays recipient + relayer, emits change note.  |
+| `Transfer`                | Spends 1–2 UTXOs into 1–2 UTXOs with optional relayer fee and emits `NoteEncryptedEvent` per output.    |
+| `RequestDisclosure`       | Authenticates `(commitment, view_pubkey)` via Merkle proof and files a tiered disclosure request.       |
+| `GrantDisclosure`         | The note's authenticated view key consents (tier 0).                                                    |
+| `ChallengeDisclosure`     | The note's authenticated view key freezes a tier-1 request during its challenge window.                 |
+| `ResolveChallenge`        | The authority resolves a challenged request.                                                            |
+| `ApproveDisclosure`       | A custodian approves; at quorum the request executes and appends a salted `scope_hash` log entry.       |
+| `ApproveDisclosureSigned` | Verifies 1–3 off-chain Ed25519 custodian signatures via `pina::ed25519` in one relayer Transaction V1.  |
+| `CancelDisclosure`        | The requester withdraws a pending request.                                                              |
+| `RegisterAsset`           | Permissionlessly registers an SPL Token or Token-2022 mint and its program-controlled escrow account.   |
+| `DepositToken`            | Escrows a variable amount of SPL/Token-2022 tokens, updates the frontier tree, emits encrypted note.    |
+| `WithdrawToken`           | Verifies a join-split proof for `asset_id(mint)`, pays recipient + relayer in tokens, emits change.     |
+| `SetPolicy`               | Configures Custom Ring policy flags (`POLICY_PAUSED`, `POLICY_REQUIRE_COSIGNER`) and co-signer address. |
+| `VerifyPolicy`            | Verifies a 128-byte compressed Custom Ring ZK policy proof on `VK_SLOT_POLICY` (composable via CPI).    |
 
 A note is `(secret, nullifier_seed, amount, asset_id, view_pubkey)`. Its commitment is `Poseidon(Poseidon(secret, nullifier_seed), Poseidon(asset_id, amount))`, its tree leaf is `Poseidon(commitment, address_hash(view_pubkey))`, and its nullifier is `Poseidon(nullifier_seed, secret)` (or `0` for dummy inputs).
 

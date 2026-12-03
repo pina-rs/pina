@@ -1453,17 +1453,15 @@ fn audit_sec_26_unapproved_first_initializer_cannot_capture_the_singleton_pool()
 				0
 			);
 		}
-		// Give the retry a distinct message so it cannot replay the successful
-		// transaction's signature while the recent blockhash is unchanged.
-		let mut budget = vec![2];
-		budget.extend_from_slice(&200_000u32.to_le_bytes());
-		let budget = Instruction::new_with_bytes(
-			Pubkey::from_str_const("ComputeBudget111111111111111111111111111111"),
-			&budget,
-			vec![],
+		// Give the retry a distinct v1 message config so it cannot replay the
+		// successful transaction's signature while the recent blockhash is
+		// unchanged.
+		let distinct_v1 = pina_test::TransactionFormat::V1(
+			pina_test::default_budget()
+				.with_compute_unit_limit(pina_test::DEFAULT_COMPUTE_UNIT_LIMIT + 1),
 		);
 		program
-			.send_instructions(&[budget, initialize], &[&authority])
+			.send_instructions_with_format(&[initialize], &[&authority], &distinct_v1)
 			.expect_err("reject reinitialization");
 		assert_eq!(
 			program

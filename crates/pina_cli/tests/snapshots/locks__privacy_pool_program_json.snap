@@ -483,6 +483,14 @@ expression: report
       "address": null,
       "pda": null,
       "seeds": []
+    },
+    {
+      "id": "caller:approve_disclosure_signed.clock",
+      "name": "clock",
+      "class": "caller",
+      "address": null,
+      "pda": null,
+      "seeds": []
     }
   ],
   "instructions": [
@@ -1192,6 +1200,43 @@ expression: report
           "optional": false
         }
       ]
+    },
+    {
+      "name": "approve_disclosure_signed",
+      "writes": [
+        {
+          "node": "pda:disclosure_request",
+          "slot": "disclosure_request",
+          "signer": false,
+          "optional": false
+        },
+        {
+          "node": "pda:disclosure_log",
+          "slot": "disclosure_log",
+          "signer": false,
+          "optional": false
+        }
+      ],
+      "reads": [
+        {
+          "node": "pda:pool_config",
+          "slot": "pool_config",
+          "signer": false,
+          "optional": false
+        },
+        {
+          "node": "pda:custodian_registry",
+          "slot": "custodian_registry",
+          "signer": false,
+          "optional": false
+        },
+        {
+          "node": "caller:approve_disclosure_signed.clock",
+          "slot": "clock",
+          "signer": false,
+          "optional": false
+        }
+      ]
     }
   ],
   "conflicts": [
@@ -1346,6 +1391,18 @@ expression: report
     },
     {
       "instructions": [
+        "initialize",
+        "approve_disclosure_signed"
+      ],
+      "kind": "always",
+      "nodes": [
+        "pda:custodian_registry",
+        "pda:disclosure_log",
+        "pda:pool_config"
+      ]
+    },
+    {
+      "instructions": [
         "set_verification_key",
         "set_verification_key"
       ],
@@ -1476,6 +1533,16 @@ expression: report
     },
     {
       "instructions": [
+        "set_custodians",
+        "approve_disclosure_signed"
+      ],
+      "kind": "always",
+      "nodes": [
+        "pda:custodian_registry"
+      ]
+    },
+    {
+      "instructions": [
         "register_requester",
         "register_requester"
       ],
@@ -1625,6 +1692,16 @@ expression: report
     },
     {
       "instructions": [
+        "deposit",
+        "approve_disclosure_signed"
+      ],
+      "kind": "always",
+      "nodes": [
+        "pda:pool_config"
+      ]
+    },
+    {
+      "instructions": [
         "withdraw",
         "withdraw"
       ],
@@ -1831,6 +1908,16 @@ expression: report
     },
     {
       "instructions": [
+        "request_disclosure",
+        "approve_disclosure_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:disclosure_request"
+      ]
+    },
+    {
+      "instructions": [
         "grant_disclosure",
         "grant_disclosure"
       ],
@@ -1881,6 +1968,16 @@ expression: report
     },
     {
       "instructions": [
+        "grant_disclosure",
+        "approve_disclosure_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:disclosure_request"
+      ]
+    },
+    {
+      "instructions": [
         "challenge_disclosure",
         "challenge_disclosure"
       ],
@@ -1913,6 +2010,16 @@ expression: report
       "instructions": [
         "challenge_disclosure",
         "cancel_disclosure"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:disclosure_request"
+      ]
+    },
+    {
+      "instructions": [
+        "challenge_disclosure",
+        "approve_disclosure_signed"
       ],
       "kind": "may",
       "nodes": [
@@ -1967,6 +2074,16 @@ expression: report
       "kind": "always",
       "nodes": [
         "pda:pool_config"
+      ]
+    },
+    {
+      "instructions": [
+        "resolve_challenge",
+        "approve_disclosure_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:disclosure_request"
       ]
     },
     {
@@ -2011,8 +2128,28 @@ expression: report
     },
     {
       "instructions": [
+        "approve_disclosure",
+        "approve_disclosure_signed"
+      ],
+      "kind": "always",
+      "nodes": [
+        "pda:disclosure_log"
+      ]
+    },
+    {
+      "instructions": [
         "cancel_disclosure",
         "cancel_disclosure"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:disclosure_request"
+      ]
+    },
+    {
+      "instructions": [
+        "cancel_disclosure",
+        "approve_disclosure_signed"
       ],
       "kind": "may",
       "nodes": [
@@ -2083,6 +2220,16 @@ expression: report
     },
     {
       "instructions": [
+        "deposit_token",
+        "approve_disclosure_signed"
+      ],
+      "kind": "always",
+      "nodes": [
+        "pda:pool_config"
+      ]
+    },
+    {
+      "instructions": [
         "withdraw_token",
         "withdraw_token"
       ],
@@ -2110,6 +2257,26 @@ expression: report
       "nodes": [
         "pda:pool_config"
       ]
+    },
+    {
+      "instructions": [
+        "set_policy",
+        "approve_disclosure_signed"
+      ],
+      "kind": "always",
+      "nodes": [
+        "pda:pool_config"
+      ]
+    },
+    {
+      "instructions": [
+        "approve_disclosure_signed",
+        "approve_disclosure_signed"
+      ],
+      "kind": "always",
+      "nodes": [
+        "pda:disclosure_log"
+      ]
     }
   ],
   "hotspots": [
@@ -2131,7 +2298,8 @@ expression: report
         "request_disclosure",
         "resolve_challenge",
         "approve_disclosure",
-        "withdraw_token"
+        "withdraw_token",
+        "approve_disclosure_signed"
       ],
       "allowed": false
     },
@@ -2171,7 +2339,8 @@ expression: report
         "set_custodians"
       ],
       "readers": [
-        "approve_disclosure"
+        "approve_disclosure",
+        "approve_disclosure_signed"
       ],
       "allowed": false
     },
@@ -2192,7 +2361,8 @@ expression: report
       "name": "disclosure_log",
       "writers": [
         "initialize",
-        "approve_disclosure"
+        "approve_disclosure",
+        "approve_disclosure_signed"
       ],
       "readers": [],
       "allowed": false

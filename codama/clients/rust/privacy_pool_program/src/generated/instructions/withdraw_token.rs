@@ -11,7 +11,7 @@
 pub const WITHDRAW_TOKEN_DISCRIMINATOR: u8 = 15u8;
 /// Compute units `WithdrawToken` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const WITHDRAW_TOKEN_MEASURED_COMPUTE_UNITS: u32 = 93216;
+pub const WITHDRAW_TOKEN_MEASURED_COMPUTE_UNITS: u32 = 93173;
 /// Compute unit limit to request for a transaction carrying `WithdrawToken`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to

@@ -46,6 +46,12 @@ use pina::Program;
 /// discriminator, inline `Vec<Member>` roster), zero-copy parsing it and
 /// seeding this program's compact state from the roster and consensus
 /// parameters.
+/// - [`MultisigInstruction::ProposalApproveSigned`] verifies a batch of up to
+/// 16 off-chain Ed25519 member approval signatures inside the program via
+/// `pina::ed25519` (SIMD-0512 `sol_sha512` + `sol_curve_multiscalar_mul`),
+/// allowing any gasless relayer to collect threshold consent in one
+/// Transaction V1 without requiring members to sign the Solana transaction
+/// header or inspect the instructions sysvar.
 /// - Every account is enrolled in the pina migration envelope, so future
 /// layout changes ship checked-in transitions instead of forks.
 ///

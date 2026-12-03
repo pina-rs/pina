@@ -260,6 +260,8 @@ fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 		arguments.push(OsString::from(port.to_string()));
 	}
 
+	arguments.push(OsString::from("--tpu-quic-port"));
+	arguments.push(OsString::from("0"));
 	arguments.push(OsString::from("--log-path"));
 	arguments.push(launch.directory.join("logs").into_os_string());
 	arguments

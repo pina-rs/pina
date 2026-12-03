@@ -11,25 +11,25 @@ import 'programs/programs.dart';
 
 /// Compute units `initialize` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int initializeMeasuredComputeUnits = 14980;
+const int initializeMeasuredComputeUnits = 13328;
 
 /// Compute unit limit to request for a transaction carrying `initialize`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int initializeComputeUnitLimit = 18300;
+const int initializeComputeUnitLimit = 16300;
 
 /// Compute units `setVerificationKey` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int setVerificationKeyMeasuredComputeUnits = 4596;
+const int setVerificationKeyMeasuredComputeUnits = 4498;
 
 /// Compute unit limit to request for a transaction carrying `setVerificationKey`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int setVerificationKeyComputeUnitLimit = 5900;
+const int setVerificationKeyComputeUnitLimit = 5700;
 
 /// Compute units `setCustodians` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int setCustodiansMeasuredComputeUnits = 230;
+const int setCustodiansMeasuredComputeUnits = 224;
 
 /// Compute unit limit to request for a transaction carrying `setCustodians`: the
 /// measurement plus the project's margin and the cost of the compute budget
@@ -38,7 +38,7 @@ const int setCustodiansComputeUnitLimit = 600;
 
 /// Compute units `registerRequester` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int registerRequesterMeasuredComputeUnits = 243;
+const int registerRequesterMeasuredComputeUnits = 236;
 
 /// Compute unit limit to request for a transaction carrying `registerRequester`: the
 /// measurement plus the project's margin and the cost of the compute budget
@@ -47,52 +47,52 @@ const int registerRequesterComputeUnitLimit = 600;
 
 /// Compute units `deposit` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int depositMeasuredComputeUnits = 17804;
+const int depositMeasuredComputeUnits = 19430;
 
 /// Compute unit limit to request for a transaction carrying `deposit`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int depositComputeUnitLimit = 21700;
+const int depositComputeUnitLimit = 23700;
 
 /// Compute units `withdraw` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int withdrawMeasuredComputeUnits = 106428;
+const int withdrawMeasuredComputeUnits = 106325;
 
 /// Compute unit limit to request for a transaction carrying `withdraw`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int withdrawComputeUnitLimit = 128100;
+const int withdrawComputeUnitLimit = 127900;
 
 /// Compute units `transfer` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int transferMeasuredComputeUnits = 122195;
+const int transferMeasuredComputeUnits = 122061;
 
 /// Compute unit limit to request for a transaction carrying `transfer`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int transferComputeUnitLimit = 147000;
+const int transferComputeUnitLimit = 146800;
 
 /// Compute units `requestDisclosure` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int requestDisclosureMeasuredComputeUnits = 17668;
+const int requestDisclosureMeasuredComputeUnits = 18226;
 
 /// Compute unit limit to request for a transaction carrying `requestDisclosure`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int requestDisclosureComputeUnitLimit = 21600;
+const int requestDisclosureComputeUnitLimit = 22200;
 
 /// Compute units `grantDisclosure` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int grantDisclosureMeasuredComputeUnits = 171;
+const int grantDisclosureMeasuredComputeUnits = 150;
 
 /// Compute unit limit to request for a transaction carrying `grantDisclosure`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int grantDisclosureComputeUnitLimit = 600;
+const int grantDisclosureComputeUnitLimit = 500;
 
 /// Compute units `challengeDisclosure` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int challengeDisclosureMeasuredComputeUnits = 212;
+const int challengeDisclosureMeasuredComputeUnits = 193;
 
 /// Compute unit limit to request for a transaction carrying `challengeDisclosure`: the
 /// measurement plus the project's margin and the cost of the compute budget
@@ -101,7 +101,7 @@ const int challengeDisclosureComputeUnitLimit = 600;
 
 /// Compute units `resolveChallenge` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int resolveChallengeMeasuredComputeUnits = 188;
+const int resolveChallengeMeasuredComputeUnits = 181;
 
 /// Compute unit limit to request for a transaction carrying `resolveChallenge`: the
 /// measurement plus the project's margin and the cost of the compute budget
@@ -110,16 +110,16 @@ const int resolveChallengeComputeUnitLimit = 600;
 
 /// Compute units `approveDisclosure` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int approveDisclosureMeasuredComputeUnits = 591;
+const int approveDisclosureMeasuredComputeUnits = 581;
 
 /// Compute unit limit to request for a transaction carrying `approveDisclosure`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int approveDisclosureComputeUnitLimit = 1100;
+const int approveDisclosureComputeUnitLimit = 1000;
 
 /// Compute units `cancelDisclosure` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int cancelDisclosureMeasuredComputeUnits = 125;
+const int cancelDisclosureMeasuredComputeUnits = 123;
 
 /// Compute unit limit to request for a transaction carrying `cancelDisclosure`: the
 /// measurement plus the project's margin and the cost of the compute budget
@@ -128,25 +128,25 @@ const int cancelDisclosureComputeUnitLimit = 500;
 
 /// Compute units `registerAsset` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int registerAssetMeasuredComputeUnits = 2438;
+const int registerAssetMeasuredComputeUnits = 2407;
 
 /// Compute unit limit to request for a transaction carrying `registerAsset`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int registerAssetComputeUnitLimit = 3300;
+const int registerAssetComputeUnitLimit = 3200;
 
 /// Compute units `depositToken` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int depositTokenMeasuredComputeUnits = 18492;
+const int depositTokenMeasuredComputeUnits = 20997;
 
 /// Compute unit limit to request for a transaction carrying `depositToken`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
-const int depositTokenComputeUnitLimit = 22500;
+const int depositTokenComputeUnitLimit = 25500;
 
 /// Compute units `withdrawToken` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int withdrawTokenMeasuredComputeUnits = 93216;
+const int withdrawTokenMeasuredComputeUnits = 93173;
 
 /// Compute unit limit to request for a transaction carrying `withdrawToken`: the
 /// measurement plus the project's margin and the cost of the compute budget
@@ -155,7 +155,7 @@ const int withdrawTokenComputeUnitLimit = 112200;
 
 /// Compute units `setPolicy` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int setPolicyMeasuredComputeUnits = 131;
+const int setPolicyMeasuredComputeUnits = 128;
 
 /// Compute unit limit to request for a transaction carrying `setPolicy`: the
 /// measurement plus the project's margin and the cost of the compute budget
@@ -164,12 +164,21 @@ const int setPolicyComputeUnitLimit = 500;
 
 /// Compute units `verifyPolicy` consumed in its most expensive recorded Surfpool
 /// simulation.
-const int verifyPolicyMeasuredComputeUnits = 80148;
+const int verifyPolicyMeasuredComputeUnits = 80124;
 
 /// Compute unit limit to request for a transaction carrying `verifyPolicy`: the
 /// measurement plus the project's margin and the cost of the compute budget
 /// instructions.
 const int verifyPolicyComputeUnitLimit = 96500;
+
+/// Compute units `approveDisclosureSigned` consumed in its most expensive recorded Surfpool
+/// simulation.
+const int approveDisclosureSignedMeasuredComputeUnits = 10826;
+
+/// Compute unit limit to request for a transaction carrying `approveDisclosureSigned`: the
+/// measurement plus the project's margin and the cost of the compute budget
+/// instructions.
+const int approveDisclosureSignedComputeUnitLimit = 13300;
 
 /// The most compute units a transaction may request.
 const int _maxComputeUnitLimit = 1400000;
@@ -194,6 +203,7 @@ const List<(List<int>, int)> _computeUnitLimits = [
   ([15], withdrawTokenComputeUnitLimit),
   ([16], setPolicyComputeUnitLimit),
   ([17], verifyPolicyComputeUnitLimit),
+  ([18], approveDisclosureSignedComputeUnitLimit),
 ];
 
 /// The compute unit limit to request for a transaction carrying

@@ -16,4 +16,4 @@ pub use instructions::*;
 pub use programs::*;
 
 /// Number of instructions rendered for the `multisigProgram` program.
-pub const INSTRUCTION_COUNT: usize = 15;
+pub const INSTRUCTION_COUNT: usize = 16;

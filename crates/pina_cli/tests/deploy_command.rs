@@ -150,7 +150,7 @@ fn identity_reply(method: &str, genesis_hash: &str, surfpool: bool) -> rpc_suppo
 		"getGenesisHash" => rpc_support::Reply::Result(json!(genesis_hash)),
 		"getVersion" if surfpool => {
 			rpc_support::Reply::Result(
-				json!({ "surfnet-version": "1.7.0", "solana-core": "3.0.0" }),
+				json!({ "surfnet-version": "1.8.0", "solana-core": "3.0.0" }),
 			)
 		}
 		"getVersion" => {

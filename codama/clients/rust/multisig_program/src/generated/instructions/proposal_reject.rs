@@ -11,12 +11,12 @@
 pub const PROPOSAL_REJECT_DISCRIMINATOR: u8 = 7u8;
 /// Compute units `ProposalReject` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const PROPOSAL_REJECT_MEASURED_COMPUTE_UNITS: u32 = 4476;
+pub const PROPOSAL_REJECT_MEASURED_COMPUTE_UNITS: u32 = 2224;
 /// Compute unit limit to request for a transaction carrying `ProposalReject`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to
 /// `set_compute_unit_limit_instruction`.
-pub const PROPOSAL_REJECT_COMPUTE_UNIT_LIMIT: u32 = 5700;
+pub const PROPOSAL_REJECT_COMPUTE_UNIT_LIMIT: u32 = 3000;
 
 /// Accounts.
 #[derive(Clone, Debug)]

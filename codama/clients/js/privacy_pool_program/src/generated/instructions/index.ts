@@ -7,6 +7,7 @@
  */
 
 export * from "./approveDisclosure";
+export * from "./approveDisclosureSigned";
 export * from "./cancelDisclosure";
 export * from "./challengeDisclosure";
 export * from "./deposit";

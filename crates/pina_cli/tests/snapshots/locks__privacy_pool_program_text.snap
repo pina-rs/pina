@@ -3,7 +3,7 @@ source: crates/pina_cli/tests/locks.rs
 expression: report.render_text()
 ---
 privacy_pool_program (DGHJjbUsSzAiSypH4dupxkQK1WLVcevvYchmM7mNLn9D)
-18 instructions; accounts: 7 fixed, 4 keyed, 38 caller-chosen; 6 hotspots (0 allowed)
+19 instructions; accounts: 7 fixed, 4 keyed, 39 caller-chosen; 6 hotspots (0 allowed)
 
 Hotspots
   A fixed account has one address for every caller, so every instruction that
@@ -13,8 +13,8 @@ Hotspots
     address  Ft792WYvArLSrWesc8wpDEvpSH31Tg58pdCnVT984gh7
     seeds    "privacy-pool-config"
     writers  initialize, deposit, deposit_token, set_policy
-    readers  set_verification_key, set_custodians, register_requester, withdraw, transfer, request_disclosure, resolve_challenge, approve_disclosure, withdraw_token
-    Every `initialize`, `deposit`, `deposit_token`, and `set_policy` in the cluster runs one at a time; the 9 instructions that read it wait for each one.
+    readers  set_verification_key, set_custodians, register_requester, withdraw, transfer, request_disclosure, resolve_challenge, approve_disclosure, withdraw_token, approve_disclosure_signed
+    Every `initialize`, `deposit`, `deposit_token`, and `set_policy` in the cluster runs one at a time; the 10 instructions that read it wait for each one.
 
   pool_vault
     address  6LrkwS21BztDA2C2GtWqgMMB8MJtkkkDkYFb5Ys7hom9
@@ -33,8 +33,8 @@ Hotspots
     address  Eb9uxkG5FB23MJvaEX1mEjieVVF5F7S883V3bF2bLtNW
     seeds    "privacy-pool-custodians"
     writers  initialize, set_custodians
-    readers  approve_disclosure
-    Every `initialize` and `set_custodians` in the cluster runs one at a time; `approve_disclosure` waits for each one.
+    readers  approve_disclosure, approve_disclosure_signed
+    Every `initialize` and `set_custodians` in the cluster runs one at a time; the 2 instructions that read it wait for each one.
 
   requester_registry
     address  CFqVX5qTz2p6xdTYwuqWuZ45g5acr6oRBfawUEcxVnn7
@@ -46,29 +46,30 @@ Hotspots
   disclosure_log
     address  FbPmX65NPgn3oJMTD7P7anZpnCxftJAcM5pGDQoyEjw1
     seeds    "privacy-pool-log"
-    writers  initialize, approve_disclosure
-    Every `initialize` and `approve_disclosure` in the cluster runs one at a time.
+    writers  initialize, approve_disclosure, approve_disclosure_signed
+    Every `initialize`, `approve_disclosure`, and `approve_disclosure_signed` in the cluster runs one at a time.
 
 Conflicts
-                           1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18
-   1 initialize            ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ·  ●  ●  ●  ·
-   2 set_verification_key  ●  ◐  ·  ·  ●  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ●  ◐  ●  ◐
-   3 set_custodians        ●  ·  ●  ·  ●  ·  ·  ·  ·  ·  ·  ●  ·  ·  ●  ·  ●  ·
-   4 register_requester    ●  ·  ·  ●  ●  ·  ·  ●  ·  ·  ·  ·  ·  ·  ●  ·  ●  ·
-   5 deposit               ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ·  ●  ●  ●  ·
-   6 withdraw              ●  ◐  ·  ·  ●  ●  ●  ●  ·  ·  ·  ·  ·  ·  ●  ●  ●  ·
-   7 transfer              ●  ◐  ·  ·  ●  ●  ●  ●  ·  ·  ·  ·  ·  ·  ●  ●  ●  ·
-   8 request_disclosure    ●  ·  ·  ●  ●  ●  ●  ◐  ◐  ◐  ◐  ◐  ◐  ·  ●  ●  ●  ·
-   9 grant_disclosure      ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ·  ·  ·
-  10 challenge_disclosure  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ·  ·  ·
-  11 resolve_challenge     ●  ·  ·  ·  ●  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ●  ·  ●  ·
-  12 approve_disclosure    ●  ·  ●  ·  ●  ·  ·  ◐  ◐  ◐  ◐  ●  ◐  ·  ●  ·  ●  ·
-  13 cancel_disclosure     ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ·  ·  ·
-  14 register_asset        ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ·  ·
-  15 deposit_token         ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ◐  ●  ●  ●  ·
-  16 withdraw_token        ●  ◐  ·  ·  ●  ●  ●  ●  ·  ·  ·  ·  ·  ◐  ●  ●  ●  ·
-  17 set_policy            ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ·  ●  ●  ●  ·
-  18 verify_policy         ·  ◐  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                1  2  3  4  5  6  7  8  9 10 11 12 13 14 15 16 17 18 19
+   1 initialize                 ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ·  ●  ●  ●  ·  ●
+   2 set_verification_key       ●  ◐  ·  ·  ●  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ●  ◐  ●  ◐  ·
+   3 set_custodians             ●  ·  ●  ·  ●  ·  ·  ·  ·  ·  ·  ●  ·  ·  ●  ·  ●  ·  ●
+   4 register_requester         ●  ·  ·  ●  ●  ·  ·  ●  ·  ·  ·  ·  ·  ·  ●  ·  ●  ·  ·
+   5 deposit                    ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ·  ●  ●  ●  ·  ●
+   6 withdraw                   ●  ◐  ·  ·  ●  ●  ●  ●  ·  ·  ·  ·  ·  ·  ●  ●  ●  ·  ·
+   7 transfer                   ●  ◐  ·  ·  ●  ●  ●  ●  ·  ·  ·  ·  ·  ·  ●  ●  ●  ·  ·
+   8 request_disclosure         ●  ·  ·  ●  ●  ●  ●  ◐  ◐  ◐  ◐  ◐  ◐  ·  ●  ●  ●  ·  ◐
+   9 grant_disclosure           ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ·  ·  ·  ◐
+  10 challenge_disclosure       ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ·  ·  ·  ◐
+  11 resolve_challenge          ●  ·  ·  ·  ●  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ●  ·  ●  ·  ◐
+  12 approve_disclosure         ●  ·  ●  ·  ●  ·  ·  ◐  ◐  ◐  ◐  ●  ◐  ·  ●  ·  ●  ·  ●
+  13 cancel_disclosure          ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ·  ·  ·  ◐
+  14 register_asset             ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ◐  ·  ·  ·
+  15 deposit_token              ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ◐  ●  ●  ●  ·  ●
+  16 withdraw_token             ●  ◐  ·  ·  ●  ●  ●  ●  ·  ·  ·  ·  ·  ◐  ●  ●  ●  ·  ·
+  17 set_policy                 ●  ●  ●  ●  ●  ●  ●  ●  ·  ·  ●  ●  ·  ·  ●  ●  ●  ·  ●
+  18 verify_policy              ·  ◐  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+  19 approve_disclosure_signed  ●  ·  ●  ·  ●  ·  ·  ◐  ◐  ◐  ◐  ●  ◐  ·  ●  ·  ●  ·  ●
 
 Legend
   ●  always  both lock a fixed account and at least one writes it: never in parallel

@@ -1558,8 +1558,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 18300,
-							"measured": 14980
+							"limit": 16300,
+							"measured": 13328
 						}
 					}
 				]
@@ -1734,8 +1734,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5900,
-							"measured": 4596
+							"limit": 5700,
+							"measured": 4498
 						}
 					}
 				]
@@ -1831,7 +1831,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 600,
-							"measured": 230
+							"measured": 224
 						}
 					}
 				]
@@ -1932,7 +1932,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 600,
-							"measured": 243
+							"measured": 236
 						}
 					}
 				]
@@ -2112,8 +2112,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 21700,
-							"measured": 17804
+							"limit": 23700,
+							"measured": 19430
 						}
 					}
 				]
@@ -2427,8 +2427,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 128100,
-							"measured": 106428
+							"limit": 127900,
+							"measured": 106325
 						}
 					}
 				]
@@ -2751,8 +2751,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 147000,
-							"measured": 122195
+							"limit": 146800,
+							"measured": 122061
 						}
 					}
 				]
@@ -2974,8 +2974,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 21600,
-							"measured": 17668
+							"limit": 22200,
+							"measured": 18226
 						}
 					}
 				]
@@ -3047,8 +3047,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 600,
-							"measured": 171
+							"limit": 500,
+							"measured": 150
 						}
 					}
 				]
@@ -3128,7 +3128,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 600,
-							"measured": 212
+							"measured": 193
 						}
 					}
 				]
@@ -3215,7 +3215,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 600,
-							"measured": 188
+							"measured": 181
 						}
 					}
 				]
@@ -3336,8 +3336,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 1100,
-							"measured": 591
+							"limit": 1000,
+							"measured": 581
 						}
 					}
 				]
@@ -3410,7 +3410,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 500,
-							"measured": 125
+							"measured": 123
 						}
 					}
 				]
@@ -3531,8 +3531,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 3300,
-							"measured": 2438
+							"limit": 3200,
+							"measured": 2407
 						}
 					}
 				]
@@ -3730,8 +3730,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 22500,
-							"measured": 18492
+							"limit": 25500,
+							"measured": 20997
 						}
 					}
 				]
@@ -4058,7 +4058,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 112200,
-							"measured": 93216
+							"measured": 93173
 						}
 					}
 				]
@@ -4145,7 +4145,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 500,
-							"measured": 131
+							"measured": 128
 						}
 					}
 				]
@@ -4252,7 +4252,160 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 96500,
-							"measured": 80148
+							"measured": 80124
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "approveDisclosureSigned",
+				"docs": [
+					"Off-chain Ed25519 batch custodian approval arguments.",
+					"",
+					"Carries up to [`CUSTODIAN_COUNT`] (3) custodian approvals in a single",
+					"instruction so any relayer can submit 2-of-3 compliance signatures in one",
+					"Transaction V1 without custodians signing the Solana transaction header."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "poolConfig",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"defaultValue": {
+							"kind": "pdaValueNode",
+							"pda": {
+								"kind": "pdaLinkNode",
+								"name": "poolConfig"
+							}
+						}
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "custodianRegistry",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"defaultValue": {
+							"kind": "pdaValueNode",
+							"pda": {
+								"kind": "pdaLinkNode",
+								"name": "custodianRegistry"
+							}
+						}
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "disclosureRequest",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "disclosureLog",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false,
+						"defaultValue": {
+							"kind": "pdaValueNode",
+							"pda": {
+								"kind": "pdaLinkNode",
+								"name": "disclosureLog"
+							}
+						}
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "clock",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 18
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "approvalCount",
+						"docs": [
+							"Number of active entries in `custodian_indices` and `signatures` (`1..=3`)."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "custodianIndices",
+						"docs": [
+							"Positional indices into [`CustodianRegistry::custodians`] (`0..3`)."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 3,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "signatures",
+						"docs": [
+							"Concatenated 64-byte Ed25519 signatures, aligned with `custodian_indices`."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 192,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 18
+							}
+						}
+					}
+				],
+				"plugins": [
+					{
+						"kind": "pluginNode",
+						"name": "pinaComputeUnits",
+						"payload": {
+							"limit": 13300,
+							"measured": 10826
 						}
 					}
 				]
@@ -4842,6 +4995,16 @@
 				"message": "The token account or mint does not match the registered asset vault.",
 				"docs": [
 					"The token account or mint does not match the registered asset vault."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "invalidSignature",
+				"code": 26,
+				"message": "An off-chain Ed25519 custodian approval signature is missing, malformed,",
+				"docs": [
+					"An off-chain Ed25519 custodian approval signature is missing, malformed,",
+					"or does not verify against the registered custodian key and request."
 				]
 			}
 		]

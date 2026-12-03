@@ -20,6 +20,7 @@
 		"src/generated/events/noteEncryptedEvent.ts",
 		"src/generated/index.ts",
 		"src/generated/instructions/approveDisclosure.ts",
+		"src/generated/instructions/approveDisclosureSigned.ts",
 		"src/generated/instructions/cancelDisclosure.ts",
 		"src/generated/instructions/challengeDisclosure.ts",
 		"src/generated/instructions/deposit.ts",

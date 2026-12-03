@@ -543,6 +543,22 @@ expression: report
       "address": null,
       "pda": null,
       "seeds": []
+    },
+    {
+      "id": "caller:proposal_approve_signed.proposal",
+      "name": "proposal",
+      "class": "caller",
+      "address": null,
+      "pda": null,
+      "seeds": []
+    },
+    {
+      "id": "caller:proposal_approve_signed.clock",
+      "name": "clock",
+      "class": "caller",
+      "address": null,
+      "pda": null,
+      "seeds": []
     }
   ],
   "instructions": [
@@ -1136,6 +1152,31 @@ expression: report
           "optional": false
         }
       ]
+    },
+    {
+      "name": "proposal_approve_signed",
+      "writes": [
+        {
+          "node": "caller:proposal_approve_signed.proposal",
+          "slot": "proposal",
+          "signer": false,
+          "optional": false
+        }
+      ],
+      "reads": [
+        {
+          "node": "pda:multisig",
+          "slot": "multisig",
+          "signer": false,
+          "optional": false
+        },
+        {
+          "node": "caller:proposal_approve_signed.clock",
+          "slot": "clock",
+          "signer": false,
+          "optional": false
+        }
+      ]
     }
   ],
   "conflicts": [
@@ -1311,6 +1352,16 @@ expression: report
     },
     {
       "instructions": [
+        "multisig_create",
+        "proposal_approve_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:multisig"
+      ]
+    },
+    {
+      "instructions": [
         "multisig_import",
         "multisig_import"
       ],
@@ -1393,6 +1444,16 @@ expression: report
       "instructions": [
         "multisig_import",
         "config_authority_execute"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:multisig"
+      ]
+    },
+    {
+      "instructions": [
+        "multisig_import",
+        "proposal_approve_signed"
       ],
       "kind": "may",
       "nodes": [
@@ -1583,8 +1644,28 @@ expression: report
     },
     {
       "instructions": [
+        "config_execute",
+        "proposal_approve_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:multisig"
+      ]
+    },
+    {
+      "instructions": [
         "config_authority_execute",
         "config_authority_execute"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:multisig"
+      ]
+    },
+    {
+      "instructions": [
+        "config_authority_execute",
+        "proposal_approve_signed"
       ],
       "kind": "may",
       "nodes": [

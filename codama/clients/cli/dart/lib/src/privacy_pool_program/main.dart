@@ -61,5 +61,6 @@ CommandRunner<void> buildRunner() {
     ..addCommand(WithdrawTokenCommand())
     ..addCommand(SetPolicyCommand())
     ..addCommand(VerifyPolicyCommand())
+    ..addCommand(ApproveDisclosureSignedCommand())
     ..addCommand(FetchCommand());
 }

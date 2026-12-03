@@ -3,6 +3,7 @@
 
 export 'migrate.dart';
 export 'approve_disclosure.dart';
+export 'approve_disclosure_signed.dart';
 export 'cancel_disclosure.dart';
 export 'challenge_disclosure.dart';
 export 'deposit.dart';

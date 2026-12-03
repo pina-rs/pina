@@ -16,7 +16,6 @@ import {
 } from "../../clients/js/counter_program/src/generated/computeUnits.js";
 import { COUNTER_PROGRAM_PROGRAM_ADDRESS } from "../../clients/js/counter_program/src/generated/programs/counterProgram.js";
 
-const COMPUTE_BUDGET = address("ComputeBudget111111111111111111111111111111");
 const SYSTEM = address("11111111111111111111111111111111");
 const FORK = address("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin");
 
@@ -90,7 +89,7 @@ test("caps the sum at the transaction maximum", () => {
 	);
 });
 
-test("the CLI prepends exactly one limit instruction when a limit is requested", async () => {
+test("the CLI sets the requested compute unit limit inline on a v1 transaction", async () => {
 	const payer = await generateKeyPairSigner();
 	const lifetime = {
 		blockhash: blockhash("11111111111111111111111111111111"),
@@ -98,21 +97,24 @@ test("the CLI prepends exactly one limit instruction when a limit is requested",
 	};
 
 	const limited = buildTransactionMessage(payer, lifetime, increment, 800);
-	assert.equal(limited.instructions.length, 2);
-	assert.equal(limited.instructions[0]?.programAddress, COMPUTE_BUDGET);
-	assert.deepEqual(
-		[...(limited.instructions[0]?.data ?? [])],
-		[2, 0x20, 0x03, 0, 0],
-	);
-	assert.equal(limited.instructions[1], increment);
+	assert.equal(limited.version, 1);
+	assert.equal(limited.config?.computeUnitLimit, 800);
+	assert.equal(limited.config?.loadedAccountsDataSizeLimit, 64 * 1024 * 1024);
+	assert.deepEqual(limited.instructions, [increment]);
 
-	const unlimited = buildTransactionMessage(
+	const defaulted = buildTransactionMessage(
 		payer,
 		lifetime,
 		increment,
 		undefined,
 	);
-	assert.deepEqual(unlimited.instructions, [increment]);
+	assert.equal(defaulted.version, 1);
+	assert.equal(defaulted.config?.computeUnitLimit, 200_000);
+	assert.equal(
+		defaulted.config?.loadedAccountsDataSizeLimit,
+		64 * 1024 * 1024,
+	);
+	assert.deepEqual(defaulted.instructions, [increment]);
 });
 
 test("the CLI accepts only limits a transaction can request", () => {

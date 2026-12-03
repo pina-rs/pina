@@ -63,6 +63,8 @@ fn builds_a_quiet_isolated_fork_command() {
 			"2",
 			"--studio-port",
 			"3",
+			"--tpu-quic-port",
+			"0",
 			"--log-path",
 			&Path::new("scratch").join("logs").to_string_lossy(),
 		]

@@ -60,6 +60,7 @@ import {
 	getMultisigImportInstructionAsync,
 	getProposalActivateInstruction,
 	getProposalApproveInstruction,
+	getProposalApproveSignedInstruction,
 	getProposalCancelInstruction,
 	getProposalCloseInstruction,
 	getProposalCreateInstruction,
@@ -81,6 +82,7 @@ import {
 	type ParsedMultisigImportInstruction,
 	type ParsedProposalActivateInstruction,
 	type ParsedProposalApproveInstruction,
+	type ParsedProposalApproveSignedInstruction,
 	type ParsedProposalCancelInstruction,
 	type ParsedProposalCloseInstruction,
 	type ParsedProposalCreateInstruction,
@@ -92,6 +94,7 @@ import {
 	parseMultisigImportInstruction,
 	parseProposalActivateInstruction,
 	parseProposalApproveInstruction,
+	parseProposalApproveSignedInstruction,
 	parseProposalCancelInstruction,
 	parseProposalCloseInstruction,
 	parseProposalCreateInstruction,
@@ -101,6 +104,7 @@ import {
 	parseVaultExecuteInstruction,
 	type ProposalActivateInput,
 	type ProposalApproveInput,
+	type ProposalApproveSignedInput,
 	type ProposalCancelInput,
 	type ProposalCloseInput,
 	type ProposalCreateInput,
@@ -189,6 +193,7 @@ export enum MultisigProgramInstruction {
 	ConfigAuthorityExecute,
 	SpendingLimitUse,
 	ProposalClose,
+	ProposalApproveSigned,
 }
 
 export function identifyMultisigProgramInstruction(
@@ -240,6 +245,9 @@ export function identifyMultisigProgramInstruction(
 	if (containsBytes(data, getU8Encoder().encode(14), 0)) {
 		return MultisigProgramInstruction.ProposalClose;
 	}
+	if (containsBytes(data, getU8Encoder().encode(15), 0)) {
+		return MultisigProgramInstruction.ProposalApproveSigned;
+	}
 	throw new SolanaError(
 		SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
 		{ instructionData: data, programName: "multisigProgram" },
@@ -278,7 +286,9 @@ export type ParsedMultisigProgramInstruction<
 	| { instructionType: MultisigProgramInstruction.SpendingLimitUse }
 		& ParsedSpendingLimitUseInstruction<TProgram>
 	| { instructionType: MultisigProgramInstruction.ProposalClose }
-		& ParsedProposalCloseInstruction<TProgram>;
+		& ParsedProposalCloseInstruction<TProgram>
+	| { instructionType: MultisigProgramInstruction.ProposalApproveSigned }
+		& ParsedProposalApproveSignedInstruction<TProgram>;
 
 export function parseMultisigProgramInstruction<TProgram extends string>(
 	instruction:
@@ -390,6 +400,13 @@ export function parseMultisigProgramInstruction<TProgram extends string>(
 			return {
 				instructionType: MultisigProgramInstruction.ProposalClose,
 				...parseProposalCloseInstruction(instruction),
+			};
+		}
+		case MultisigProgramInstruction.ProposalApproveSigned: {
+			assertIsInstructionWithAccounts(instruction);
+			return {
+				instructionType: MultisigProgramInstruction.ProposalApproveSigned,
+				...parseProposalApproveSignedInstruction(instruction),
 			};
 		}
 		default:
@@ -515,6 +532,12 @@ export type MultisigProgramPluginInstructions = {
 		config?: { programAddress?: Address | HasAddress },
 	) =>
 		& ReturnType<typeof getProposalCloseInstruction>
+		& SelfPlanAndSendFunctions;
+	proposalApproveSigned: (
+		input: ProposalApproveSignedInput,
+		config?: { programAddress?: Address | HasAddress },
+	) =>
+		& ReturnType<typeof getProposalApproveSignedInstruction>
 		& SelfPlanAndSendFunctions;
 };
 
@@ -663,6 +686,14 @@ export function multisigProgramProgram(
 						addSelfPlanAndSendFunctions(
 							client,
 							getProposalCloseInstruction(input, {
+								programAddress: instructionConfig?.programAddress ??
+									config.programAddress,
+							}),
+						),
+					proposalApproveSigned: (input, instructionConfig) =>
+						addSelfPlanAndSendFunctions(
+							client,
+							getProposalApproveSignedInstruction(input, {
 								programAddress: instructionConfig?.programAddress ??
 									config.programAddress,
 							}),

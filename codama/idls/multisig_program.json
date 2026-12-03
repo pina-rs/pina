@@ -43,6 +43,12 @@
 			"discriminator, inline `Vec<Member>` roster), zero-copy parsing it and",
 			"seeding this program's compact state from the roster and consensus",
 			"parameters.",
+			"- [`MultisigInstruction::ProposalApproveSigned`] verifies a batch of up to",
+			"16 off-chain Ed25519 member approval signatures inside the program via",
+			"`pina::ed25519` (SIMD-0512 `sol_sha512` + `sol_curve_multiscalar_mul`),",
+			"allowing any gasless relayer to collect threshold consent in one",
+			"Transaction V1 without requiring members to sign the Solana transaction",
+			"header or inspect the instructions sysvar.",
 			"- Every account is enrolled in the pina migration envelope, so future",
 			"layout changes ship checked-in transitions instead of forks.",
 			"",
@@ -1185,8 +1191,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 7700,
-							"measured": 6152
+							"limit": 3000,
+							"measured": 2209
 						}
 					}
 				]
@@ -1302,8 +1308,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 2400,
-							"measured": 1737
+							"limit": 1000,
+							"measured": 548
 						}
 					}
 				]
@@ -1511,8 +1517,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5400,
-							"measured": 4212
+							"limit": 5100,
+							"measured": 3956
 						}
 					}
 				]
@@ -1934,8 +1940,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 19100,
-							"measured": 15586
+							"limit": 7900,
+							"measured": 6306
 						}
 					}
 				]
@@ -2012,8 +2018,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5700,
-							"measured": 4427
+							"limit": 3500,
+							"measured": 2624
 						}
 					}
 				]
@@ -2090,8 +2096,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5700,
-							"measured": 4490
+							"limit": 3000,
+							"measured": 2205
 						}
 					}
 				]
@@ -2168,8 +2174,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5700,
-							"measured": 4476
+							"limit": 3000,
+							"measured": 2224
 						}
 					}
 				]
@@ -2246,8 +2252,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5700,
-							"measured": 4468
+							"limit": 3000,
+							"measured": 2188
 						}
 					}
 				]
@@ -2324,8 +2330,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5700,
-							"measured": 4417
+							"limit": 2900,
+							"measured": 2147
 						}
 					}
 				]
@@ -2413,8 +2419,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 10300,
-							"measured": 8326
+							"limit": 6900,
+							"measured": 5495
 						}
 					}
 				]
@@ -2533,8 +2539,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 16400,
-							"measured": 13367
+							"limit": 9700,
+							"measured": 7774
 						}
 					}
 				]
@@ -2666,8 +2672,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 4800,
-							"measured": 3707
+							"limit": 3600,
+							"measured": 2682
 						}
 					}
 				]
@@ -2823,8 +2829,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 9400,
-							"measured": 7574
+							"limit": 5600,
+							"measured": 4383
 						}
 					}
 				]
@@ -2906,8 +2912,127 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5000,
-							"measured": 3835
+							"limit": 2300,
+							"measured": 1585
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "proposalApproveSigned",
+				"docs": [
+					"Off-chain Ed25519 batch approval arguments.",
+					"",
+					"Carries up to [`MAX_MEMBERS`] (16) member approvals in a single instruction",
+					"(1,042 bytes total). A full 16-member batch fits comfortably inside a Solana",
+					"Transaction V1 (4,096-byte wire ceiling) while exceeding both the legacy",
+					"1,232-byte packet limit and Solana's 12-header-signer cap."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "multisig",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "proposal",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "clock",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 15
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "approvalCount",
+						"docs": [
+							"Number of active entries in `member_indices` and `signatures` (`1..=16`)."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "memberIndices",
+						"docs": [
+							"Positional indices into the multisig's sorted member roster."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 16,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "signatures",
+						"docs": [
+							"Concatenated 64-byte Ed25519 signatures, aligned with `member_indices`."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 1024,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 15
+							}
+						}
+					}
+				],
+				"plugins": [
+					{
+						"kind": "pluginNode",
+						"name": "pinaComputeUnits",
+						"payload": {
+							"limit": 91400,
+							"measured": 75886
 						}
 					}
 				]
@@ -3517,6 +3642,16 @@
 				"docs": [
 					"A spending-limit action moves vault funds and requires a governed",
 					"proposal, not the instant config-authority path."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "invalidSignature",
+				"code": 33,
+				"message": "An off-chain Ed25519 approval signature is missing, malformed, or",
+				"docs": [
+					"An off-chain Ed25519 approval signature is missing, malformed, or",
+					"does not verify against the member's key and proposal payload."
 				]
 			}
 		]

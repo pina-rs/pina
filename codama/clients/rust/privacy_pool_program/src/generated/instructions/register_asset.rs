@@ -11,12 +11,12 @@
 pub const REGISTER_ASSET_DISCRIMINATOR: u8 = 13u8;
 /// Compute units `RegisterAsset` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const REGISTER_ASSET_MEASURED_COMPUTE_UNITS: u32 = 2438;
+pub const REGISTER_ASSET_MEASURED_COMPUTE_UNITS: u32 = 2407;
 /// Compute unit limit to request for a transaction carrying `RegisterAsset`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to
 /// `set_compute_unit_limit_instruction`.
-pub const REGISTER_ASSET_COMPUTE_UNIT_LIMIT: u32 = 3300;
+pub const REGISTER_ASSET_COMPUTE_UNIT_LIMIT: u32 = 3200;
 
 /// Accounts.
 #[derive(Clone, Debug)]

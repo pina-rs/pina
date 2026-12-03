@@ -3,7 +3,7 @@
 `pina tools` explicitly installs and inspects external binaries managed inside Pina's per-user cache, outside `PATH`.
 
 ```bash
-# Install every tool managed by Pina (currently Surfpool v1.7.0).
+# Install every tool managed by Pina (currently Surfpool v1.8.0).
 pina tools install
 pina tools install --all
 
@@ -30,7 +30,7 @@ Pina never silently downloads Surfpool during `pina test`, `pina dev`, `pina reh
 Whenever `pina_test`, `pina dev`, `pina rehearse`, `pina doctor`, or `pina tools path surfpool` resolves Surfpool, Pina checks in order:
 
 1. `PINA_SURFPOOL` environment variable override (silent).
-2. Pina's managed per-user cache (`$PINA_SURFPOOL_CACHE_DIR/1.7.0/surfpool[.exe]`, or `<platform_cache_dir>/pina/surfpool/1.7.0/surfpool[.exe]`, silent).
+2. Pina's managed per-user cache (`$PINA_SURFPOOL_CACHE_DIR/1.8.0/surfpool[.exe]`, or `<platform_cache_dir>/pina/surfpool/1.8.0/surfpool[.exe]`, silent).
 3. `PATH` fallback — Pina emits a warning on stderr recommending `pina tools install surfpool` (or `PINA_SURFPOOL` to silence the warning).
 
 If Surfpool is absent from all three locations, Pina fails with instructions to run `pina tools install surfpool` (or `pina tools install --all`) or set `PINA_SURFPOOL`.

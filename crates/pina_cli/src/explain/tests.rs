@@ -1637,7 +1637,7 @@ fn fetches_transactions_and_reports_rpc_failures() {
 	assert_eq!(body["method"], "getTransaction");
 	assert_eq!(
 		body["params"],
-		json!([SIGNATURE, { "encoding": "json", "maxSupportedTransactionVersion": 0, "commitment": "confirmed" }])
+		json!([SIGNATURE, { "encoding": "json", "maxSupportedTransactionVersion": 1, "commitment": "confirmed" }])
 	);
 
 	let cases = [

@@ -38,7 +38,15 @@ use solana_signer::Signer as _;
 use tempfile::TempDir;
 
 /// The pinned Surfpool CLI release version supported by `pina_test`.
-pub const SURFPOOL_VERSION: &str = "1.7.0";
+pub const SURFPOOL_VERSION: &str = "1.8.0";
+
+/// Feature-gate address for SIMD-0512 (`sol_sha512` syscall), active on Solana
+/// mainnet since epoch 1103 and enabled explicitly on offline Surfpool
+/// instances when `--feature` is available.
+pub const SIMD_0512_SHA512_SYSCALL_FEATURE: &str = "s512oDwgx8hjMnaQjXfqqrZroVj4HvC6TkN3iSSWXCh";
+
+/// Default SVM feature gates activated on every offline Surfpool instance.
+const DEFAULT_SURFPOOL_FEATURES: &[&str] = &[SIMD_0512_SHA512_SYSCALL_FEATURE];
 
 /// Environment variable overriding the Surfpool CLI executable path.
 pub const PINA_SURFPOOL_ENV: &str = "PINA_SURFPOOL";
@@ -147,6 +155,8 @@ pub(crate) struct SurfpoolCapabilities {
 	pub(crate) genesis_hash: bool,
 	/// Whether `surfpool start` accepts `--tpu-quic-port <PORT>` (Surfpool 1.8+).
 	pub(crate) tpu_quic_port: bool,
+	/// Whether `surfpool start` accepts `--feature <FEATURE_PUBKEY>`.
+	pub(crate) feature_flag: bool,
 }
 
 /// Loopback ports allocated for one isolated Surfpool instance.
@@ -186,6 +196,7 @@ pub(crate) struct SurfnetLaunch<'a> {
 	pub(crate) airdrop_lamports: u64,
 	pub(crate) genesis_hash: Option<Hash>,
 	pub(crate) tpu_quic_port_ephemeral: bool,
+	pub(crate) features: &'a [&'a str],
 	pub(crate) directory: &'a Path,
 	pub(crate) ready_timeout: Duration,
 }
@@ -224,6 +235,11 @@ impl ManagedSurfnet {
 		let directory = temp_dir.path().to_path_buf();
 		let ports = SurfnetPorts::allocate().map_err(StartupError::PortAllocation)?;
 		let genesis_hash = capabilities.genesis_hash.then(Hash::new_unique);
+		let features = if capabilities.feature_flag {
+			DEFAULT_SURFPOOL_FEATURES
+		} else {
+			&[]
+		};
 		let launch = SurfnetLaunch {
 			executable: &executable,
 			ports,
@@ -231,6 +247,7 @@ impl ManagedSurfnet {
 			airdrop_lamports: TEST_PAYER_AIRDROP_LAMPORTS,
 			genesis_hash,
 			tpu_quic_port_ephemeral: capabilities.tpu_quic_port,
+			features,
 			directory: &directory,
 			ready_timeout: READY_TIMEOUT,
 		};
@@ -693,12 +710,28 @@ pub(crate) fn probe_capabilities(executable: &OsStr) -> Result<SurfpoolCapabilit
 
 /// Parse optional CLI flags from `surfpool start --help` output.
 pub(crate) fn parse_capabilities(stdout: &str, stderr: &str) -> SurfpoolCapabilities {
-	let has_flag = |flag: &str| stdout.contains(flag) || stderr.contains(flag);
+	let has_flag = |flag: &str| has_cli_flag(stdout, flag) || has_cli_flag(stderr, flag);
 
 	SurfpoolCapabilities {
 		genesis_hash: has_flag("--genesis-hash"),
 		tpu_quic_port: has_flag("--tpu-quic-port"),
+		feature_flag: has_flag("--feature"),
 	}
+}
+
+/// Return whether `flag` appears as a standalone CLI flag token in `text`.
+fn has_cli_flag(text: &str, flag: &str) -> bool {
+	text.match_indices(flag).any(|(start, _)| {
+		let before_ok = text[..start]
+			.chars()
+			.next_back()
+			.is_none_or(|character| character.is_whitespace() || character == ',');
+		let after_ok = text[start + flag.len()..]
+			.chars()
+			.next()
+			.is_none_or(|character| character.is_whitespace() || character == '=');
+		before_ok && after_ok
+	})
 }
 
 /// Build `surfpool start` arguments for a quiet, offline, transaction-mode
@@ -709,9 +742,11 @@ pub(crate) fn parse_capabilities(stdout: &str, stderr: &str) -> SurfpoolCapabili
 ///   keeps the process headless, fast, and independent of any local `txtx.yml`.
 /// - `--block-production-mode transaction`: produces blocks only when
 ///   transactions arrive, avoiding timer-driven slot drift in timing tests.
-/// - `--studio-port`: allocated even with `--no-studio` because Surfpool 1.6
-///   and 1.7 still bind the studio listener.
+/// - `--studio-port`: allocated even with `--no-studio` because Surfpool 1.6+
+///   still binds the studio listener.
 /// - `--db :memory:`: avoids writing persistent SQLite files to disk.
+/// - `--feature`: activates required mainnet feature gates (such as SIMD-0512
+///   `sol_sha512`) not yet included in `LiteSVM`'s baked-in feature set.
 pub(crate) fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 	let mut arguments: Vec<OsString> = [
 		"start",
@@ -755,6 +790,11 @@ pub(crate) fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 	if let Some(genesis_hash) = launch.genesis_hash {
 		arguments.push(OsString::from("--genesis-hash"));
 		arguments.push(OsString::from(genesis_hash.to_string()));
+	}
+
+	for feature in launch.features {
+		arguments.push(OsString::from("--feature"));
+		arguments.push(OsString::from(feature));
 	}
 
 	arguments.push(OsString::from("--log-path"));
@@ -1217,6 +1257,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(Hash::new_unique()),
 			tpu_quic_port_ephemeral: false,
+			features: &[],
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1245,6 +1286,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			features: &[],
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1283,6 +1325,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			features: &[],
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1304,6 +1347,7 @@ mod tests {
 			airdrop_lamports: 0,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			features: &[],
 			directory: temp.path(),
 			ready_timeout: Duration::from_secs(2),
 		};
@@ -1325,6 +1369,7 @@ mod tests {
 			airdrop_lamports: 100,
 			genesis_hash: Some(expected_genesis),
 			tpu_quic_port_ephemeral: false,
+			features: &[],
 			directory: temp.path(),
 			ready_timeout: Duration::from_millis(120),
 		};

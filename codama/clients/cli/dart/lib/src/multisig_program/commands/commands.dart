@@ -17,4 +17,5 @@ export 'config_execute.dart';
 export 'config_authority_execute.dart';
 export 'spending_limit_use.dart';
 export 'proposal_close.dart';
+export 'proposal_approve_signed.dart';
 export 'fetch.dart';

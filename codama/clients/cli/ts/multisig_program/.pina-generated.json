@@ -11,6 +11,7 @@
 		"src/commands/multisig_import.ts",
 		"src/commands/proposal_activate.ts",
 		"src/commands/proposal_approve.ts",
+		"src/commands/proposal_approve_signed.ts",
 		"src/commands/proposal_cancel.ts",
 		"src/commands/proposal_close.ts",
 		"src/commands/proposal_create.ts",

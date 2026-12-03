@@ -458,7 +458,7 @@ fn fetches_recent_traffic_and_names_program_instructions() {
 	);
 	assert_eq!(
 		requests["getTransaction"][0][1],
-		json!({ "encoding": "base64", "maxSupportedTransactionVersion": 0, "commitment": "confirmed" })
+		json!({ "encoding": "base64", "maxSupportedTransactionVersion": 1, "commitment": "confirmed" })
 	);
 }
 

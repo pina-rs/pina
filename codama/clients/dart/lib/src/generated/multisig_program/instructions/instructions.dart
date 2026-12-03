@@ -10,6 +10,7 @@ export 'multisig_create.dart';
 export 'multisig_import.dart';
 export 'proposal_activate.dart';
 export 'proposal_approve.dart';
+export 'proposal_approve_signed.dart';
 export 'proposal_cancel.dart';
 export 'proposal_close.dart';
 export 'proposal_create.dart';

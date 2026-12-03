@@ -15,6 +15,7 @@ export * from "./multisigCreate";
 export * from "./multisigImport";
 export * from "./proposalActivate";
 export * from "./proposalApprove";
+export * from "./proposalApproveSigned";
 export * from "./proposalCancel";
 export * from "./proposalClose";
 export * from "./proposalCreate";

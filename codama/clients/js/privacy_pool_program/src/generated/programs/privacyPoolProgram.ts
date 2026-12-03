@@ -67,11 +67,13 @@ import {
 } from "../accounts";
 import {
 	type ApproveDisclosureAsyncInput,
+	type ApproveDisclosureSignedAsyncInput,
 	type CancelDisclosureInput,
 	type ChallengeDisclosureInput,
 	type DepositAsyncInput,
 	type DepositTokenAsyncInput,
 	getApproveDisclosureInstructionAsync,
+	getApproveDisclosureSignedInstructionAsync,
 	getCancelDisclosureInstruction,
 	getChallengeDisclosureInstruction,
 	getDepositInstructionAsync,
@@ -92,9 +94,11 @@ import {
 	type GrantDisclosureInput,
 	type InitializeAsyncInput,
 	parseApproveDisclosureInstruction,
+	parseApproveDisclosureSignedInstruction,
 	parseCancelDisclosureInstruction,
 	parseChallengeDisclosureInstruction,
 	type ParsedApproveDisclosureInstruction,
+	type ParsedApproveDisclosureSignedInstruction,
 	type ParsedCancelDisclosureInstruction,
 	type ParsedChallengeDisclosureInstruction,
 	type ParsedDepositInstruction,
@@ -258,6 +262,7 @@ export enum PrivacyPoolProgramInstruction {
 	WithdrawToken,
 	SetPolicy,
 	VerifyPolicy,
+	ApproveDisclosureSigned,
 }
 
 export function identifyPrivacyPoolProgramInstruction(
@@ -318,6 +323,9 @@ export function identifyPrivacyPoolProgramInstruction(
 	if (containsBytes(data, getU8Encoder().encode(17), 0)) {
 		return PrivacyPoolProgramInstruction.VerifyPolicy;
 	}
+	if (containsBytes(data, getU8Encoder().encode(18), 0)) {
+		return PrivacyPoolProgramInstruction.ApproveDisclosureSigned;
+	}
 	throw new SolanaError(
 		SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
 		{ instructionData: data, programName: "privacyPoolProgram" },
@@ -362,7 +370,9 @@ export type ParsedPrivacyPoolProgramInstruction<
 	| { instructionType: PrivacyPoolProgramInstruction.SetPolicy }
 		& ParsedSetPolicyInstruction<TProgram>
 	| { instructionType: PrivacyPoolProgramInstruction.VerifyPolicy }
-		& ParsedVerifyPolicyInstruction<TProgram>;
+		& ParsedVerifyPolicyInstruction<TProgram>
+	| { instructionType: PrivacyPoolProgramInstruction.ApproveDisclosureSigned }
+		& ParsedApproveDisclosureSignedInstruction<TProgram>;
 
 export function parsePrivacyPoolProgramInstruction<TProgram extends string>(
 	instruction:
@@ -495,6 +505,13 @@ export function parsePrivacyPoolProgramInstruction<TProgram extends string>(
 			return {
 				instructionType: PrivacyPoolProgramInstruction.VerifyPolicy,
 				...parseVerifyPolicyInstruction(instruction),
+			};
+		}
+		case PrivacyPoolProgramInstruction.ApproveDisclosureSigned: {
+			assertIsInstructionWithAccounts(instruction);
+			return {
+				instructionType: PrivacyPoolProgramInstruction.ApproveDisclosureSigned,
+				...parseApproveDisclosureSignedInstruction(instruction),
 			};
 		}
 		default:
@@ -655,6 +672,12 @@ export type PrivacyPoolProgramPluginInstructions = {
 		input: VerifyPolicyInput,
 		config?: { programAddress?: Address | HasAddress },
 	) => ReturnType<typeof getVerifyPolicyInstruction> & SelfPlanAndSendFunctions;
+	approveDisclosureSigned: (
+		input: ApproveDisclosureSignedAsyncInput,
+		config?: { programAddress?: Address | HasAddress },
+	) =>
+		& ReturnType<typeof getApproveDisclosureSignedInstructionAsync>
+		& SelfPlanAndSendFunctions;
 };
 
 export type PrivacyPoolProgramPluginPdas = {
@@ -853,6 +876,14 @@ export function privacyPoolProgramProgram(
 						addSelfPlanAndSendFunctions(
 							client,
 							getVerifyPolicyInstruction(input, {
+								programAddress: instructionConfig?.programAddress ??
+									config.programAddress,
+							}),
+						),
+					approveDisclosureSigned: (input, instructionConfig) =>
+						addSelfPlanAndSendFunctions(
+							client,
+							getApproveDisclosureSignedInstructionAsync(input, {
 								programAddress: instructionConfig?.programAddress ??
 									config.programAddress,
 							}),

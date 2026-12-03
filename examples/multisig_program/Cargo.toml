@@ -27,7 +27,7 @@ crate-type = ["cdylib"]
 bpf-entrypoint = []
 
 [dependencies]
-pina = { workspace = true, features = ["account-resize", "compact", "derive", "logs", "token"] }
+pina = { workspace = true, features = ["account-resize", "compact", "derive", "ed25519", "logs", "token"] }
 
 [dev-dependencies]
 mollusk-svm = { workspace = true, default-features = true }

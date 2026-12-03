@@ -11,7 +11,7 @@
 pub const SET_POLICY_DISCRIMINATOR: u8 = 16u8;
 /// Compute units `SetPolicy` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const SET_POLICY_MEASURED_COMPUTE_UNITS: u32 = 131;
+pub const SET_POLICY_MEASURED_COMPUTE_UNITS: u32 = 128;
 /// Compute unit limit to request for a transaction carrying `SetPolicy`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to

@@ -966,6 +966,46 @@
 					}
 				}
 			]
+		},
+		"instruction:1:0f": {
+			"rustName": "ProposalApproveSignedIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "approval_count",
+								"rustType": "u8"
+							},
+							{
+								"name": "member_indices",
+								"rustType": "[u8; 16]"
+							},
+							{
+								"name": "signatures",
+								"rustType": "[u8; 1024]"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "multisig",
+								"pda": "multisig"
+							},
+							{
+								"name": "proposal",
+								"writable": true
+							},
+							{
+								"name": "clock"
+							}
+						]
+					}
+				}
+			]
 		}
 	}
 }

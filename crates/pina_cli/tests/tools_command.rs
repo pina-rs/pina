@@ -46,9 +46,9 @@ fn tools_path_and_status_follow_env_managed_cache_then_path_precedence()
 	let path_bin = path_dir.join(pina_cli::tools::surfpool_binary_name());
 	let env_bin = temp.path().join("override-surfpool");
 
-	write_fake_surfpool(&managed_bin, "1.7.0")?;
+	write_fake_surfpool(&managed_bin, "1.8.0")?;
 	write_fake_surfpool(&path_bin, "1.6.0")?;
-	write_fake_surfpool(&env_bin, "1.7.0")?;
+	write_fake_surfpool(&env_bin, "1.8.0")?;
 
 	let path_env = std::env::join_paths([&path_dir])?;
 
@@ -167,7 +167,7 @@ fn tools_install_reuses_existing_managed_cache_for_default_all_and_named_forms()
 	let temp = TempDir::new()?;
 	let cache_root = temp.path().join("managed-cache");
 	let managed_bin = pina_cli::tools::managed_surfpool_path(&cache_root);
-	write_fake_surfpool(&managed_bin, "1.7.0")?;
+	write_fake_surfpool(&managed_bin, "1.8.0")?;
 
 	for args in [
 		&["tools", "install"][..],
@@ -260,7 +260,7 @@ fn dev_and_doctor_use_managed_cache_warn_on_path_and_never_auto_download()
 	assert!(!managed_bin.exists());
 
 	// Doctor with Surfpool on PATH only warns about PATH fallback without printing to stderr.
-	write_fake_surfpool(&path_bin, "1.7.0")?;
+	write_fake_surfpool(&path_bin, "1.8.0")?;
 	let doctor_path = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.args(["doctor", "--json", "--path"])
 		.arg(&project)
@@ -282,7 +282,7 @@ fn dev_and_doctor_use_managed_cache_warn_on_path_and_never_auto_download()
 	assert!(doctor_path.stderr.is_empty());
 
 	// Doctor with managed cache passes.
-	write_fake_surfpool(&managed_bin, "1.7.0")?;
+	write_fake_surfpool(&managed_bin, "1.8.0")?;
 	let doctor_managed = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.args(["doctor", "--json", "--path"])
 		.arg(&project)

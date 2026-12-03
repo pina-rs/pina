@@ -10,8 +10,10 @@ import {
 	createSolanaRpcSubscriptions,
 	createTransactionMessage,
 	sendAndConfirmTransactionFactory,
+	setTransactionMessageComputeUnitLimit,
 	setTransactionMessageFeePayerSigner,
 	setTransactionMessageLifetimeUsingBlockhash,
+	setTransactionMessageLoadedAccountsDataSizeLimit,
 	signTransactionMessageWithSigners,
 } from "@solana/kit";
 
@@ -235,9 +237,15 @@ const message = setTransactionMessageLifetimeUsingBlockhash(
 	latestBlockhash,
 	appendTransactionMessageInstruction(
 		{ accounts: instructionAccounts, data, programAddress: address(programId) },
-		setTransactionMessageFeePayerSigner(
-			payer,
-			createTransactionMessage({ version: 0 }),
+		setTransactionMessageLoadedAccountsDataSizeLimit(
+			64 * 1024 * 1024,
+			setTransactionMessageComputeUnitLimit(
+				200_000,
+				setTransactionMessageFeePayerSigner(
+					payer,
+					createTransactionMessage({ version: 1 }),
+				),
+			),
 		),
 	),
 );

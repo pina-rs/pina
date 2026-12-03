@@ -9,5 +9,5 @@ publish = false
 # included with #[path = "../../../src/lib.rs"] in src/lib.rs rather than
 # through an rlib. The program's `pina` features must be mirrored here so
 # the included source compiles identically.
-pina = { workspace = true, features = ["account-resize", "compact", "derive", "logs", "token"] }
+pina = { workspace = true, features = ["account-resize", "compact", "derive", "ed25519", "logs", "token"] }
 pina_test = { workspace = true }

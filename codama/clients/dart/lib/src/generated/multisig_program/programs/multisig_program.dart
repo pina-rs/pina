@@ -36,6 +36,7 @@ enum MultisigProgramInstruction {
   configAuthorityExecute,
   spendingLimitUse,
   proposalClose,
+  proposalApproveSigned,
 }
 
 /// Identifies the type of a MultisigProgram instruction.
@@ -84,6 +85,9 @@ MultisigProgramInstruction identifyMultisigProgramInstruction(Uint8List data) {
   }
   if (containsBytes(data, getU8Encoder().encode(14), 0)) {
     return MultisigProgramInstruction.proposalClose;
+  }
+  if (containsBytes(data, getU8Encoder().encode(15), 0)) {
+    return MultisigProgramInstruction.proposalApproveSigned;
   }
 
   throw SolanaError(SolanaErrorCode.programClientsFailedToIdentifyInstruction, {
@@ -220,6 +224,15 @@ final class ParsedProposalClose extends ParsedMultisigProgramInstruction {
   final ProposalCloseInstructionData data;
 }
 
+/// A parsed ProposalApproveSigned instruction.
+final class ParsedProposalApproveSigned
+    extends ParsedMultisigProgramInstruction {
+  const ParsedProposalApproveSigned({required this.data})
+    : super(MultisigProgramInstruction.proposalApproveSigned);
+
+  final ProposalApproveSignedInstructionData data;
+}
+
 /// Parses a MultisigProgram instruction.
 ParsedMultisigProgramInstruction parseMultisigProgramInstruction(
   Instruction instruction,
@@ -273,5 +286,9 @@ ParsedMultisigProgramInstruction parseMultisigProgramInstruction(
     MultisigProgramInstruction.proposalClose => ParsedProposalClose(
       data: parseProposalCloseInstruction(instruction),
     ),
+    MultisigProgramInstruction.proposalApproveSigned =>
+      ParsedProposalApproveSigned(
+        data: parseProposalApproveSignedInstruction(instruction),
+      ),
   };
 }

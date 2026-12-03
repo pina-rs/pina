@@ -20,4 +20,5 @@ export 'deposit_token.dart';
 export 'withdraw_token.dart';
 export 'set_policy.dart';
 export 'verify_policy.dart';
+export 'approve_disclosure_signed.dart';
 export 'fetch.dart';

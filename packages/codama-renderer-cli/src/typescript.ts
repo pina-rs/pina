@@ -81,6 +81,7 @@ import {
 	setTransactionMessageComputeUnitLimit,
 	setTransactionMessageFeePayerSigner,
 	setTransactionMessageLifetimeUsingBlockhash,
+	setTransactionMessageLoadedAccountsDataSizeLimit,
 	getBase58Decoder,
 	signAndSendTransactionMessageWithSigners,
 	signTransactionMessageWithSigners,
@@ -111,6 +112,12 @@ export interface GlobalOptions {
 
 /** The most compute units a transaction may request. */
 export const MAX_COMPUTE_UNIT_LIMIT = 1_400_000;
+
+/** Default compute unit limit matching the runtime's legacy single-instruction default. */
+export const DEFAULT_COMPUTE_UNIT_LIMIT = 200_000;
+
+/** Default loaded accounts data size limit (64 MiB) required inline on v1 transactions. */
+export const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 64 * 1024 * 1024;
 
 /** Registers the shared global options on one commander command. */
 export function registerGlobals(command: Command): Command {
@@ -171,7 +178,7 @@ export class CliContext {
 	 *
 	 * \`recordedLimit\` is the compute unit limit the IDL records for the
 	 * instruction. \`--compute-unit-limit\` replaces it; with neither, the
-	 * transaction requests no limit and the runtime default applies.
+	 * v1 transaction carries the default 200,000 CU inline budget.
 	 */
 	async send(instruction: Instruction, recordedLimit?: number): Promise<void> {
 		const computeUnitLimit = this.computeUnitLimit ?? recordedLimit;
@@ -226,8 +233,9 @@ export class CliContext {
 }
 
 /**
- * The transaction message a command sends: one \`SetComputeUnitLimit\` first
- * when a limit is requested, then the command's instruction.
+ * The v1 transaction message a command sends: inline compute unit and loaded
+ * account data size limits with zero ComputeBudget instruction overhead, then
+ * the command's instruction.
  */
 export function buildTransactionMessage(
 	payer: KeyPairSigner,
@@ -236,10 +244,11 @@ export function buildTransactionMessage(
 	computeUnitLimit: number | undefined,
 ) {
 	return pipe(
-		createTransactionMessage({ version: 0 }),
+		createTransactionMessage({ version: 1 }),
 		(m) => setTransactionMessageFeePayerSigner(payer, m),
 		(m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-		(m) => setTransactionMessageComputeUnitLimit(computeUnitLimit, m),
+		(m) => setTransactionMessageComputeUnitLimit(computeUnitLimit ?? DEFAULT_COMPUTE_UNIT_LIMIT, m),
+		(m) => setTransactionMessageLoadedAccountsDataSizeLimit(DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT, m),
 		(m) => appendTransactionMessageInstructions([instruction], m),
 	);
 }

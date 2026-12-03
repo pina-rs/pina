@@ -6,7 +6,7 @@
 //! check` fails when this file no longer matches the manifest. A layout
 //! change that forgets an offset fails `cargo test` in the same change.
 
-// manifest-sha256: d499b6a77a6774cd3df0e36296816941f994d57bcbba561ea1d15f666a7b3c8d
+// manifest-sha256: c3952139685b6d3bfaf5d004536facf755902e6894aeb5d214ad8991ddba8726
 // program-id: 5BeQ7VMZHYdnUD6PyrMd29WQo2DLfo7N2NDXCDQZ5MQc
 // version_type: u8
 
@@ -633,6 +633,38 @@ pub mod instruction_1_0e {
 	pub const MANIFEST_PAYLOAD_SIZE: usize = 0;
 	/// `(name, absolute_offset, size)` in encoded bytes.
 	pub const FIELDS: &[(&str, usize, usize)] = &[
+	];
+}
+
+/// ABI layout for the `ProposalApproveSignedIx` instruction.
+pub mod instruction_1_0f {
+	/// Manifest contract key.
+	pub const KEY: &str = "instruction:1:0f";
+	/// Rust type name as declared in the program.
+	pub const RUST_NAME: &str = "ProposalApproveSignedIx";
+	/// Current schema version.
+	pub const VERSION: u32 = 0;
+	/// Schema hash recorded for this version.
+	pub const SCHEMA_SHA256: &str = "0d575ebf72c601e7783e3c666faaddf015abfcce3867ccc9bb37e67c28162271";
+	/// Width of the discriminator in bytes.
+	pub const DISCRIMINATOR_BYTES: usize = 1;
+	/// Byte offset of the migration version field.
+	pub const VERSION_OFFSET: usize = 1;
+	/// Width of the migration version field in bytes; zero without an envelope.
+	pub const VERSION_BYTES: usize = 0;
+	/// Bytes occupied by the discriminator and version envelope together.
+	pub const MIGRATION_HEADER_SIZE: usize = 1;
+	/// Payload size in bytes, excluding the envelope header.
+	pub const PAYLOAD_SIZE: usize = 1041;
+	/// Total encoded size in bytes, including the envelope header.
+	pub const SIZE: usize = MIGRATION_HEADER_SIZE + PAYLOAD_SIZE;
+	/// Manifest payload size; must agree with `PAYLOAD_SIZE`.
+	pub const MANIFEST_PAYLOAD_SIZE: usize = 1041;
+	/// `(name, absolute_offset, size)` in encoded bytes.
+	pub const FIELDS: &[(&str, usize, usize)] = &[
+		("approval_count", MIGRATION_HEADER_SIZE + 0, 1),
+		("member_indices", MIGRATION_HEADER_SIZE + 1, 16),
+		("signatures", MIGRATION_HEADER_SIZE + 17, 1024),
 	];
 }
 

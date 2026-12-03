@@ -107,6 +107,11 @@ const int privacyPoolProgramErrorPolicyCosignerRequired = 0x18; // 24
 /// Message: "The token account or mint does not match the registered asset vault."
 const int privacyPoolProgramErrorInvalidAssetVault = 0x19; // 25
 
+/// An off-chain Ed25519 custodian approval signature is missing, malformed,
+/// or does not verify against the registered custodian key and request.
+/// Message: "An off-chain Ed25519 custodian approval signature is missing, malformed,"
+const int privacyPoolProgramErrorInvalidSignature = 0x1a; // 26
+
 /// Map of error codes to human-readable messages.
 const Map<int, String> _privacyPoolProgramErrorMessages = {
   privacyPoolProgramErrorInvalidAuthority:
@@ -157,6 +162,8 @@ const Map<int, String> _privacyPoolProgramErrorMessages = {
       'The required Custom Ring policy co-signer did not sign.',
   privacyPoolProgramErrorInvalidAssetVault:
       'The token account or mint does not match the registered asset vault.',
+  privacyPoolProgramErrorInvalidSignature:
+      'An off-chain Ed25519 custodian approval signature is missing, malformed,',
 };
 
 /// Get the error message for a PrivacyPoolProgram program error code.

@@ -117,6 +117,11 @@ pub enum PrivacyPoolProgramError {
 	/// 25 - The token account or mint does not match the registered asset vault.
 	#[error("The token account or mint does not match the registered asset vault.")]
 	InvalidAssetVault = 0x19,
+	/// An off-chain Ed25519 custodian approval signature is missing, malformed,
+	/// or does not verify against the registered custodian key and request.
+	/// 26 - An off-chain Ed25519 custodian approval signature is missing, malformed,
+	#[error("An off-chain Ed25519 custodian approval signature is missing, malformed,")]
+	InvalidSignature = 0x1A,
 }
 
 impl From<PrivacyPoolProgramError> for solana_program_error::ProgramError {

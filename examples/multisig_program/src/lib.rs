@@ -33,6 +33,12 @@
 //!   discriminator, inline `Vec<Member>` roster), zero-copy parsing it and
 //!   seeding this program's compact state from the roster and consensus
 //!   parameters.
+//! - [`MultisigInstruction::ProposalApproveSigned`] verifies a batch of up to
+//!   16 off-chain Ed25519 member approval signatures inside the program via
+//!   `pina::ed25519` (SIMD-0512 `sol_sha512` + `sol_curve_multiscalar_mul`),
+//!   allowing any gasless relayer to collect threshold consent in one
+//!   Transaction V1 without requiring members to sign the Solana transaction
+//!   header or inspect the instructions sysvar.
 //! - Every account is enrolled in the pina migration envelope, so future
 //!   layout changes ship checked-in transitions instead of forks.
 //!
@@ -170,6 +176,16 @@ const MONTH_SECONDS: i64 = 30 * DAY_SECONDS;
 // cover each grown byte at the two-year exemption threshold.
 const MAX_INLINE_MIGRATION_LAMPORTS: u64 = 20_000;
 
+/// Domain prefix signed by members for off-chain
+/// [`MultisigInstruction::ProposalApproveSigned`] batch approvals.
+pub const PROPOSAL_APPROVE_SIGNED_DOMAIN: &[u8] = b"pina:multisig:approve:v1";
+
+/// Exact byte length of the canonical off-chain approval message produced by
+/// [`proposal_approve_message`]:
+/// `domain (24) || program_id (32) || multisig (32) || proposal (32) || index (8) || expires_at (8)`.
+pub const PROPOSAL_APPROVE_MESSAGE_LEN: usize =
+	PROPOSAL_APPROVE_SIGNED_DOMAIN.len() + 32 + 32 + 32 + 8 + 8;
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -247,6 +263,9 @@ pub enum MultisigError {
 	/// A spending-limit action moves vault funds and requires a governed
 	/// proposal, not the instant config-authority path.
 	SpendingLimitRequiresProposal = 32,
+	/// An off-chain Ed25519 approval signature is missing, malformed, or
+	/// does not verify against the member's key and proposal payload.
+	InvalidSignature = 33,
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +297,7 @@ pub enum MultisigInstruction {
 	ConfigAuthorityExecute = 12,
 	SpendingLimitUse = 13,
 	ProposalClose = 14,
+	ProposalApproveSigned = 15,
 }
 
 #[discriminator]
@@ -534,6 +554,22 @@ pub struct SpendingLimitUseIx {
 #[instruction(discriminator = MultisigInstruction::ProposalClose)]
 pub struct ProposalCloseIx {}
 
+/// Off-chain Ed25519 batch approval arguments.
+///
+/// Carries up to [`MAX_MEMBERS`] (16) member approvals in a single instruction
+/// (1,042 bytes total). A full 16-member batch fits comfortably inside a Solana
+/// Transaction V1 (4,096-byte wire ceiling) while exceeding both the legacy
+/// 1,232-byte packet limit and Solana's 12-header-signer cap.
+#[instruction(discriminator = MultisigInstruction::ProposalApproveSigned)]
+pub struct ProposalApproveSignedIx {
+	/// Number of active entries in `member_indices` and `signatures` (`1..=16`).
+	pub approval_count: u8,
+	/// Positional indices into the multisig's sorted member roster.
+	pub member_indices: [u8; 16],
+	/// Concatenated 64-byte Ed25519 signatures, aligned with `member_indices`.
+	pub signatures: [u8; 1024],
+}
+
 #[event(discriminator = MultisigEventType::ProposalStatus)]
 pub struct ProposalStatusEvent {
 	pub multisig: Address,
@@ -706,6 +742,41 @@ fn emit_proposal_status(
 		event.timestamp.set(timestamp);
 		Ok(())
 	})
+}
+
+/// Build the canonical domain-separated message that members sign off-chain for
+/// [`MultisigInstruction::ProposalApproveSigned`].
+///
+/// The layout matches the exact slice sequence hashed on-chain by
+/// [`ProposalApproveSignedAccounts`]:
+/// `PROPOSAL_APPROVE_SIGNED_DOMAIN || ID || multisig || proposal || index (LE) || expires_at (LE)`.
+pub fn proposal_approve_message(
+	multisig: &Address,
+	proposal: &Address,
+	index: u64,
+	expires_at: i64,
+) -> [u8; PROPOSAL_APPROVE_MESSAGE_LEN] {
+	let mut message = [0_u8; PROPOSAL_APPROVE_MESSAGE_LEN];
+	let mut cursor = 0;
+
+	let domain_len = PROPOSAL_APPROVE_SIGNED_DOMAIN.len();
+	message[cursor..cursor + domain_len].copy_from_slice(PROPOSAL_APPROVE_SIGNED_DOMAIN);
+	cursor += domain_len;
+
+	message[cursor..cursor + 32].copy_from_slice(ID.as_ref());
+	cursor += 32;
+
+	message[cursor..cursor + 32].copy_from_slice(multisig.as_ref());
+	cursor += 32;
+
+	message[cursor..cursor + 32].copy_from_slice(proposal.as_ref());
+	cursor += 32;
+
+	message[cursor..cursor + 8].copy_from_slice(&index.to_le_bytes());
+	cursor += 8;
+
+	message[cursor..cursor + 8].copy_from_slice(&expires_at.to_le_bytes());
+	message
 }
 
 // ---------------------------------------------------------------------------
@@ -1703,6 +1774,19 @@ pub struct ProposalCloseAccounts<'a> {
 	pub clock: &'a AccountView,
 }
 
+/// Accounts for [`MultisigInstruction::ProposalApproveSigned`].
+///
+/// No member needs to sign the outer Solana transaction: any fee-paying
+/// relayer can submit the batch of off-chain Ed25519 approval signatures,
+/// verified directly inside the program via `pina::ed25519` (SIMD-0512
+/// `sol_sha512` + `sol_curve_multiscalar_mul`).
+#[derive(Accounts)]
+pub struct ProposalApproveSignedAccounts<'a> {
+	pub multisig: &'a AccountView,
+	pub proposal: &'a mut AccountView,
+	pub clock: &'a AccountView,
+}
+
 // ---------------------------------------------------------------------------
 // Config action application
 // ---------------------------------------------------------------------------
@@ -2600,6 +2684,135 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveAccounts<'a> {
 	}
 }
 
+impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
+	#[inline(never)]
+	fn process(self, data: &[u8]) -> ProgramResult {
+		let args = ProposalApproveSignedIx::try_from_bytes(data)?;
+		let approval_count = usize::from(args.approval_count);
+		if approval_count == 0 || approval_count > MAX_MEMBERS {
+			return Err(MultisigError::InvalidSignature.into());
+		}
+
+		// Read scalar consensus fields once without copying the 512-byte roster
+		// onto the SBF stack, then verify the multisig PDA from its stored seeds.
+		let mut create_key = Address::default();
+		let mut multisig_bump = 0_u8;
+		let mut threshold = 0_u16;
+		let mut stale_transaction_index = 0_u64;
+		let mut member_count = 0_usize;
+		self.multisig
+			.with_compact_account::<Multisig, _>(&ID, |state| {
+				member_count = roster_count(state.member_roster())?;
+				if state.member_permissions().len() != member_count {
+					return Err(MultisigError::InvalidConfiguration.into());
+				}
+				create_key = state.create_key;
+				multisig_bump = state.bump;
+				threshold = state.threshold.get();
+				stale_transaction_index = state.stale_transaction_index.get();
+				Ok(())
+			})?;
+		let seeds = Multisig::seeds(&create_key);
+		if !is_derived_address(
+			self.multisig.address(),
+			&seeds.as_slices(),
+			multisig_bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
+		if approval_count > member_count {
+			return Err(MultisigError::InvalidSignature.into());
+		}
+
+		let proposal = ProposalSnapshot::load(self.proposal, self.multisig.address())?;
+		if proposal.status != STATUS_ACTIVE {
+			return Err(MultisigError::InvalidProposalStatus.into());
+		}
+		if proposal.index <= stale_transaction_index {
+			return Err(MultisigError::StaleProposal.into());
+		}
+
+		let now = read_timestamp(self.clock)?;
+		if is_expired(proposal.expires_at, now) {
+			return Err(MultisigError::ProposalExpired.into());
+		}
+
+		let multisig_key = *self.multisig.address();
+		let index_bytes = proposal.index.to_le_bytes();
+		let expires_bytes = proposal.expires_at.to_le_bytes();
+		let message_slices: [&[u8]; 6] = [
+			PROPOSAL_APPROVE_SIGNED_DOMAIN,
+			ID.as_ref(),
+			multisig_key.as_ref(),
+			self.proposal.address().as_ref(),
+			&index_bytes,
+			&expires_bytes,
+		];
+
+		// Verify every off-chain approval signature directly against the
+		// zero-copy member roster bytes in the multisig account and the
+		// zero-copy signature slice in the instruction buffer.
+		//
+		// Unlike interactive `ProposalApprove`, off-chain approvals never
+		// overwrite an existing on-chain rejection: a member who revokes or
+		// changes their mind can cast `ProposalReject` to permanently cancel
+		// any unsubmitted off-chain approval signature for this proposal.
+		let mut approved_mask = proposal.approved_mask;
+		let rejected_mask = proposal.rejected_mask;
+		self.multisig
+			.with_compact_account::<Multisig, _>(&ID, |state| {
+				let roster = state.member_roster();
+				let permissions = state.member_permissions();
+
+				for slot in 0..approval_count {
+					let index = usize::from(args.member_indices[slot]);
+					if index >= member_count {
+						return Err(MultisigError::NotAMember.into());
+					}
+					if permissions[index] & PERMISSION_VOTE == 0 {
+						return Err(MultisigError::Unauthorized.into());
+					}
+
+					let bit = member_bit(index)?;
+					if (approved_mask | rejected_mask) & bit != 0 {
+						return Err(MultisigError::AlreadyVoted.into());
+					}
+
+					let pubkey = Address::try_from(&roster[index * 32..index * 32 + 32])
+						.map_err(|_| MultisigError::InvalidConfiguration)?;
+					let signature: &[u8; 64] = args.signatures[slot * 64..slot * 64 + 64]
+						.try_into()
+						.map_err(|_| MultisigError::InvalidSignature)?;
+
+					if !ed25519::is_valid_slices(&pubkey, &message_slices, signature) {
+						return Err(MultisigError::InvalidSignature.into());
+					}
+
+					approved_mask |= bit;
+				}
+				Ok(())
+			})?;
+
+		let status = if mask_count(approved_mask) >= usize::from(threshold) {
+			STATUS_APPROVED
+		} else {
+			STATUS_ACTIVE
+		};
+
+		update_proposal_header(
+			self.proposal,
+			&ProposalPatch::new()
+				.approved_mask(approved_mask)
+				.status(status)
+				.status_at(now),
+		)?;
+		emit_proposal_status(&multisig_key, proposal.index, status, now)?;
+
+		Ok(())
+	}
+}
+
 impl<'a> ProcessAccountInfos<'a> for ProposalRejectAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = ProposalRejectIx::try_from_bytes(data)?;
@@ -3471,6 +3684,7 @@ mod tests {
 		assert_eq!(MultisigInstruction::VaultExecute as u8, 10);
 		assert_eq!(MultisigInstruction::SpendingLimitUse as u8, 13);
 		assert_eq!(MultisigInstruction::ProposalClose as u8, 14);
+		assert_eq!(MultisigInstruction::ProposalApproveSigned as u8, 15);
 
 		assert_eq!(MultisigAccountType::ProgramConfig as u8, 1);
 		assert_eq!(MultisigAccountType::Multisig as u8, 2);
@@ -4130,5 +4344,47 @@ mod tests {
 			parse_instruction::<MultisigInstruction>(&foreign, &ID, &data),
 			Err(ProgramError::IncorrectProgramId)
 		));
+	}
+
+	#[test]
+	fn proposal_approve_signed_codec_and_message_slices_match() {
+		let multisig = key(41);
+		let proposal = key(42);
+		let index = 7_u64;
+		let expires_at = 1_800_000_000_i64;
+
+		let flat = proposal_approve_message(&multisig, &proposal, index, expires_at);
+		let index_bytes = index.to_le_bytes();
+		let expires_bytes = expires_at.to_le_bytes();
+		let slices: [&[u8]; 6] = [
+			PROPOSAL_APPROVE_SIGNED_DOMAIN,
+			ID.as_ref(),
+			multisig.as_ref(),
+			proposal.as_ref(),
+			&index_bytes,
+			&expires_bytes,
+		];
+		assert_eq!(
+			sha512::hash(&flat),
+			sha512::hashv(&slices)
+				.unwrap_or_else(|error| panic!("hash approval message slices: {error:?}")),
+		);
+
+		let mut ix_bytes = [0_u8; ProposalApproveSignedIx::SIZE];
+		ProposalApproveSignedIx::initialize(&mut ix_bytes, |ix| {
+			ix.approval_count = 2;
+			ix.member_indices[0] = 0;
+			ix.member_indices[1] = 3;
+			ix.signatures[..64].fill(0x11);
+			ix.signatures[64..128].fill(0x22);
+			Ok(())
+		})
+		.unwrap_or_else(|error| panic!("initialize signed approve ix: {error:?}"));
+		let decoded = ProposalApproveSignedIx::try_from_bytes(&ix_bytes)
+			.unwrap_or_else(|error| panic!("decode signed approve ix: {error:?}"));
+		assert_eq!(decoded.approval_count, 2);
+		assert_eq!(decoded.member_indices[..2], [0, 3]);
+		assert_eq!(&decoded.signatures[..64], &[0x11; 64]);
+		assert_eq!(&decoded.signatures[64..128], &[0x22; 64]);
 	}
 }

@@ -22,7 +22,7 @@ inputs:
     required: false
     default: "false"
   surfpool:
-    description: "Install pinned surfpool v1.7.0 binary"
+    description: "Install pinned surfpool v1.8.0 binary"
     required: false
     default: "false"
   sbpf-linker:
@@ -151,8 +151,8 @@ runs:
 
         if [[ "$INSTALL_SURFPOOL" == "true" ]]; then
           install_tar_bin \
-            "https://github.com/txtx/surfpool/releases/download/v1.7.0/surfpool-linux-x64.tar.gz" \
-            "5bef2b0b186a74622508f104b6d2e4e2db040932b6d8f3a811172e241f802a63" \
+            "https://github.com/solana-foundation/surfpool/releases/download/v1.8.0/surfpool-linux-x64.tar.gz" \
+            "2431373caf9445f1e7fabfa4c1ab198381879124843d20678b16df77c2139f46" \
             "surfpool"
         fi
 

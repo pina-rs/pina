@@ -10,6 +10,7 @@
 )]
 
 pub mod approve_disclosure;
+pub mod approve_disclosure_signed;
 pub mod cancel_disclosure;
 pub mod challenge_disclosure;
 pub mod deposit;
@@ -29,6 +30,7 @@ pub mod withdraw;
 pub mod withdraw_token;
 
 pub use approve_disclosure::ApproveDisclosureArgs;
+pub use approve_disclosure_signed::ApproveDisclosureSignedArgs;
 pub use cancel_disclosure::CancelDisclosureArgs;
 pub use challenge_disclosure::ChallengeDisclosureArgs;
 pub use deposit::DepositArgs;

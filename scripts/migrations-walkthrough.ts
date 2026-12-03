@@ -43,8 +43,10 @@ import {
 	type Instruction,
 	type ReadonlyUint8Array,
 	sendTransactionWithoutConfirmingFactory,
+	setTransactionMessageComputeUnitLimit,
 	setTransactionMessageFeePayerSigner,
 	setTransactionMessageLifetimeUsingBlockhash,
+	setTransactionMessageLoadedAccountsDataSizeLimit,
 	signTransactionMessageWithSigners,
 } from "@solana/kit";
 
@@ -385,9 +387,15 @@ async function startNetwork(): Promise<Network> {
 			latestBlockhash,
 			appendTransactionMessageInstruction(
 				instruction,
-				setTransactionMessageFeePayerSigner(
-					payer,
-					createTransactionMessage({ version: 0 }),
+				setTransactionMessageLoadedAccountsDataSizeLimit(
+					64 * 1024 * 1024,
+					setTransactionMessageComputeUnitLimit(
+						200_000,
+						setTransactionMessageFeePayerSigner(
+							payer,
+							createTransactionMessage({ version: 1 }),
+						),
+					),
 				),
 			),
 		);

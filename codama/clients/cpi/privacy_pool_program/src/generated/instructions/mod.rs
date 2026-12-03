@@ -8,6 +8,7 @@
 )]
 
 pub(crate) mod r#approve_disclosure;
+pub(crate) mod r#approve_disclosure_signed;
 pub(crate) mod r#cancel_disclosure;
 pub(crate) mod r#challenge_disclosure;
 pub(crate) mod r#deposit;
@@ -27,6 +28,7 @@ pub(crate) mod r#withdraw;
 pub(crate) mod r#withdraw_token;
 
 pub use self::r#approve_disclosure::*;
+pub use self::r#approve_disclosure_signed::*;
 pub use self::r#cancel_disclosure::*;
 pub use self::r#challenge_disclosure::*;
 pub use self::r#deposit::*;

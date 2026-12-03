@@ -98,37 +98,69 @@ fn the_generated_limit_covers_increment_and_the_measurement_is_exact() {
 				.unwrap_or_else(|error| panic!("measure Increment: {error}")),
 		)
 		.unwrap_or_else(|error| panic!("a measurement fits u32: {error}"));
+
+		// Under Transaction V1, the compute unit limit lives inline in the
+		// message with zero ComputeBudget instruction overhead: `measured`
+		// itself is the exact passing limit and `measured - 1` fails.
+		let v1_generated = pina_test::TransactionFormat::V1(
+			pina_test::default_budget().with_compute_unit_limit(INCREMENT_COMPUTE_UNIT_LIMIT),
+		);
+		program
+			.send_instructions_with_format(&[increment(authority)], &[], &v1_generated)
+			.unwrap_or_else(|error| panic!("v1 Increment under its generated limit: {error}"));
+		let v1_exact = pina_test::TransactionFormat::V1(
+			pina_test::default_budget().with_compute_unit_limit(measured),
+		);
+		program
+			.send_instructions_with_format(&[increment(authority)], &[], &v1_exact)
+			.unwrap_or_else(|error| panic!("v1 Increment under its exact limit: {error}"));
+		let v1_short = pina_test::TransactionFormat::V1(
+			pina_test::default_budget().with_compute_unit_limit(measured - 1),
+		);
+		let v1_error = program
+			.send_instructions_with_format(&[increment(authority)], &[], &v1_short)
+			.expect_err("v1 limit one unit below the measurement must fail");
+		assert!(
+			exhausted_its_budget(&v1_error, 0),
+			"expected the v1 budget to run out, got {v1_error}"
+		);
+
+		// Legacy transactions still pay 150 CU per ComputeBudget instruction.
+		let legacy = pina_test::TransactionFormat::Legacy;
 		let exact = measured + SET_COMPUTE_UNIT_LIMIT_COST;
 
-		// The generated limit lands the transaction.
+		// The generated limit lands the legacy transaction.
 		program
-			.send_instructions(
+			.send_instructions_with_format(
 				&[
 					set_compute_unit_limit_instruction(INCREMENT_COMPUTE_UNIT_LIMIT),
 					increment(authority),
 				],
 				&[],
+				&legacy,
 			)
 			.unwrap_or_else(|error| panic!("Increment under its generated limit: {error}"));
 
 		// So does the measurement plus the limit instruction's own cost, and one
 		// unit less exhausts the budget: the measurement is exact.
 		program
-			.send_instructions(
+			.send_instructions_with_format(
 				&[
 					set_compute_unit_limit_instruction(exact),
 					increment(authority),
 				],
 				&[],
+				&legacy,
 			)
 			.unwrap_or_else(|error| panic!("Increment under its exact limit: {error}"));
 		let error = program
-			.send_instructions(
+			.send_instructions_with_format(
 				&[
 					set_compute_unit_limit_instruction(exact - 1),
 					increment(authority),
 				],
 				&[],
+				&legacy,
 			)
 			.expect_err("a limit one unit below the measurement must fail");
 		assert!(
@@ -144,13 +176,14 @@ fn the_generated_limit_covers_increment_and_the_measurement_is_exact() {
 			"the generated limit {INCREMENT_COMPUTE_UNIT_LIMIT} must cover {with_price} units"
 		);
 		let error = program
-			.send_instructions(
+			.send_instructions_with_format(
 				&[
 					set_compute_unit_limit_instruction(with_price - 1),
 					set_compute_unit_price_instruction(1),
 					increment(authority),
 				],
 				&[],
+				&legacy,
 			)
 			.expect_err("a limit one unit below the priced measurement must fail");
 		assert!(
@@ -158,13 +191,14 @@ fn the_generated_limit_covers_increment_and_the_measurement_is_exact() {
 			"expected the budget to run out, got {error}"
 		);
 		program
-			.send_instructions(
+			.send_instructions_with_format(
 				&[
 					set_compute_unit_limit_instruction(INCREMENT_COMPUTE_UNIT_LIMIT),
 					set_compute_unit_price_instruction(1),
 					increment(authority),
 				],
 				&[],
+				&legacy,
 			)
 			.unwrap_or_else(|error| panic!("priced Increment under its generated limit: {error}"));
 

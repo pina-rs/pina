@@ -205,8 +205,8 @@ importers:
         specifier: ^8.6.0
         version: 8.6.0(typescript@7.0.2)
       '@solana/surfpool':
-        specifier: ^1.7.0
-        version: 1.7.0(@solana/kit@8.6.0(typescript@7.0.2))
+        specifier: ^1.8.0
+        version: 1.8.0(@solana/kit@8.6.0(typescript@7.0.2))
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -277,8 +277,8 @@ importers:
         specifier: ^8.6.0
         version: 8.6.0(typescript@7.0.2)
       '@solana/surfpool':
-        specifier: ^1.7.0
-        version: 1.7.0(@solana/kit@8.6.0(typescript@7.0.2))
+        specifier: ^1.8.0
+        version: 1.8.0(@solana/kit@8.6.0(typescript@7.0.2))
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -1780,27 +1780,27 @@ packages:
       typescript:
         optional: true
 
-  '@solana/surfpool-darwin-arm64@1.7.0':
-    resolution: {integrity: sha512-fUmnJ2BSCWI9Gj2ySDc0+iEOwKAVk/EWYk+41lGaFCKIDfY0x0bgAVdQb1ufV7ZKnzYwlCvDKcyocyb6Buxxdg==}
+  '@solana/surfpool-darwin-arm64@1.8.0':
+    resolution: {integrity: sha512-iTKfld4s2+kcVpCTDx8ue/5ANyD4iyYK9dPPZFAxjjkI6YAepdNVnUn8DCdaHO3j4++TN5rhAXpjd6ADILBXaA==}
     engines: {node: '>=18'}
     cpu: [arm64]
     os: [darwin]
 
-  '@solana/surfpool-darwin-x64@1.7.0':
-    resolution: {integrity: sha512-9ELRAzSTAjRtSOSQmsdxzcr64q9Tm+9j4+28o8OeQQNm14OdDPrAvek5mE8wDXSxgiFqG6JKb+WBbBjDRHSXRA==}
+  '@solana/surfpool-darwin-x64@1.8.0':
+    resolution: {integrity: sha512-n1YC4nW0ln625pXte66+BuPMDrI/ccTE+GvLVrADh9FZ9qHjys5IaTpVOHjWZeX8Pk1ndpfFtPk0KMae+uCgJA==}
     engines: {node: '>=18'}
     cpu: [x64]
     os: [darwin]
 
-  '@solana/surfpool-linux-x64-gnu@1.7.0':
-    resolution: {integrity: sha512-AV5nWCS+dn4NLicTw83C4RH0M6hjeAl+yA/eQF3e8Y07TKEzSdBWWg8d0qWWwQBrpYT8hfMrz9zJb5b8KSHtyg==}
+  '@solana/surfpool-linux-x64-gnu@1.8.0':
+    resolution: {integrity: sha512-MNy4CLmwuCDz6lqp8zaglSE/ga/FV9su6GJNy4iBvuYNuIQGf5i6h8FoOVbI4NdfcFZP2sc3GcWvnsVAAPEgVg==}
     engines: {node: '>=18'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@solana/surfpool@1.7.0':
-    resolution: {integrity: sha512-Far8uS4VKO/KIOqgGeclJN5dpDVK4QJR7iXou1zBKulSUC3VvlENxokbrPBRa19xPtdyc+uZg6cAnbynG+U2Tw==}
+  '@solana/surfpool@1.8.0':
+    resolution: {integrity: sha512-mfxsvznGukzhOlNQvPpv0TPNpjnghO0BJ14TeK1Z8IAMochMdGAEM4IdJ+kBzARlL6ODbJNMdtc1oLaUCsnLBg==}
     engines: {node: '>=18'}
     peerDependencies:
       '@solana/kit': ^8.0.0
@@ -3882,21 +3882,21 @@ snapshots:
     optionalDependencies:
       typescript: 7.0.2
 
-  '@solana/surfpool-darwin-arm64@1.7.0':
+  '@solana/surfpool-darwin-arm64@1.8.0':
     optional: true
 
-  '@solana/surfpool-darwin-x64@1.7.0':
+  '@solana/surfpool-darwin-x64@1.8.0':
     optional: true
 
-  '@solana/surfpool-linux-x64-gnu@1.7.0':
+  '@solana/surfpool-linux-x64-gnu@1.8.0':
     optional: true
 
-  '@solana/surfpool@1.7.0(@solana/kit@8.6.0(typescript@7.0.2))':
+  '@solana/surfpool@1.8.0(@solana/kit@8.6.0(typescript@7.0.2))':
     optionalDependencies:
       '@solana/kit': 8.6.0(typescript@7.0.2)
-      '@solana/surfpool-darwin-arm64': 1.7.0
-      '@solana/surfpool-darwin-x64': 1.7.0
-      '@solana/surfpool-linux-x64-gnu': 1.7.0
+      '@solana/surfpool-darwin-arm64': 1.8.0
+      '@solana/surfpool-darwin-x64': 1.8.0
+      '@solana/surfpool-linux-x64-gnu': 1.8.0
 
   '@solana/sysvars@6.10.0(typescript@7.0.2)':
     dependencies:

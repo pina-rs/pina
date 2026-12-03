@@ -149,6 +149,11 @@ pub enum MultisigProgramError {
 	/// 32 - A spending-limit action moves vault funds and requires a governed
 	#[error("A spending-limit action moves vault funds and requires a governed")]
 	SpendingLimitRequiresProposal = 0x20,
+	/// An off-chain Ed25519 approval signature is missing, malformed, or
+	/// does not verify against the member's key and proposal payload.
+	/// 33 - An off-chain Ed25519 approval signature is missing, malformed, or
+	#[error("An off-chain Ed25519 approval signature is missing, malformed, or")]
+	InvalidSignature = 0x21,
 }
 
 impl From<MultisigProgramError> for solana_program_error::ProgramError {

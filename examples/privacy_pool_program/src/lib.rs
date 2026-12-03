@@ -153,6 +153,16 @@ pub const STATUS_CANCELLED: u8 = 5;
 /// Lamports the inline `Migrate` path may spend on reallocs in one transaction.
 const MAX_INLINE_MIGRATION_LAMPORTS: u64 = 64 * 1024 * 1_000_000;
 
+/// Domain prefix signed by compliance custodians for off-chain
+/// [`PrivacyPoolInstruction::ApproveDisclosureSigned`] batch approvals.
+pub const APPROVE_DISCLOSURE_SIGNED_DOMAIN: &[u8] = b"pina:privacy-pool:approve-disclosure:v1";
+
+/// Exact byte length of the canonical off-chain disclosure approval message
+/// produced by [`approve_disclosure_message`]:
+/// `domain (39) || program_id (32) || pool_config (32) || disclosure_request (32) || commitment (32) || requester (32) || nonce (8) || tier (1)`.
+pub const APPROVE_DISCLOSURE_MESSAGE_LEN: usize =
+	APPROVE_DISCLOSURE_SIGNED_DOMAIN.len() + 32 + 32 + 32 + 32 + 32 + 8 + 1;
+
 /// Schema array lengths must be integer literals for the ABI parser; these
 /// assertions bind the literals to the named constants.
 const _: () = assert!(FRONTIER_BYTES == 512);
@@ -162,6 +172,7 @@ const _: () = assert!(MAX_ENVELOPE_BYTES == 96);
 const _: () = assert!(SHARE_BLOB_BYTES == 144);
 const _: () = assert!(MAX_NOTICE_BYTES == 96);
 const _: () = assert!(LOG_BYTES == 3072);
+const _: () = assert!(CUSTODIAN_COUNT == 3);
 
 /// Precomputed Poseidon-2 zero-hash chain for empty subtrees (levels `0..=16`,
 /// BN254 circom x5, little-endian). Embedding this table eliminates 16 runtime
@@ -293,6 +304,9 @@ pub enum PrivacyPoolError {
 	PolicyCosignerRequired = 24,
 	/// The token account or mint does not match the registered asset vault.
 	InvalidAssetVault = 25,
+	/// An off-chain Ed25519 custodian approval signature is missing, malformed,
+	/// or does not verify against the registered custodian key and request.
+	InvalidSignature = 26,
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +348,7 @@ pub enum PrivacyPoolInstruction {
 	WithdrawToken = 15,
 	SetPolicy = 16,
 	VerifyPolicy = 17,
+	ApproveDisclosureSigned = 18,
 }
 
 #[discriminator]
@@ -651,6 +666,49 @@ pub fn disclosure_scope_hash(commitment: &[u8; 32], requester: &Address, nonce: 
 		&nonce.to_le_bytes(),
 	])
 	.to_bytes()
+}
+
+/// Build the canonical domain-separated message that compliance custodians sign
+/// off-chain for [`PrivacyPoolInstruction::ApproveDisclosureSigned`].
+///
+/// The layout matches the exact slice sequence hashed on-chain by
+/// [`ApproveDisclosureSignedAccounts`]:
+/// `APPROVE_DISCLOSURE_SIGNED_DOMAIN || ID || pool_config || disclosure_request || commitment || requester || nonce (LE) || tier`.
+pub fn approve_disclosure_message(
+	pool_config: &Address,
+	disclosure_request: &Address,
+	commitment: &[u8; 32],
+	requester: &Address,
+	nonce: u64,
+	tier: u8,
+) -> [u8; APPROVE_DISCLOSURE_MESSAGE_LEN] {
+	let mut message = [0_u8; APPROVE_DISCLOSURE_MESSAGE_LEN];
+	let mut cursor = 0;
+
+	let domain_len = APPROVE_DISCLOSURE_SIGNED_DOMAIN.len();
+	message[cursor..cursor + domain_len].copy_from_slice(APPROVE_DISCLOSURE_SIGNED_DOMAIN);
+	cursor += domain_len;
+
+	message[cursor..cursor + 32].copy_from_slice(ID.as_ref());
+	cursor += 32;
+
+	message[cursor..cursor + 32].copy_from_slice(pool_config.as_ref());
+	cursor += 32;
+
+	message[cursor..cursor + 32].copy_from_slice(disclosure_request.as_ref());
+	cursor += 32;
+
+	message[cursor..cursor + 32].copy_from_slice(commitment);
+	cursor += 32;
+
+	message[cursor..cursor + 32].copy_from_slice(requester.as_ref());
+	cursor += 32;
+
+	message[cursor..cursor + 8].copy_from_slice(&nonce.to_le_bytes());
+	cursor += 8;
+
+	message[cursor] = tier;
+	message
 }
 
 fn nullifier_address(nullifier: &[u8; 32]) -> Address {
@@ -1123,6 +1181,21 @@ pub struct VerifyPolicyIx {
 	pub proof_c: [u8; 32],
 }
 
+/// Off-chain Ed25519 batch custodian approval arguments.
+///
+/// Carries up to [`CUSTODIAN_COUNT`] (3) custodian approvals in a single
+/// instruction so any relayer can submit 2-of-3 compliance signatures in one
+/// Transaction V1 without custodians signing the Solana transaction header.
+#[instruction(discriminator = PrivacyPoolInstruction::ApproveDisclosureSigned)]
+pub struct ApproveDisclosureSignedIx {
+	/// Number of active entries in `custodian_indices` and `signatures` (`1..=3`).
+	pub approval_count: u8,
+	/// Positional indices into [`CustodianRegistry::custodians`] (`0..3`).
+	pub custodian_indices: [u8; 3],
+	/// Concatenated 64-byte Ed25519 signatures, aligned with `custodian_indices`.
+	pub signatures: [u8; 192],
+}
+
 // ---------------------------------------------------------------------------
 // Accounts
 // ---------------------------------------------------------------------------
@@ -1234,6 +1307,21 @@ pub struct ResolveChallengeAccounts<'a> {
 #[derive(Accounts)]
 pub struct ApproveDisclosureAccounts<'a> {
 	pub custodian: &'a AccountView,
+	pub pool_config: &'a AccountView,
+	pub custodian_registry: &'a AccountView,
+	pub disclosure_request: &'a mut AccountView,
+	pub disclosure_log: &'a mut AccountView,
+	pub clock: &'a AccountView,
+}
+
+/// Accounts for [`PrivacyPoolInstruction::ApproveDisclosureSigned`].
+///
+/// No custodian needs to sign the outer Solana transaction: any fee-paying
+/// relayer submits the batch of off-chain Ed25519 custodian signatures,
+/// verified directly inside the program via `pina::ed25519` (SIMD-0512
+/// `sol_sha512` + `sol_curve_multiscalar_mul`).
+#[derive(Accounts)]
+pub struct ApproveDisclosureSignedAccounts<'a> {
 	pub pool_config: &'a AccountView,
 	pub custodian_registry: &'a AccountView,
 	pub disclosure_request: &'a mut AccountView,
@@ -2428,6 +2516,138 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureAccounts<'a> {
 	}
 }
 
+impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureSignedAccounts<'a> {
+	#[inline(never)]
+	fn process(self, data: &[u8]) -> ProgramResult {
+		let args = ApproveDisclosureSignedIx::try_from_bytes(data)?;
+		let approval_count = usize::from(args.approval_count);
+		if approval_count == 0 || approval_count > CUSTODIAN_COUNT {
+			return Err(PrivacyPoolError::InvalidSignature.into());
+		}
+
+		let threshold = {
+			let config = PoolConfig::load_pda(self.pool_config, &ID)?;
+			u32::from(config.custodian_threshold.get())
+		};
+		let now = clock_timestamp(self.clock)?;
+
+		let (requester, commitment, nonce, tier, mut next_approvals);
+		{
+			let request = self
+				.disclosure_request
+				.as_account::<DisclosureRequest>(&ID)?;
+			let status = request.status;
+			let granted = request.granted;
+			let deadline = request.challenge_deadline;
+			let bump = request.bump;
+			next_approvals = request.approvals;
+			requester = request.requester;
+			commitment = request.commitment;
+			nonce = request.nonce.get();
+			tier = request.tier;
+
+			let request_seeds = DisclosureRequest::seeds(&requester, nonce);
+			if !is_derived_address(
+				self.disclosure_request.address(),
+				&request_seeds.as_slices(),
+				bump,
+				&ID,
+			) {
+				return Err(ProgramError::InvalidSeeds);
+			}
+
+			if status != STATUS_PENDING && status != STATUS_RESOLVED {
+				return Err(PrivacyPoolError::InvalidRequestStatus.into());
+			}
+			match tier {
+				TIER_CONSENT => {
+					if granted == 0 {
+						return Err(PrivacyPoolError::ConsentRequired.into());
+					}
+				}
+				TIER_VERIFIED => {
+					if status == STATUS_PENDING && now < deadline.get() {
+						return Err(PrivacyPoolError::ChallengeWindowOpen.into());
+					}
+				}
+				TIER_COMPELLED => {}
+				_ => return Err(PrivacyPoolError::InvalidTier.into()),
+			}
+		}
+
+		let nonce_bytes = nonce.to_le_bytes();
+		let tier_bytes = [tier];
+		let message_slices: [&[u8]; 8] = [
+			APPROVE_DISCLOSURE_SIGNED_DOMAIN,
+			ID.as_ref(),
+			self.pool_config.address().as_ref(),
+			self.disclosure_request.address().as_ref(),
+			&commitment,
+			requester.as_ref(),
+			&nonce_bytes,
+			&tier_bytes,
+		];
+
+		{
+			let registry = CustodianRegistry::load_pda(self.custodian_registry, &ID)?;
+			for slot in 0..approval_count {
+				let index = usize::from(args.custodian_indices[slot]);
+				if index >= CUSTODIAN_COUNT {
+					return Err(PrivacyPoolError::NotACustodian.into());
+				}
+				let bit = 1_u8 << index;
+				if next_approvals & bit != 0 {
+					return Err(PrivacyPoolError::AlreadyApproved.into());
+				}
+
+				let key_bytes = &registry.custodians[index * 32..index * 32 + 32];
+				let pubkey = Address::try_from(key_bytes)
+					.map_err(|_| PrivacyPoolError::InvalidCustodianSet)?;
+				if pubkey == Address::default() {
+					return Err(PrivacyPoolError::NotACustodian.into());
+				}
+
+				let signature: &[u8; 64] = args.signatures[slot * 64..slot * 64 + 64]
+					.try_into()
+					.map_err(|_| PrivacyPoolError::InvalidSignature)?;
+				if !ed25519::is_valid_slices(&pubkey, &message_slices, signature) {
+					return Err(PrivacyPoolError::InvalidSignature.into());
+				}
+
+				next_approvals |= bit;
+			}
+		}
+
+		{
+			let mut request = self
+				.disclosure_request
+				.as_account_mut::<DisclosureRequest>(&ID)?;
+			request.approvals = next_approvals;
+			if next_approvals.count_ones() < threshold {
+				return Ok(());
+			}
+			request.status = STATUS_EXECUTED;
+		}
+
+		// Record a domain-separated scope hash instead of the raw commitment in
+		// the append-only log.
+		let scope_hash = disclosure_scope_hash(&commitment, &requester, nonce);
+		let mut log = DisclosureLog::load_pda_mut(self.disclosure_log, &ID)?;
+		let count = log.count.get();
+		if count >= LOG_CAPACITY as u64 {
+			return Err(PrivacyPoolError::LogFull.into());
+		}
+		let entries = log.entries.as_mut_slice();
+		let start = count as usize * LOG_ENTRY_BYTES;
+		let entry = entries
+			.get_mut(start..start + LOG_ENTRY_BYTES)
+			.ok_or(PrivacyPoolError::BufferOverflow)?;
+		encode_log_entry(entry, &requester, &scope_hash, tier, nonce, now)?;
+		log.count.set(count + 1);
+		Ok(())
+	}
+}
+
 impl<'a> ProcessAccountInfos<'a> for CancelDisclosureAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = CancelDisclosureIx::try_from_bytes(data)?;
@@ -3271,5 +3491,57 @@ mod tests {
 		assert_ne!(s0, commitment);
 		assert_ne!(s0, s1);
 		assert_eq!(s0, disclosure_scope_hash(&commitment, &requester, 0));
+	}
+
+	#[test]
+	fn approve_disclosure_signed_codec_and_message_slices_match() {
+		let pool_config = Address::new_from_array([0x11; 32]);
+		let disclosure_request = Address::new_from_array([0x22; 32]);
+		let commitment = [0x33; 32];
+		let requester = Address::new_from_array([0x44; 32]);
+		let nonce = 9_u64;
+		let tier = TIER_VERIFIED;
+
+		let flat = approve_disclosure_message(
+			&pool_config,
+			&disclosure_request,
+			&commitment,
+			&requester,
+			nonce,
+			tier,
+		);
+		let nonce_bytes = nonce.to_le_bytes();
+		let tier_bytes = [tier];
+		let slices: [&[u8]; 8] = [
+			APPROVE_DISCLOSURE_SIGNED_DOMAIN,
+			ID.as_ref(),
+			pool_config.as_ref(),
+			disclosure_request.as_ref(),
+			&commitment,
+			requester.as_ref(),
+			&nonce_bytes,
+			&tier_bytes,
+		];
+		assert_eq!(
+			sha512::hash(&flat),
+			sha512::hashv(&slices)
+				.unwrap_or_else(|error| panic!("hash disclosure approval slices: {error:?}")),
+		);
+
+		let mut ix_bytes = [0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut ix_bytes, |ix| {
+			ix.approval_count = 2;
+			ix.custodian_indices = [0, 2, 0];
+			ix.signatures[..64].fill(0xAA);
+			ix.signatures[64..128].fill(0xBB);
+			Ok(())
+		})
+		.unwrap_or_else(|error| panic!("initialize approve disclosure signed ix: {error:?}"));
+		let decoded = ApproveDisclosureSignedIx::try_from_bytes(&ix_bytes)
+			.unwrap_or_else(|error| panic!("decode approve disclosure signed ix: {error:?}"));
+		assert_eq!(decoded.approval_count, 2);
+		assert_eq!(decoded.custodian_indices[..2], [0, 2]);
+		assert_eq!(&decoded.signatures[..64], &[0xAA; 64]);
+		assert_eq!(&decoded.signatures[64..128], &[0xBB; 64]);
 	}
 }

@@ -21,12 +21,16 @@ import {
 	type Instruction,
 	isOffCurveAddress,
 	sendAndConfirmTransactionFactory,
+	setTransactionMessageComputeUnitLimit,
 	setTransactionMessageFeePayerSigner,
 	setTransactionMessageLifetimeUsingBlockhash,
+	setTransactionMessageLoadedAccountsDataSizeLimit,
 	signTransactionMessageWithSigners,
 } from "@solana/kit";
 import { Surfnet } from "@solana/surfpool";
 
+const DEFAULT_COMPUTE_UNIT_LIMIT = 200_000;
+const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 64 * 1024 * 1024;
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const SBF_OUT_DIR = process.env.SBF_OUT_DIR ??
 	resolve(ROOT, "target/surfpool/examples");
@@ -99,9 +103,15 @@ async function createSubmitter(surfnet: Surfnet): Promise<{
 				latestBlockhash,
 				appendTransactionMessageInstruction(
 					instruction,
-					setTransactionMessageFeePayerSigner(
-						payer,
-						createTransactionMessage({ version: 0 }),
+					setTransactionMessageLoadedAccountsDataSizeLimit(
+						DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+						setTransactionMessageComputeUnitLimit(
+							DEFAULT_COMPUTE_UNIT_LIMIT,
+							setTransactionMessageFeePayerSigner(
+								payer,
+								createTransactionMessage({ version: 1 }),
+							),
+						),
 					),
 				),
 			);

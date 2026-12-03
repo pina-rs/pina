@@ -16,13 +16,20 @@ import {
 	getSignatureFromTransaction,
 	type Instruction,
 	sendTransactionWithoutConfirmingFactory,
+	setTransactionMessageComputeUnitLimit,
 	setTransactionMessageFeePayerSigner,
 	setTransactionMessageLifetimeUsingBlockhash,
+	setTransactionMessageLoadedAccountsDataSizeLimit,
 	signTransactionMessageWithSigners,
 } from "@solana/kit";
 import { Surfnet } from "@solana/surfpool";
 
 type TestSigner = Awaited<ReturnType<typeof createKeyPairSignerFromBytes>>;
+
+const DEFAULT_COMPUTE_UNIT_LIMIT = 200_000;
+const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 64 * 1024 * 1024;
+const SIMD_0512_SHA512_SYSCALL_FEATURE =
+	"s512oDwgx8hjMnaQjXfqqrZroVj4HvC6TkN3iSSWXCh";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const IDL_DIRECTORY = resolve(ROOT, "codama/idls");
@@ -336,9 +343,15 @@ async function createSubmitter(surfnet: Surfnet): Promise<{
 				latestBlockhash,
 				appendTransactionMessageInstruction(
 					instruction,
-					setTransactionMessageFeePayerSigner(
-						payer,
-						createTransactionMessage({ version: 0 }),
+					setTransactionMessageLoadedAccountsDataSizeLimit(
+						DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+						setTransactionMessageComputeUnitLimit(
+							DEFAULT_COMPUTE_UNIT_LIMIT,
+							setTransactionMessageFeePayerSigner(
+								payer,
+								createTransactionMessage({ version: 1 }),
+							),
+						),
 					),
 				),
 			);
@@ -1042,7 +1055,10 @@ async function runAnchorReallocGuards(
 }
 
 async function runExample(descriptor: ExampleDescriptor): Promise<void> {
-	const surfnet = Surfnet.start();
+	const surfnet = Surfnet.startWithConfig({
+		offline: true,
+		enableFeatures: [SIMD_0512_SHA512_SYSCALL_FEATURE],
+	});
 	try {
 		surfnet.deploy({
 			programId: descriptor.programId,
