@@ -115,6 +115,11 @@ if [[ "${1:-}" == "metadata" ]]; then
 	exec "$REAL_CARGO" "$@"
 fi
 
+if [[ "${1:-}" == "vendor" ]]; then
+	printf '[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "/host/vendor"\n'
+	exit 0
+fi
+
 if [[ "${FAKE_CARGO_FAIL:-0}" == "1" ]]; then
 	exit 23
 fi
@@ -246,6 +251,50 @@ printf 'verified-sbf\0\0' > "$workspace/target/deploy/$library.so"
 if [[ "${FAKE_VERIFY_REMOVE_SOURCE:-0}" == "1" ]]; then
 	rm "$workspace/src/lib.rs"
 fi
+"#,
+	)
+	.unwrap();
+	path
+}
+
+fn fake_container_runtime(root: &Path) -> PathBuf {
+	fs::create_dir_all(root)
+		.unwrap_or_else(|error| panic!("failed to create fake runtime directory: {error}"));
+	let path = root.join("fake-docker.sh");
+	support::write_executable(
+		&path,
+		r#"#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "--version" ]]; then
+	printf 'Docker version 29.0.0\n'
+	exit 0
+fi
+
+if [[ "${1:-}" == "image" && "${2:-}" == "inspect" ]]; then
+	printf 'ghcr.io/pina-rs/sbf-builder@sha256:0123456789abcdef\n'
+	exit 0
+fi
+
+if [[ "${1:-}" == "run" ]]; then
+	if [[ -n "${FAKE_DOCKER_ARGS:-}" ]]; then
+		printf '%s\n' "$@" > "$FAKE_DOCKER_ARGS"
+	fi
+	if [[ "${FAKE_DOCKER_FAIL:-0}" == "1" ]]; then
+		printf 'container build failed\n' >&2
+		exit 42
+	fi
+	for arg in "$@"; do
+		if [[ "$arg" == *":/target:rw" ]]; then
+			host_target="${arg%:/target:rw}"
+			mkdir -p "$host_target/deploy"
+			printf '\x7fELFnative-verified-sbf\0\0' > "$host_target/deploy/custom_program.so"
+		fi
+	done
+	exit 0
+fi
+
+exit 2
 "#,
 	)
 	.unwrap();
@@ -1096,6 +1145,91 @@ fn build_record_reader_rejects_malformed_and_mismatched_records() {
 			.to_string()
 			.contains("hash does not match")
 	);
+}
+
+#[test]
+fn build_verify_uses_native_hermetic_builder_and_emits_v2_record() {
+	let temp = TempDir::new().unwrap_or_else(|error| panic!("temp dir failed: {error}"));
+	let project = temp.path().join("project");
+	let target = temp.path().join("target");
+	let cache = temp.path().join("vendor-cache");
+	write_project(&project);
+	fs::write(project.join("Cargo.lock"), "version = 4\n")
+		.unwrap_or_else(|error| panic!("failed to write lockfile: {error}"));
+	commit_project(&project);
+	let cargo = fake_cargo(temp.path());
+	let runtime = fake_container_runtime(temp.path());
+	let args_path = temp.path().join("docker-args");
+
+	let output = project_command(&project, &cargo, &target)
+		.env("FAKE_DOCKER_ARGS", &args_path)
+		.env("PINA_VERIFY_CACHE_DIR", &cache)
+		.args([
+			"build",
+			"--verify",
+			"--container-runtime",
+			&runtime.to_string_lossy(),
+			"--platform-tools",
+			"v1.58",
+			"--sbpf-arch",
+			"v3",
+		])
+		.output()
+		.unwrap_or_else(|error| panic!("failed to run native verified build: {error}"));
+
+	assert!(
+		output.status.success(),
+		"native verified build failed: {}",
+		String::from_utf8_lossy(&output.stderr)
+	);
+	assert_eq!(
+		fs::read(target.join("deploy/custom_program.so"))
+			.unwrap_or_else(|error| panic!("failed to read canonical artifact: {error}")),
+		b"\x7fELFnative-verified-sbf\0\0"
+	);
+	let verifiable_dir = target.join("pina/verifiable");
+	let manifest_path = fs::read_dir(&verifiable_dir)
+		.unwrap()
+		.map(|entry| entry.unwrap().path())
+		.find(|path| path.extension().is_some_and(|ext| ext == "json"))
+		.expect("v2 build record json missing");
+	let record = pina_cli::build::read_verified_build_record(&manifest_path)
+		.unwrap_or_else(|error| panic!("failed to read v2 build record: {error}"));
+	assert_eq!(record.schema_version(), "2.0.0");
+	assert_eq!(record.library_name(), "custom_program");
+	assert!(record.source_tree_sha256().is_some());
+	let v2 = record.v2().expect("expected v2 provenance");
+	assert_eq!(
+		v2.toolchain.platform_tools_version.as_deref(),
+		Some("v1.58")
+	);
+	assert_eq!(v2.toolchain.sbpf_arch, "v3");
+	assert!(!v2.reproduce.as_ref().unwrap().requires_pina);
+
+	let docker_args = fs::read_to_string(&args_path).unwrap();
+	assert!(docker_args.lines().any(|line| line == "--network=none"));
+	assert!(docker_args.lines().any(|line| line == "--read-only"));
+	assert!(docker_args.lines().any(|line| line == "--cap-drop=ALL"));
+	assert!(
+		docker_args
+			.lines()
+			.any(|line| line == "--security-opt=no-new-privileges")
+	);
+
+	// Failure path exits non-zero cleanly without replacing outputs.
+	let fail_out = project_command(&project, &cargo, &target)
+		.env("FAKE_DOCKER_FAIL", "1")
+		.env("PINA_VERIFY_CACHE_DIR", &cache)
+		.args([
+			"build",
+			"--verify",
+			"--container-runtime",
+			&runtime.to_string_lossy(),
+		])
+		.output()
+		.unwrap();
+	assert!(!fail_out.status.success());
+	assert!(String::from_utf8_lossy(&fail_out.stderr).contains("Error"));
 }
 
 #[test]

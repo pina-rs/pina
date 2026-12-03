@@ -549,12 +549,11 @@ fn readme_template(package_name: &str, sbpf_linker: bool) -> String {
 		 requests SBPF v3 (`--arch v3`). Install cargo-build-sbf 4.4 or newer (Agave 4.4+). \
 		 Older drivers default to SBPF v0, which SIMD-0500 rejects for new deploys and \
 		 upgrades; a driver older than 4.4 still works when it accepts `--arch v3`, and \
-		 `pina doctor` reports that case. `pina build --verify` needs solana-verify 0.5.2. \
-		 Solana Verify reads `[workspace.metadata.cli] solana = \"4.3.0\"` from the Git root \
-		 it mounts, not from `[package.metadata.cli]`. Before verifying a standalone program, \
-		 add that workspace pin at the Git root. A member program must not add its own \
-		 `[workspace]` table; put the pin on the repository root manifest. The package pin \
-		 below records the intended Solana version and does not select the image."
+		 `pina doctor` reports that case. `pina build --verify` runs Pina's native air-gapped \
+		 hermetic container build (Docker or Podman) against SHA-256-pinned \
+		 `anza-xyz/platform-tools` releases configured under `[verify]` in `pina.toml` (or \
+		 `[workspace.metadata.solana]` / `[workspace.metadata.cli]` in the workspace manifest). \
+		 Run `pina verify toolchains` to inspect pinned toolchains."
 	};
 	let build_line = "- Build SBF and IDL: `pina build`";
 	format!(
@@ -571,7 +570,7 @@ TypeScript client generation requires Node.js with npm and `npx`.
 ## Development
 
 {build_line}
-- Build a deterministic deployable with Solana Verify: `pina build --verify`
+- Build a deterministic hermetic deployable: `pina build --verify`
 - Generate configured clients: `pina generate`
 - Run Pina's pinned security lint set: `pina lint`
 - Apply machine-applicable security lint suggestions: `pina lint --fix`, then
@@ -1017,8 +1016,8 @@ mod tests {
 			.unwrap_or_else(|err| panic!("expected README.md to be readable: {err}"));
 		assert!(readme.contains("cargo-build-sbf 4.4"));
 		assert!(readme.contains("`--arch v3`"));
-		assert!(readme.contains("does not select the image"));
-		assert!(readme.contains("Git root"));
+		assert!(readme.contains("pina verify toolchains"));
+		assert!(readme.contains("[verify]"));
 		assert!(readme.contains("Node.js with npm and `npx`"));
 		assert!(readme.contains("pina lint"));
 		assert!(readme.contains("pina lint --fix"));

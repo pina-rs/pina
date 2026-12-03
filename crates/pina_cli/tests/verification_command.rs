@@ -782,3 +782,53 @@ fn verify_audit_build_reports_text_json_and_errors() {
 	assert_eq!(missing.status.code(), Some(1));
 	assert!(String::from_utf8_lossy(&missing.stderr).contains("Error"));
 }
+
+#[test]
+fn verify_toolchains_renders_text_json_and_validates_custom_catalog() {
+	let text_out = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["verify", "toolchains"])
+		.output()
+		.unwrap();
+	assert_eq!(text_out.status.code(), Some(0));
+	let text = String::from_utf8_lossy(&text_out.stdout);
+	assert!(text.contains("Pina SBF Verified Toolchain Catalog (schema v1.0.0)"));
+	assert!(text.contains("v1.58"));
+	assert!(text.contains("agave 4.4.2"));
+
+	let json_out = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["verify", "toolchains", "--json"])
+		.output()
+		.unwrap();
+	assert_eq!(json_out.status.code(), Some(0));
+	let catalog: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+	assert_eq!(
+		catalog["$schema"],
+		"https://pina.rs/schemas/verify/v1/toolchain-catalog.schema.json"
+	);
+	assert_eq!(catalog["schemaVersion"], "1.0.0");
+	assert_eq!(catalog["defaultPlatformTools"], "v1.58");
+
+	let temp = TempDir::new().unwrap();
+	let custom = temp.path().join("custom.json");
+	fs::write(&custom, &json_out.stdout).unwrap();
+	let custom_out = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"toolchains",
+			"--catalog",
+			custom.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(custom_out.status.code(), Some(0));
+
+	let bad = temp.path().join("bad.json");
+	fs::write(&bad, r#"{"schemaVersion":"2.0.0"}"#).unwrap();
+	let bad_out = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["verify", "toolchains", "--catalog", bad.to_str().unwrap()])
+		.output()
+		.unwrap();
+	assert_eq!(bad_out.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&bad_out.stderr).contains("Error"));
+}

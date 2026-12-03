@@ -438,18 +438,59 @@ pub fn build_project_verified_with_options(
 	let project = Project::discover(&options.project_dir)?;
 	check_migrations_for_build(&project)?;
 	warn_verified_profile_divergence(&project, options.size_profile);
-	let features = options
-		.features
+	let features = normalized_verified_features(&options.features);
+	let verified =
+		crate::verifiable::build(&project, &features, options.no_default_features, verify)?;
+	let manifest_path = crate::verifiable::publish_record(&verified, &project.target_dir)?;
+	publish_verified_artifact_and_idl(
+		&project,
+		manifest_path,
+		&verified.artifact,
+		&verified.program_dir,
+	)
+}
+
+/// Build a project deterministically through Pina's native two-phase
+/// air-gapped container builder and emit an in-toto v1 / v2 build record.
+///
+/// # Errors
+///
+/// Returns [`crate::verify_builder::NativeVerifyBuildError`] when project
+/// discovery, clean Git staging, toolchain resolution, host vendoring,
+/// container compilation, IDL generation, or atomic publication fails.
+pub fn build_project_verified_native(
+	options: &BuildOptions,
+	native: &crate::verify_builder::NativeVerifyBuildOptions,
+) -> Result<VerifiedBuildOutput, crate::verify_builder::NativeVerifyBuildError> {
+	let project = Project::discover(&options.project_dir).map_err(BuildError::from)?;
+	check_migrations_for_build(&project)?;
+	warn_verified_profile_divergence(&project, options.size_profile);
+	let features = normalized_verified_features(&options.features);
+	let verified = crate::verify_builder::build_native(
+		&project,
+		&features,
+		options.no_default_features,
+		native,
+	)?;
+	let manifest_path = crate::verify_builder::publish_v2_record(&verified, &project.target_dir)?;
+	publish_verified_artifact_and_idl(
+		&project,
+		manifest_path,
+		&verified.artifact,
+		&verified.program_dir,
+	)
+	.map_err(Into::into)
+}
+
+fn normalized_verified_features(requested: &[String]) -> Vec<String> {
+	requested
 		.iter()
 		.map(String::as_str)
 		.chain(std::iter::once("bpf-entrypoint"))
 		.collect::<BTreeSet<_>>()
 		.into_iter()
 		.map(str::to_owned)
-		.collect::<Vec<_>>();
-	let verified =
-		crate::verifiable::build(&project, &features, options.no_default_features, verify)?;
-	publish_verified_build(&project, &verified)
+		.collect::<Vec<_>>()
 }
 
 fn check_migrations_for_build(project: &Project) -> Result<(), BuildError> {
@@ -476,11 +517,12 @@ pub fn read_verified_build_record(path: &Path) -> Result<VerifiedBuildRecord, Ve
 	crate::verifiable::read_record(path)
 }
 
-fn publish_verified_build(
+fn publish_verified_artifact_and_idl(
 	project: &Project,
-	verified: &crate::verifiable::VerifiedBuild,
+	manifest_path: PathBuf,
+	verified_artifact: &Path,
+	program_dir: &Path,
 ) -> Result<VerifiedBuildOutput, BuildError> {
-	let manifest_path = crate::verifiable::publish_record(verified, &project.target_dir)?;
 	let deploy_dir = project.target_dir.join("deploy");
 	std::fs::create_dir_all(&project.idl_dir).map_err(|source| {
 		BuildError::CreateIdlDir {
@@ -494,13 +536,12 @@ fn publish_verified_build(
 			source,
 		}
 	})?;
-	let idl =
-		generate_idl(&verified.program_dir, Some(&project.library_name)).map_err(|source| {
-			BuildError::GenerateIdl {
-				package: project.package_name.clone(),
-				source,
-			}
-		})?;
+	let idl = generate_idl(program_dir, Some(&project.library_name)).map_err(|source| {
+		BuildError::GenerateIdl {
+			package: project.package_name.clone(),
+			source,
+		}
+	})?;
 	let json = crate::serialize_codama_root_pretty(&idl)
 		.map_err(|source| serialize_idl_error(&project.package_name, source))?;
 	let idl_path = project
@@ -511,7 +552,7 @@ fn publish_verified_build(
 		&project.target_dir.join(".pina-build.lock"),
 		&idl_path,
 		json.as_bytes(),
-		&verified.artifact,
+		verified_artifact,
 		&canonical_artifact,
 	)?;
 

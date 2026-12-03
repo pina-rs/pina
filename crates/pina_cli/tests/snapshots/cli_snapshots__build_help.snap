@@ -11,7 +11,7 @@ exit_code: 0
 ----- stdout -----
 Build the current Pina program for SBF and generate its IDL.
 
-Discovers the nearest pina.toml or Cargo package, runs the release SBF build, publishes the program at target/deploy/<program>.so, and writes the Codama IDL to target/idl/<program>.json. With --verify, solana-verify performs a deterministic Docker build and Pina records its inputs and hash.
+Discovers the nearest pina.toml or Cargo package, runs the release SBF build, publishes the program at target/deploy/<program>.so, and writes the Codama IDL to target/idl/<program>.json. With --verify, Pina performs a native air-gapped container build against pinned `anza-xyz/platform-tools` digests and writes a content-addressed in-toto v1 / v2 build record.
 
 Usage: pina build [OPTIONS]
 
@@ -37,12 +37,30 @@ Options:
           By default `pina build` disables them so overflow wraps instead of panicking, unless the workspace manifest sets `overflow-checks = true`, which the profile respects. Pass this flag when a program must fail loudly on overflow. It costs a small amount of size.
 
       --verify
-          Build deterministically with solana-verify and Docker instead of Cargo directly.
+          Build deterministically in Pina's air-gapped hermetic SBF container.
           
           The size profile is not applied to a verified build: the artifact has to stay reproducible from its recorded Git revision, so the profile must be declared under `[profile.release]` in the workspace manifest.
 
-      --solana-verify <COMMAND>
-          solana-verify 0.5.2 executable. Pina does not install it automatically
+      --solana-verify [<COMMAND>]
+          Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder
+
+      --toolchain-catalog <FILE>
+          Custom `toolchain-catalog` JSON file for Day-0 `platform-tools` releases
+
+      --platform-tools <VERSION>
+          Override `anza-xyz/platform-tools` version tag (for example `v1.58`)
+
+      --agave <VERSION>
+          Override target Agave release version (for example `4.4.2`)
+
+      --sbpf-arch <ARCH>
+          Override target SBPF ISA version (`v0`, `v1`, `v2`, `v3`, or `v4`)
+
+      --container-runtime <COMMAND>
+          Container runtime binary (`docker` or `podman`) for native verified builds
+
+      --local-builder
+          Synthesize and cache the deterministic builder image locally instead of pulling
 
   -h, --help
           Print help (see a summary with '-h')
@@ -50,11 +68,13 @@ Options:
 Examples:
   pina build
   pina build --verify
+  pina build --verify --platform-tools v1.58 --sbpf-arch v3
   pina build --verify --features logs --no-default-features
+  pina build --verify --solana-verify
   pina build --project ./programs/counter
 
 Verified builds:
-  --verify switches the compiler backend to solana-verify 0.5.2. Install that exact version and start Docker first. Pina never installs tools. This creates a deterministic build; it does not compare with an on-chain program.
+  --verify runs Pina's native two-phase hermetic container build (Docker or Podman) with --network=none, --read-only, and SHA-256-pinned platform-tools, emitting a v2 in-toto build record. Pass --solana-verify to opt into the legacy solana-verify 0.5.2 wrapper instead. This creates a deterministic build; it does not compare with an on-chain program.
 
 Project discovery:
   Pina searches from --project (or the current directory) toward the filesystem root for pina.toml. Existing Cargo projects without pina.toml are discovered with cargo metadata. CARGO_TARGET_DIR is respected.

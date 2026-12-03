@@ -186,6 +186,16 @@ pub(super) struct VerificationSource {
 	pub dirty: Option<bool>,
 }
 
+pub(crate) struct StagedProjectSnapshot {
+	pub(crate) snapshot_dir: TempDir,
+	pub(crate) snapshot_root: PathBuf,
+	pub(crate) workspace_relative: PathBuf,
+	pub(crate) program_relative: PathBuf,
+	pub(crate) repository: Option<String>,
+	pub(crate) revision: String,
+	pub(crate) diagnostics: Vec<&'static str>,
+}
+
 pub(super) struct VerifiedBuild {
 	_snapshot: TempDir,
 	pub artifact: PathBuf,
@@ -195,10 +205,15 @@ pub(super) struct VerifiedBuild {
 
 /// A Pina-local deterministic build record whose adjacent artifact hash has
 /// been recomputed successfully.
+///
+/// Supports both legacy integer `schemaVersion: 1` records produced by
+/// `solana-verify` and `SemVer` `schemaVersion: "2.0.0"` in-toto v1 statements
+/// produced by Pina's native hermetic container builder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedBuildRecord {
 	manifest: VerificationManifest,
 	artifact: PathBuf,
+	v2: Option<Box<crate::verify_builder::VerifiedBuildRecordV2>>,
 }
 
 impl VerifiedBuildRecord {
@@ -250,6 +265,34 @@ impl VerifiedBuildRecord {
 	#[must_use]
 	pub fn default_features(&self) -> bool {
 		self.manifest.build.default_features
+	}
+
+	/// `SemVer` schema version string for v2 records, or `"1"` for legacy v1 records.
+	#[must_use]
+	pub fn schema_version(&self) -> &str {
+		self.v2
+			.as_deref()
+			.map_or("1", |record| record.schema_version.as_str())
+	}
+
+	/// SHA-256 digest of the workspace `Cargo.lock` used for the build.
+	#[must_use]
+	pub fn cargo_lock_sha256(&self) -> &str {
+		&self.manifest.build.cargo_lock_sha256
+	}
+
+	/// Canonical SHA-256 digest of the clean source tree (present on v2 records).
+	#[must_use]
+	pub fn source_tree_sha256(&self) -> Option<&str> {
+		self.v2
+			.as_deref()
+			.and_then(|record| record.source.source_tree_sha256.as_deref())
+	}
+
+	/// Full v2 in-toto provenance statement when this record uses schema v2.
+	#[must_use]
+	pub fn v2(&self) -> Option<&crate::verify_builder::VerifiedBuildRecordV2> {
+		self.v2.as_deref()
 	}
 }
 
@@ -376,20 +419,139 @@ pub fn read_record(path: &Path) -> Result<VerifiedBuildRecord, VerifyBuildError>
 		}
 	})?;
 	let bytes = read_bounded_record(file, path)?;
-	let manifest: VerificationManifest = serde_json::from_slice(&bytes).map_err(|source| {
+	let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|source| {
 		VerifyBuildError::ParseRecord {
 			path: path.to_path_buf(),
 			source,
 		}
 	})?;
-	validate_manifest(path, &manifest)?;
+
+	let (manifest, v2) = if raw
+		.get("schemaVersion")
+		.is_some_and(serde_json::Value::is_string)
+	{
+		let (projected, record_v2) = parse_and_validate_v2_record(path, &raw, &bytes)?;
+		(projected, Some(Box::new(record_v2)))
+	} else {
+		let manifest: VerificationManifest = serde_json::from_slice(&bytes).map_err(|source| {
+			VerifyBuildError::ParseRecord {
+				path: path.to_path_buf(),
+				source,
+			}
+		})?;
+		validate_manifest(path, &manifest)?;
+		(manifest, None)
+	};
+
 	let artifact = path.with_extension("so");
 	ensure_record_path(&artifact, false)?;
 	if executable_hash(&artifact)? != manifest.executable_hash {
 		return Err(VerifyBuildError::RecordHashMismatch { path: artifact });
 	}
 
-	Ok(VerifiedBuildRecord { manifest, artifact })
+	Ok(VerifiedBuildRecord {
+		manifest,
+		artifact,
+		v2,
+	})
+}
+
+fn parse_and_validate_v2_record(
+	path: &Path,
+	raw: &serde_json::Value,
+	bytes: &[u8],
+) -> Result<
+	(
+		VerificationManifest,
+		crate::verify_builder::VerifiedBuildRecordV2,
+	),
+	VerifyBuildError,
+> {
+	if let Err(err) = crate::verify_schema::validate_json_schema_header(
+		crate::verify_schema::VerifySchemaKind::BuildRecord,
+		raw,
+	) {
+		return Err(match err {
+			crate::verify_schema::VerifySchemaError::UnsupportedMajor { observed, .. } => {
+				VerifyBuildError::UnsupportedRecordSchema {
+					found: u32::try_from(observed.major).unwrap_or(u32::MAX),
+				}
+			}
+			crate::verify_schema::VerifySchemaError::MismatchedSchemaUri { .. } => {
+				VerifyBuildError::InvalidRecord {
+					reason: "$schema URI does not match build-record v2 schema",
+				}
+			}
+			_ => {
+				VerifyBuildError::InvalidRecord {
+					reason: "schemaVersion must be a valid SemVer 2.x string",
+				}
+			}
+		});
+	}
+
+	let record: crate::verify_builder::VerifiedBuildRecordV2 = serde_json::from_slice(bytes)
+		.map_err(|source| {
+			VerifyBuildError::ParseRecord {
+				path: path.to_path_buf(),
+				source,
+			}
+		})?;
+
+	if record.statement_type != crate::verify_builder::IN_TOTO_STATEMENT_TYPE {
+		return Err(VerifyBuildError::InvalidRecord {
+			reason: "in-toto _type must be https://in-toto.io/Statement/v1",
+		});
+	}
+	if record.predicate_type != crate::verify_builder::PINA_SBF_PREDICATE_TYPE {
+		return Err(VerifyBuildError::InvalidRecord {
+			reason: "in-toto predicateType must be https://pina.rs/provenance/solana-sbf/v1",
+		});
+	}
+	let expected_subject_name = format!("{}.so", record.library_name);
+	if !record.subject.iter().any(|subject| {
+		subject.name == expected_subject_name && subject.digest.sha256 == record.executable_hash
+	}) {
+		return Err(VerifyBuildError::InvalidRecord {
+			reason: "in-toto subject must bind library artifact to executableHash",
+		});
+	}
+	if record
+		.source
+		.source_tree_sha256
+		.as_deref()
+		.is_some_and(|digest| !is_sha256(digest))
+	{
+		return Err(VerifyBuildError::InvalidRecord {
+			reason: "sourceTreeSha256 must be 64 hexadecimal characters",
+		});
+	}
+
+	let projected = VerificationManifest {
+		schema_version: 2,
+		package_name: record.package_name.clone(),
+		library_name: record.library_name.clone(),
+		executable_hash: record.executable_hash.clone(),
+		solana_verify_version: record.toolchain.driver.clone(),
+		build: VerificationBuildInputs {
+			mount_path: record.build.mount_path.clone(),
+			workspace_path: record.build.workspace_path.clone(),
+			program_path: record.build.program_path.clone(),
+			library_name: record.build.library_name.clone(),
+			features: record.build.features.clone(),
+			default_features: record.build.default_features,
+			cargo_lock_sha256: record.build.cargo_lock_sha256.clone(),
+		},
+		source: VerificationSource {
+			repository: record.source.repository.clone(),
+			revision: record.source.revision.clone(),
+			dirty: Some(record.source.dirty),
+		},
+		diagnostics: record.diagnostics.clone(),
+	};
+	validate_common_fields(path, &projected)?;
+
+	Ok((projected, record))
 }
 
 fn read_bounded_record(reader: impl Read, path: &Path) -> Result<Vec<u8>, VerifyBuildError> {
@@ -425,6 +587,13 @@ fn validate_manifest(path: &Path, manifest: &VerificationManifest) -> Result<(),
 			found: manifest.solana_verify_version.clone(),
 		});
 	}
+	validate_common_fields(path, manifest)
+}
+
+fn validate_common_fields(
+	path: &Path,
+	manifest: &VerificationManifest,
+) -> Result<(), VerifyBuildError> {
 	if manifest.executable_hash.len() != 64
 		|| !manifest
 			.executable_hash
@@ -510,7 +679,7 @@ fn validate_manifest(path: &Path, manifest: &VerificationManifest) -> Result<(),
 	Ok(())
 }
 
-fn valid_features(features: &[String]) -> bool {
+pub(crate) fn valid_features(features: &[String]) -> bool {
 	features.len() <= MAX_FEATURE_COUNT
 		&& features
 			.iter()
@@ -570,7 +739,7 @@ fn is_git_revision(value: &str) -> bool {
 	value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn ensure_record_path(path: &Path, directory: bool) -> Result<(), VerifyBuildError> {
+pub(crate) fn ensure_record_path(path: &Path, directory: bool) -> Result<(), VerifyBuildError> {
 	match std::fs::symlink_metadata(path) {
 		Ok(metadata)
 			if metadata_is_alias(&metadata)
@@ -607,7 +776,7 @@ fn metadata_is_alias(metadata: &std::fs::Metadata) -> bool {
 	metadata.file_type().is_symlink()
 }
 
-fn copy_atomic(source: &Path, destination: &Path) -> Result<(), VerifyBuildError> {
+pub(crate) fn copy_atomic(source: &Path, destination: &Path) -> Result<(), VerifyBuildError> {
 	let bytes = std::fs::read(source).map_err(|source_error| {
 		VerifyBuildError::PublishRecord {
 			path: source.to_path_buf(),
@@ -617,7 +786,7 @@ fn copy_atomic(source: &Path, destination: &Path) -> Result<(), VerifyBuildError
 	write_atomic(destination, &bytes)
 }
 
-fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), VerifyBuildError> {
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), VerifyBuildError> {
 	let file = AtomicWriteFile::open(path).map_err(|source| {
 		VerifyBuildError::PublishRecord {
 			path: path.to_path_buf(),
@@ -667,6 +836,71 @@ fn build_with_runner(
 	build_on_supported_host(project, features, no_default_features, options, runner)
 }
 
+pub(crate) fn stage_clean_project_snapshot(
+	project: &Project,
+) -> Result<StagedProjectSnapshot, VerifyBuildError> {
+	stage_clean_project_snapshot_with_runner(project, &ProcessRunner).map(|(staged, _)| staged)
+}
+
+fn stage_clean_project_snapshot_with_runner(
+	project: &Project,
+	runner: &impl CommandRunner,
+) -> Result<(StagedProjectSnapshot, PathBuf), VerifyBuildError> {
+	let source = inspect_source(project, runner);
+	let source_root = source
+		.root
+		.clone()
+		.ok_or(VerifyBuildError::SourceControlRequired)?;
+
+	if source.dirty != Some(false) {
+		return Err(VerifyBuildError::DirtySource);
+	}
+
+	let revision = source
+		.revision
+		.clone()
+		.ok_or(VerifyBuildError::SourceRevisionUnavailable)?;
+
+	let workspace_root = project.workspace_root().map_err(|source| {
+		VerifyBuildError::WorkspaceDiscovery {
+			message: source.to_string(),
+		}
+	})?;
+	let (workspace_relative, program_relative) =
+		resolve_build_paths(project, &source_root, &workspace_root)?;
+	let workspace_relative = workspace_relative.to_path_buf();
+	let program_relative = program_relative.to_path_buf();
+
+	let snapshot = tempfile::Builder::new()
+		.prefix("pina-verifiable-")
+		.tempdir()
+		.map_err(|source| VerifyBuildError::CreateSnapshot { source })?;
+	let snapshot_root = snapshot.path().join("source");
+	let snapshot_index = snapshot.path().join("index");
+	std::fs::create_dir(&snapshot_root)
+		.map_err(|source| VerifyBuildError::CreateSnapshot { source })?;
+	stage_tracked_source(
+		&source_root,
+		&revision,
+		&snapshot_root,
+		&snapshot_index,
+		runner,
+	)?;
+
+	Ok((
+		StagedProjectSnapshot {
+			snapshot_dir: snapshot,
+			snapshot_root,
+			workspace_relative,
+			program_relative,
+			repository: source.repository,
+			revision,
+			diagnostics: source.diagnostics,
+		},
+		source_root,
+	))
+}
+
 fn build_on_supported_host(
 	project: &Project,
 	features: &[String],
@@ -678,54 +912,18 @@ fn build_on_supported_host(
 		return Err(VerifyBuildError::InvalidFeatureSelection);
 	}
 	check_version(options.executable.as_os_str(), &project.root, runner)?;
-	let source = inspect_source(project, runner);
-	let source_root = source
-		.root
-		.as_deref()
-		.ok_or(VerifyBuildError::SourceControlRequired)?;
+	let (staged, source_root) = stage_clean_project_snapshot_with_runner(project, runner)?;
 
-	if source.dirty != Some(false) {
-		return Err(VerifyBuildError::DirtySource);
-	}
-
-	let revision = source
-		.revision
-		.as_deref()
-		.ok_or(VerifyBuildError::SourceRevisionUnavailable)?;
-
-	let workspace_root = project.workspace_root().map_err(|source| {
-		VerifyBuildError::WorkspaceDiscovery {
-			message: source.to_string(),
-		}
-	})?;
-	let (workspace_relative, program_relative) =
-		resolve_build_paths(project, source_root, &workspace_root)?;
-	let snapshot = tempfile::Builder::new()
-		.prefix("pina-verifiable-")
-		.tempdir()
-		.map_err(|source| VerifyBuildError::CreateSnapshot { source })?;
-	let snapshot_root = snapshot.path().join("source");
-	let snapshot_index = snapshot.path().join("index");
-	std::fs::create_dir(&snapshot_root)
-		.map_err(|source| VerifyBuildError::CreateSnapshot { source })?;
-	stage_tracked_source(
-		source_root,
-		revision,
-		&snapshot_root,
-		&snapshot_index,
-		runner,
-	)?;
-
-	let snapshot_workspace = snapshot_root.join(workspace_relative);
+	let snapshot_workspace = staged.snapshot_root.join(&staged.workspace_relative);
 	let args = build_arguments(
-		&snapshot_root,
+		&staged.snapshot_root,
 		&snapshot_workspace,
 		&project.library_name,
 		features,
 		no_default_features,
 	);
 	let output = runner
-		.inherit(options.executable.as_os_str(), &args, source_root)
+		.inherit(options.executable.as_os_str(), &args, &source_root)
 		.map_err(|source| {
 			VerifyBuildError::Run {
 				command: "solana-verify build",
@@ -745,34 +943,39 @@ fn build_on_supported_host(
 	ensure_regular_file(&artifact)?;
 	let executable_hash = executable_hash(&artifact)?;
 	let cargo_lock_sha256 = sha256_file(&snapshot_workspace.join("Cargo.lock"))?;
-	let diagnostics = source.diagnostics;
+	let program_dir = staged.snapshot_root.join(&staged.program_relative);
+	let manifest = VerificationManifest {
+		schema_version: 1,
+		package_name: project.package_name.clone(),
+		library_name: project.library_name.clone(),
+		executable_hash,
+		solana_verify_version: SUPPORTED_SOLANA_VERIFY_VERSION.to_owned(),
+		build: VerificationBuildInputs {
+			mount_path: ".".to_owned(),
+			workspace_path: portable_path(&staged.workspace_relative),
+			program_path: portable_path(&staged.program_relative),
+			library_name: project.library_name.clone(),
+			features: features.to_vec(),
+			default_features: !no_default_features,
+			cargo_lock_sha256,
+		},
+		source: VerificationSource {
+			repository: staged.repository.clone(),
+			revision: Some(staged.revision.clone()),
+			dirty: Some(false),
+		},
+		diagnostics: staged
+			.diagnostics
+			.iter()
+			.map(|item| (*item).to_owned())
+			.collect(),
+	};
 
 	Ok(VerifiedBuild {
 		artifact,
-		program_dir: snapshot_root.join(program_relative),
-		manifest: VerificationManifest {
-			schema_version: 1,
-			package_name: project.package_name.clone(),
-			library_name: project.library_name.clone(),
-			executable_hash,
-			solana_verify_version: SUPPORTED_SOLANA_VERIFY_VERSION.to_owned(),
-			build: VerificationBuildInputs {
-				mount_path: ".".to_owned(),
-				workspace_path: portable_path(workspace_relative),
-				program_path: portable_path(program_relative),
-				library_name: project.library_name.clone(),
-				features: features.to_vec(),
-				default_features: !no_default_features,
-				cargo_lock_sha256,
-			},
-			source: VerificationSource {
-				repository: source.repository,
-				revision: source.revision,
-				dirty: source.dirty,
-			},
-			diagnostics: diagnostics.into_iter().map(str::to_owned).collect(),
-		},
-		_snapshot: snapshot,
+		program_dir,
+		manifest,
+		_snapshot: staged.snapshot_dir,
 	})
 }
 
@@ -1202,7 +1405,7 @@ fn audit_snapshot(root: &Path) -> Result<Vec<PathBuf>, VerifyBuildError> {
 	Ok(files)
 }
 
-fn ensure_regular_file(path: &Path) -> Result<(), VerifyBuildError> {
+pub(crate) fn ensure_regular_file(path: &Path) -> Result<(), VerifyBuildError> {
 	let metadata = std::fs::symlink_metadata(path).map_err(|_| {
 		VerifyBuildError::MissingArtifact {
 			path: path.to_path_buf(),
@@ -1223,7 +1426,7 @@ fn ensure_regular_file(path: &Path) -> Result<(), VerifyBuildError> {
 	Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String, VerifyBuildError> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, VerifyBuildError> {
 	let mut file = std::fs::File::open(path).map_err(|source| {
 		VerifyBuildError::Hash {
 			path: path.to_path_buf(),
@@ -1249,7 +1452,7 @@ fn sha256_file(path: &Path) -> Result<String, VerifyBuildError> {
 	Ok(hex_encode(&hasher.finalize()))
 }
 
-fn executable_hash(path: &Path) -> Result<String, VerifyBuildError> {
+pub(crate) fn executable_hash(path: &Path) -> Result<String, VerifyBuildError> {
 	crate::solana_loader::executable_hash_file(path).map_err(|source| {
 		VerifyBuildError::Hash {
 			path: path.to_path_buf(),
@@ -1262,7 +1465,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 	crate::solana_loader::hex_encode(bytes)
 }
 
-fn portable_path(path: &Path) -> String {
+pub(crate) fn portable_path(path: &Path) -> String {
 	if path.as_os_str().is_empty() {
 		return ".".to_owned();
 	}
@@ -2674,5 +2877,174 @@ mod tests {
 			.read_to_end(&mut input)
 			.unwrap_or_else(|error| panic!("stdin read failed: {error}"));
 		assert!(input.is_empty(), "stdin must be closed");
+	}
+
+	#[test]
+	fn read_record_validates_v2_in_toto_statements_and_rejects_tampering() {
+		let temp = TempDir::new().unwrap_or_else(|error| panic!("temp dir failed: {error}"));
+		let artifact_bytes = b"\x7fELFnative-v2\0\0";
+		let tmp_so = temp.path().join("probe.so");
+		fs::write(&tmp_so, artifact_bytes).unwrap();
+		let hash = executable_hash(&tmp_so).unwrap();
+
+		let record_path = temp.path().join(format!("demo_prog-{hash}.json"));
+		let artifact_path = record_path.with_extension("so");
+		fs::write(&artifact_path, artifact_bytes).unwrap();
+
+		let base_v2 = serde_json::json!({
+			"$schema": crate::verify_schema::BUILD_RECORD_SCHEMA_URI,
+			"schemaVersion": "2.0.0",
+			"_type": crate::verify_builder::IN_TOTO_STATEMENT_TYPE,
+			"subject": [
+				{
+					"name": "demo_prog.so",
+					"digest": { "sha256": hash }
+				}
+			],
+			"predicateType": crate::verify_builder::PINA_SBF_PREDICATE_TYPE,
+			"predicate": {
+				"buildType": crate::verify_builder::PINA_SBF_BUILD_TYPE,
+				"builderId": "https://pina.rs/builders/pina-cli@0.22.0",
+				"builderImage": "ghcr.io/pina-rs/sbf-builder:v1.58-cbf4.6.0",
+				"containerRuntime": "docker",
+				"platform": "linux/amd64",
+				"network": "none",
+				"readOnlyRootfs": true,
+				"capDropAll": true,
+				"noNewPrivileges": true,
+				"sourceDateEpoch": "0"
+			},
+			"packageName": "demo_prog",
+			"libraryName": "demo_prog",
+			"executableHash": hash,
+			"build": {
+				"mountPath": ".",
+				"workspacePath": ".",
+				"programPath": ".",
+				"libraryName": "demo_prog",
+				"features": ["bpf-entrypoint"],
+				"defaultFeatures": true,
+				"cargoLockSha256": "a".repeat(64)
+			},
+			"source": {
+				"repository": "https://github.com/pina-rs/pina",
+				"revision": "b".repeat(40),
+				"sourceTreeSha256": "c".repeat(64),
+				"dirty": false
+			},
+			"toolchain": {
+				"driver": "cargo-build-sbf",
+				"driverVersion": "4.6.0",
+				"agaveVersion": "4.4.2",
+				"platformToolsVersion": "v1.58",
+				"platformToolsSha256": "d".repeat(64),
+				"sbpfArch": "v3",
+				"rustVersion": "1.95.0",
+				"builderImage": "ghcr.io/pina-rs/sbf-builder:v1.58-cbf4.6.0"
+			},
+			"buildTimeAudit": null,
+			"reproduce": {
+				"requiresPina": false,
+				"steps": ["echo reproduce"]
+			},
+			"diagnostics": []
+		});
+
+		fs::write(&record_path, serde_json::to_vec_pretty(&base_v2).unwrap()).unwrap();
+		let parsed = read_record(&record_path).unwrap();
+		assert_eq!(parsed.schema_version(), "2.0.0");
+		assert_eq!(parsed.library_name(), "demo_prog");
+		assert_eq!(parsed.executable_hash(), hash);
+		assert_eq!(parsed.cargo_lock_sha256(), "a".repeat(64));
+		assert_eq!(parsed.source_tree_sha256(), Some("c".repeat(64).as_str()));
+		assert_eq!(parsed.v2().unwrap().toolchain.sbpf_arch, "v3");
+
+		// Unsupported major 3.0.0 -> UnsupportedRecordSchema { found: 3 }.
+		let mut v3 = base_v2.clone();
+		v3["schemaVersion"] = serde_json::json!("3.0.0");
+		fs::write(&record_path, serde_json::to_vec(&v3).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::UnsupportedRecordSchema { found: 3 })
+		));
+
+		// Mismatched $schema URI -> InvalidRecord with $schema reason.
+		let mut bad_uri = base_v2.clone();
+		bad_uri["$schema"] = serde_json::json!("https://evil.example/schema.json");
+		fs::write(&record_path, serde_json::to_vec(&bad_uri).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::InvalidRecord { reason }) if reason.contains("$schema")
+		));
+
+		// Invalid SemVer string -> InvalidRecord.
+		let mut bad_ver = base_v2.clone();
+		bad_ver["schemaVersion"] = serde_json::json!("2.0.0-alpha");
+		fs::write(&record_path, serde_json::to_vec(&bad_ver).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::InvalidRecord { reason }) if reason.contains("schemaVersion")
+		));
+
+		// Wrong in-toto _type -> InvalidRecord.
+		let mut bad_type = base_v2.clone();
+		bad_type["_type"] = serde_json::json!("https://in-toto.io/Statement/v0.1");
+		fs::write(&record_path, serde_json::to_vec(&bad_type).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::InvalidRecord { .. })
+		));
+
+		// Wrong predicateType -> InvalidRecord.
+		let mut bad_pred = base_v2.clone();
+		bad_pred["predicateType"] = serde_json::json!("https://example.com/other");
+		fs::write(&record_path, serde_json::to_vec(&bad_pred).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::InvalidRecord { .. })
+		));
+
+		// Subject digest mismatch (matching name) -> InvalidRecord.
+		let mut bad_subj = base_v2.clone();
+		bad_subj["subject"][0]["digest"]["sha256"] = serde_json::json!("0".repeat(64));
+		fs::write(&record_path, serde_json::to_vec(&bad_subj).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::InvalidRecord { .. })
+		));
+
+		// Subject name mismatch (matching digest) -> InvalidRecord.
+		let mut bad_subj_name = base_v2.clone();
+		bad_subj_name["subject"][0]["name"] = serde_json::json!("other_prog.so");
+		fs::write(&record_path, serde_json::to_vec(&bad_subj_name).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::InvalidRecord { .. })
+		));
+
+		// Bad sourceTreeSha256 -> InvalidRecord.
+		let mut bad_tree = base_v2.clone();
+		bad_tree["source"]["sourceTreeSha256"] = serde_json::json!("not-hex");
+		fs::write(&record_path, serde_json::to_vec(&bad_tree).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::InvalidRecord { .. })
+		));
+
+		// Missing required v2 field -> ParseRecord.
+		let mut bad_shape = base_v2;
+		bad_shape.as_object_mut().unwrap().remove("toolchain");
+		fs::write(&record_path, serde_json::to_vec(&bad_shape).unwrap()).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::ParseRecord { .. })
+		));
+
+		// Integer schemaVersion with missing v1 fields -> ParseRecord.
+		fs::write(&record_path, br#"{"schemaVersion":1}"#).unwrap();
+		assert!(matches!(
+			read_record(&record_path),
+			Err(VerifyBuildError::ParseRecord { .. })
+		));
 	}
 }

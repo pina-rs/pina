@@ -60,14 +60,18 @@ pub(crate) enum Commands {
 	///
 	/// Discovers the nearest pina.toml or Cargo package, runs the release SBF
 	/// build, publishes the program at target/deploy/<program>.so, and writes the
-	/// Codama IDL to target/idl/<program>.json. With --verify, solana-verify
-	/// performs a deterministic Docker build and Pina records its inputs and hash.
+	/// Codama IDL to target/idl/<program>.json. With --verify, Pina performs a
+	/// native air-gapped container build against pinned `anza-xyz/platform-tools`
+	/// digests and writes a content-addressed in-toto v1 / v2 build record.
 	#[command(
 		after_help = "Examples:\n  pina build\n  pina build --verify\n  pina build --verify \
-		              --features logs --no-default-features\n  pina build --project \
-		              ./programs/counter\n\nVerified builds:\n  --verify switches the compiler \
-		              backend to solana-verify 0.5.2. Install that exact version and start Docker \
-		              first. Pina never installs tools. This creates a deterministic build; it \
+		              --platform-tools v1.58 --sbpf-arch v3\n  pina build --verify --features logs \
+		              --no-default-features\n  pina build --verify --solana-verify\n  pina build \
+		              --project ./programs/counter\n\nVerified builds:\n  --verify runs Pina's \
+		              native two-phase hermetic container build (Docker or Podman) with \
+		              --network=none, --read-only, and SHA-256-pinned platform-tools, emitting a \
+		              v2 in-toto build record. Pass --solana-verify to opt into the legacy \
+		              solana-verify 0.5.2 wrapper instead. This creates a deterministic build; it \
 		              does not compare with an on-chain program.\n\nProject discovery:\n  Pina \
 		              searches from --project (or the current directory) toward the filesystem \
 		              root for pina.toml. Existing Cargo projects without pina.toml are \
@@ -110,7 +114,7 @@ pub(crate) enum Commands {
 		#[arg(long)]
 		overflow_checks: bool,
 
-		/// Build deterministically with solana-verify and Docker instead of Cargo directly.
+		/// Build deterministically in Pina's air-gapped hermetic SBF container.
 		///
 		/// The size profile is not applied to a verified build: the artifact has
 		/// to stay reproducible from its recorded Git revision, so the profile
@@ -118,15 +122,64 @@ pub(crate) enum Commands {
 		#[arg(long)]
 		verify: bool,
 
-		/// solana-verify 0.5.2 executable. Pina does not install it automatically.
+		/// Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder.
 		#[arg(
 			long,
-			default_value = "solana-verify",
-			hide_default_value = true,
+			num_args = 0..=1,
+			default_missing_value = "solana-verify",
 			requires = "verify",
 			value_name = "COMMAND"
 		)]
-		solana_verify: OsString,
+		solana_verify: Option<OsString>,
+
+		/// Custom `toolchain-catalog` JSON file for Day-0 `platform-tools` releases.
+		#[arg(
+			long,
+			requires = "verify",
+			conflicts_with = "solana_verify",
+			value_name = "FILE"
+		)]
+		toolchain_catalog: Option<PathBuf>,
+
+		/// Override `anza-xyz/platform-tools` version tag (for example `v1.58`).
+		#[arg(
+			long,
+			requires = "verify",
+			conflicts_with = "solana_verify",
+			value_name = "VERSION"
+		)]
+		platform_tools: Option<String>,
+
+		/// Override target Agave release version (for example `4.4.2`).
+		#[arg(
+			long,
+			requires = "verify",
+			conflicts_with = "solana_verify",
+			value_name = "VERSION"
+		)]
+		agave: Option<String>,
+
+		/// Override target SBPF ISA version (`v0`, `v1`, `v2`, `v3`, or `v4`).
+		#[arg(
+			long,
+			requires = "verify",
+			conflicts_with = "solana_verify",
+			value_name = "ARCH"
+		)]
+		sbpf_arch: Option<String>,
+
+		/// Container runtime binary (`docker` or `podman`) for native verified builds.
+		#[arg(
+			long,
+			requires = "verify",
+			conflicts_with = "solana_verify",
+			value_name = "COMMAND"
+		)]
+		container_runtime: Option<OsString>,
+
+		/// Synthesize and cache the deterministic builder image locally instead of pulling.
+		#[arg(long, requires = "verify", conflicts_with = "solana_verify")]
+		local_builder: bool,
 	},
 
 	/// Run Pina's official security lints against the current program.
@@ -2009,6 +2062,25 @@ Safety:
 		project: PathBuf,
 
 		/// Emit the versioned `build-audit` JSON document (`schemaVersion: "1.0.0"`).
+		#[arg(long)]
+		json: bool,
+	},
+
+	/// List pinned `anza-xyz/platform-tools` archives and Agave toolchain mappings.
+	///
+	/// Prints the built-in decoupled SBF toolchain catalog or validates and
+	/// prints an operator-supplied Day-0 `--catalog` JSON file against
+	/// `toolchain-catalog` v1 (`SemVer` fail-closed).
+	#[command(after_help = r#"Examples:
+  pina verify toolchains
+  pina verify toolchains --json
+  pina verify toolchains --catalog ./custom-toolchains.json --json"#)]
+	Toolchains {
+		/// Optional Day-0 `toolchain-catalog` JSON file to validate and display.
+		#[arg(long, value_name = "FILE")]
+		catalog: Option<PathBuf>,
+
+		/// Emit the versioned `toolchain-catalog` JSON document (`schemaVersion: "1.0.0"`).
 		#[arg(long)]
 		json: bool,
 	},

@@ -158,6 +158,41 @@ struct ProjectConfig {
 	compute_units: ComputeUnitsConfig,
 	#[serde(default)]
 	locks: LocksConfig,
+	#[serde(default)]
+	verify: VerifyConfig,
+}
+
+/// Verified-build toolchain settings from the `[verify]` table in `pina.toml`.
+///
+/// Every field is optional; omitted fields fall back to
+/// `[workspace.metadata.solana]`, `[workspace.metadata.cli]`, and Pina's
+/// built-in SBF toolchain catalog.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct VerifyConfig {
+	/// Target Agave release version (e.g. `"4.4.2"`).
+	pub agave: Option<String>,
+	/// SBF compilation driver (`"cargo-build-sbf"` or `"sbpf-linker"`).
+	pub driver: Option<String>,
+	/// Exact driver crate version (e.g. `"4.6.0"`).
+	#[serde(alias = "driver-version")]
+	pub driver_version: Option<String>,
+	/// Exact `anza-xyz/platform-tools` tag (e.g. `"v1.58"`).
+	#[serde(alias = "platform-tools")]
+	pub platform_tools: Option<String>,
+	/// Explicit SHA-256 hex digest for a Day-0 custom `platform-tools` archive.
+	#[serde(alias = "platform-tools-sha256")]
+	pub platform_tools_sha256: Option<String>,
+	/// Target SBPF architecture (`"v0"`, `"v1"`, `"v2"`, `"v3"`, or `"v4"`).
+	#[serde(alias = "sbpf-arch")]
+	pub sbpf_arch: Option<String>,
+	/// Rust compiler version pinned for `sbpf-linker` or audit metadata.
+	#[serde(alias = "rust-version")]
+	pub rust_version: Option<String>,
+	/// Optional prebuilt OCI builder image reference (preferably `@sha256:...`).
+	#[serde(alias = "builder-image")]
+	pub builder_image: Option<String>,
 }
 
 /// Write-lock settings from the `[locks]` table, read by `pina locks`.
@@ -466,6 +501,22 @@ impl Project {
 		}
 
 		Ok(read_project_config(&config_path)?.locks)
+	}
+
+	/// Read the `[verify]` table from the project's configuration file.
+	///
+	/// A project discovered without a configuration file uses the defaults.
+	///
+	/// # Errors
+	///
+	/// Returns an error when the configuration file cannot be read or parsed.
+	pub fn verify_config(&self) -> Result<VerifyConfig, ProjectError> {
+		let config_path = self.root.join(CONFIG_FILE_NAME);
+		if !config_path.is_file() {
+			return Ok(VerifyConfig::default());
+		}
+
+		Ok(read_project_config(&config_path)?.verify)
 	}
 
 	fn from_config(config_path: &Path) -> Result<Self, ProjectError> {
@@ -4359,5 +4410,39 @@ mode = "overwrite"
 			std::os::unix::fs::symlink(&default_cargo, &linked_dir).unwrap();
 			assert!(cargo_config_dir_needs_metadata(&linked_dir));
 		}
+	}
+
+	#[test]
+	fn verify_config_reads_pina_toml_and_defaults_when_absent() {
+		let temp = TempDir::new().unwrap();
+		let no_cfg_dir = temp.path().join("plain");
+		fs::create_dir_all(no_cfg_dir.join("src")).unwrap();
+		fs::write(
+			no_cfg_dir.join("Cargo.toml"),
+			"[package]\nname = \"plain_prog\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+		)
+		.unwrap();
+		fs::write(no_cfg_dir.join("src/lib.rs"), "").unwrap();
+		let plain = Project::discover(&no_cfg_dir).unwrap();
+		assert_eq!(plain.verify_config().unwrap(), VerifyConfig::default());
+
+		let configured_dir = temp.path().join("configured");
+		fs::create_dir_all(configured_dir.join("src")).unwrap();
+		fs::write(
+			configured_dir.join("Cargo.toml"),
+			"[package]\nname = \"cfg_prog\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+		)
+		.unwrap();
+		fs::write(configured_dir.join("src/lib.rs"), "").unwrap();
+		fs::write(
+			configured_dir.join("pina.toml"),
+			"[verify]\nagave = \"4.4.2\"\nplatform-tools = \"v1.58\"\nsbpf-arch = \"v3\"\n",
+		)
+		.unwrap();
+		let configured = Project::discover(&configured_dir).unwrap();
+		let verify_cfg = configured.verify_config().unwrap();
+		assert_eq!(verify_cfg.agave.as_deref(), Some("4.4.2"));
+		assert_eq!(verify_cfg.platform_tools.as_deref(), Some("v1.58"));
+		assert_eq!(verify_cfg.sbpf_arch.as_deref(), Some("v3"));
 	}
 }

@@ -51,7 +51,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Build the current Pina program for SBF and generate its IDL",
-			"description": "Build the current Pina program for SBF and generate its IDL.\n\nDiscovers the nearest pina.toml or Cargo package, runs the release SBF build, publishes the program at target/deploy/<program>.so, and writes the Codama IDL to target/idl/<program>.json. With --verify, solana-verify performs a deterministic Docker build and Pina records its inputs and hash.",
+			"description": "Build the current Pina program for SBF and generate its IDL.\n\nDiscovers the nearest pina.toml or Cargo package, runs the release SBF build, publishes the program at target/deploy/<program>.so, and writes the Codama IDL to target/idl/<program>.json. With --verify, Pina performs a native air-gapped container build against pinned `anza-xyz/platform-tools` digests and writes a content-addressed in-toto v1 / v2 build record.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -177,8 +177,8 @@
 					"canonical_name": "--verify",
 					"hidden": false,
 					"global": false,
-					"summary": "Build deterministically with solana-verify and Docker instead of Cargo directly",
-					"description": "Build deterministically with solana-verify and Docker instead of Cargo directly.\n\nThe size profile is not applied to a verified build: the artifact has to stay reproducible from its recorded Git revision, so the profile must be declared under `[profile.release]` in the workspace manifest.",
+					"summary": "Build deterministically in Pina's air-gapped hermetic SBF container",
+					"description": "Build deterministically in Pina's air-gapped hermetic SBF container.\n\nThe size profile is not applied to a verified build: the artifact has to stay reproducible from its recorded Git revision, so the profile must be declared under `[profile.release]` in the workspace manifest.",
 					"value": {
 						"kind": "flag",
 						"required": false,
@@ -197,13 +197,106 @@
 					"canonical_name": "--solana-verify",
 					"hidden": false,
 					"global": false,
-					"summary": "solana-verify 0.5.2 executable. Pina does not install it automatically",
+					"summary": "Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": false,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--toolchain-catalog"
+					],
+					"canonical_name": "--toolchain-catalog",
+					"hidden": false,
+					"global": false,
+					"summary": "Custom `toolchain-catalog` JSON file for Day-0 `platform-tools` releases",
 					"value": {
 						"kind": "string",
 						"required": false,
 						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--platform-tools"
+					],
+					"canonical_name": "--platform-tools",
+					"hidden": false,
+					"global": false,
+					"summary": "Override `anza-xyz/platform-tools` version tag (for example `v1.58`)",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--agave"
+					],
+					"canonical_name": "--agave",
+					"hidden": false,
+					"global": false,
+					"summary": "Override target Agave release version (for example `4.4.2`)",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--sbpf-arch"
+					],
+					"canonical_name": "--sbpf-arch",
+					"hidden": false,
+					"global": false,
+					"summary": "Override target SBPF ISA version (`v0`, `v1`, `v2`, `v3`, or `v4`)",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--container-runtime"
+					],
+					"canonical_name": "--container-runtime",
+					"hidden": false,
+					"global": false,
+					"summary": "Container runtime binary (`docker` or `podman`) for native verified builds",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--local-builder"
+					],
+					"canonical_name": "--local-builder",
+					"hidden": false,
+					"global": false,
+					"summary": "Synthesize and cache the deterministic builder image locally instead of pulling",
+					"value": {
+						"kind": "flag",
+						"required": false,
+						"repeatable": false,
 						"variadic": false,
-						"default": "solana-verify"
+						"enum_values": [
+							"true",
+							"false"
+						]
 					}
 				}
 			]
@@ -4324,6 +4417,60 @@
 							"hidden": false,
 							"global": false,
 							"summary": "Emit the versioned `build-audit` JSON document (`schemaVersion: \"1.0.0\"`)",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"verify",
+						"toolchains"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "List pinned `anza-xyz/platform-tools` archives and Agave toolchain mappings",
+					"description": "List pinned `anza-xyz/platform-tools` archives and Agave toolchain mappings.\n\nPrints the built-in decoupled SBF toolchain catalog or validates and prints an operator-supplied Day-0 `--catalog` JSON file against `toolchain-catalog` v1 (`SemVer` fail-closed).",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--catalog"
+							],
+							"canonical_name": "--catalog",
+							"hidden": false,
+							"global": false,
+							"summary": "Optional Day-0 `toolchain-catalog` JSON file to validate and display",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the versioned `toolchain-catalog` JSON document (`schemaVersion: \"1.0.0\"`)",
 							"value": {
 								"kind": "flag",
 								"required": false,
