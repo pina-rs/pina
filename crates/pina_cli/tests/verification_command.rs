@@ -1380,8 +1380,8 @@ fn verify_program_cli_emits_verdict_vsa_and_documented_exit_codes() {
 		listener.set_nonblocking(true).unwrap();
 		let port = listener.local_addr().unwrap().port();
 		let handle = thread::spawn(move || {
-			let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
 			for body in responses {
+				let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
 				let mut stream = loop {
 					match listener.accept() {
 						Ok((stream, _)) => {
