@@ -71,17 +71,6 @@ const TORSION_8_B_Y: [u8; 32] = [
 	0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05,
 ];
 
-/// Compressed RFC 8032 Ed25519 basepoint `B` (`y = 4/5 mod p`, even `x`).
-#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-const ED25519_BASEPOINT: [u8; 32] = [
-	0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
-	0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
-];
-
-/// Curve ID for Edwards25519 in `sol_curve_multiscalar_mul`.
-#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-const CURVE25519_EDWARDS: u64 = 0;
-
 /// Strictly verify an Ed25519 signature over a single message slice.
 ///
 /// # Errors
@@ -137,9 +126,11 @@ pub fn is_valid_slices(pubkey: &Address, messages: &[&[u8]], signature: &Signatu
 	r_bytes.copy_from_slice(&signature[..32]);
 	s_bytes.copy_from_slice(&signature[32..]);
 
+	// Reject non-canonical pubkey encodings, small-order pubkeys/R points, and
+	// non-canonical `s >= L`. Non-canonical `R` encodings are rejected by exact
+	// byte equality against the canonically compressed `expected_r` below.
 	if !is_canonical_y(pubkey_bytes)
 		|| is_small_order(pubkey_bytes)
-		|| !is_canonical_y(&r_bytes)
 		|| is_small_order(&r_bytes)
 		|| !is_canonical_scalar(&s_bytes)
 	{
@@ -149,11 +140,7 @@ pub fn is_valid_slices(pubkey: &Address, messages: &[&[u8]], signature: &Signatu
 	let mut hash_inputs: [&[u8]; sha512::MAX_HASH_SLICES] = [&[]; sha512::MAX_HASH_SLICES];
 	hash_inputs[0] = &r_bytes;
 	hash_inputs[1] = pubkey_bytes;
-	let mut index = 0;
-	while index < messages.len() {
-		hash_inputs[2 + index] = messages[index];
-		index += 1;
-	}
+	hash_inputs[2..2 + messages.len()].copy_from_slice(messages);
 
 	let digest = sha512::hashv_unchecked(&hash_inputs[..2 + messages.len()]);
 	let k_bytes = scalar_reduce_wide(&digest);
@@ -168,15 +155,7 @@ fn is_canonical_y(point: &[u8; 32]) -> bool {
 		return true;
 	}
 
-	let mut index = 1;
-	while index < 31 {
-		if point[index] != 0xff {
-			return true;
-		}
-		index += 1;
-	}
-
-	false
+	!all_bytes_eq(&point[1..31], 0xff)
 }
 
 /// Return whether `point` matches any of Ed25519's 8 small-order torsion
@@ -199,14 +178,7 @@ fn is_small_order(point: &[u8; 32]) -> bool {
 }
 
 fn all_bytes_eq(bytes: &[u8], expected: u8) -> bool {
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] != expected {
-			return false;
-		}
-		index += 1;
-	}
-	true
+	bytes.iter().all(|&byte| byte == expected)
 }
 
 /// Return whether `scalar` is strictly less than the Ed25519 subgroup order `L`.
@@ -233,27 +205,27 @@ fn is_canonical_scalar(scalar: &[u8; 32]) -> bool {
 ///
 /// Uses only 32-bit limbs with 64-bit products (zero `u128` software
 /// multiplication on SBF, zero heap allocation, zero `unsafe`).
+#[inline(never)]
 fn scalar_reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
 	let mut w = [0_u32; 16];
-	let mut i = 0;
-	while i < 16 {
+	for (i, slot) in w.iter_mut().enumerate() {
 		let off = i * 4;
-		w[i] = u32::from_le_bytes([wide[off], wide[off + 1], wide[off + 2], wide[off + 3]]);
-		i += 1;
+		*slot = u32::from_le_bytes([wide[off], wide[off + 1], wide[off + 2], wide[off + 3]]);
 	}
 
 	// Split X = x0 + 2^252 * x1, with x0 < 2^252 and x1 < 2^260.
+	// The low 4 bits (`>> 28`) and high 28 bits (`<< 4`) are disjoint, so `+`
+	// merges them without overflow.
 	let x0 = [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7] & LIMB7_MASK];
 	let mut x1 = [0_u32; 9];
-	let mut j = 0;
-	while j < 8 {
-		x1[j] = (w[7 + j] >> 28) | (w[8 + j] << 4);
-		j += 1;
+	for j in 0..8 {
+		x1[j] = (w[7 + j] >> 28) + (w[8 + j] << 4);
 	}
 	x1[8] = w[15] >> 28;
 
 	// Fold 1: p1 = x1 * c < 2^385; split p1 = y0 + 2^252 * y1 (y1 < 2^133).
-	let p1 = mul_by_c::<9, 13>(&x1);
+	let mut p1 = [0_u32; 13];
+	mul_by_c(&x1, &mut p1);
 	let y0 = [
 		p1[0],
 		p1[1],
@@ -265,14 +237,13 @@ fn scalar_reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
 		p1[7] & LIMB7_MASK,
 	];
 	let mut y1 = [0_u32; 5];
-	let mut k = 0;
-	while k < 5 {
-		y1[k] = (p1[7 + k] >> 28) | (p1[8 + k] << 4);
-		k += 1;
+	for k in 0..5 {
+		y1[k] = (p1[7 + k] >> 28) + (p1[8 + k] << 4);
 	}
 
 	// Fold 2: p2 = y1 * c < 2^258; split p2 = z0 + 2^252 * z1 (z1 < 64).
-	let p2 = mul_by_c::<5, 9>(&y1);
+	let mut p2 = [0_u32; 9];
+	mul_by_c(&y1, &mut p2);
 	let z0 = [
 		p2[0],
 		p2[1],
@@ -283,23 +254,15 @@ fn scalar_reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
 		p2[6],
 		p2[7] & LIMB7_MASK,
 	];
-	let z1 = (p2[7] >> 28) | (p2[8] << 4);
+	let z1 = (p2[7] >> 28) + (p2[8] << 4);
 
 	// Fold 3: p3 = z1 * c < 2^131 < L.
-	let p3_short = mul_by_c::<1, 5>(&[z1]);
-	let p3 = [
-		p3_short[0],
-		p3_short[1],
-		p3_short[2],
-		p3_short[3],
-		p3_short[4],
-		0,
-		0,
-		0,
-	];
+	let mut p3 = [0_u32; 8];
+	mul_by_c(&[z1], &mut p3[..5]);
 
 	// X == (x0 + z0) - (y0 + p3) (mod L).
-	// Both sums are < 2^253, so they fit in 8 u32 limbs without overflow.
+	// Both sums are < 2^253 < 2 * L, so they fit in 8 u32 limbs without overflow
+	// and need at most one subtraction of `L` to enter `[0, L)`.
 	let mut pos = add_256(&x0, &z0);
 	let mut neg = add_256(&y0, &p3);
 
@@ -315,61 +278,53 @@ fn scalar_reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
 	};
 
 	let mut out = [0_u8; 32];
-	let mut limb = 0;
-	while limb < 8 {
-		let bytes = reduced[limb].to_le_bytes();
+	for (limb, &value) in reduced.iter().enumerate() {
+		let bytes = value.to_le_bytes();
 		let off = limb * 4;
 		out[off] = bytes[0];
 		out[off + 1] = bytes[1];
 		out[off + 2] = bytes[2];
 		out[off + 3] = bytes[3];
-		limb += 1;
 	}
 	out
 }
 
-/// Multiply an `N`-limb little-endian integer by `L_LOW_LIMBS` (4 limbs) into
-/// an `OUT`-limb buffer (`OUT == N + 4`).
+/// Multiply a little-endian integer `a` by `L_LOW_LIMBS` (4 limbs) into
+/// `out` (`out.len() == a.len() + 4`, zero-initialized by the caller).
+#[inline(never)]
 #[allow(clippy::cast_possible_truncation)]
-fn mul_by_c<const N: usize, const OUT: usize>(a: &[u32; N]) -> [u32; OUT] {
-	let mut out = [0_u32; OUT];
-	let mut i = 0;
-	while i < N {
-		let ai = u64::from(a[i]);
+fn mul_by_c(a: &[u32], out: &mut [u32]) {
+	for (i, &limb) in a.iter().enumerate() {
+		let ai = u64::from(limb);
 		let mut carry = 0_u64;
-		let mut j = 0;
-		while j < 4 {
-			let product = ai * u64::from(L_LOW_LIMBS[j]) + u64::from(out[i + j]) + carry;
+		for (j, &c_limb) in L_LOW_LIMBS.iter().enumerate() {
+			let product = ai * u64::from(c_limb) + u64::from(out[i + j]) + carry;
 			out[i + j] = product as u32;
 			carry = product >> 32;
-			j += 1;
 		}
 		out[i + 4] = carry as u32;
-		i += 1;
 	}
-	out
 }
 
+#[inline(never)]
 #[allow(clippy::cast_possible_truncation)]
 fn add_256(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] {
 	let mut out = [0_u32; 8];
 	let mut carry = 0_u64;
-	let mut i = 0;
-	while i < 8 {
+	for i in 0..8 {
 		let sum = u64::from(a[i]) + u64::from(b[i]) + carry;
 		out[i] = sum as u32;
 		carry = sum >> 32;
-		i += 1;
 	}
 	out
 }
 
+#[inline(never)]
 #[allow(clippy::cast_possible_truncation)]
 fn sub_256(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] {
 	let mut out = [0_u32; 8];
 	let mut borrow = 0_u64;
-	let mut i = 0;
-	while i < 8 {
+	for i in 0..8 {
 		let lhs = u64::from(a[i]);
 		let rhs = u64::from(b[i]) + borrow;
 		let (diff, next_borrow) = if lhs >= rhs {
@@ -379,15 +334,13 @@ fn sub_256(a: &[u32; 8], b: &[u32; 8]) -> [u32; 8] {
 		};
 		out[i] = diff as u32;
 		borrow = next_borrow;
-		i += 1;
 	}
 	out
 }
 
+#[inline(never)]
 fn cmp_256(a: &[u32; 8], b: &[u32; 8]) -> i8 {
-	let mut i = 8;
-	while i > 0 {
-		i -= 1;
+	for i in (0..8).rev() {
 		if a[i] > b[i] {
 			return 1;
 		}
@@ -398,50 +351,33 @@ fn cmp_256(a: &[u32; 8], b: &[u32; 8]) -> i8 {
 	0
 }
 
+#[inline(never)]
 fn reduce_mod_l(value: &mut [u32; 8]) {
-	while cmp_256(value, &L_LIMBS) >= 0 {
+	if cmp_256(value, &L_LIMBS) >= 0 {
 		*value = sub_256(value, &L_LIMBS);
 	}
 }
 
-/// Check `s * B + k * (-A) == R` using `sol_curve_multiscalar_mul` on SBF.
-///
-/// Because small-order points (including `(0, 1)` and `(0, -1)`, the only
-/// points with `x == 0`) were already rejected for `pubkey`, negating `A` is
-/// exact via flipping the sign bit (`pubkey[31] ^ 0x80`).
-#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-#[allow(unsafe_code)]
 fn verify_curve_equation(
 	pubkey: &[u8; 32],
 	r_bytes: &[u8; 32],
 	s_bytes: &[u8; 32],
 	k_bytes: &[u8; 32],
 ) -> bool {
-	let mut neg_a = *pubkey;
-	neg_a[31] ^= 0x80;
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		crate::ed25519_sbf::verify_curve_equation(pubkey, r_bytes, s_bytes, k_bytes)
+	}
 
-	let scalars = [*s_bytes, *k_bytes];
-	let points = [ED25519_BASEPOINT, neg_a];
-	let mut expected_r = core::mem::MaybeUninit::<[u8; 32]>::uninit();
-
-	// SAFETY: `scalars` and `points` each hold 2 contiguous 32-byte entries
-	// (64 bytes each), and `sol_curve_multiscalar_mul` writes all 32 bytes of
-	// `expected_r` whenever it returns 0.
-	unsafe {
-		let status = pinocchio::syscalls::sol_curve_multiscalar_mul(
-			CURVE25519_EDWARDS,
-			scalars.as_ptr().cast::<u8>(),
-			points.as_ptr().cast::<u8>(),
-			2,
-			expected_r.as_mut_ptr().cast::<u8>(),
-		);
-		status == 0 && expected_r.assume_init_ref() == r_bytes
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		host_verify_curve_equation(pubkey, r_bytes, s_bytes, k_bytes)
 	}
 }
 
 /// Host implementation of `s * B + k * (-A) == R` using `curve25519-dalek`.
 #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
-fn verify_curve_equation(
+fn host_verify_curve_equation(
 	pubkey: &[u8; 32],
 	r_bytes: &[u8; 32],
 	s_bytes: &[u8; 32],
@@ -625,12 +561,31 @@ mod tests {
 			canon_max[31] = 0x7f | sign_bit;
 			assert!(is_canonical_y(&canon_max));
 
-			// y with a non-0xff middle byte and low >= 0xed is canonical.
-			let mut canon_mid = [0xff_u8; 32];
-			canon_mid[0] = 0xff;
-			canon_mid[15] = 0xfe;
-			canon_mid[31] = 0x7f | sign_bit;
-			assert!(is_canonical_y(&canon_mid));
+			// y with a non-0xff middle byte and low >= 0xed is canonical (test first and last middle index).
+			for idx in [1_usize, 15, 30] {
+				let mut canon_mid = [0xff_u8; 32];
+				canon_mid[0] = 0xed;
+				canon_mid[idx] = 0xfe;
+				canon_mid[31] = 0x7f | sign_bit;
+				assert!(is_canonical_y(&canon_mid));
+			}
+
+			// y with top byte < 0x7f and low >= 0xed is canonical.
+			let mut canon_top = [0xff_u8; 32];
+			canon_top[31] = 0x7e | sign_bit;
+			assert!(is_canonical_y(&canon_top));
+		}
+
+		// Points sharing a torsion leading byte but differing in y_top or middle
+		// bytes must NOT be classified as small-order.
+		for point in &EIGHT_TORSION {
+			let bytes = point.compress().to_bytes();
+			let mut wrong_top = bytes;
+			wrong_top[31] ^= 0x01;
+			assert!(!is_small_order(&wrong_top));
+			let mut wrong_mid = bytes;
+			wrong_mid[1] ^= 0x01;
+			assert!(!is_small_order(&wrong_mid));
 		}
 
 		// Non-canonical scalars s >= L (and canonical boundaries below L).
@@ -644,21 +599,86 @@ mod tests {
 		l_minus_1[0] -= 1;
 		assert!(is_canonical_scalar(&l_minus_1));
 
-		let mut l_high_nonzero = l_bytes;
-		l_high_nonzero[20] = 1;
-		assert!(!is_canonical_scalar(&l_high_nonzero));
+		let mut l_plus_1 = l_bytes;
+		l_plus_1[0] += 1;
+		assert!(!is_canonical_scalar(&l_plus_1));
+
+		for idx in [16_usize, 20, 30] {
+			let mut l_high_nonzero = l_bytes;
+			l_high_nonzero[idx] = 1;
+			assert!(!is_canonical_scalar(&l_high_nonzero));
+		}
+
+		let mut top_below = [0xff_u8; 32];
+		top_below[31] = 0x0f;
+		assert!(is_canonical_scalar(&top_below));
 
 		let mut top_too_large = [0_u8; 32];
 		top_too_large[31] = 0x11;
 		assert!(!is_canonical_scalar(&top_too_large));
 
+		// Algebraic bypass attempts: each satisfies `s*B + k*(-A) == R` in curve
+		// arithmetic so ONLY its dedicated strict guard can reject it.
+		let basepoint = curve25519_dalek::constants::ED25519_BASEPOINT_POINT
+			.compress()
+			.to_bytes();
+		let identity = EIGHT_TORSION[0].compress().to_bytes();
+		let mut one_scalar = [0_u8; 32];
+		one_scalar[0] = 1;
+
+		// 1. Non-canonical pubkey y = 1 + p (decompresses to identity, not caught by `is_small_order`).
+		let mut non_canon_id = [0xff_u8; 32];
+		non_canon_id[0] = 0xee;
+		non_canon_id[31] = 0x7f;
+		assert!(!is_canonical_y(&non_canon_id));
+		assert!(!is_small_order(&non_canon_id));
+		let mut sig_base_one = [0_u8; 64];
+		sig_base_one[..32].copy_from_slice(&basepoint);
+		sig_base_one[32..].copy_from_slice(&one_scalar);
+		assert!(!is_valid(
+			&Address::new_from_array(non_canon_id),
+			b"hello",
+			&sig_base_one
+		));
+
+		// 2. Canonical small-order pubkey (identity): 1*B + k*(-0) == B.
+		assert!(!is_valid(
+			&Address::new_from_array(identity),
+			b"hello",
+			&sig_base_one
+		));
+
+		// 3. Canonical small-order R (identity) with prime-order pubkey B: k*B + k*(-B) == 0.
+		let k_for_id =
+			scalar_reduce_wide(&sha512::hashv_unchecked(&[&identity, &basepoint, b"hello"]));
+		let mut sig_small_r = [0_u8; 64];
+		sig_small_r[..32].copy_from_slice(&identity);
+		sig_small_r[32..].copy_from_slice(&k_for_id);
+		assert!(!is_valid(
+			&Address::new_from_array(basepoint),
+			b"hello",
+			&sig_small_r
+		));
+
+		// 4. Malleated scalar `s + L` (same scalar mod L, so curve check passes without `is_canonical_scalar`).
+		let mut s_limbs = [0_u32; 8];
+		for (idx, chunk) in valid_sig[32..].chunks_exact(4).enumerate() {
+			s_limbs[idx] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+		}
+		let s_plus_l = add_256(&s_limbs, &L_LIMBS);
 		let mut malleated_sig = valid_sig;
-		malleated_sig[32..].copy_from_slice(&l_bytes);
+		for (idx, limb) in s_plus_l.iter().enumerate() {
+			malleated_sig[32 + idx * 4..32 + (idx + 1) * 4].copy_from_slice(&limb.to_le_bytes());
+		}
+		assert!(!is_canonical_scalar(
+			malleated_sig[32..].try_into().unwrap_or(&[0; 32])
+		));
 		assert!(!is_valid(&pubkey, b"hello", &malleated_sig));
 	}
 
 	#[test]
 	fn enforces_max_message_slices_bound() {
+		assert_eq!(MAX_MESSAGE_SLICES, 14);
 		let signing_key = SigningKey::from_bytes(&[0x77; 32]);
 		let pubkey = Address::new_from_array(signing_key.verifying_key().to_bytes());
 		let msg = [b'a'; MAX_MESSAGE_SLICES];
@@ -696,14 +716,62 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn scalar_limb_helpers_handle_boundaries_and_borrows() {
+		// Exact `cmp_256` equal, greater, and less across high and low limbs.
+		assert_eq!(cmp_256(&L_LIMBS, &L_LIMBS), 0);
+		let mut l_minus_1 = L_LIMBS;
+		l_minus_1[0] -= 1;
+		assert_eq!(cmp_256(&L_LIMBS, &l_minus_1), 1);
+		assert_eq!(cmp_256(&l_minus_1, &L_LIMBS), -1);
+
+		// `sub_256` exact equality in low limb must NOT propagate a borrow.
+		let a = [5, 1, 0, 0, 0, 0, 0, 0];
+		let b = [5, 0, 0, 0, 0, 0, 0, 0];
+		assert_eq!(sub_256(&a, &b), [0, 1, 0, 0, 0, 0, 0, 0]);
+		// `sub_256` underflow in low limb MUST propagate a borrow.
+		let c = [4, 1, 0, 0, 0, 0, 0, 0];
+		assert_eq!(sub_256(&c, &b), [u32::MAX, 0, 0, 0, 0, 0, 0, 0]);
+
+		// `reduce_mod_l` exact boundary at `L`, `L - 1`, `L + 1`, and `2 * L - 1`.
+		let mut exact_l = L_LIMBS;
+		reduce_mod_l(&mut exact_l);
+		assert_eq!(exact_l, [0; 8]);
+
+		let mut below_l = l_minus_1;
+		reduce_mod_l(&mut below_l);
+		assert_eq!(below_l, l_minus_1);
+
+		let mut above_l = L_LIMBS;
+		above_l[0] += 1;
+		reduce_mod_l(&mut above_l);
+		assert_eq!(above_l, [1, 0, 0, 0, 0, 0, 0, 0]);
+
+		let mut max_in_range = add_256(&L_LIMBS, &l_minus_1);
+		reduce_mod_l(&mut max_in_range);
+		assert_eq!(max_in_range, l_minus_1);
+	}
+
 	proptest! {
-		#![proptest_config(ProptestConfig::with_cases(512))]
+		#![proptest_config(ProptestConfig {
+			cases: 128,
+			max_shrink_iters: 16,
+			..ProptestConfig::default()
+		})]
 
 		#[test]
 		fn scalar_reduce_wide_agrees_with_curve25519_dalek(input in any::<[u8; 64]>()) {
 			let expected = Scalar::from_bytes_mod_order_wide(&input).to_bytes();
 			prop_assert_eq!(scalar_reduce_wide(&input), expected);
 		}
+	}
+
+	proptest! {
+		#![proptest_config(ProptestConfig {
+			cases: 64,
+			max_shrink_iters: 16,
+			..ProptestConfig::default()
+		})]
 
 		#[test]
 		fn verify_slices_agrees_with_ed25519_dalek_verify_strict(

@@ -16,20 +16,20 @@ import { MULTISIG_PROGRAM_PROGRAM_ADDRESS } from "./programs";
  * Compute units `configInitialize` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const CONFIG_INITIALIZE_MEASURED_COMPUTE_UNITS = 2209;
+export const CONFIG_INITIALIZE_MEASURED_COMPUTE_UNITS = 2155;
 
 /**
  * Compute unit limit to request for a transaction carrying `configInitialize`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const CONFIG_INITIALIZE_COMPUTE_UNIT_LIMIT = 3000;
+export const CONFIG_INITIALIZE_COMPUTE_UNIT_LIMIT = 2900;
 
 /**
  * Compute units `configUpdate` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const CONFIG_UPDATE_MEASURED_COMPUTE_UNITS = 548;
+export const CONFIG_UPDATE_MEASURED_COMPUTE_UNITS = 519;
 
 /**
  * Compute unit limit to request for a transaction carrying `configUpdate`: the
@@ -42,59 +42,59 @@ export const CONFIG_UPDATE_COMPUTE_UNIT_LIMIT = 1000;
  * Compute units `multisigCreate` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const MULTISIG_CREATE_MEASURED_COMPUTE_UNITS = 3956;
+export const MULTISIG_CREATE_MEASURED_COMPUTE_UNITS = 2908;
 
 /**
  * Compute unit limit to request for a transaction carrying `multisigCreate`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const MULTISIG_CREATE_COMPUTE_UNIT_LIMIT = 5100;
+export const MULTISIG_CREATE_COMPUTE_UNIT_LIMIT = 3800;
 
 /**
  * Compute units `proposalCreate` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_CREATE_MEASURED_COMPUTE_UNITS = 6306;
+export const PROPOSAL_CREATE_MEASURED_COMPUTE_UNITS = 5984;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalCreate`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const PROPOSAL_CREATE_COMPUTE_UNIT_LIMIT = 7900;
+export const PROPOSAL_CREATE_COMPUTE_UNIT_LIMIT = 7500;
 
 /**
  * Compute units `proposalActivate` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_ACTIVATE_MEASURED_COMPUTE_UNITS = 2624;
+export const PROPOSAL_ACTIVATE_MEASURED_COMPUTE_UNITS = 2128;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalActivate`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const PROPOSAL_ACTIVATE_COMPUTE_UNIT_LIMIT = 3500;
+export const PROPOSAL_ACTIVATE_COMPUTE_UNIT_LIMIT = 2900;
 
 /**
  * Compute units `proposalApprove` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_APPROVE_MEASURED_COMPUTE_UNITS = 2205;
+export const PROPOSAL_APPROVE_MEASURED_COMPUTE_UNITS = 2152;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalApprove`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const PROPOSAL_APPROVE_COMPUTE_UNIT_LIMIT = 3000;
+export const PROPOSAL_APPROVE_COMPUTE_UNIT_LIMIT = 2900;
 
 /**
  * Compute units `proposalReject` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_REJECT_MEASURED_COMPUTE_UNITS = 2224;
+export const PROPOSAL_REJECT_MEASURED_COMPUTE_UNITS = 2175;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalReject`: the
@@ -107,20 +107,20 @@ export const PROPOSAL_REJECT_COMPUTE_UNIT_LIMIT = 3000;
  * Compute units `proposalRevoke` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_REVOKE_MEASURED_COMPUTE_UNITS = 2188;
+export const PROPOSAL_REVOKE_MEASURED_COMPUTE_UNITS = 2152;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalRevoke`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const PROPOSAL_REVOKE_COMPUTE_UNIT_LIMIT = 3000;
+export const PROPOSAL_REVOKE_COMPUTE_UNIT_LIMIT = 2900;
 
 /**
  * Compute units `proposalCancel` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_CANCEL_MEASURED_COMPUTE_UNITS = 2147;
+export const PROPOSAL_CANCEL_MEASURED_COMPUTE_UNITS = 2105;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalCancel`: the
@@ -133,20 +133,20 @@ export const PROPOSAL_CANCEL_COMPUTE_UNIT_LIMIT = 2900;
  * Compute units `vaultExecute` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const VAULT_EXECUTE_MEASURED_COMPUTE_UNITS = 5495;
+export const VAULT_EXECUTE_MEASURED_COMPUTE_UNITS = 4997;
 
 /**
  * Compute unit limit to request for a transaction carrying `vaultExecute`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const VAULT_EXECUTE_COMPUTE_UNIT_LIMIT = 6900;
+export const VAULT_EXECUTE_COMPUTE_UNIT_LIMIT = 6300;
 
 /**
  * Compute units `configExecute` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const CONFIG_EXECUTE_MEASURED_COMPUTE_UNITS = 7774;
+export const CONFIG_EXECUTE_MEASURED_COMPUTE_UNITS = 7751;
 
 /**
  * Compute unit limit to request for a transaction carrying `configExecute`: the
@@ -159,53 +159,53 @@ export const CONFIG_EXECUTE_COMPUTE_UNIT_LIMIT = 9700;
  * Compute units `configAuthorityExecute` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const CONFIG_AUTHORITY_EXECUTE_MEASURED_COMPUTE_UNITS = 2682;
+export const CONFIG_AUTHORITY_EXECUTE_MEASURED_COMPUTE_UNITS = 2317;
 
 /**
  * Compute unit limit to request for a transaction carrying `configAuthorityExecute`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const CONFIG_AUTHORITY_EXECUTE_COMPUTE_UNIT_LIMIT = 3600;
+export const CONFIG_AUTHORITY_EXECUTE_COMPUTE_UNIT_LIMIT = 3100;
 
 /**
  * Compute units `spendingLimitUse` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const SPENDING_LIMIT_USE_MEASURED_COMPUTE_UNITS = 4383;
+export const SPENDING_LIMIT_USE_MEASURED_COMPUTE_UNITS = 4050;
 
 /**
  * Compute unit limit to request for a transaction carrying `spendingLimitUse`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const SPENDING_LIMIT_USE_COMPUTE_UNIT_LIMIT = 5600;
+export const SPENDING_LIMIT_USE_COMPUTE_UNIT_LIMIT = 5200;
 
 /**
  * Compute units `proposalClose` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_CLOSE_MEASURED_COMPUTE_UNITS = 1585;
+export const PROPOSAL_CLOSE_MEASURED_COMPUTE_UNITS = 1501;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalClose`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const PROPOSAL_CLOSE_COMPUTE_UNIT_LIMIT = 2300;
+export const PROPOSAL_CLOSE_COMPUTE_UNIT_LIMIT = 2200;
 
 /**
  * Compute units `proposalApproveSigned` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const PROPOSAL_APPROVE_SIGNED_MEASURED_COMPUTE_UNITS = 75886;
+export const PROPOSAL_APPROVE_SIGNED_MEASURED_COMPUTE_UNITS = 81872;
 
 /**
  * Compute unit limit to request for a transaction carrying `proposalApproveSigned`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const PROPOSAL_APPROVE_SIGNED_COMPUTE_UNIT_LIMIT = 91400;
+export const PROPOSAL_APPROVE_SIGNED_COMPUTE_UNIT_LIMIT = 98600;
 
 /** The most compute units a transaction may request. */
 const MAX_COMPUTE_UNIT_LIMIT = 1400000;

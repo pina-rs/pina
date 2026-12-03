@@ -11,12 +11,12 @@
 pub const SPENDING_LIMIT_USE_DISCRIMINATOR: u8 = 13u8;
 /// Compute units `SpendingLimitUse` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const SPENDING_LIMIT_USE_MEASURED_COMPUTE_UNITS: u32 = 4383;
+pub const SPENDING_LIMIT_USE_MEASURED_COMPUTE_UNITS: u32 = 4050;
 /// Compute unit limit to request for a transaction carrying `SpendingLimitUse`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to
 /// `set_compute_unit_limit_instruction`.
-pub const SPENDING_LIMIT_USE_COMPUTE_UNIT_LIMIT: u32 = 5600;
+pub const SPENDING_LIMIT_USE_COMPUTE_UNIT_LIMIT: u32 = 5200;
 
 /// Accounts.
 #[derive(Clone, Debug)]

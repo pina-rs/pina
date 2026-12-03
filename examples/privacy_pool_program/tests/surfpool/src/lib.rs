@@ -1196,7 +1196,7 @@ fn signed_batch_custodian_disclosure_approval_in_v1_transaction() {
 		s.program.fund(&rel.pubkey(), 1_000_000_000).unwrap();
 
 		// File a Tier-0 consent disclosure request and have the note view key grant consent.
-		let nonce = 11_u64;
+		let nonce = 1_u64;
 		let path_bytes = s.tree.witness_bytes(0);
 		let (req_key, req_bump) = request_pda(&req.pubkey(), nonce);
 		let commitment = s.note.commitment_bytes();
@@ -1354,6 +1354,129 @@ fn signed_batch_custodian_disclosure_approval_in_v1_transaction() {
 		let expected_scope =
 			disclosure_scope_hash(&commitment, &pina_address(&req.pubkey()), nonce);
 		assert_eq!(&log_acc.data[43..75], &expected_scope[..]);
+
+		// Second request (nonce = 2): verify below-threshold partial signed
+		// approval updates the approval bitmap while keeping STATUS_PENDING and
+		// not appending to DisclosureLog until the second custodian signs.
+		let nonce_2 = 2_u64;
+		let (req_key_2, req_bump_2) = request_pda(&req.pubkey(), nonce_2);
+		let mut req_data_2 = vec![0_u8; RequestDisclosureIx::SIZE];
+		RequestDisclosureIx::initialize(&mut req_data_2, |ix| {
+			ix.bump = req_bump_2;
+			ix.nonce.set(nonce_2);
+			ix.tier = TIER_CONSENT;
+			ix.commitment = commitment;
+			ix.view_pubkey = s.note.view_pubkey;
+			ix.leaf_index.set(0);
+			ix.path_elements = path_bytes;
+			ix.notice_len = 8;
+			ix.notice = [0xC2; 96];
+			ix.legal_basis_hash = [0; 32];
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_instructions(
+				&[
+					Instruction::new_with_bytes(
+						pid,
+						&req_data_2,
+						vec![
+							AccountMeta::new(req.pubkey(), true),
+							AccountMeta::new_readonly(config_pda().0, false),
+							AccountMeta::new_readonly(requesters_pda().0, false),
+							AccountMeta::new_readonly(tree_pda().0, false),
+							AccountMeta::new(req_key_2, false),
+							AccountMeta::new_readonly(system(), false),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&grant,
+						vec![
+							AccountMeta::new(req_key_2, false),
+							AccountMeta::new_readonly(viewer.pubkey(), true),
+						],
+					),
+				],
+				&[&req, &viewer],
+			)
+			.unwrap();
+
+		let message_2 = approve_disclosure_message(
+			&pina_address(&config_pda().0),
+			&pina_address(&req_key_2),
+			&commitment,
+			&pina_address(&req.pubkey()),
+			nonce_2,
+			TIER_CONSENT,
+		);
+		let sig_2_a: [u8; 64] = custodian_a()
+			.sign_message(&message_2)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let sig_2_c: [u8; 64] = custodian_c()
+			.sign_message(&message_2)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let accounts_2 = vec![
+			AccountMeta::new_readonly(config_pda().0, false),
+			AccountMeta::new_readonly(custodians_pda().0, false),
+			AccountMeta::new(req_key_2, false),
+			AccountMeta::new(log_pda().0, false),
+			AccountMeta::new_readonly(clock(), false),
+		];
+
+		// 1-of-2 partial approval: remains STATUS_PENDING, log count stays 1.
+		let mut partial_ix = vec![0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut partial_ix, |ix| {
+			ix.approval_count = 1;
+			ix.custodian_indices = [0, 0, 0];
+			ix.signatures[..64].copy_from_slice(&sig_2_a);
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&partial_ix,
+				accounts_2.clone(),
+			))
+			.unwrap_or_else(|error| panic!("partial 1-of-2 signed disclosure approval: {error:?}"));
+
+		let req_acc_2 = s.program.account(&req_key_2).unwrap();
+		let req_state_2 = DisclosureRequest::try_from_bytes(&req_acc_2.data).unwrap();
+		assert_eq!(req_state_2.status, STATUS_PENDING);
+		assert_eq!(req_state_2.approvals, 0b001);
+		let log_acc_mid = s.program.account(&log_pda().0).unwrap();
+		let log_state_mid = DisclosureLog::try_from_bytes(&log_acc_mid.data).unwrap();
+		assert_eq!(log_state_mid.count.get(), 1);
+
+		// Second custodian completes the 2-of-3 threshold: executes and appends log entry #2.
+		let mut finish_ix = vec![0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut finish_ix, |ix| {
+			ix.approval_count = 1;
+			ix.custodian_indices = [2, 0, 0];
+			ix.signatures[..64].copy_from_slice(&sig_2_c);
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_instruction(Instruction::new_with_bytes(pid, &finish_ix, accounts_2))
+			.unwrap_or_else(|error| {
+				panic!("second custodian signed disclosure approval: {error:?}")
+			});
+
+		let req_acc_2 = s.program.account(&req_key_2).unwrap();
+		let req_state_2 = DisclosureRequest::try_from_bytes(&req_acc_2.data).unwrap();
+		assert_eq!(req_state_2.status, STATUS_EXECUTED);
+		assert_eq!(req_state_2.approvals, 0b101);
+		let log_acc_end = s.program.account(&log_pda().0).unwrap();
+		let log_state_end = DisclosureLog::try_from_bytes(&log_acc_end.data).unwrap();
+		assert_eq!(log_state_end.count.get(), 2);
 
 		s.program.stop().unwrap();
 	});

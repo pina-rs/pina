@@ -545,14 +545,6 @@ expression: report
       "seeds": []
     },
     {
-      "id": "caller:proposal_approve_signed.proposal",
-      "name": "proposal",
-      "class": "caller",
-      "address": null,
-      "pda": null,
-      "seeds": []
-    },
-    {
       "id": "caller:proposal_approve_signed.clock",
       "name": "clock",
       "class": "caller",
@@ -1157,7 +1149,7 @@ expression: report
       "name": "proposal_approve_signed",
       "writes": [
         {
-          "node": "caller:proposal_approve_signed.proposal",
+          "node": "pda:proposal",
           "slot": "proposal",
           "signer": false,
           "optional": false
@@ -1492,6 +1484,16 @@ expression: report
     },
     {
       "instructions": [
+        "proposal_create",
+        "proposal_approve_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:proposal"
+      ]
+    },
+    {
+      "instructions": [
         "proposal_activate",
         "config_execute"
       ],
@@ -1623,6 +1625,16 @@ expression: report
     },
     {
       "instructions": [
+        "vault_execute",
+        "proposal_approve_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:proposal"
+      ]
+    },
+    {
+      "instructions": [
         "config_execute",
         "config_execute"
       ],
@@ -1649,7 +1661,8 @@ expression: report
       ],
       "kind": "may",
       "nodes": [
-        "pda:multisig"
+        "pda:multisig",
+        "pda:proposal"
       ]
     },
     {
@@ -1680,6 +1693,16 @@ expression: report
       "kind": "may",
       "nodes": [
         "pda:spending_limit"
+      ]
+    },
+    {
+      "instructions": [
+        "proposal_approve_signed",
+        "proposal_approve_signed"
+      ],
+      "kind": "may",
+      "nodes": [
+        "pda:proposal"
       ]
     }
   ],

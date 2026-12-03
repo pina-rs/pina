@@ -664,6 +664,20 @@
 						},
 						{
 							"kind": "structFieldTypeNode",
+							"name": "approvalEpoch",
+							"docs": [
+								"Monotonic approval epoch bumped on every [`MultisigInstruction::ProposalRevoke`].",
+								"Off-chain signatures commit to this epoch so a revoked signature can",
+								"never be replayed to re-approve the proposal."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u32",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
 							"name": "ephemeralBumps",
 							"docs": [
 								"Ephemeral signer bumps, one per ephemeral PDA, for vault proposals."
@@ -687,7 +701,7 @@
 											"strategy": "preOffset",
 											"type": {
 												"kind": "preOffsetTypeNode",
-												"offset": 103,
+												"offset": 107,
 												"strategy": "absolute",
 												"type": {
 													"kind": "numberTypeNode",
@@ -721,7 +735,7 @@
 										"strategy": "preOffset",
 										"type": {
 											"kind": "preOffsetTypeNode",
-											"offset": 104,
+											"offset": 108,
 											"strategy": "absolute",
 											"type": {
 												"kind": "numberTypeNode",
@@ -754,7 +768,7 @@
 										"strategy": "preOffset",
 										"type": {
 											"kind": "preOffsetTypeNode",
-											"offset": 106,
+											"offset": 110,
 											"strategy": "absolute",
 											"type": {
 												"kind": "numberTypeNode",
@@ -1191,8 +1205,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 3000,
-							"measured": 2209
+							"limit": 2900,
+							"measured": 2155
 						}
 					}
 				]
@@ -1309,7 +1323,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 1000,
-							"measured": 548
+							"measured": 519
 						}
 					}
 				]
@@ -1517,8 +1531,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5100,
-							"measured": 3956
+							"limit": 3800,
+							"measured": 2908
 						}
 					}
 				]
@@ -1940,8 +1954,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 7900,
-							"measured": 6306
+							"limit": 7500,
+							"measured": 5984
 						}
 					}
 				]
@@ -2018,8 +2032,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 3500,
-							"measured": 2624
+							"limit": 2900,
+							"measured": 2128
 						}
 					}
 				]
@@ -2096,8 +2110,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 3000,
-							"measured": 2205
+							"limit": 2900,
+							"measured": 2152
 						}
 					}
 				]
@@ -2175,7 +2189,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 3000,
-							"measured": 2224
+							"measured": 2175
 						}
 					}
 				]
@@ -2252,8 +2266,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 3000,
-							"measured": 2188
+							"limit": 2900,
+							"measured": 2152
 						}
 					}
 				]
@@ -2331,7 +2345,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 2900,
-							"measured": 2147
+							"measured": 2105
 						}
 					}
 				]
@@ -2419,8 +2433,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 6900,
-							"measured": 5495
+							"limit": 6300,
+							"measured": 4997
 						}
 					}
 				]
@@ -2540,7 +2554,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 9700,
-							"measured": 7774
+							"measured": 7751
 						}
 					}
 				]
@@ -2672,8 +2686,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 3600,
-							"measured": 2682
+							"limit": 3100,
+							"measured": 2317
 						}
 					}
 				]
@@ -2829,8 +2843,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5600,
-							"measured": 4383
+							"limit": 5200,
+							"measured": 4050
 						}
 					}
 				]
@@ -2912,8 +2926,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 2300,
-							"measured": 1585
+							"limit": 2200,
+							"measured": 1501
 						}
 					}
 				]
@@ -3031,8 +3045,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 91400,
-							"measured": 75886
+							"limit": 98600,
+							"measured": 81872
 						}
 					}
 				]

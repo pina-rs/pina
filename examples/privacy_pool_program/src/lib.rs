@@ -72,9 +72,6 @@ const SEED_VKEY: &[u8] = b"privacy-pool-vkey";
 /// Loader that owns the deployment's `ProgramData` and upgrade authority.
 const UPGRADEABLE_LOADER: Address = address!("BPFLoaderUpgradeab1e11111111111111111111111");
 
-/// Accepted SPL token programs for [`AssetVault`] registration.
-const SPL_PROGRAM_IDS: [Address; 2] = [token::ID, token_2022::ID];
-
 /// Frontier Merkle tree depth: `2^16 = 65,536` leaves in 512 bytes of frontier.
 pub const TREE_DEPTH: usize = 16;
 
@@ -838,10 +835,10 @@ pub fn encode_log_entry(
 	let entry = out
 		.get_mut(..LOG_ENTRY_BYTES)
 		.ok_or(PrivacyPoolError::BufferOverflow)?;
-	entry.fill(0);
 	entry[..32].copy_from_slice(requester.as_ref());
 	entry[32..64].copy_from_slice(scope_hash);
 	entry[64] = tier;
+	entry[65..72].fill(0);
 	entry[72..80].copy_from_slice(&nonce.to_le_bytes());
 	entry[80..88].copy_from_slice(&timestamp.to_le_bytes());
 	Ok(())
@@ -1688,9 +1685,12 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = DepositIx::try_from_bytes(data)?;
 
-		self.depositor.assert_signer()?.assert_writable()?;
+		const POOL_VAULT_PDA: Address = find_program_address_const(&[SEED_VAULT], &ID).0;
+
+		self.depositor.assert_signer()?;
 		self.system_program.assert_address(&system::ID)?;
-		PoolVault::assert_seeds(self.pool_vault, &ID)?;
+		self.pool_vault.assert_address(&POOL_VAULT_PDA)?;
+		let _ = self.pool_vault.as_account::<PoolVault>(&ID)?;
 		check_not_paused(self.pool_config)?;
 
 		let amount = args.amount.get();
@@ -2015,28 +2015,36 @@ impl<'a> ProcessAccountInfos<'a> for RegisterAssetAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = RegisterAssetIx::try_from_bytes(data)?;
 
-		self.payer.assert_signer()?.assert_writable()?;
+		self.payer.assert_signer()?;
 		self.system_program.assert_address(&system::ID)?;
-		self.token_program.assert_addresses(&SPL_PROGRAM_IDS)?;
-		let token_program = *self.token_program.address();
+		let token_program = self.token_program.address();
 
 		// Validate mint (rejecting Token-2022 extensions such as transfer fees
 		// or hooks that would break shielded pool accounting) and confirm the
 		// escrow token account belongs to this mint and is controlled by the
 		// `AssetVault` PDA.
-		let mint = self
-			.mint
-			.as_token_mint_for_program(&token_program)?
-			.assert_no_extensions()?;
-		drop(mint);
-		let vault_ta = self
-			.vault_token_account
-			.as_token_account_for_program(&token_program)?;
-		if vault_ta.mint() != self.mint.address() || vault_ta.owner() != self.asset_vault.address()
-		{
-			return Err(PrivacyPoolError::InvalidAssetVault.into());
+		if token_program == &token::ID {
+			let _ = self.mint.as_token_mint()?;
+			let vault_ta = self.vault_token_account.as_token_account()?;
+			if vault_ta.mint() != self.mint.address()
+				|| vault_ta.owner() != self.asset_vault.address()
+			{
+				return Err(PrivacyPoolError::InvalidAssetVault.into());
+			}
+		} else if token_program == &token_2022::ID {
+			let _ = self
+				.mint
+				.as_token_mint_for_program(token_program)?
+				.assert_no_extensions()?;
+			let vault_ta = self.vault_token_account.as_token_2022_account()?;
+			if vault_ta.base.mint() != self.mint.address()
+				|| vault_ta.base.owner() != self.asset_vault.address()
+			{
+				return Err(PrivacyPoolError::InvalidAssetVault.into());
+			}
+		} else {
+			return Err(ProgramError::IncorrectProgramId);
 		}
-		drop(vault_ta);
 
 		CreateProgramAccountWithBump {
 			account: self.asset_vault,
@@ -2048,7 +2056,7 @@ impl<'a> ProcessAccountInfos<'a> for RegisterAssetAccounts<'a> {
 		.invoke_with::<AssetVault>(|vault| {
 			vault.bump = args.bump;
 			vault.mint = *self.mint.address();
-			vault.token_program = token_program;
+			vault.token_program = *token_program;
 			vault.vault_token_account = *self.vault_token_account.address();
 			Ok(())
 		})
@@ -2432,6 +2440,7 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureAccounts<'a> {
 		let _args = ApproveDisclosureIx::try_from_bytes(data)?;
 		self.custodian.assert_signer()?;
 
+		let custodian = self.custodian.address().as_array();
 		let slot = {
 			let registry = self
 				.custodian_registry
@@ -2441,7 +2450,7 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureAccounts<'a> {
 				.as_chunks::<32>()
 				.0
 				.iter()
-				.position(|key| key == self.custodian.address().as_ref())
+				.position(|key| key == custodian)
 		};
 		let slot = slot.ok_or(PrivacyPoolError::NotACustodian)?;
 		let bit = 1_u8 << slot;
@@ -2452,54 +2461,52 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureAccounts<'a> {
 		};
 		let now = clock_timestamp(self.clock)?;
 
-		let (requester, commitment, nonce, tier);
-		{
-			let mut request = self
-				.disclosure_request
-				.as_account_mut::<DisclosureRequest>(&ID)?;
-			let status = request.status;
-			let granted = request.granted;
-			let deadline = request.challenge_deadline;
-			let approvals = request.approvals;
-			tier = request.tier;
+		let mut request = self
+			.disclosure_request
+			.as_account_mut::<DisclosureRequest>(&ID)?;
+		let status = request.status;
+		let granted = request.granted;
+		let deadline = request.challenge_deadline;
+		let approvals = request.approvals;
+		let tier = request.tier;
 
-			if status != STATUS_PENDING && status != STATUS_RESOLVED {
-				return Err(PrivacyPoolError::InvalidRequestStatus.into());
-			}
-			match tier {
-				TIER_CONSENT => {
-					if granted == 0 {
-						return Err(PrivacyPoolError::ConsentRequired.into());
-					}
-				}
-				TIER_VERIFIED => {
-					if status == STATUS_PENDING && now < deadline.get() {
-						return Err(PrivacyPoolError::ChallengeWindowOpen.into());
-					}
-				}
-				TIER_COMPELLED => {}
-				_ => return Err(PrivacyPoolError::InvalidTier.into()),
-			}
-
-			if approvals & bit != 0 {
-				return Err(PrivacyPoolError::AlreadyApproved.into());
-			}
-			let next_approvals = approvals | bit;
-			request.approvals = next_approvals;
-
-			if next_approvals.count_ones() < threshold {
-				return Ok(());
-			}
-
-			request.status = STATUS_EXECUTED;
-			requester = request.requester;
-			commitment = request.commitment;
-			nonce = request.nonce.get();
+		if status != STATUS_PENDING && status != STATUS_RESOLVED {
+			return Err(PrivacyPoolError::InvalidRequestStatus.into());
 		}
+		match tier {
+			TIER_CONSENT => {
+				if granted == 0 {
+					return Err(PrivacyPoolError::ConsentRequired.into());
+				}
+			}
+			TIER_VERIFIED => {
+				if status == STATUS_PENDING && now < deadline.get() {
+					return Err(PrivacyPoolError::ChallengeWindowOpen.into());
+				}
+			}
+			TIER_COMPELLED => {}
+			_ => return Err(PrivacyPoolError::InvalidTier.into()),
+		}
+
+		if approvals & bit != 0 {
+			return Err(PrivacyPoolError::AlreadyApproved.into());
+		}
+		let next_approvals = approvals | bit;
+		request.approvals = next_approvals;
+
+		let approval_count = u32::from(
+			(next_approvals & 1) + ((next_approvals >> 1) & 1) + ((next_approvals >> 2) & 1),
+		);
+		if approval_count < threshold {
+			return Ok(());
+		}
+
+		request.status = STATUS_EXECUTED;
+		let nonce = request.nonce.get();
 
 		// Record a domain-separated scope hash instead of the raw commitment in
 		// the append-only log.
-		let scope_hash = disclosure_scope_hash(&commitment, &requester, nonce);
+		let scope_hash = disclosure_scope_hash(&request.commitment, &request.requester, nonce);
 		let mut log = self.disclosure_log.as_account_mut::<DisclosureLog>(&ID)?;
 		let count = log.count.get();
 		if count >= LOG_CAPACITY as u64 {
@@ -2510,7 +2517,7 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureAccounts<'a> {
 		let entry = entries
 			.get_mut(start..start + LOG_ENTRY_BYTES)
 			.ok_or(PrivacyPoolError::BufferOverflow)?;
-		encode_log_entry(entry, &requester, &scope_hash, tier, nonce, now)?;
+		encode_log_entry(entry, &request.requester, &scope_hash, tier, nonce, now)?;
 		log.count.set(count + 1);
 		Ok(())
 	}
@@ -2676,7 +2683,7 @@ impl<'a> ProcessAccountInfos<'a> for CancelDisclosureAccounts<'a> {
 pub mod entrypoint {
 	use super::*;
 
-	nostd_entrypoint_alloc!(PrivacyPoolInstruction::process_instruction);
+	dispatch_entrypoint!(PrivacyPoolInstruction);
 }
 
 // ---------------------------------------------------------------------------

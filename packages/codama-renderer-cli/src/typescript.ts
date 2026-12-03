@@ -181,7 +181,7 @@ export class CliContext {
 	 * v1 transaction carries the default 200,000 CU inline budget.
 	 */
 	async send(instruction: Instruction, recordedLimit?: number): Promise<void> {
-		const computeUnitLimit = this.computeUnitLimit ?? recordedLimit;
+		const computeUnitLimit = this.computeUnitLimit ?? recordedLimit ?? DEFAULT_COMPUTE_UNIT_LIMIT;
 		const { value: latestBlockhash } = await this.rpc
 			.getLatestBlockhash()
 			.send();
@@ -203,7 +203,7 @@ export class CliContext {
 			// it never exceeds the transaction limit, so a number is exact.
 			const unitsConsumed = result.unitsConsumed === undefined ? null : Number(result.unitsConsumed);
 			if (this.json) {
-				console.log(JSON.stringify({ logs, unitsConsumed, computeUnitLimit: computeUnitLimit ?? null }));
+				console.log(JSON.stringify({ logs, unitsConsumed, computeUnitLimit }));
 			} else {
 				for (const log of logs) {
 					console.log(log);

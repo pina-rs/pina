@@ -1379,4 +1379,19 @@ mod tests {
 		assert!(matches!(not_ready, StartupError::NotReady { .. }));
 		stop_fake_server(rpc_port, &stop_flag, server);
 	}
+
+	#[test]
+	fn parse_capabilities_checks_flag_token_boundaries() {
+		let comma_delimited = parse_capabilities("  -f,--feature <FEATURE>", "");
+		assert!(comma_delimited.feature_flag);
+
+		let whitespace_delimited = parse_capabilities("  --feature=foo", "");
+		assert!(whitespace_delimited.feature_flag);
+
+		let prefixed_token = parse_capabilities("  x--feature <FEATURE>", "");
+		assert!(!prefixed_token.feature_flag);
+
+		let suffixed_token = parse_capabilities("  --feature-extra", "");
+		assert!(!suffixed_token.feature_flag);
+	}
 }

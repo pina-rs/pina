@@ -3,7 +3,7 @@ source: crates/pina_cli/tests/locks.rs
 expression: report.render_text()
 ---
 multisig_program (5BeQ7VMZHYdnUD6PyrMd29WQo2DLfo7N2NDXCDQZ5MQc)
-16 instructions; accounts: 3 fixed, 3 keyed, 57 caller-chosen; 1 hotspot (0 allowed)
+16 instructions; accounts: 3 fixed, 3 keyed, 56 caller-chosen; 1 hotspot (0 allowed)
 
 Hotspots
   A fixed account has one address for every caller, so every instruction that
@@ -22,18 +22,18 @@ Conflicts
    2 config_update             ●  ●  ●  ●  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
    3 multisig_create           ●  ●  ◐  ◐  ·  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ◐
    4 multisig_import           ●  ●  ◐  ◐  ·  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ◐
-   5 proposal_create           ·  ·  ·  ·  ◐  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·  ·
+   5 proposal_create           ·  ·  ·  ·  ◐  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·  ◐
    6 proposal_activate         ·  ·  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·
    7 proposal_approve          ·  ·  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·
    8 proposal_reject           ·  ·  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·
    9 proposal_revoke           ·  ·  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·
   10 proposal_cancel           ·  ·  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·
-  11 vault_execute             ·  ·  ◐  ◐  ◐  ·  ·  ·  ·  ·  ◐  ◐  ◐  ·  ·  ·
+  11 vault_execute             ·  ·  ◐  ◐  ◐  ·  ·  ·  ·  ·  ◐  ◐  ◐  ·  ·  ◐
   12 config_execute            ·  ·  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ◐
   13 config_authority_execute  ·  ·  ◐  ◐  ·  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ◐  ·  ·  ◐
   14 spending_limit_use        ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ◐  ·  ·
   15 proposal_close            ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
-  16 proposal_approve_signed   ·  ·  ◐  ◐  ·  ·  ·  ·  ·  ·  ·  ◐  ◐  ·  ·  ·
+  16 proposal_approve_signed   ·  ·  ◐  ◐  ◐  ·  ·  ·  ·  ·  ◐  ◐  ◐  ·  ·  ◐
 
 Legend
   ●  always  both lock a fixed account and at least one writes it: never in parallel

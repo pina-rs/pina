@@ -531,7 +531,7 @@ impl CliContext {
 		let encoded = BASE64_STANDARD.encode(v1_wire_bytes(&transaction)?);
 
 		if self.simulate {
-			return self.simulate(&encoded, compute_unit_limit);
+			return self.simulate(&encoded, config.compute_unit_limit);
 		}
 
 		let signature: String = self.rpc.send(

@@ -76,7 +76,7 @@ To check a compute unit limit against the deployed program, measure a transactio
 let measured = program.simulate_compute_units(&[increment.clone()], &[])?;
 
 let mut config = default_budget();
-config.compute_unit_limit = Some(measured);
+config.compute_unit_limit = Some(u32::try_from(measured)?);
 program.send_instructions_with_format(
 	&[increment],
 	&[],

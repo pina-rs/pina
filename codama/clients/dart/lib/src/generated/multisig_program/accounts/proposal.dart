@@ -27,6 +27,7 @@ class Proposal {
     required this.expiresAt,
     required this.approvedMask,
     required this.rejectedMask,
+    required this.approvalEpoch,
     required this.ephemeralBumps,
     required this.message,
     required this.actions,
@@ -47,6 +48,7 @@ class Proposal {
   final BigInt expiresAt;
   final int approvedMask;
   final int rejectedMask;
+  final int approvalEpoch;
   final List<int> ephemeralBumps;
   final List<int> message;
   final List<int> actions;
@@ -70,6 +72,7 @@ class Proposal {
           expiresAt == other.expiresAt &&
           approvedMask == other.approvedMask &&
           rejectedMask == other.rejectedMask &&
+          approvalEpoch == other.approvalEpoch &&
           ephemeralBumps == other.ephemeralBumps &&
           message == other.message &&
           actions == other.actions;
@@ -90,6 +93,7 @@ class Proposal {
     expiresAt,
     approvedMask,
     rejectedMask,
+    approvalEpoch,
     ephemeralBumps,
     message,
     actions,
@@ -97,7 +101,7 @@ class Proposal {
 
   @override
   String toString() =>
-      'Proposal(discriminator: $discriminator, migrationVersion: $migrationVersion, bump: $bump, multisig: $multisig, creator: $creator, index: $index, kind: $kind, vaultIndex: $vaultIndex, vaultBump: $vaultBump, status: $status, statusAt: $statusAt, expiresAt: $expiresAt, approvedMask: $approvedMask, rejectedMask: $rejectedMask, ephemeralBumps: $ephemeralBumps, message: $message, actions: $actions)';
+      'Proposal(discriminator: $discriminator, migrationVersion: $migrationVersion, bump: $bump, multisig: $multisig, creator: $creator, index: $index, kind: $kind, vaultIndex: $vaultIndex, vaultBump: $vaultBump, status: $status, statusAt: $statusAt, expiresAt: $expiresAt, approvedMask: $approvedMask, rejectedMask: $rejectedMask, approvalEpoch: $approvalEpoch, ephemeralBumps: $ephemeralBumps, message: $message, actions: $actions)';
 }
 
 Encoder<Proposal> getProposalEncoder() {
@@ -116,6 +120,7 @@ Encoder<Proposal> getProposalEncoder() {
     ('expiresAt', getI64Encoder()),
     ('approvedMask', getU32Encoder()),
     ('rejectedMask', getU32Encoder()),
+    ('approvalEpoch', getU32Encoder()),
     (
       'ephemeralBumps',
       offsetEncoder(
@@ -126,7 +131,7 @@ Encoder<Proposal> getProposalEncoder() {
               offsetEncoder(
                 offsetEncoder(
                   getU8Encoder(),
-                  OffsetConfig(preOffset: (scope) => 103),
+                  OffsetConfig(preOffset: (scope) => 107),
                 ),
                 OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
               ),
@@ -146,7 +151,7 @@ Encoder<Proposal> getProposalEncoder() {
             offsetEncoder(
               offsetEncoder(
                 getU16Encoder(),
-                OffsetConfig(preOffset: (scope) => 104),
+                OffsetConfig(preOffset: (scope) => 108),
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
@@ -164,7 +169,7 @@ Encoder<Proposal> getProposalEncoder() {
             offsetEncoder(
               offsetEncoder(
                 getU16Encoder(),
-                OffsetConfig(preOffset: (scope) => 106),
+                OffsetConfig(preOffset: (scope) => 110),
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
@@ -192,6 +197,7 @@ Encoder<Proposal> getProposalEncoder() {
       'expiresAt': value.expiresAt,
       'approvedMask': value.approvedMask,
       'rejectedMask': value.rejectedMask,
+      'approvalEpoch': value.approvalEpoch,
       'ephemeralBumps': value.ephemeralBumps,
       'message': value.message,
       'actions': value.actions,
@@ -215,6 +221,7 @@ Decoder<Proposal> getProposalDecoder() {
     ('expiresAt', getI64Decoder()),
     ('approvedMask', getU32Decoder()),
     ('rejectedMask', getU32Decoder()),
+    ('approvalEpoch', getU32Decoder()),
     (
       'ephemeralBumps',
       offsetDecoder(
@@ -225,7 +232,7 @@ Decoder<Proposal> getProposalDecoder() {
               offsetDecoder(
                 offsetDecoder(
                   getU8Decoder(),
-                  OffsetConfig(preOffset: (scope) => 103),
+                  OffsetConfig(preOffset: (scope) => 107),
                 ),
                 OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
               ),
@@ -235,7 +242,7 @@ Decoder<Proposal> getProposalDecoder() {
             offsetDecoder(
               offsetDecoder(
                 getU8Decoder(),
-                OffsetConfig(preOffset: (scope) => 103),
+                OffsetConfig(preOffset: (scope) => 107),
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
@@ -255,7 +262,7 @@ Decoder<Proposal> getProposalDecoder() {
             offsetDecoder(
               offsetDecoder(
                 getU16Decoder(),
-                OffsetConfig(preOffset: (scope) => 104),
+                OffsetConfig(preOffset: (scope) => 108),
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
@@ -265,7 +272,7 @@ Decoder<Proposal> getProposalDecoder() {
           offsetDecoder(
             offsetDecoder(
               getU16Decoder(),
-              OffsetConfig(preOffset: (scope) => 104),
+              OffsetConfig(preOffset: (scope) => 108),
             ),
             OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
           ),
@@ -283,7 +290,7 @@ Decoder<Proposal> getProposalDecoder() {
             offsetDecoder(
               offsetDecoder(
                 getU16Decoder(),
-                OffsetConfig(preOffset: (scope) => 106),
+                OffsetConfig(preOffset: (scope) => 110),
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
@@ -293,7 +300,7 @@ Decoder<Proposal> getProposalDecoder() {
           offsetDecoder(
             offsetDecoder(
               getU16Decoder(),
-              OffsetConfig(preOffset: (scope) => 106),
+              OffsetConfig(preOffset: (scope) => 110),
             ),
             OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
           ),
@@ -338,6 +345,7 @@ Decoder<Proposal> getProposalDecoder() {
         expiresAt: map['expiresAt']! as BigInt,
         approvedMask: map['approvedMask']! as int,
         rejectedMask: map['rejectedMask']! as int,
+        approvalEpoch: map['approvalEpoch']! as int,
         ephemeralBumps: map['ephemeralBumps']! as List<int>,
         message: map['message']! as List<int>,
         actions: map['actions']! as List<int>,

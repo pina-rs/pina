@@ -42,7 +42,7 @@ pub fn hashv(slices: &[&[u8]]) -> Result<[u8; HASH_BYTES], ProgramError> {
 pub(crate) fn hashv_unchecked(slices: &[&[u8]]) -> [u8; HASH_BYTES] {
 	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
 	{
-		sbf_hashv_unchecked(slices)
+		crate::sha512_sbf::hashv_unchecked(slices)
 	}
 
 	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
@@ -60,43 +60,6 @@ fn host_hashv(slices: &[&[u8]]) -> [u8; HASH_BYTES] {
 		hasher.update(slice);
 	}
 	hasher.finalize().into()
-}
-
-#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SolBytes {
-	addr: *const u8,
-	len: u64,
-}
-
-#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-#[inline(never)]
-#[allow(unsafe_code)]
-fn sbf_hashv_unchecked(slices: &[&[u8]]) -> [u8; HASH_BYTES] {
-	let mut descriptors = [const { core::mem::MaybeUninit::<SolBytes>::uninit() }; MAX_HASH_SLICES];
-	let mut index = 0;
-	while index < slices.len() {
-		descriptors[index].write(SolBytes {
-			addr: slices[index].as_ptr(),
-			len: slices[index].len() as u64,
-		});
-		index += 1;
-	}
-
-	let mut digest = core::mem::MaybeUninit::<[u8; HASH_BYTES]>::uninit();
-	// SAFETY: `slices.len() <= MAX_HASH_SLICES` is enforced by callers, so
-	// `descriptors[..slices.len()]` contains `slices.len()` initialized
-	// `#[repr(C)] SolBytes` descriptors whose backing slices outlive the
-	// syscall, and `sol_sha512` initializes all 64 bytes of `digest`.
-	unsafe {
-		pinocchio::syscalls::sol_sha512(
-			descriptors.as_ptr().cast::<u8>(),
-			slices.len() as u64,
-			digest.as_mut_ptr().cast::<u8>(),
-		);
-		digest.assume_init()
-	}
 }
 
 #[cfg(test)]

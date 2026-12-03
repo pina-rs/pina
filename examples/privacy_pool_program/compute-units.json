@@ -1,82 +1,82 @@
 {
 	"schemaVersion": 1,
 	"measurement": "surfpool-simulation-max",
-	"artifactSha256": "58d614edb7a80c344d13c7e2fe2b63fecbf4cbdc56c690c12d56f26e99f0c70a",
+	"artifactSha256": "9eb76e05a51f8f5745d9bd16992d21ec363ade0f7e8432de67e8924608786cde",
 	"instructions": {
 		"approveDisclosure": {
-			"computeUnits": 581,
+			"computeUnits": 561,
 			"samples": 2
 		},
 		"approveDisclosureSigned": {
-			"computeUnits": 10826,
-			"samples": 1
+			"computeUnits": 11183,
+			"samples": 3
 		},
 		"cancelDisclosure": {
-			"computeUnits": 123,
+			"computeUnits": 95,
 			"samples": 1
 		},
 		"challengeDisclosure": {
-			"computeUnits": 193,
+			"computeUnits": 154,
 			"samples": 1
 		},
 		"deposit": {
-			"computeUnits": 19430,
+			"computeUnits": 19040,
 			"samples": 3
 		},
 		"depositToken": {
-			"computeUnits": 20997,
+			"computeUnits": 20635,
 			"samples": 1
 		},
 		"grantDisclosure": {
-			"computeUnits": 150,
+			"computeUnits": 122,
 			"samples": 2
 		},
 		"initialize": {
-			"computeUnits": 13328,
+			"computeUnits": 12860,
 			"samples": 3
 		},
 		"registerAsset": {
-			"computeUnits": 2407,
+			"computeUnits": 2349,
 			"samples": 1
 		},
 		"registerRequester": {
-			"computeUnits": 236,
+			"computeUnits": 196,
 			"samples": 1
 		},
 		"requestDisclosure": {
-			"computeUnits": 18226,
+			"computeUnits": 17646,
 			"samples": 4
 		},
 		"resolveChallenge": {
-			"computeUnits": 181,
+			"computeUnits": 145,
 			"samples": 1
 		},
 		"setCustodians": {
-			"computeUnits": 224,
+			"computeUnits": 185,
 			"samples": 1
 		},
 		"setPolicy": {
-			"computeUnits": 128,
+			"computeUnits": 100,
 			"samples": 1
 		},
 		"setVerificationKey": {
-			"computeUnits": 4498,
+			"computeUnits": 4419,
 			"samples": 6
 		},
 		"transfer": {
-			"computeUnits": 122061,
+			"computeUnits": 121814,
 			"samples": 1
 		},
 		"verifyPolicy": {
-			"computeUnits": 80124,
+			"computeUnits": 80105,
 			"samples": 1
 		},
 		"withdraw": {
-			"computeUnits": 106325,
+			"computeUnits": 105944,
 			"samples": 1
 		},
 		"withdrawToken": {
-			"computeUnits": 93173,
+			"computeUnits": 92561,
 			"samples": 1
 		}
 	}

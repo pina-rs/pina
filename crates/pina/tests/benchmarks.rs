@@ -748,14 +748,35 @@ fn benchmark_ed25519_verify_slices() {
 	full.extend_from_slice(&payload);
 	let signature = signing_key.sign(&full).to_bytes();
 
-	bench("ed25519::verify_slices (2 slices, 88 bytes)", || {
+	#[cfg(debug_assertions)]
+	const VERIFY_ITERATIONS: u32 = 16;
+	#[cfg(not(debug_assertions))]
+	const VERIFY_ITERATIONS: u32 = ITERATIONS;
+
+	// Warm up
+	for _ in 0..2 {
 		let result = pina::ed25519::verify_slices(
 			black_box(&pubkey),
 			black_box(&[domain.as_slice(), payload.as_slice()]),
 			black_box(&signature),
 		);
 		assert!(black_box(result.is_ok()));
-	});
+	}
+
+	let start = Instant::now();
+	for _ in 0..VERIFY_ITERATIONS {
+		let result = pina::ed25519::verify_slices(
+			black_box(&pubkey),
+			black_box(&[domain.as_slice(), payload.as_slice()]),
+			black_box(&signature),
+		);
+		assert!(black_box(result.is_ok()));
+	}
+	let elapsed = start.elapsed();
+	let avg_ns = elapsed.as_nanos() / u128::from(VERIFY_ITERATIONS);
+	eprintln!(
+		"[BENCH] ed25519::verify_slices (2 slices, 88 bytes): total={elapsed:?}, avg={avg_ns}ns ({VERIFY_ITERATIONS} iterations)"
+	);
 }
 
 // ---------------------------------------------------------------------------

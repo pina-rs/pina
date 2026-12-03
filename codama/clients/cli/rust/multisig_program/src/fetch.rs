@@ -272,6 +272,7 @@ fn proposal_json(account: &multisig_program_client::accounts::ProposalRef<'_>) -
 		"expires_at": account.expires_at.get(),
 		"approved_mask": account.approved_mask.get(),
 		"rejected_mask": account.rejected_mask.get(),
+		"approval_epoch": account.approval_epoch.get(),
 		"ephemeral_bumps": account.ephemeral_bumps().to_vec(),
 		"message": account.message().to_vec(),
 		"actions": account.actions().to_vec(),

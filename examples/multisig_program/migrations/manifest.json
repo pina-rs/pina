@@ -156,6 +156,10 @@
 								"rustType": "u32"
 							},
 							{
+								"name": "approval_epoch",
+								"rustType": "u32"
+							},
+							{
 								"name": "ephemeral_bumps",
 								"rustType": "PodVec<u8, 4, 1>"
 							},
