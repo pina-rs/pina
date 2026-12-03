@@ -295,6 +295,7 @@ pub fn audit_build_surface(project_dir: &Path) -> Result<BuildTimeAuditReport, B
 	};
 
 	let mut command = MetadataCommand::new();
+	command.current_dir(&project.program_dir);
 	command.manifest_path(&manifest_path);
 	if cargo_lock_sha256.is_some() {
 		command.other_options(["--locked".to_owned()]);
