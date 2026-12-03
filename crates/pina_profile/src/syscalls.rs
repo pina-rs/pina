@@ -34,6 +34,7 @@ pub const KNOWN_SYSCALLS: &[&str] = &[
 	"sol_invoke_signed_c",
 	"sol_invoke_signed_rust",
 	"sol_keccak256",
+	"sol_keccak_p1600",
 	"sol_log_",
 	"sol_log_64_",
 	"sol_log_compute_units_",
@@ -132,6 +133,10 @@ mod tests {
 	fn syscall_name_resolves_known_keys_only() {
 		assert_eq!(syscall_name(0x2075_59bd), Some("sol_log_"));
 		assert_eq!(syscall_name(murmur3_32(b"sol_sha256")), Some("sol_sha256"));
+		assert_eq!(
+			syscall_name(murmur3_32(b"sol_keccak_p1600")),
+			Some("sol_keccak_p1600")
+		);
 		assert_eq!(syscall_name(0), None);
 		assert_eq!(syscall_name(internal_call_key(42)), None);
 	}

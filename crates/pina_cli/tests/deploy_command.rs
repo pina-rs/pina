@@ -191,13 +191,19 @@ fn dry_run_json_is_machine_readable_and_starts_no_child() {
 	assert_eq!(plan["program"], canonical(&fixture.program));
 	assert_eq!(plan["program_keypair"], canonical(&fixture.program_keypair));
 	assert!(text.contains("https://rpc.example.com/solana"));
-	// The synthetic artifact is not an ELF file, which the plan points out.
+	// The synthetic artifact is not an ELF file and the custom remote target
+	// uses an on-curve Ed25519 upgrade authority, both of which the plan flags.
 	let warnings = plan["warnings"].as_array().expect("plan warnings");
-	assert_eq!(warnings.len(), 1, "{warnings:?}");
+	assert_eq!(warnings.len(), 2, "{warnings:?}");
 	assert!(
 		warnings[0]
 			.as_str()
 			.is_some_and(|warning| warning.contains("not an ELF"))
+	);
+	assert!(
+		warnings[1]
+			.as_str()
+			.is_some_and(|warning| warning.contains("on-curve Ed25519"))
 	);
 
 	// Naming the program keypair as its own upgrade authority is legal but
@@ -1060,6 +1066,83 @@ fn audit_sec_12_an_exit_zero_remote_command_is_not_deployment_evidence() {
 		"SEC-12: an exit-zero no-op child produced a finalized deployment receipt without any \
 		 on-chain proof"
 	);
+}
+
+#[cfg(unix)]
+#[test]
+fn buffer_only_pda_deploy_runs_write_buffer_without_recording_publication() {
+	use std::os::unix::fs::PermissionsExt as _;
+
+	let fixture = ProjectFixture::new();
+	fixture.enable_migrations();
+
+	let loader =
+		solana_address::Address::from_str_const("BPFLoaderUpgradeab1e11111111111111111111111");
+	let (pda_authority, _) =
+		solana_address::Address::find_program_address(&[b"pq-governance-cli"], &loader);
+
+	let fake_bin = fixture.root.join("fake-solana-bin");
+	fs::create_dir_all(&fake_bin).expect("create fake bin");
+	let log_path = fixture.root.join("solana-args.log");
+	let solana_script = fake_bin.join("solana");
+	fs::write(
+		&solana_script,
+		format!(
+			"#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" > {}\nexit 0\n",
+			log_path.display()
+		),
+	)
+	.expect("write fake solana");
+	fs::set_permissions(&solana_script, fs::Permissions::from_mode(0o755))
+		.expect("chmod fake solana");
+	let path_env = format!(
+		"{}:{}",
+		fake_bin.display(),
+		std::env::var("PATH").unwrap_or_default()
+	);
+
+	let output = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.env("PATH", &path_env)
+		.arg("deploy")
+		.arg("--project")
+		.arg(&fixture.root)
+		.arg("--upgrade-authority")
+		.arg(pda_authority.to_string())
+		.arg("--payer")
+		.arg(&fixture.payer)
+		.arg("--cluster")
+		.arg(&fixture.rpc_url)
+		.arg("--buffer-only")
+		.arg("--yes")
+		.output()
+		.unwrap_or_else(|error| panic!("run buffer-only deploy: {error}"));
+	assert!(
+		output.status.success(),
+		"buffer-only deploy should succeed:\nstdout: {}\nstderr: {}",
+		String::from_utf8_lossy(&output.stdout),
+		String::from_utf8_lossy(&output.stderr)
+	);
+
+	let recorded_args = fs::read_to_string(&log_path).expect("read fake solana args");
+	assert!(
+		recorded_args.contains("program write-buffer"),
+		"buffer-only deploy should invoke solana program write-buffer: {recorded_args}"
+	);
+
+	let stdout = String::from_utf8_lossy(&output.stdout);
+	assert!(
+		stdout.contains("set-buffer-authority") && stdout.contains(&pda_authority.to_string()),
+		"stdout should print the set-buffer-authority handoff command:\n{stdout}"
+	);
+
+	// Buffer-only staging skips publication recording so migrations remain untouched.
+	let ledger = pina_abi::decode_publication_ledger(
+		&fs::read(fixture.root.join("migrations/publications.json"))
+			.expect("read publication ledger"),
+	)
+	.expect("decode publication ledger");
+	assert!(ledger.pending.is_none());
+	assert!(ledger.receipts.is_empty());
 }
 
 /// Serve the approved loader state at finalized commitment, including spare

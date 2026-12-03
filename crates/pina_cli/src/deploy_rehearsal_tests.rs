@@ -54,9 +54,10 @@ impl RehearsedProject {
 			remote_command: None,
 			program: Some(self.program.clone()),
 			program_address: ProgramAddress::Keypair(self.program_keypair.clone()),
-			upgrade_authority: self.authority.clone(),
+			upgrade_authority: UpgradeAuthority::Keypair(self.authority.clone()),
 			payer: self.authority.clone(),
 			target: DeploymentTarget::from_cluster_arg(cluster),
+			buffer_only: false,
 		})
 		.unwrap_or_else(|error| panic!("plan a deployment to {cluster}: {error}"))
 	}

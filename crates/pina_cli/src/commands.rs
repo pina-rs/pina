@@ -294,6 +294,7 @@ pub(crate) fn run(cli: Cli) {
 			program_keypair,
 			upgrade_only,
 			upgrade_authority,
+			buffer_only,
 			payer,
 			cluster,
 			dry_run,
@@ -312,12 +313,15 @@ pub(crate) fn run(cli: Cli) {
 				Some(path) => pina_cli::deploy::ProgramAddress::Keypair(path),
 				None => pina_cli::deploy::ProgramAddress::ConventionalKeypair,
 			};
+			let upgrade_authority =
+				pina_cli::deploy::UpgradeAuthority::from_cli_arg(&upgrade_authority);
 			run_deploy(
 				project,
 				program,
 				build,
 				program_address,
 				upgrade_authority,
+				buffer_only,
 				payer,
 				&cluster,
 				dry_run,
@@ -2229,7 +2233,8 @@ fn run_deploy(
 	program: Option<PathBuf>,
 	build: bool,
 	program_address: pina_cli::deploy::ProgramAddress,
-	upgrade_authority: PathBuf,
+	upgrade_authority: pina_cli::deploy::UpgradeAuthority,
+	buffer_only: bool,
 	payer: PathBuf,
 	cluster: &str,
 	dry_run: bool,
@@ -2249,6 +2254,7 @@ fn run_deploy(
 		upgrade_authority,
 		payer,
 		target,
+		buffer_only,
 	};
 	let mut runner = pina_cli::deploy::SystemCommandRunner;
 	if let Err(error) = pina_cli::deploy::validate_deployment_target(&request.target) {
@@ -2337,7 +2343,7 @@ fn run_deploy(
 	// answers again before anything is reserved or sent.
 	unwrap_or_exit(plan.verify_target_unchanged());
 
-	let pending_publication = if plan.is_local() && !record_publication {
+	let pending_publication = if plan.buffer_only() || (plan.is_local() && !record_publication) {
 		None
 	} else {
 		match pina_cli::migrations::begin_publication_attempt(

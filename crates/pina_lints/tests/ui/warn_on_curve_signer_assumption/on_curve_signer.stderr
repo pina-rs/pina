@@ -1,0 +1,18 @@
+warning: checking Ed25519 curve membership rejects off-curve PDA smart accounts and post-quantum authorities
+  --> $DIR/on_curve_signer.rs:18:6
+   |
+LL |     if !authority.is_on_curve() {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: verify authorization with `assert_signer()` or explicit post-quantum signature verification instead of `is_on_curve` / `bytes_are_curve_point`
+   = note: `#[warn(warn_on_curve_signer_assumption)]` on by default
+
+warning: checking Ed25519 curve membership rejects off-curve PDA smart accounts and post-quantum authorities
+  --> $DIR/on_curve_signer.rs:21:6
+   |
+LL |     if !bytes_are_curve_point(&authority.0) {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: verify authorization with `assert_signer()` or explicit post-quantum signature verification instead of `is_on_curve` / `bytes_are_curve_point`
+
+warning: 2 warnings emitted

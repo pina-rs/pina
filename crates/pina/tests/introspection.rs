@@ -495,3 +495,64 @@ fn wrong_sysvar_address_rejected() {
 	let result = get_instruction_count(account);
 	assert_eq!(result, Err(ProgramError::UnsupportedSysvar));
 }
+
+#[test]
+fn preceding_instruction_program_id_and_stack_height_checks() {
+	use pina::introspection::TRANSACTION_LEVEL_STACK_HEIGHT;
+	use pina::introspection::assert_preceding_instruction_program_id;
+	use pina::introspection::assert_top_level_instruction;
+	use pina::introspection::get_stack_height;
+	use pina::introspection::is_top_level_instruction;
+
+	assert_eq!(get_stack_height(), TRANSACTION_LEVEL_STACK_HEIGHT);
+	assert!(is_top_level_instruction());
+	assert_eq!(assert_top_level_instruction(), Ok(()));
+
+	// Index 0 has no preceding instruction.
+	let sysvar_at_zero = build_sysvar_data(&[FakeInstruction::simple(PROGRAM_A)], 0);
+	let builder_zero = AccountBuilder::sysvar(sysvar_at_zero);
+	let mut input_zero = unsafe { create_sysvar_input(&builder_zero, &[]) };
+	let mut accounts_zero = [UNINIT];
+	let account_zero = unsafe { deserialize_input(&mut input_zero, &mut accounts_zero) };
+	assert_eq!(
+		assert_preceding_instruction_program_id(account_zero, &PROGRAM_A),
+		Err(ProgramError::InvalidInstructionData)
+	);
+
+	// Index 1 checks index 0's program ID.
+	let sysvar_pair = build_sysvar_data(
+		&[
+			FakeInstruction::simple(PROGRAM_A),
+			FakeInstruction::simple(PROGRAM_B),
+		],
+		1,
+	);
+	let builder_pair = AccountBuilder::sysvar(sysvar_pair);
+	let mut input_pair = unsafe { create_sysvar_input(&builder_pair, &[]) };
+	let mut accounts_pair = [UNINIT];
+	let account_pair = unsafe { deserialize_input(&mut input_pair, &mut accounts_pair) };
+	assert_eq!(
+		assert_preceding_instruction_program_id(account_pair, &PROGRAM_A),
+		Ok(())
+	);
+	assert_eq!(
+		assert_preceding_instruction_program_id(account_pair, &PROGRAM_B),
+		Err(ProgramError::InvalidAccountData)
+	);
+
+	// Non-sysvar account is rejected with UnsupportedSysvar.
+	let non_sysvar_builder = AccountBuilder {
+		address: PROGRAM_A,
+		owner: SYSVAR_OWNER,
+		lamports: 1,
+		data: vec![0u8; 4],
+	};
+	let mut non_sysvar_input = unsafe { create_sysvar_input(&non_sysvar_builder, &[]) };
+	let mut non_sysvar_accounts = [UNINIT];
+	let non_sysvar_account =
+		unsafe { deserialize_input(&mut non_sysvar_input, &mut non_sysvar_accounts) };
+	assert_eq!(
+		assert_preceding_instruction_program_id(non_sysvar_account, &PROGRAM_A),
+		Err(ProgramError::UnsupportedSysvar)
+	);
+}

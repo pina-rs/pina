@@ -242,3 +242,137 @@ pub fn has_instruction_after(
 
 	Ok(false)
 }
+
+/// The runtime call-stack height of a top-level transaction instruction.
+///
+/// Direct transaction instructions execute at stack height `1`; the first CPI
+/// executes at `2`, and deeper nested CPIs increment from there.
+pub const TRANSACTION_LEVEL_STACK_HEIGHT: usize = 1;
+
+#[cfg(all(test, not(any(target_os = "solana", target_arch = "bpf"))))]
+static MOCK_STACK_HEIGHT: core::sync::atomic::AtomicUsize =
+	core::sync::atomic::AtomicUsize::new(TRANSACTION_LEVEL_STACK_HEIGHT);
+
+/// Returns the current Solana runtime call-stack height.
+///
+/// On SBF targets this invokes `sol_get_stack_height`. A return value of
+/// [`TRANSACTION_LEVEL_STACK_HEIGHT`] (`1`) proves the current frame is a
+/// top-level transaction instruction rather than a CPI (including a self-CPI).
+///
+/// On host targets, where no SBF runtime is active, this returns
+/// [`TRANSACTION_LEVEL_STACK_HEIGHT`].
+#[must_use]
+#[inline]
+pub fn get_stack_height() -> usize {
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		#[allow(unsafe_code)]
+		// SAFETY: `sol_get_stack_height` is a pure read-only Solana runtime
+		// syscall that takes no pointers and returns the current CPI stack depth.
+		unsafe {
+			unsafe extern "C" {
+				fn sol_get_stack_height() -> u64;
+			}
+			sol_get_stack_height() as usize
+		}
+	}
+
+	#[cfg(all(test, not(any(target_os = "solana", target_arch = "bpf"))))]
+	{
+		MOCK_STACK_HEIGHT.load(core::sync::atomic::Ordering::Relaxed)
+	}
+
+	#[cfg(all(not(test), not(any(target_os = "solana", target_arch = "bpf"))))]
+	{
+		TRANSACTION_LEVEL_STACK_HEIGHT
+	}
+}
+
+/// Returns `true` when the current instruction executes at top-level
+/// transaction depth (`stack_height == 1`), rather than inside a CPI.
+#[must_use]
+#[inline]
+pub fn is_top_level_instruction() -> bool {
+	get_stack_height() == TRANSACTION_LEVEL_STACK_HEIGHT
+}
+
+/// Asserts that the current instruction executes at top-level transaction depth
+/// rather than inside a cross-program invocation (including self-CPI).
+///
+/// Pair this guard with [`assert_current_instruction_program_id`] or any
+/// Instructions-sysvar authorization check (such as companion precompile or
+/// post-quantum verifier instructions) so a CPI frame cannot spoof top-level
+/// instruction state.
+///
+/// # Errors
+///
+/// Returns `ProgramError::InvalidAccountData` when the current stack height is
+/// greater than [`TRANSACTION_LEVEL_STACK_HEIGHT`].
+#[inline]
+pub fn assert_top_level_instruction() -> ProgramResult {
+	if !is_top_level_instruction() {
+		return Err(ProgramError::InvalidAccountData);
+	}
+
+	Ok(())
+}
+
+/// Verifies that the instruction immediately preceding the current instruction
+/// in the transaction targets `expected_program_id`.
+///
+/// Useful for verifying companion precompile or signature-verification
+/// instructions (such as Ed25519, Secp256r1, or future post-quantum native
+/// verifiers) immediately ahead of a state-mutating instruction. Always pair
+/// with [`assert_top_level_instruction`] so a nested CPI cannot reuse a
+/// parent instruction's index.
+///
+/// # Errors
+///
+/// - Returns `ProgramError::UnsupportedSysvar` if `instructions_account` is not
+///   the Instructions sysvar.
+/// - Returns `ProgramError::InvalidInstructionData` if the current instruction
+///   is index `0` (there is no preceding instruction) or the sysvar is malformed.
+/// - Returns `ProgramError::InvalidAccountData` if the immediately preceding
+///   instruction targets a different program.
+pub fn assert_preceding_instruction_program_id(
+	instructions_account: &AccountView,
+	expected_program_id: &Address,
+) -> ProgramResult {
+	let instructions = Instructions::try_from(instructions_account)?;
+	let current_index = instructions.load_current_index() as usize;
+	let Some(preceding_index) = current_index.checked_sub(1) else {
+		return Err(ProgramError::InvalidInstructionData);
+	};
+	let preceding_ix = instructions.load_instruction_at(preceding_index)?;
+
+	if preceding_ix.get_program_id() != expected_program_id {
+		return Err(ProgramError::InvalidAccountData);
+	}
+
+	Ok(())
+}
+
+#[cfg(all(test, not(any(target_os = "solana", target_arch = "bpf"))))]
+mod tests {
+	use core::sync::atomic::Ordering;
+
+	use super::*;
+
+	#[test]
+	fn stack_height_guards_accept_top_level_and_reject_nested_cpi() {
+		MOCK_STACK_HEIGHT.store(TRANSACTION_LEVEL_STACK_HEIGHT, Ordering::Relaxed);
+		assert_eq!(get_stack_height(), TRANSACTION_LEVEL_STACK_HEIGHT);
+		assert!(is_top_level_instruction());
+		assert_eq!(assert_top_level_instruction(), Ok(()));
+
+		MOCK_STACK_HEIGHT.store(TRANSACTION_LEVEL_STACK_HEIGHT + 1, Ordering::Relaxed);
+		assert_eq!(get_stack_height(), 2);
+		assert!(!is_top_level_instruction());
+		assert_eq!(
+			assert_top_level_instruction(),
+			Err(ProgramError::InvalidAccountData)
+		);
+
+		MOCK_STACK_HEIGHT.store(TRANSACTION_LEVEL_STACK_HEIGHT, Ordering::Relaxed);
+	}
+}

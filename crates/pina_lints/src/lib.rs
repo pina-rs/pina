@@ -93,10 +93,13 @@ pub static LINTS: &[&rustc_lint::Lint] = &[
 	lints::require_post_cpi_balance_reload::REQUIRE_POST_CPI_BALANCE_RELOAD,
 	lints::require_program_check_before_cpi::REQUIRE_PROGRAM_CHECK_BEFORE_CPI,
 	lints::require_reason_for_duplicate_remaining_accounts::REQUIRE_REASON_FOR_DUPLICATE_REMAINING_ACCOUNTS,
+	lints::require_stack_height_for_sysvar_auth::REQUIRE_STACK_HEIGHT_FOR_SYSVAR_AUTH,
 	lints::require_sysvar_assert_before_sysvar_use::REQUIRE_SYSVAR_ASSERT_BEFORE_SYSVAR_USE,
 	lints::require_type_assert_before_zero_copy_cast::REQUIRE_TYPE_ASSERT_BEFORE_ZERO_COPY_CAST,
 	lints::require_writable_before_account_resize::REQUIRE_WRITABLE_BEFORE_ACCOUNT_RESIZE,
 	lints::require_zeroed_before_close::REQUIRE_ZEROED_BEFORE_CLOSE,
+	lints::warn_large_zc_stack_copy::WARN_LARGE_ZC_STACK_COPY,
+	lints::warn_on_curve_signer_assumption::WARN_ON_CURVE_SIGNER_ASSUMPTION,
 ];
 
 /// Names of every lint in this crate, in catalog (alphabetical) order.
@@ -119,10 +122,13 @@ pub const LINT_NAMES: &[&str] = &[
 	"require_post_cpi_balance_reload",
 	"require_program_check_before_cpi",
 	"require_reason_for_duplicate_remaining_accounts",
+	"require_stack_height_for_sysvar_auth",
 	"require_sysvar_assert_before_sysvar_use",
 	"require_type_assert_before_zero_copy_cast",
 	"require_writable_before_account_resize",
 	"require_zeroed_before_close",
+	"warn_large_zc_stack_copy",
+	"warn_on_curve_signer_assumption",
 ];
 
 /// A catalog entry described with plain Rust types.
@@ -340,6 +346,16 @@ fn register_one_lint(name: &str, lint_store: &mut rustc_lint::LintStore) {
 				)
 			}));
 		}
+		"require_stack_height_for_sysvar_auth" => {
+			lint_store.register_lints(&[
+				lints::require_stack_height_for_sysvar_auth::REQUIRE_STACK_HEIGHT_FOR_SYSVAR_AUTH,
+			]);
+			lint_store.register_late_lint_pass(Box::new(|_| {
+				Box::new(
+					lints::require_stack_height_for_sysvar_auth::RequireStackHeightForSysvarAuth,
+				)
+			}));
+		}
 		"require_sysvar_assert_before_sysvar_use" => {
 			lint_store.register_lints(&[
 				lints::require_sysvar_assert_before_sysvar_use::REQUIRE_SYSVAR_ASSERT_BEFORE_SYSVAR_USE,
@@ -375,6 +391,20 @@ fn register_one_lint(name: &str, lint_store: &mut rustc_lint::LintStore) {
 				.register_lints(&[lints::require_zeroed_before_close::REQUIRE_ZEROED_BEFORE_CLOSE]);
 			lint_store.register_late_lint_pass(Box::new(|_| {
 				Box::new(lints::require_zeroed_before_close::RequireZeroedBeforeClose)
+			}));
+		}
+		"warn_large_zc_stack_copy" => {
+			lint_store.register_lints(&[lints::warn_large_zc_stack_copy::WARN_LARGE_ZC_STACK_COPY]);
+			lint_store.register_late_lint_pass(Box::new(|_| {
+				Box::new(lints::warn_large_zc_stack_copy::WarnLargeZcStackCopy)
+			}));
+		}
+		"warn_on_curve_signer_assumption" => {
+			lint_store.register_lints(&[
+				lints::warn_on_curve_signer_assumption::WARN_ON_CURVE_SIGNER_ASSUMPTION,
+			]);
+			lint_store.register_late_lint_pass(Box::new(|_| {
+				Box::new(lints::warn_on_curve_signer_assumption::WarnOnCurveSignerAssumption)
 			}));
 		}
 		_ => {}

@@ -1157,9 +1157,16 @@ Rehearsal:
 		#[arg(long, conflicts_with = "program_keypair")]
 		upgrade_only: bool,
 
-		/// Keypair authorized to upgrade the deployed program.
-		#[arg(long, value_name = "KEYPAIR")]
-		upgrade_authority: PathBuf,
+		/// Keypair file or base58 public key (such as an off-curve PDA multisig
+		/// or governance authority) authorized to upgrade the deployed program.
+		#[arg(long, value_name = "KEYPAIR|PUBKEY")]
+		upgrade_authority: String,
+
+		/// Stage the compiled artifact in a program buffer (`solana program write-buffer`)
+		/// instead of calling `solana program deploy`. Use this when the upgrade
+		/// authority is an off-curve PDA multisig or governance vault.
+		#[arg(long, conflicts_with = "record_publication")]
+		buffer_only: bool,
 
 		/// Keypair that pays the deployment transaction fees.
 		#[arg(long, value_name = "KEYPAIR")]

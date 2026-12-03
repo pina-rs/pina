@@ -301,6 +301,21 @@ pub const LINT_REFERENCE: &[LintExplanation] = &[
 		           the only recorded justification.",
 	},
 	LintExplanation {
+		name: "require_stack_height_for_sysvar_auth",
+		default_level: "warn",
+		contract: "Call `pina::introspection::assert_top_level_instruction()` (or check \
+		           `get_stack_height()`) in any instruction handler that inspects the Instructions \
+		           sysvar.",
+		rationale: "The Instructions sysvar only lists top-level transaction instructions and does \
+		            not carry CPI call-stack depth. Without checking `sol_get_stack_height`, a \
+		            nested or self-CPI frame observes its parent's transaction instructions and \
+		            can spoof companion precompile or post-quantum verifier authorization.",
+		blessing: "Call `pina::introspection::assert_top_level_instruction()?` before trusting \
+		           Instructions-sysvar entries. If a handler legitimately executes inside CPI and \
+		           reads the sysvar only for non-authorization telemetry, scope `#[allow]` to that \
+		           handler and document why CPI callers are safe.",
+	},
+	LintExplanation {
 		name: "require_sysvar_assert_before_sysvar_use",
 		default_level: "deny",
 		contract: "Call `assert_sysvar()` on an account before reading it as a sysvar.",
@@ -350,6 +365,32 @@ pub const LINT_REFERENCE: &[LintExplanation] = &[
 		blessing: "Zero the account before closing. Prefer Pina's `close_account_zeroed()`, which \
 		           zeroes and closes as one operation and cannot be reordered. There is no sound \
 		           reason to close a Pina account without zeroing it.",
+	},
+	LintExplanation {
+		name: "warn_large_zc_stack_copy",
+		default_level: "warn",
+		contract: "Avoid by-value stack bindings of byte arrays or `*Zc` structs larger than 768 \
+		           bytes inside on-chain instruction handlers.",
+		rationale: "Solana's SBF per-frame stack limit is 4,096 bytes. Post-quantum public keys, \
+		            signatures, and prepared keys range from 897 to 21,932 bytes, so copying them \
+		            onto the stack risks silent SBF stack overflow and unnecessary CU overhead.",
+		blessing: "Borrow account and instruction bytes in place via `as_account()`, \
+		           `as_account_mut()`, or `pina::quantum::AlignedAccountSlice`. If a bounded \
+		           scratch buffer is verified under SBF stack profiling, scope `#[allow]` to the \
+		           binding and note its measured stack frame size.",
+	},
+	LintExplanation {
+		name: "warn_on_curve_signer_assumption",
+		default_level: "warn",
+		contract: "Do not use `is_on_curve()` or `bytes_are_curve_point()` to gate signers or \
+		           authorities in instruction handlers.",
+		rationale: "Requiring an authority address to lie on the Ed25519 curve locks out \
+		            off-curve PDA smart accounts, multisig vaults, and post-quantum smart \
+		            wallets, and couples authorization logic to elliptic-curve cryptography.",
+		blessing: "Verify authority via `assert_signer()` or explicit post-quantum signature \
+		           verification. Only scope `#[allow]` when checking curve membership for an \
+		           explicit PDA-derivation invariant (for example rejecting an attacker-chosen \
+		           on-curve address where an off-curve PDA is required).",
 	},
 ];
 

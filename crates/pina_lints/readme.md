@@ -100,6 +100,9 @@ Deny-level security lints should not be disabled at crate scope; see the [suppre
 | `require_idl_root_to_define_one_program_id`             | warn  | IDL roots expose exactly one program ID             |
 | `require_canonical_instruction_dispatch_for_idl`        | warn  | Entrypoints use discoverable instruction dispatch   |
 | `require_explicit_discriminators_and_seed_namespaces`   | warn  | Examples expose type and PDA namespaces             |
+| `require_stack_height_for_sysvar_auth`                  | warn  | Sysvar introspection pairs with stack-height check  |
+| `warn_large_zc_stack_copy`                              | warn  | Large POD/PQ buffers stay off the 4 KiB SBF stack   |
+| `warn_on_curve_signer_assumption`                       | warn  | Authorities do not require Ed25519 curve membership |
 
 ## Security and correctness reference
 
