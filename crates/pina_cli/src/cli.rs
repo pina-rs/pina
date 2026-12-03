@@ -1947,6 +1947,71 @@ Safety:
 		#[arg(long, value_name = "ADDRESS")]
 		program_id: String,
 	},
+
+	/// Print or list versioned JSON Schemas (Draft 2020-12) for verification documents.
+	///
+	/// Every verification document emitted by `pina verify` carries both a
+	/// permanent `$schema` URI and a strict `SemVer` `schemaVersion`. Major
+	/// bumps are breaking (consumers fail closed); minor bumps are additive.
+	#[command(after_help = r#"Examples:
+  pina verify schema --list
+  pina verify schema verdict
+  pina verify schema verdict --version 1.0.0
+  pina verify schema build-record --version 2.0.0
+  pina verify schema build-audit
+
+Documents:
+  verdict            Multidimensional Trust Verdict (`pina verify program --json`)
+  build-record       Verified build provenance receipt (in-toto v1 Statement)
+  toolchain-catalog  Pinned Agave / cargo-build-sbf / platform-tools catalog
+  build-audit        Zero-execution build-time attack surface audit"#)]
+	Schema {
+		/// Schema document name (`verdict`, `build-record`, `toolchain-catalog`, or `build-audit`).
+		#[arg(
+			value_name = "DOCUMENT",
+			required_unless_present = "list",
+			conflicts_with = "list"
+		)]
+		document: Option<String>,
+
+		/// Assert that this Pina build ships the exact `MAJOR.MINOR.PATCH` schema version.
+		#[arg(long, value_name = "SEMVER", conflicts_with = "list")]
+		version: Option<String>,
+
+		/// List all embedded verification JSON Schemas and their current versions.
+		#[arg(long)]
+		list: bool,
+	},
+
+	/// Audit the compile-time attack surface of a program without executing any code.
+	///
+	/// Inspects the resolved Cargo dependency closure (normal and build
+	/// dependencies only) and workspace `[patch]` tables to inventory every
+	/// `build.rs` script (with SHA-256 hashes), `proc-macro` crate, and
+	/// non-registry dependency before a build runs.
+	#[command(after_help = r#"Examples:
+  pina verify audit-build
+  pina verify audit-build --project ./examples/counter_program
+  pina verify audit-build --project ./examples/counter_program --json
+
+Safety:
+  Runs `cargo metadata` only and never compiles or executes build scripts or
+  proc-macro crates."#)]
+	AuditBuild {
+		/// Directory containing the program crate to audit. Defaults to the current directory.
+		#[arg(
+			short,
+			long,
+			default_value = ".",
+			hide_default_value = true,
+			value_name = "DIR"
+		)]
+		project: PathBuf,
+
+		/// Emit the versioned `build-audit` JSON document (`schemaVersion: "1.0.0"`).
+		#[arg(long)]
+		json: bool,
+	},
 }
 
 /// Transaction encoding supported by solana-verify exports.

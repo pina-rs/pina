@@ -688,3 +688,97 @@ fn native_check_verifies_programs_buffers_json_and_legacy_conflict() {
 			.contains("--buffer and --json require Pina's native verifier")
 	);
 }
+
+#[test]
+fn verify_schema_prints_lists_and_enforces_exact_versions() {
+	let listed = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["verify", "schema", "--list"])
+		.output()
+		.unwrap();
+	assert_eq!(listed.status.code(), Some(0));
+	let list_stdout = String::from_utf8_lossy(&listed.stdout);
+	assert!(list_stdout.contains("verdict"));
+	assert!(list_stdout.contains("build-record"));
+	assert!(list_stdout.contains("toolchain-catalog"));
+	assert!(list_stdout.contains("build-audit"));
+
+	let verdict = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["verify", "schema", "verdict", "--version", "1.0.0"])
+		.output()
+		.unwrap();
+	assert_eq!(verdict.status.code(), Some(0));
+	let parsed: serde_json::Value = serde_json::from_slice(&verdict.stdout).unwrap();
+	assert_eq!(
+		parsed["$id"],
+		"https://pina.rs/schemas/verify/v1/verdict.schema.json"
+	);
+
+	let unsupported_major = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["verify", "schema", "verdict", "--version", "2.0.0"])
+		.output()
+		.unwrap();
+	assert_eq!(unsupported_major.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&unsupported_major.stderr).contains("unsupported"));
+
+	let unknown_doc = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["verify", "schema", "nonexistent"])
+		.output()
+		.unwrap();
+	assert_eq!(unknown_doc.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&unknown_doc.stderr).contains("unknown verification schema"));
+}
+
+#[test]
+fn verify_audit_build_reports_text_json_and_errors() {
+	let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+		.parent()
+		.unwrap()
+		.parent()
+		.unwrap();
+	let counter_dir = workspace_root.join("examples/counter_program");
+
+	let text_out = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"audit-build",
+			"--project",
+			counter_dir.to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(text_out.status.code(), Some(0));
+	let stdout = String::from_utf8_lossy(&text_out.stdout);
+	assert!(stdout.contains("Build-time attack surface audit: counter_program"));
+	assert!(stdout.contains("pina_macros"));
+
+	let json_out = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"audit-build",
+			"--project",
+			counter_dir.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(json_out.status.code(), Some(0));
+	let report: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+	assert_eq!(
+		report["$schema"],
+		"https://pina.rs/schemas/verify/v1/build-audit.schema.json"
+	);
+	assert_eq!(report["schemaVersion"], "1.0.0");
+	assert_eq!(report["packageName"], "counter_program");
+
+	let missing = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"audit-build",
+			"--project",
+			"/nonexistent/pina/dir",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(missing.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&missing.stderr).contains("Error"));
+}

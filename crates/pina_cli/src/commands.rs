@@ -1162,7 +1162,50 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 				.unwrap_or_else(|error| exit_verify_error(error));
 			write_process_output(&output, true);
 		}
+		VerifyCommands::Schema {
+			document,
+			version,
+			list,
+		} => {
+			run_verify_schema(document.as_deref(), version.as_deref(), list);
+		}
+		VerifyCommands::AuditBuild { project, json } => {
+			run_verify_audit_build(&project, json);
+		}
 	}
+}
+
+fn run_verify_schema(document: Option<&str>, version: Option<&str>, list: bool) {
+	if list {
+		print!("{}", pina_cli::verify_schema::render_schema_list());
+		return;
+	}
+
+	let name = document.unwrap_or_default();
+	let schema =
+		pina_cli::verify_schema::render_verify_schema(name, version).unwrap_or_else(|error| {
+			eprintln!("{} {error}", "Error".red().bold());
+			std::process::exit(1);
+		});
+	print!("{schema}");
+}
+
+fn run_verify_audit_build(project: &Path, json: bool) {
+	let report = pina_cli::verify_audit::audit_build_surface(project).unwrap_or_else(|error| {
+		eprintln!("{} {error}", "Error".red().bold());
+		std::process::exit(1);
+	});
+
+	if json {
+		let encoded = serde_json::to_string_pretty(&report).unwrap_or_default();
+		println!("{encoded}");
+		return;
+	}
+
+	print!(
+		"{}",
+		pina_cli::verify_audit::render_audit_report_text(&report)
+	);
 }
 
 fn legacy_verify_executor(

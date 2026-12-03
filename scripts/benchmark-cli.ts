@@ -39,6 +39,20 @@ const COMMANDS = [
 		id: "spec generation (JSON)",
 		args: ["spec", "--project", "examples/counter_program", "--format", "json"],
 	},
+	{
+		id: "verify schema lookup",
+		args: ["verify", "schema", "verdict"],
+	},
+	{
+		id: "verify audit-build (JSON)",
+		args: [
+			"verify",
+			"audit-build",
+			"--project",
+			"examples/counter_program",
+			"--json",
+		],
+	},
 ] as const;
 
 interface HyperfineResult {

@@ -1,0 +1,38 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - verify
+    - audit-build
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Audit the compile-time attack surface of a program without executing any code.
+
+Inspects the resolved Cargo dependency closure (normal and build dependencies only) and workspace `[patch]` tables to inventory every `build.rs` script (with SHA-256 hashes), `proc-macro` crate, and non-registry dependency before a build runs.
+
+Usage: pina verify audit-build [OPTIONS]
+
+Options:
+  -p, --project <DIR>
+          Directory containing the program crate to audit. Defaults to the current directory
+
+      --json
+          Emit the versioned `build-audit` JSON document (`schemaVersion: "1.0.0"`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  pina verify audit-build
+  pina verify audit-build --project ./examples/counter_program
+  pina verify audit-build --project ./examples/counter_program --json
+
+Safety:
+  Runs `cargo metadata` only and never compiles or executes build scripts or
+  proc-macro crates.
+
+----- stderr -----

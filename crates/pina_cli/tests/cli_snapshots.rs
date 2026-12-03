@@ -585,6 +585,20 @@ fn verify_status_help_snapshot() {
 }
 
 #[test]
+fn verify_schema_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["verify", "schema", "--help"]);
+	assert_cmd_snapshot!("verify_schema_help", command);
+}
+
+#[test]
+fn verify_audit_build_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["verify", "audit-build", "--help"]);
+	assert_cmd_snapshot!("verify_audit_build_help", command);
+}
+
+#[test]
 fn rehearse_help_snapshot() {
 	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
 	command.args(["rehearse", "--help"]);

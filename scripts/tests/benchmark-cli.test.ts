@@ -86,7 +86,7 @@ writeFileSync(output, JSON.stringify({ results }));
 		"head-first",
 	]);
 	assert.ok("results" in report && Array.isArray(report.results));
-	assert.equal(report.results.length, 18);
+	assert.equal(report.results.length, 22);
 	const results: unknown[] = report.results;
 	for (const result of results) {
 		assert.ok(result !== null && typeof result === "object");

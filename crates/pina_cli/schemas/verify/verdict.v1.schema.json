@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pina.rs/schemas/verify/v1/verdict.schema.json",
+  "title": "Pina Multidimensional Trust Verdict (v1)",
+  "description": "Machine-readable, multidimensional verification verdict for a deployed Solana program or pre-deploy buffer. Governs `pina verify program --json`. Major version changes break compatibility and consumers MUST fail closed on unknown major versions; minor version changes are strictly additive.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "$schema",
+    "schemaVersion",
+    "overall",
+    "mode",
+    "cluster",
+    "target",
+    "dimensions",
+    "independentReproduction",
+    "diagnostics"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "const": "https://pina.rs/schemas/verify/v1/verdict.schema.json"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Semantic Version of the verdict document. Major version 1 guarantees backwards-compatible additive minor updates."
+    },
+    "overall": {
+      "type": "string",
+      "enum": [
+        "verified",
+        "partially_verified",
+        "unverified",
+        "mismatch",
+        "error"
+      ]
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "rebuild",
+        "attestation",
+        "inspect"
+      ]
+    },
+    "cluster": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "address",
+        "isBuffer",
+        "loader"
+      ],
+      "properties": {
+        "address": { "type": "string", "minLength": 32, "maxLength": 44 },
+        "isBuffer": { "type": "boolean" },
+        "loader": {
+          "type": "string",
+          "enum": [
+            "bpf_loader_v2",
+            "bpf_loader_upgradeable",
+            "bpf_loader_upgradeable_buffer",
+            "loader_v4"
+          ]
+        },
+        "programdataAddress": { "type": ["string", "null"] },
+        "deployedSlot": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "bytecode",
+        "authority",
+        "provenance",
+        "toolchain",
+        "buildSurface",
+        "reproducibility"
+      ],
+      "properties": {
+        "bytecode": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "status",
+            "onChainSha256",
+            "sizeBytes",
+            "trimmedSizeBytes",
+            "sbpfVersion"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["match", "mismatch", "unverified"]
+            },
+            "onChainSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "rebuiltSha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+            "attestedSha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+            "sizeBytes": { "type": "integer", "minimum": 0 },
+            "trimmedSizeBytes": { "type": "integer", "minimum": 0 },
+            "sbpfVersion": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "authority": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["status", "mutable"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["immutable", "upgradeable", "retracted"]
+            },
+            "mutable": { "type": "boolean" },
+            "upgradeAuthority": { "type": ["string", "null"] }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["status", "source", "witnessCount", "witnesses"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "canonical_onchain",
+                "witness_onchain",
+                "compat_otter_verify",
+                "external_bundle",
+                "none"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "pmp_canonical",
+                "pmp_witness",
+                "otter_verify",
+                "attestation_bundle",
+                "none"
+              ]
+            },
+            "pdaAddress": { "type": ["string", "null"] },
+            "uploader": { "type": ["string", "null"] },
+            "repository": { "type": ["string", "null"] },
+            "revision": { "type": ["string", "null"] },
+            "sourceTreeSha256": { "type": ["string", "null"] },
+            "cargoLockSha256": { "type": ["string", "null"] },
+            "witnessCount": { "type": "integer", "minimum": 0 },
+            "witnesses": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": ["authority", "pdaAddress", "executableSha256", "matchesOnChain"],
+                "properties": {
+                  "authority": { "type": "string" },
+                  "pdaAddress": { "type": "string" },
+                  "executableSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                  "matchesOnChain": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "toolchain": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["status", "driver"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["catalog_pinned", "custom_digest", "unverified"]
+            },
+            "driver": {
+              "type": "string",
+              "enum": ["cargo-build-sbf", "sbpf-linker", "solana-verify", "unknown"]
+            },
+            "driverVersion": { "type": ["string", "null"] },
+            "agaveVersion": { "type": ["string", "null"] },
+            "platformToolsVersion": { "type": ["string", "null"] },
+            "platformToolsSha256": { "type": ["string", "null"] },
+            "sbpfArch": { "type": ["string", "null"] },
+            "rustVersion": { "type": ["string", "null"] },
+            "builderImage": { "type": ["string", "null"] }
+          }
+        },
+        "buildSurface": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "status",
+            "buildScriptCount",
+            "procMacroCount",
+            "nonRegistryDependencyCount",
+            "patchCount"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": ["clean", "review_recommended", "elevated_risk", "unavailable"]
+            },
+            "buildScriptCount": { "type": "integer", "minimum": 0 },
+            "procMacroCount": { "type": "integer", "minimum": 0 },
+            "nonRegistryDependencyCount": { "type": "integer", "minimum": 0 },
+            "patchCount": { "type": "integer", "minimum": 0 },
+            "summary": { "type": ["string", "null"] }
+          }
+        },
+        "reproducibility": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["status", "hermeticNetworkIsolated"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "rebuilt_bit_exact",
+                "attested_only",
+                "not_rebuilt",
+                "mismatch"
+              ]
+            },
+            "hermeticNetworkIsolated": { "type": "boolean" },
+            "containerRuntime": { "type": ["string", "null"] },
+            "rebuildDurationMs": { "type": ["integer", "null"], "minimum": 0 }
+          }
+        }
+      }
+    },
+    "independentReproduction": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["requiresPina", "steps"],
+      "properties": {
+        "requiresPina": { "type": "boolean", "const": false },
+        "steps": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "dockerCommand": { "type": ["string", "null"] },
+        "verifyHashCommand": { "type": ["string", "null"] }
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

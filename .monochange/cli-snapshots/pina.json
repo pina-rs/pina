@@ -4213,6 +4213,129 @@
 							}
 						}
 					]
+				},
+				{
+					"path": [
+						"verify",
+						"schema"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Print or list versioned JSON Schemas (Draft 2020-12) for verification documents",
+					"description": "Print or list versioned JSON Schemas (Draft 2020-12) for verification documents.\n\nEvery verification document emitted by `pina verify` carries both a permanent `$schema` URI and a strict `SemVer` `schemaVersion`. Major bumps are breaking (consumers fail closed); minor bumps are additive.",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--version"
+							],
+							"canonical_name": "--version",
+							"hidden": false,
+							"global": false,
+							"summary": "Assert that this Pina build ships the exact `MAJOR.MINOR.PATCH` schema version",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--list"
+							],
+							"canonical_name": "--list",
+							"hidden": false,
+							"global": false,
+							"summary": "List all embedded verification JSON Schemas and their current versions",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					],
+					"positionals": [
+						{
+							"name": "document",
+							"hidden": false,
+							"summary": "Schema document name (`verdict`, `build-record`, `toolchain-catalog`, or `build-audit`)",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"verify",
+						"audit-build"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Audit the compile-time attack surface of a program without executing any code",
+					"description": "Audit the compile-time attack surface of a program without executing any code.\n\nInspects the resolved Cargo dependency closure (normal and build dependencies only) and workspace `[patch]` tables to inventory every `build.rs` script (with SHA-256 hashes), `proc-macro` crate, and non-registry dependency before a build runs.",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory containing the program crate to audit. Defaults to the current directory",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the versioned `build-audit` JSON document (`schemaVersion: \"1.0.0\"`)",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					]
 				}
 			]
 		},
