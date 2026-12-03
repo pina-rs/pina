@@ -9,8 +9,11 @@ import 'package:pina_codama_clients/heap_alloc_program.dart';
 
 final class AllocateCommand extends Command<void> {
   AllocateCommand() {
-    argParser
-      ..addOption('value', mandatory: true, help: "The value to box. The program boxes it and reads it back.");
+    argParser..addOption(
+      'value',
+      mandatory: true,
+      help: "The value to box. The program boxes it and reads it back.",
+    );
   }
 
   @override

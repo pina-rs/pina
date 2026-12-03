@@ -8,39 +8,41 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-    'heap-alloc-program-cli',
-    "Heap allocation example — an opt-in heap entrypoint built with pina.\n\nEvery other Pina example uses [`nostd_entrypoint!`], whose\n`pinocchio::no_allocator!` makes dynamic allocation impossible. This program\ninstead uses [`nostd_entrypoint_alloc!`], which installs\n`pinocchio::default_allocator!` — a `BumpAllocator` over the runtime heap\nregion — so `alloc` is available:\n\n- **`extern crate alloc`** — the standard `no_std` allocator crate, giving\nthis program `Box` and `Vec`.\n- **A heap round-trip** — `Allocate` boxes a `u64`, reads it back through\nthe heap pointer, and rejects the transaction if the value did not\nsurvive. A successful call is proof the allocator works, because the\nprogram has no other way to produce the answer.\n- **The heap budget** — `Fill` allocates a caller-chosen byte count, so a\ntransaction can exceed the runtime's default 32 KiB frame once it asks for\na larger one with `TransactionConfig::with_heap_size`.\n\n## Instructions\n\n| Variant | Description |\n| --- | --- |\n| `Allocate` | Box a `u64` and read it back through the heap. |\n| `Fill` | Allocate, fill, and sum a heap buffer of `bytes` bytes. |\n\n## What this demonstrates about the heap\n\n`BumpAllocator` never reclaims memory: its `dealloc` is a no-op, so a\ntransaction's peak heap use is the sum of every allocation it makes over its\nlifetime, not the sum of the ones still alive. Both instructions drop what\nthey allocate, and nothing is returned to the heap. The heap is also\ntransaction-scoped — nothing allocated here is visible to another\ntransaction — so anything that must persist belongs in account data\nthrough the zero-copy account types, not here.\n\nRoutes the instruction discriminator to its handler.",
-  )
+      'heap-alloc-program-cli',
+      "Heap allocation example — an opt-in heap entrypoint built with pina.\n\nEvery other Pina example uses [`nostd_entrypoint!`], whose\n`pinocchio::no_allocator!` makes dynamic allocation impossible. This program\ninstead uses [`nostd_entrypoint_alloc!`], which installs\n`pinocchio::default_allocator!` — a `BumpAllocator` over the runtime heap\nregion — so `alloc` is available:\n\n- **`extern crate alloc`** — the standard `no_std` allocator crate, giving\nthis program `Box` and `Vec`.\n- **A heap round-trip** — `Allocate` boxes a `u64`, reads it back through\nthe heap pointer, and rejects the transaction if the value did not\nsurvive. A successful call is proof the allocator works, because the\nprogram has no other way to produce the answer.\n- **The heap budget** — `Fill` allocates a caller-chosen byte count, so a\ntransaction can exceed the runtime's default 32 KiB frame once it asks for\na larger one with `TransactionConfig::with_heap_size`.\n\n## Instructions\n\n| Variant | Description |\n| --- | --- |\n| `Allocate` | Box a `u64` and read it back through the heap. |\n| `Fill` | Allocate, fill, and sum a heap buffer of `bytes` bytes. |\n\n## What this demonstrates about the heap\n\n`BumpAllocator` never reclaims memory: its `dealloc` is a no-op, so a\ntransaction's peak heap use is the sum of every allocation it makes over its\nlifetime, not the sum of the ones still alive. Both instructions drop what\nthey allocate, and nothing is returned to the heap. The heap is also\ntransaction-scoped — nothing allocated here is visible to another\ntransaction — so anything that must persist belongs in account data\nthrough the zero-copy account types, not here.\n\nRoutes the instruction discriminator to its handler.",
+    )
     ..argParser.addOption(
-        'url',
-        abbr: 'u',
-        defaultsTo: 'devnet',
-        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-      )
+      'url',
+      abbr: 'u',
+      defaultsTo: 'devnet',
+      help:
+          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+    )
     ..argParser.addOption(
-        'keypair',
-        abbr: 'k',
-        defaultsTo: '~/.config/solana/id.json',
-        help: 'Payer keypair JSON file.',
-      )
+      'keypair',
+      abbr: 'k',
+      defaultsTo: '~/.config/solana/id.json',
+      help: 'Payer keypair JSON file.',
+    )
     ..argParser.addOption(
-        'program-id',
-        help: 'Override the on-chain program address.',
-      )
+      'program-id',
+      help: 'Override the on-chain program address.',
+    )
     ..argParser.addFlag(
-        'simulate',
-        help: 'Simulate the transaction and print logs instead of sending.',
-      )
+      'simulate',
+      help: 'Simulate the transaction and print logs instead of sending.',
+    )
     ..argParser.addFlag(
-        'json',
-        negatable: false,
-        help: 'Print machine-readable JSON output.',
-      )
+      'json',
+      negatable: false,
+      help: 'Print machine-readable JSON output.',
+    )
     ..argParser.addOption(
-        'compute-unit-limit',
-        valueHelp: 'units',
-        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
-      )
+      'compute-unit-limit',
+      valueHelp: 'units',
+      help:
+          'Compute unit limit to request instead of the one recorded for the instruction.',
+    )
     ..addCommand(AllocateCommand())
     ..addCommand(FillCommand());
 }

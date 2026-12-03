@@ -13,14 +13,39 @@ final class ProposalCreateCommand extends Command<void> {
   ProposalCreateCommand() {
     argParser
       ..addOption('bump', mandatory: true, help: "bump")
-      ..addOption('kind', mandatory: true, help: "[`KIND_VAULT`] or [`KIND_CONFIG`].")
+      ..addOption(
+        'kind',
+        mandatory: true,
+        help: "[`KIND_VAULT`] or [`KIND_CONFIG`].",
+      )
       ..addOption('vault_index', mandatory: true, help: "vaultIndex")
-      ..addOption('vault_bump', mandatory: true, help: "Bump of the vault PDA for `[SEED_VAULT, multisig, vault_index]`;")
-      ..addOption('ephemeral_signers', mandatory: true, help: "Ephemeral signing PDAs the vault message requires.")
-      ..addOption('ephemeral_bumps', mandatory: true, help: "One bump per ephemeral signer, for")
-      ..addOption('message_len', mandatory: true, help: "Active length of `message`.")
+      ..addOption(
+        'vault_bump',
+        mandatory: true,
+        help:
+            "Bump of the vault PDA for `[SEED_VAULT, multisig, vault_index]`;",
+      )
+      ..addOption(
+        'ephemeral_signers',
+        mandatory: true,
+        help: "Ephemeral signing PDAs the vault message requires.",
+      )
+      ..addOption(
+        'ephemeral_bumps',
+        mandatory: true,
+        help: "One bump per ephemeral signer, for",
+      )
+      ..addOption(
+        'message_len',
+        mandatory: true,
+        help: "Active length of `message`.",
+      )
       ..addOption('message', mandatory: true, help: "message")
-      ..addOption('actions_len', mandatory: true, help: "Active length of `actions`.")
+      ..addOption(
+        'actions_len',
+        mandatory: true,
+        help: "Active length of `actions`.",
+      )
       ..addOption('actions', mandatory: true, help: "actions")
       ..addOption('multisig', mandatory: true, help: "The multisig account")
       ..addOption('proposal', mandatory: true, help: "The proposal account")
@@ -44,14 +69,38 @@ final class ProposalCreateCommand extends Command<void> {
     final clock = pubkey('--clock', results['clock']! as String);
     final bumpValue = integer('--bump', results['bump']! as String);
     final kindValue = integer('--kind', results['kind']! as String);
-    final vaultIndexValue = integer('--vault-index', results['vault_index']! as String);
-    final vaultBumpValue = integer('--vault-bump', results['vault_bump']! as String);
-    final ephemeralSignersValue = integer('--ephemeral-signers', results['ephemeral_signers']! as String);
-    final ephemeralBumpsValue = base58Bytes('--ephemeral-bumps', results['ephemeral_bumps']! as String);
-    final messageLenValue = integer('--message-len', results['message_len']! as String);
-    final messageValue = base58Bytes('--message', results['message']! as String);
-    final actionsLenValue = integer('--actions-len', results['actions_len']! as String);
-    final actionsValue = base58Bytes('--actions', results['actions']! as String);
+    final vaultIndexValue = integer(
+      '--vault-index',
+      results['vault_index']! as String,
+    );
+    final vaultBumpValue = integer(
+      '--vault-bump',
+      results['vault_bump']! as String,
+    );
+    final ephemeralSignersValue = integer(
+      '--ephemeral-signers',
+      results['ephemeral_signers']! as String,
+    );
+    final ephemeralBumpsValue = base58Bytes(
+      '--ephemeral-bumps',
+      results['ephemeral_bumps']! as String,
+    );
+    final messageLenValue = integer(
+      '--message-len',
+      results['message_len']! as String,
+    );
+    final messageValue = base58Bytes(
+      '--message',
+      results['message']! as String,
+    );
+    final actionsLenValue = integer(
+      '--actions-len',
+      results['actions_len']! as String,
+    );
+    final actionsValue = base58Bytes(
+      '--actions',
+      results['actions']! as String,
+    );
     final instruction = getProposalCreateInstruction(
       programAddress: context.programAddress,
       multisig: multisig,
@@ -71,6 +120,8 @@ final class ProposalCreateCommand extends Command<void> {
       actionsLen: actionsLenValue,
       actions: actionsValue,
     );
-    await context.send([instruction], recordedLimit: proposalCreateComputeUnitLimit);
+    await context.send([
+      instruction,
+    ], recordedLimit: proposalCreateComputeUnitLimit);
   }
 }

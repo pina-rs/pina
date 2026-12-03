@@ -8,39 +8,41 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-    'prop-amm-program-cli',
-    "Prop AMM oracle example ported from Anchor v2's `prop-amm` benchmark.\n\nThe upstream benchmark combines a tiny oracle account with a hand-written\nassembly fast path for the hot `Update` instruction. This pina port keeps\nthe program semantics and validation model, but intentionally stays inside\nthe workspace's safe Rust constraints:\n\n- no handwritten assembly\n- no unstable features\n- no `unsafe`\n\nThat means this example is best read as a **semantic port** and a\nframework-comparison fixture rather than a byte-for-byte benchmark clone.\n\n## Instructions\n\n- `Initialize` — create and initialize an oracle account\n- `Update` — allow the oracle's current authority to publish a new price\n- `RotateAuthority` — let the oracle authority rotate its control key",
-  )
+      'prop-amm-program-cli',
+      "Prop AMM oracle example ported from Anchor v2's `prop-amm` benchmark.\n\nThe upstream benchmark combines a tiny oracle account with a hand-written\nassembly fast path for the hot `Update` instruction. This pina port keeps\nthe program semantics and validation model, but intentionally stays inside\nthe workspace's safe Rust constraints:\n\n- no handwritten assembly\n- no unstable features\n- no `unsafe`\n\nThat means this example is best read as a **semantic port** and a\nframework-comparison fixture rather than a byte-for-byte benchmark clone.\n\n## Instructions\n\n- `Initialize` — create and initialize an oracle account\n- `Update` — allow the oracle's current authority to publish a new price\n- `RotateAuthority` — let the oracle authority rotate its control key",
+    )
     ..argParser.addOption(
-        'url',
-        abbr: 'u',
-        defaultsTo: 'devnet',
-        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-      )
+      'url',
+      abbr: 'u',
+      defaultsTo: 'devnet',
+      help:
+          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+    )
     ..argParser.addOption(
-        'keypair',
-        abbr: 'k',
-        defaultsTo: '~/.config/solana/id.json',
-        help: 'Payer keypair JSON file.',
-      )
+      'keypair',
+      abbr: 'k',
+      defaultsTo: '~/.config/solana/id.json',
+      help: 'Payer keypair JSON file.',
+    )
     ..argParser.addOption(
-        'program-id',
-        help: 'Override the on-chain program address.',
-      )
+      'program-id',
+      help: 'Override the on-chain program address.',
+    )
     ..argParser.addFlag(
-        'simulate',
-        help: 'Simulate the transaction and print logs instead of sending.',
-      )
+      'simulate',
+      help: 'Simulate the transaction and print logs instead of sending.',
+    )
     ..argParser.addFlag(
-        'json',
-        negatable: false,
-        help: 'Print machine-readable JSON output.',
-      )
+      'json',
+      negatable: false,
+      help: 'Print machine-readable JSON output.',
+    )
     ..argParser.addOption(
-        'compute-unit-limit',
-        valueHelp: 'units',
-        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
-      )
+      'compute-unit-limit',
+      valueHelp: 'units',
+      help:
+          'Compute unit limit to request instead of the one recorded for the instruction.',
+    )
     ..addCommand(InitializeCommand())
     ..addCommand(UpdateCommand())
     ..addCommand(RotateAuthorityCommand())

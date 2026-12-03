@@ -8,39 +8,41 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-    'optional-accounts-program-cli',
-    "Optional accounts program — demonstrates `Option<&AccountView>` fields.\n\nEvery instruction keeps a **fixed** account layout: when a caller omits an\noptional account, the generated clients fill the slot with a readonly meta\npointing at this program's own address. On-chain, a slot holding the\nprogram ID parses as [`None`].\n\nCoverage matrix:\n\n| Instruction | Optional field                    | Behaviour when present            |\n|-------------|-----------------------------------|-----------------------------------|\n| `Init`      | —                                 | Creates the store PDA (baseline). |\n| `Touch`     | `store: Option<&mut AccountView>` | Increments the stored counter.    |\n| `Inspect`   | `store: Option<&AccountView>`     | Logs the observed count.          |\n| `Inspect`   | `witness: Option<&AccountView>`   | Must be a signer.                 |\n| `Note`      | `note: Option<&AccountView>`      | Logged as an opaque reference.    |",
-  )
+      'optional-accounts-program-cli',
+      "Optional accounts program — demonstrates `Option<&AccountView>` fields.\n\nEvery instruction keeps a **fixed** account layout: when a caller omits an\noptional account, the generated clients fill the slot with a readonly meta\npointing at this program's own address. On-chain, a slot holding the\nprogram ID parses as [`None`].\n\nCoverage matrix:\n\n| Instruction | Optional field                    | Behaviour when present            |\n|-------------|-----------------------------------|-----------------------------------|\n| `Init`      | —                                 | Creates the store PDA (baseline). |\n| `Touch`     | `store: Option<&mut AccountView>` | Increments the stored counter.    |\n| `Inspect`   | `store: Option<&AccountView>`     | Logs the observed count.          |\n| `Inspect`   | `witness: Option<&AccountView>`   | Must be a signer.                 |\n| `Note`      | `note: Option<&AccountView>`      | Logged as an opaque reference.    |",
+    )
     ..argParser.addOption(
-        'url',
-        abbr: 'u',
-        defaultsTo: 'devnet',
-        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-      )
+      'url',
+      abbr: 'u',
+      defaultsTo: 'devnet',
+      help:
+          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+    )
     ..argParser.addOption(
-        'keypair',
-        abbr: 'k',
-        defaultsTo: '~/.config/solana/id.json',
-        help: 'Payer keypair JSON file.',
-      )
+      'keypair',
+      abbr: 'k',
+      defaultsTo: '~/.config/solana/id.json',
+      help: 'Payer keypair JSON file.',
+    )
     ..argParser.addOption(
-        'program-id',
-        help: 'Override the on-chain program address.',
-      )
+      'program-id',
+      help: 'Override the on-chain program address.',
+    )
     ..argParser.addFlag(
-        'simulate',
-        help: 'Simulate the transaction and print logs instead of sending.',
-      )
+      'simulate',
+      help: 'Simulate the transaction and print logs instead of sending.',
+    )
     ..argParser.addFlag(
-        'json',
-        negatable: false,
-        help: 'Print machine-readable JSON output.',
-      )
+      'json',
+      negatable: false,
+      help: 'Print machine-readable JSON output.',
+    )
     ..argParser.addOption(
-        'compute-unit-limit',
-        valueHelp: 'units',
-        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
-      )
+      'compute-unit-limit',
+      valueHelp: 'units',
+      help:
+          'Compute unit limit to request instead of the one recorded for the instruction.',
+    )
     ..addCommand(InitCommand())
     ..addCommand(TouchCommand())
     ..addCommand(InspectCommand())

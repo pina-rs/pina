@@ -6,7 +6,7 @@ pina_codama_renderer_cli: minor
 pina_test: minor
 ---
 
-# Default generated clients, CLIs, and `pina_test` to Transaction v1
+# Default clients, CLIs, and pina_test to Transaction v1
 
 Adopt SIMD-0385 Transaction v1 (4,096-byte packet envelope with inline transaction config headers) as the default across the client, CLI, and test ecosystem:
 

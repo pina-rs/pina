@@ -10,15 +10,24 @@ import 'package:pina_codama_clients/transfer_sol_program.dart';
 final class DirectTransferCommand extends Command<void> {
   DirectTransferCommand() {
     argParser
-      ..addOption('amount', mandatory: true, help: "Amount of lamports to transfer.")
-      ..addOption('recipient', mandatory: true, help: "The recipient. Must be writable");
+      ..addOption(
+        'amount',
+        mandatory: true,
+        help: "Amount of lamports to transfer.",
+      )
+      ..addOption(
+        'recipient',
+        mandatory: true,
+        help: "The recipient. Must be writable",
+      );
   }
 
   @override
   String get name => 'direct_transfer';
 
   @override
-  String get description => "Instruction data for `DirectTransfer`.  Same layout as `CpiTransferInstruction` but with a different discriminator byte.";
+  String get description =>
+      "Instruction data for `DirectTransfer`.  Same layout as `CpiTransferInstruction` but with a different discriminator byte.";
 
   @override
   Future<void> run() async {
@@ -33,6 +42,8 @@ final class DirectTransferCommand extends Command<void> {
       recipient: recipient,
       amount: amountValue,
     );
-    await context.send([instruction], recordedLimit: directTransferComputeUnitLimit);
+    await context.send([
+      instruction,
+    ], recordedLimit: directTransferComputeUnitLimit);
   }
 }

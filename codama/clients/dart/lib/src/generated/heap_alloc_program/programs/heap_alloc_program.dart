@@ -1,7 +1,6 @@
 // Auto-generated. Do not edit.
 // ignore_for_file: type=lint
 
-
 import 'dart:typed_data';
 
 import 'package:solana_kit_addresses/solana_kit_addresses.dart';
@@ -12,15 +11,13 @@ import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 
 import '../instructions/instructions.dart';
 
-
 /// The address of the HeapAllocProgram program.
-const heapAllocProgramProgramAddress = Address('BZtBGtYSgERx2zN12aGgQ6sNLh5r7XtcNCafqmsizgqt');
+const heapAllocProgramProgramAddress = Address(
+  'BZtBGtYSgERx2zN12aGgQ6sNLh5r7XtcNCafqmsizgqt',
+);
 
 /// Known instructions for the HeapAllocProgram program.
-enum HeapAllocProgramInstruction {
-  allocate,
-  fill,
-}
+enum HeapAllocProgramInstruction { allocate, fill }
 
 /// Identifies the type of a HeapAllocProgram instruction.
 HeapAllocProgramInstruction identifyHeapAllocProgramInstruction(
@@ -33,13 +30,10 @@ HeapAllocProgramInstruction identifyHeapAllocProgramInstruction(
     return HeapAllocProgramInstruction.fill;
   }
 
-  throw SolanaError(
-    SolanaErrorCode.programClientsFailedToIdentifyInstruction,
-    {
-      'instructionData': data,
-      'programName': 'heapAllocProgram',
-    },
-  );
+  throw SolanaError(SolanaErrorCode.programClientsFailedToIdentifyInstruction, {
+    'instructionData': data,
+    'programName': 'heapAllocProgram',
+  });
 }
 
 /// A parsed instruction from the HeapAllocProgram program.
@@ -52,7 +46,7 @@ sealed class ParsedHeapAllocProgramInstruction {
 /// A parsed Allocate instruction.
 final class ParsedAllocate extends ParsedHeapAllocProgramInstruction {
   const ParsedAllocate({required this.data})
-      : super(HeapAllocProgramInstruction.allocate);
+    : super(HeapAllocProgramInstruction.allocate);
 
   final AllocateInstructionData data;
 }
@@ -60,7 +54,7 @@ final class ParsedAllocate extends ParsedHeapAllocProgramInstruction {
 /// A parsed Fill instruction.
 final class ParsedFill extends ParsedHeapAllocProgramInstruction {
   const ParsedFill({required this.data})
-      : super(HeapAllocProgramInstruction.fill);
+    : super(HeapAllocProgramInstruction.fill);
 
   final FillInstructionData data;
 }

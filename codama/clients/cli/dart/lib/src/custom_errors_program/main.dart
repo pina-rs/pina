@@ -8,39 +8,41 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-    'custom-errors-program-cli',
-    "Anchor `errors` parity example ported to pina.\n\nThis adaptation keeps the key behavior: deterministic custom error codes\nand explicit guard helpers that return those errors.",
-  )
+      'custom-errors-program-cli',
+      "Anchor `errors` parity example ported to pina.\n\nThis adaptation keeps the key behavior: deterministic custom error codes\nand explicit guard helpers that return those errors.",
+    )
     ..argParser.addOption(
-        'url',
-        abbr: 'u',
-        defaultsTo: 'devnet',
-        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-      )
+      'url',
+      abbr: 'u',
+      defaultsTo: 'devnet',
+      help:
+          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+    )
     ..argParser.addOption(
-        'keypair',
-        abbr: 'k',
-        defaultsTo: '~/.config/solana/id.json',
-        help: 'Payer keypair JSON file.',
-      )
+      'keypair',
+      abbr: 'k',
+      defaultsTo: '~/.config/solana/id.json',
+      help: 'Payer keypair JSON file.',
+    )
     ..argParser.addOption(
-        'program-id',
-        help: 'Override the on-chain program address.',
-      )
+      'program-id',
+      help: 'Override the on-chain program address.',
+    )
     ..argParser.addFlag(
-        'simulate',
-        help: 'Simulate the transaction and print logs instead of sending.',
-      )
+      'simulate',
+      help: 'Simulate the transaction and print logs instead of sending.',
+    )
     ..argParser.addFlag(
-        'json',
-        negatable: false,
-        help: 'Print machine-readable JSON output.',
-      )
+      'json',
+      negatable: false,
+      help: 'Print machine-readable JSON output.',
+    )
     ..argParser.addOption(
-        'compute-unit-limit',
-        valueHelp: 'units',
-        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
-      )
+      'compute-unit-limit',
+      valueHelp: 'units',
+      help:
+          'Compute unit limit to request instead of the one recorded for the instruction.',
+    )
     ..addCommand(HelloCommand())
     ..addCommand(HelloNoMsgCommand())
     ..addCommand(HelloNextCommand())

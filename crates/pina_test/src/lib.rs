@@ -1160,61 +1160,22 @@ impl OfflineSurfnet {
 		})
 	}
 
-	/// Submit a signed transaction.
+	/// Submit a signed transaction and wait for confirmation.
 	///
-	/// V1 is submitted in its own wire form because it has no serde
-	/// representation for the typed client to encode.
+	/// Supports legacy, v0, and SIMD-0385 Transaction v1 wire formats via
+	/// `solana-rpc-client`'s wincode transaction serializer.
 	///
 	/// # Errors
 	///
-	/// Returns an error when submission fails.
+	/// Returns an error when submission or confirmation fails.
 	pub fn submit_transaction(
 		&self,
 		transaction: &VersionedTransaction,
 	) -> Result<Signature, TestError> {
-		match &transaction.message {
-			VersionedMessage::V1(_) => {
-				let encoding = BASE64_STANDARD.encode(wire_bytes(transaction)?);
-				let signature: String = self
-					.inner
-					.rpc_client()
-					.send(
-						RpcRequest::SendTransaction,
-						serde_json::json!([encoding, { "encoding": "base64" }]),
-					)
-					.map_err(execution_error)?;
-				let signature = signature
-					.parse()
-					.map_err(|error| test_error("parse transaction signature", error))?;
-
-				let rpc = self.inner.rpc_client();
-				let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-				loop {
-					match rpc.get_signature_status_with_commitment(&signature, rpc.commitment()) {
-						Ok(Some(Ok(()))) => return Ok(signature),
-						Ok(Some(Err(tx_error))) => {
-							return Err(execution_error(ClientError::from(tx_error)));
-						}
-						Ok(None) if std::time::Instant::now() < deadline => {
-							std::thread::sleep(std::time::Duration::from_millis(25));
-						}
-						Ok(None) => {
-							return Err(test_error(
-								"confirm transaction",
-								"the transaction was not confirmed",
-							));
-						}
-						Err(error) => return Err(test_error("confirm transaction", error)),
-					}
-				}
-			}
-			_ => {
-				self.inner
-					.rpc_client()
-					.send_and_confirm_transaction(transaction)
-					.map_err(execution_error)
-			}
-		}
+		self.inner
+			.rpc_client()
+			.send_and_confirm_transaction(transaction)
+			.map_err(execution_error)
 	}
 
 	/// Deploy an SBF artifact directly at its declared program address.
@@ -1417,11 +1378,8 @@ impl OfflineSurfnet {
 		instruction: Instruction,
 		signers: &[&dyn Signer],
 		format: &TransactionFormat,
+		output: &Path,
 	) -> Result<(), TestError> {
-		if std::env::var_os("PINA_CU_RECORD_FILE").is_none() {
-			return Ok(());
-		}
-
 		let data = instruction.data.clone();
 		let SimulationOutcome { units, error, .. } =
 			self.simulate_instructions(&[instruction], signers, format)?;
@@ -1429,12 +1387,15 @@ impl OfflineSurfnet {
 			test_error("record compute units", "simulation omitted compute units")
 		})?;
 
-		write_compute_units(&ComputeUnitSample {
-			program,
-			data: &data,
-			compute_units,
-			success: error.is_none(),
-		})
+		write_compute_units_to_path(
+			&ComputeUnitSample {
+				program,
+				data: &data,
+				compute_units,
+				success: error.is_none(),
+			},
+			output,
+		)
 	}
 
 	fn send_instruction_with_signers_inner(
@@ -1444,12 +1405,32 @@ impl OfflineSurfnet {
 		record_program: Option<&str>,
 		format: &TransactionFormat,
 	) -> Result<Signature, TestError> {
+		let record_file = std::env::var_os("PINA_CU_RECORD_FILE").map(PathBuf::from);
+		self.send_instruction_with_signers_inner_to(
+			instruction,
+			signers,
+			record_program,
+			format,
+			record_file.as_deref(),
+		)
+	}
+
+	fn send_instruction_with_signers_inner_to(
+		&self,
+		instruction: Instruction,
+		signers: &[&dyn Signer],
+		record_program: Option<&str>,
+		format: &TransactionFormat,
+		record_file: Option<&Path>,
+	) -> Result<Signature, TestError> {
 		let data = instruction.data.clone();
 		let transaction =
 			self.sign_instructions(std::slice::from_ref(&instruction), signers, format)?;
 
-		if let Some(program) = record_program.filter(|_| !data.is_empty()) {
-			self.record_transaction_compute_units(program, instruction, signers, format)?;
+		if let (Some(program), Some(output)) =
+			(record_program.filter(|_| !data.is_empty()), record_file)
+		{
+			self.record_transaction_compute_units(program, instruction, signers, format, output)?;
 		}
 
 		self.submit_transaction(&transaction)
@@ -1827,10 +1808,10 @@ impl ComputeUnitSample<'_> {
 	}
 }
 
-fn write_compute_units(sample: &ComputeUnitSample<'_>) -> Result<(), TestError> {
-	let Some(output) = std::env::var_os("PINA_CU_RECORD_FILE") else {
-		return Ok(());
-	};
+fn write_compute_units_to_path(
+	sample: &ComputeUnitSample<'_>,
+	output: &Path,
+) -> Result<(), TestError> {
 	let record = sample.record();
 	let _guard = BENCHMARK_RECORD_LOCK
 		.lock()
@@ -2505,6 +2486,258 @@ mod tests {
 			surfnet
 				.stop()
 				.unwrap_or_else(|error| panic!("stop offline Surfpool test instance: {error}"));
+		});
+	}
+
+	#[test]
+	#[allow(clippy::too_many_lines)]
+	fn program_test_and_surfnet_v1_helpers_cover_all_paths() {
+		run(async {
+			let surfnet = OfflineSurfnet::start()
+				.await
+				.unwrap_or_else(|error| panic!("start offline Surfpool test instance: {error}"));
+			let payer = surfnet.payer();
+			let v1_format = TransactionFormat::V1(default_budget());
+
+			// Build a valid System Program Transfer instruction payload (tag 2 LE + lamports LE).
+			let transfer_payload = |lamports: u64| -> Vec<u8> {
+				let mut data = Vec::with_capacity(12);
+				data.extend_from_slice(&2_u32.to_le_bytes());
+				data.extend_from_slice(&lamports.to_le_bytes());
+				data
+			};
+			let transfer_accounts = |from: Pubkey, to: Pubkey| {
+				vec![AccountMeta::new(from, true), AccountMeta::new(to, false)]
+			};
+
+			// Exercise `OfflineSurfnet` v1 helpers directly.
+			let r_sim = Pubkey::new_from_array([21; 32]);
+			let logs_default = surfnet
+				.simulate_program_logs(
+					system_program_id(),
+					&transfer_payload(1_000_000),
+					transfer_accounts(payer, r_sim),
+				)
+				.unwrap_or_else(|error| panic!("simulate_program_logs: {error}"));
+			assert!(
+				logs_default
+					.iter()
+					.any(|line| line.contains("Program 11111111111111111111111111111111 success")),
+				"unexpected simulate_program_logs output: {logs_default:?}"
+			);
+
+			let logs_formatted = surfnet
+				.simulate_program_logs_with_format(
+					system_program_id(),
+					&transfer_payload(1_000_000),
+					transfer_accounts(payer, r_sim),
+					&v1_format,
+				)
+				.unwrap_or_else(|error| panic!("simulate_program_logs_with_format: {error}"));
+			assert!(
+				logs_formatted
+					.iter()
+					.any(|line| line.contains("Program 11111111111111111111111111111111 success")),
+				"unexpected simulate_program_logs_with_format output: {logs_formatted:?}"
+			);
+
+			let logs_tx = surfnet
+				.simulate_transaction_logs(
+					system_program_id(),
+					&transfer_payload(1_000_000),
+					transfer_accounts(payer, r_sim),
+					&v1_format,
+				)
+				.unwrap_or_else(|error| panic!("simulate_transaction_logs: {error}"));
+			assert!(
+				logs_tx
+					.iter()
+					.any(|line| line.contains("Program 11111111111111111111111111111111 success")),
+				"unexpected simulate_transaction_logs output: {logs_tx:?}"
+			);
+
+			let signed = surfnet
+				.sign_transaction(surfnet.transfer_instruction(&r_sim, 1_000_000), &v1_format)
+				.unwrap_or_else(|error| panic!("sign_transaction: {error}"));
+			assert!(matches!(signed.message, VersionedMessage::V1(_)));
+			assert_eq!(signed.signatures.len(), 1);
+			assert_ne!(signed.signatures[0], Signature::default());
+
+			let r_direct = Pubkey::new_from_array([22; 32]);
+			let sig_direct = surfnet
+				.send_program_instruction_with_format(
+					system_program_id(),
+					None,
+					surfnet.transfer_instruction(&r_direct, 1_000_000),
+					&[],
+					&v1_format,
+				)
+				.unwrap_or_else(|error| panic!("send_program_instruction_with_format: {error}"));
+			assert_ne!(sig_direct, Signature::default());
+			assert_eq!(surfnet.balance(&r_direct).unwrap(), 1_000_000);
+
+			let r_prog_tx = Pubkey::new_from_array([23; 32]);
+			let sig_prog_tx = surfnet
+				.send_program_transaction(
+					system_program_id(),
+					None,
+					&transfer_payload(1_100_000),
+					transfer_accounts(payer, r_prog_tx),
+					&v1_format,
+				)
+				.unwrap_or_else(|error| panic!("send_program_transaction: {error}"));
+			assert_ne!(sig_prog_tx, Signature::default());
+			assert_eq!(surfnet.balance(&r_prog_tx).unwrap(), 1_100_000);
+
+			// Exercise compute-unit recording for non-empty vs empty instruction data.
+			let temp = tempfile::tempdir().unwrap();
+			let recorded_path = temp.path().join("cu.ndjson");
+			let r_record = Pubkey::new_from_array([24; 32]);
+			surfnet
+				.send_instruction_with_signers_inner_to(
+					surfnet.transfer_instruction(&r_record, 1_050_000),
+					&[],
+					Some("demo_prog"),
+					&v1_format,
+					Some(&recorded_path),
+				)
+				.unwrap_or_else(|error| panic!("recorded send: {error}"));
+			let recorded = std::fs::read_to_string(&recorded_path).unwrap();
+			assert!(
+				recorded.contains("\"program\":\"demo_prog\"")
+					&& recorded.contains("\"computeUnits\":150")
+					&& recorded.contains("\"success\":true"),
+				"unexpected CU record: {recorded}"
+			);
+
+			let empty_path = temp.path().join("empty.ndjson");
+			let empty_ix = Instruction::new_with_bytes(
+				system_program_id(),
+				&[],
+				vec![AccountMeta::new(payer, true)],
+			);
+			let _ = surfnet.send_instruction_with_signers_inner_to(
+				empty_ix,
+				&[],
+				Some("demo_prog"),
+				&v1_format,
+				Some(&empty_path),
+			);
+			assert!(
+				!empty_path.exists(),
+				"empty instruction data must not emit a compute-unit record"
+			);
+
+			// Exercise `ProgramTest` v1 methods directly against the live Surfnet.
+			let program = ProgramTest {
+				benchmark_program: None,
+				default_format: TransactionFormat::V1(default_budget()),
+				program_id: system_program_id(),
+				surfnet,
+			};
+			assert!(matches!(
+				program.transaction_format(),
+				TransactionFormat::V1(_)
+			));
+			let program = program.with_transaction_format(TransactionFormat::Legacy);
+			assert!(matches!(
+				program.transaction_format(),
+				TransactionFormat::Legacy
+			));
+			let mut program =
+				program.with_transaction_format(TransactionFormat::V1(default_budget()));
+			assert!(matches!(
+				program.transaction_format(),
+				TransactionFormat::V1(_)
+			));
+
+			let r_pt_ix = Pubkey::new_from_array([25; 32]);
+			let sig_ix = program
+				.send_instruction(program.instruction(
+					&transfer_payload(1_200_000),
+					transfer_accounts(payer, r_pt_ix),
+				))
+				.unwrap_or_else(|error| panic!("ProgramTest::send_instruction: {error}"));
+			assert_ne!(sig_ix, Signature::default());
+			assert_eq!(program.balance(&r_pt_ix).unwrap(), 1_200_000);
+
+			let pt_logs = program
+				.simulate_logs(
+					&transfer_payload(1_000_000),
+					transfer_accounts(payer, r_sim),
+				)
+				.unwrap_or_else(|error| panic!("ProgramTest::simulate_logs: {error}"));
+			assert!(
+				pt_logs
+					.iter()
+					.any(|line| line.contains("Program 11111111111111111111111111111111 success")),
+				"unexpected ProgramTest::simulate_logs output: {pt_logs:?}"
+			);
+
+			let extra_signer = Keypair::new_from_array([0x55; 32]);
+			program
+				.fund(&extra_signer.pubkey(), 5_000_000)
+				.unwrap_or_else(|error| panic!("fund extra_signer: {error}"));
+			let r_pt_signer = Pubkey::new_from_array([26; 32]);
+			let sig_signer = program
+				.send_with_signers(
+					program.instruction(
+						&transfer_payload(1_300_000),
+						transfer_accounts(extra_signer.pubkey(), r_pt_signer),
+					),
+					&[&extra_signer],
+				)
+				.unwrap_or_else(|error| panic!("ProgramTest::send_with_signers: {error}"));
+			assert_ne!(sig_signer, Signature::default());
+			assert_eq!(program.balance(&r_pt_signer).unwrap(), 1_300_000);
+
+			let r_pt_fmt = Pubkey::new_from_array([27; 32]);
+			let sig_fmt = program
+				.send_instructions_with_format(
+					&[program.instruction(
+						&transfer_payload(1_400_000),
+						transfer_accounts(payer, r_pt_fmt),
+					)],
+					&[],
+					&v1_format,
+				)
+				.unwrap_or_else(|error| {
+					panic!("ProgramTest::send_instructions_with_format: {error}")
+				});
+			assert_ne!(sig_fmt, Signature::default());
+			assert_eq!(program.balance(&r_pt_fmt).unwrap(), 1_400_000);
+
+			let r_pt_v1 = Pubkey::new_from_array([28; 32]);
+			let sig_v1 = program
+				.send_instructions_v1(
+					&[program.instruction(
+						&transfer_payload(1_500_000),
+						transfer_accounts(payer, r_pt_v1),
+					)],
+					&[],
+					default_budget().with_compute_unit_limit(200_000),
+				)
+				.unwrap_or_else(|error| panic!("ProgramTest::send_instructions_v1: {error}"));
+			assert_ne!(sig_v1, Signature::default());
+			assert_eq!(program.balance(&r_pt_v1).unwrap(), 1_500_000);
+
+			let cu_v1 = program
+				.simulate_compute_units_with_format(
+					&[program.instruction(
+						&transfer_payload(1_000_000),
+						transfer_accounts(payer, r_sim),
+					)],
+					&[],
+					&v1_format,
+				)
+				.unwrap_or_else(|error| {
+					panic!("ProgramTest::simulate_compute_units_with_format: {error}")
+				});
+			assert_eq!(cu_v1, 150);
+
+			program
+				.stop()
+				.unwrap_or_else(|error| panic!("stop program test: {error}"));
 		});
 	}
 

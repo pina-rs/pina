@@ -10,11 +10,21 @@ import 'package:pina_codama_clients/multisig_program.dart';
 final class ConfigUpdateCommand extends Command<void> {
   ConfigUpdateCommand() {
     argParser
-      ..addFlag('set_treasury', help: "When set, `treasury` replaces the configured treasury.")
+      ..addFlag(
+        'set_treasury',
+        help: "When set, `treasury` replaces the configured treasury.",
+      )
       ..addOption('treasury', mandatory: true, help: "treasury")
-      ..addFlag('set_creation_fee', help: "When set, `creation_fee` replaces the configured fee.")
+      ..addFlag(
+        'set_creation_fee',
+        help: "When set, `creation_fee` replaces the configured fee.",
+      )
       ..addOption('creation_fee', mandatory: true, help: "creationFee")
-      ..addOption('program_config', mandatory: false, help: "The program_config account [default: derived]");
+      ..addOption(
+        'program_config',
+        mandatory: false,
+        help: "The program_config account [default: derived]",
+      );
   }
 
   @override
@@ -31,12 +41,15 @@ final class ConfigUpdateCommand extends Command<void> {
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
         : (await findProgramConfigPda(
-          programAddress: context.programAddress,
-        )).$1;
+            programAddress: context.programAddress,
+          )).$1;
     final setTreasuryValue = results['set_treasury'] as bool? ?? false;
     final treasuryValue = pubkey('--treasury', results['treasury']! as String);
     final setCreationFeeValue = results['set_creation_fee'] as bool? ?? false;
-    final creationFeeValue = bigInteger('--creation-fee', results['creation_fee']! as String);
+    final creationFeeValue = bigInteger(
+      '--creation-fee',
+      results['creation_fee']! as String,
+    );
     final instruction = getConfigUpdateInstruction(
       programAddress: context.programAddress,
       authority: authority,
@@ -46,6 +59,8 @@ final class ConfigUpdateCommand extends Command<void> {
       setCreationFee: setCreationFeeValue,
       creationFee: creationFeeValue,
     );
-    await context.send([instruction], recordedLimit: configUpdateComputeUnitLimit);
+    await context.send([
+      instruction,
+    ], recordedLimit: configUpdateComputeUnitLimit);
   }
 }

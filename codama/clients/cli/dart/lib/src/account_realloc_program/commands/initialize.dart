@@ -12,8 +12,17 @@ import 'package:pina_codama_clients/account_realloc_program.dart';
 final class InitializeCommand extends Command<void> {
   InitializeCommand() {
     argParser
-      ..addOption('bump', mandatory: true, help: "The precomputed canonical PDA bump.")
-      ..addOption('sample', mandatory: false, help: "Empty PDA derived from `[b\"sample\", authority]` [default: derived]");
+      ..addOption(
+        'bump',
+        mandatory: true,
+        help: "The precomputed canonical PDA bump.",
+      )
+      ..addOption(
+        'sample',
+        mandatory: false,
+        help:
+            "Empty PDA derived from `[b\"sample\", authority]` [default: derived]",
+      );
   }
 
   @override
@@ -30,9 +39,9 @@ final class InitializeCommand extends Command<void> {
     final sample = (results['sample'] as String?) != null
         ? pubkey('--sample', results['sample']! as String)
         : (await findSamplePda(
-          seeds: SampleSeeds(authority: authority),
-          programAddress: context.programAddress,
-        )).$1;
+            seeds: SampleSeeds(authority: authority),
+            programAddress: context.programAddress,
+          )).$1;
     final bumpValue = integer('--bump', results['bump']! as String);
     final instruction = getInitializeInstruction(
       programAddress: context.programAddress,
@@ -41,6 +50,8 @@ final class InitializeCommand extends Command<void> {
       systemProgram: Address("11111111111111111111111111111111"),
       bump: bumpValue,
     );
-    await context.send([instruction], recordedLimit: initializeComputeUnitLimit);
+    await context.send([
+      instruction,
+    ], recordedLimit: initializeComputeUnitLimit);
   }
 }
