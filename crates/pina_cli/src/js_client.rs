@@ -312,20 +312,30 @@ pub fn harden_generated_clients(
 					source,
 				}
 			})?;
-			let account_name = path
+			let parent_name = path
 				.parent()
 				.and_then(Path::file_name)
-				.filter(|parent| *parent == "accounts")
-				.and_then(|_| path.file_stem())
-				.and_then(|stem| stem.to_str());
-			let field_capacities = account_name.map_or_else(Vec::new, |account_name| {
-				capacity_index
-					.capacities()
-					.iter()
-					.filter(|((account, _), _)| account == account_name)
-					.map(|((_, field), capacity)| (field.clone(), *capacity))
-					.collect()
-			});
+				.and_then(|parent| parent.to_str());
+			let stem_name = path.file_stem().and_then(|stem| stem.to_str());
+			let field_capacities = match (parent_name, stem_name) {
+				(Some("accounts"), Some(account_name)) => {
+					capacity_index
+						.capacities()
+						.iter()
+						.filter(|((account, _), _)| account == account_name)
+						.map(|((_, field), capacity)| (field.clone(), *capacity))
+						.collect()
+				}
+				(Some("instructions"), Some(instruction_name)) => {
+					capacity_index
+						.instruction_capacities()
+						.iter()
+						.filter(|((instruction, _), _)| instruction == instruction_name)
+						.map(|((_, field), capacity)| (field.clone(), *capacity))
+						.collect()
+				}
+				_ => Vec::new(),
+			};
 			let hardened = harden_codec_source_with_capacities(&source, &field_capacities);
 			std::fs::write(path, hardened).map_err(|source| {
 				CodamaError::HardenJavaScript {
@@ -1346,6 +1356,71 @@ const decoder = getStructDecoder([
 		assert_eq!(
 			harden_codec_source_with_capacities(&hardened, &capacities),
 			hardened,
+		);
+	}
+
+	#[test]
+	fn harden_generated_clients_enforces_compact_instruction_capacities() {
+		let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+		let idl = workspace.join("codama/idls/compact_instructions_program.json");
+		let temporary = tempfile::tempdir().expect("temp dir");
+		let generated_dir = temporary
+			.path()
+			.join("compact_instructions_program/src/generated");
+		let src_generated =
+			workspace.join("codama/clients/js/compact_instructions_program/src/generated");
+		for entry in WalkDir::new(&src_generated) {
+			let entry = entry.expect("walkdir entry");
+			let rel = entry
+				.path()
+				.strip_prefix(&src_generated)
+				.expect("relative path");
+			let dest = generated_dir.join(rel);
+			if entry.file_type().is_dir() {
+				std::fs::create_dir_all(&dest).expect("create dir");
+			} else {
+				std::fs::copy(entry.path(), &dest).expect("copy generated ts");
+			}
+		}
+		let ix_file = generated_dir.join("instructions/postMemo.ts");
+		std::fs::write(
+			&ix_file,
+			r#"/** generated */
+import { addDecoderSizePrefix, addEncoderSizePrefix, getStructDecoder, getStructEncoder, getU8Decoder, getU8Encoder, getUtf8Decoder, getUtf8Encoder } from "@solana/kit";
+export const POST_MEMO_DISCRIMINATOR = 1;
+const encoder = getStructEncoder([
+	["discriminator", getU8Encoder()],
+	["memo", addEncoderSizePrefix(getUtf8Encoder(), getU8Encoder())],
+]);
+const decoder = getStructDecoder([
+	["discriminator", getU8Decoder()],
+	["memo", addDecoderSizePrefix(getUtf8Decoder(), getU8Decoder())],
+]);
+"#,
+		)
+		.expect("write instruction file");
+
+		harden_generated_clients(
+			temporary.path(),
+			&["compact_instructions_program".to_owned()],
+			&[idl],
+		)
+		.expect("hardening compact instruction JS client should succeed");
+
+		let hardened = std::fs::read_to_string(&ix_file).expect("read hardened file");
+		assert!(
+			hardened.contains(
+				"getPinaPodBoundedStringEncoder(addEncoderSizePrefix(getUtf8Encoder(), \
+				 getU8Encoder()), 128)"
+			),
+			"instruction compact string capacity must be enforced:\n{hardened}"
+		);
+		assert!(
+			hardened.contains(
+				"getPinaPodBoundedStringDecoder(addDecoderSizePrefix(getPinaPodUtf8Decoder(), \
+				 getPinaPodBoundedCountDecoder(getU8Decoder(), 128)), 128)"
+			),
+			"instruction compact string decoder capacity must be enforced:\n{hardened}"
 		);
 	}
 

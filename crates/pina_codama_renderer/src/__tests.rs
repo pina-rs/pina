@@ -2004,3 +2004,134 @@ fn system_aliases_below_the_filesystem_root_are_trusted() {
 			.unwrap_or_else(|error| panic!("{} should be trusted: {error}", alias.display()));
 	}
 }
+
+#[test]
+fn renders_compact_instruction_with_patch_and_ref_helpers() {
+	use codama_nodes::InstructionArgumentNode;
+
+	let mut root = load_fixture_root("counter_program");
+	// Strip accounts so `uses_compact_instructions` alone enables the `compact` scaffold feature.
+	root.program.accounts.clear();
+	root.program.defined_types.push(DefinedTypeNode::new(
+		"pinaPodV1CompactCapacity_i8_postMemo_f4_memo",
+		FixedSizeTypeNode::new(BytesTypeNode::new(), 64),
+	));
+	root.program.defined_types.push(DefinedTypeNode::new(
+		"pinaPodV1CompactCapacity_i8_postMemo_f9_signature",
+		FixedSizeTypeNode::new(BytesTypeNode::new(), 1280),
+	));
+	let mut disc_arg = InstructionArgumentNode::new("discriminator", NumberTypeNode::le(U8));
+	disc_arg.default_value = Box::new(Some(NumberValueNode::new(9u8).into()));
+	disc_arg.default_value_strategy = Some(DefaultValueStrategy::Omitted);
+
+	let mut ver_arg = InstructionArgumentNode::new("version", NumberTypeNode::le(U8));
+	ver_arg.default_value = Box::new(Some(NumberValueNode::new(1u8).into()));
+	ver_arg.default_value_strategy = Some(DefaultValueStrategy::Omitted);
+
+	let mut compact_ix = InstructionNode {
+		name: "postMemo".into(),
+		accounts: vec![],
+		arguments: vec![
+			disc_arg,
+			ver_arg,
+			InstructionArgumentNode::new("nonce", NumberTypeNode::le(NumberFormat::U64)),
+			InstructionArgumentNode::new(
+				"memo",
+				SizePrefixTypeNode::new(StringTypeNode::utf8(), NumberTypeNode::le(U8)),
+			),
+			InstructionArgumentNode::new(
+				"signature",
+				ArrayTypeNode::prefixed(
+					NumberTypeNode::le(U8),
+					NumberTypeNode::le(NumberFormat::U16),
+				),
+			),
+		],
+		discriminators: vec![DiscriminatorNode::Constant(ConstantDiscriminatorNode::new(
+			ConstantValueNode::new(NumberTypeNode::le(U8), NumberValueNode::new(9u8)),
+			0,
+		))],
+		..InstructionNode::default()
+	};
+	compact_ix.docs = vec!["Post a compact memo.".to_string()].into();
+	root.program.instructions = vec![compact_ix];
+
+	let output = unique_temp_dir("pina-codama-render-compact-ix");
+	render_root_node(&root, &output, &RenderConfig::default())
+		.unwrap_or_else(|error| panic!("compact instruction render failed: {error}"));
+
+	let cargo_toml = fs::read_to_string(output.join("Cargo.toml"))
+		.unwrap_or_else(|error| panic!("failed to read Cargo.toml: {error}"));
+	assert!(
+		cargo_toml.contains("\"compact\""),
+		"scaffold should enable compact feature for compact instructions:\n{cargo_toml}"
+	);
+
+	let ix_rs = read_generated_file(&output, "instructions/post_memo.rs");
+	assert!(ix_rs.contains(
+		"pub type PostMemoInstructionPatch<'patch> = PostMemoInstructionWirePatch<'patch>;"
+	));
+	assert!(
+		ix_rs.contains(
+			"pub type PostMemoInstructionRef<'data> = PostMemoInstructionWireRef<'data>;"
+		)
+	);
+	assert!(ix_rs.contains("#[pinapod(compact)]"));
+	assert!(ix_rs.contains("pub memo: pina::String<64>,"));
+	assert!(ix_rs.contains("pub signature: pina::Vec<u8, 1280>,"));
+	assert!(ix_rs.contains("if instruction.encoded_len() != data.len()"));
+	assert!(ix_rs.contains(".discriminator(POST_MEMO_DISCRIMINATOR).version(POST_MEMO_VERSION);"));
+	assert!(ix_rs.contains("pub fn as_bytes(&self) -> &[u8]"));
+	assert!(ix_rs.contains("pub fn from_bytes(data: &[u8])"));
+
+	// A compact instruction with a field named `len` must not emit the fixed `Zc::is_empty` shim.
+	let mut len_root = root.clone();
+	len_root.program.instructions[0].arguments.insert(
+		2,
+		InstructionArgumentNode::new("len", NumberTypeNode::le(U8)),
+	);
+	let len_output = unique_temp_dir("pina-codama-render-compact-ix-len");
+	render_root_node(&len_root, &len_output, &RenderConfig::default())
+		.unwrap_or_else(|error| panic!("compact instruction with len field failed: {error}"));
+	let len_ix_rs = read_generated_file(&len_output, "instructions/post_memo.rs");
+	assert!(
+		!len_ix_rs.contains("pub fn is_empty(&self)"),
+		"compact instruction must not emit fixed Zc::is_empty:\n{len_ix_rs}"
+	);
+	fs::remove_dir_all(len_output).unwrap_or_else(|error| panic!("cleanup failed: {error}"));
+
+	// Missing compact instruction capacity marker must fail rendering and direct lookup.
+	let mut missing_root = root.clone();
+	missing_root.program.defined_types.clear();
+	let missing_err = crate::render::capacity::CompactCapacityIndex::read(&missing_root.program)
+		.expect_err("missing compact instruction capacity marker must fail");
+	assert!(
+		missing_err
+			.to_string()
+			.contains("missing its capacity marker")
+	);
+
+	let empty_index = crate::render::capacity::CompactCapacityIndex::default();
+	let lookup_err = empty_index
+		.instruction_capacity("postMemo", "memo")
+		.expect_err("missing direct instruction capacity lookup must fail");
+	assert!(
+		lookup_err
+			.to_string()
+			.contains("missing its capacity marker")
+	);
+
+	// Duplicate compact instruction fields colliding on the same marker name must fail.
+	let mut dup_root = root.clone();
+	dup_root.program.instructions[0]
+		.arguments
+		.push(InstructionArgumentNode::new(
+			"memo",
+			SizePrefixTypeNode::new(StringTypeNode::utf8(), NumberTypeNode::le(U8)),
+		));
+	let dup_err = crate::render::capacity::CompactCapacityIndex::read(&dup_root.program)
+		.expect_err("duplicate compact instruction capacity marker must fail");
+	assert!(dup_err.to_string().contains("same reserved marker name"));
+
+	fs::remove_dir_all(output).unwrap_or_else(|error| panic!("cleanup failed: {error}"));
+}

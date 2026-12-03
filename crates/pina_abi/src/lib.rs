@@ -1244,7 +1244,7 @@ impl ContractHistory {
 			})?;
 			match self.identity.kind {
 				ContractKind::Instruction => {
-					if version.schema.layout != LayoutKind::Fixed {
+					if self.envelope && version.schema.layout != LayoutKind::Fixed {
 						return Err(format!(
 							"instruction contract `{}` version {number} must use a fixed layout",
 							self.identity.key()
@@ -4261,7 +4261,7 @@ mod tests {
 			rust_name: "Send".to_owned(),
 			envelope: true,
 			versions: vec![version(
-				compact,
+				compact.clone(),
 				Some(process(vec![process_account("a", false)])),
 			)],
 		};
@@ -4270,6 +4270,22 @@ mod tests {
 				.validate(MigrationVersionType::U8)
 				.unwrap_err()
 				.contains("must use a fixed layout")
+		);
+
+		// A non-enveloped snapshot instruction may use a compact layout.
+		let snapshot_compact_instruction = ContractHistory {
+			identity: ContractIdentity::try_new(ContractKind::Instruction, 1, 2).unwrap(),
+			rust_name: "PostMemo".to_owned(),
+			envelope: false,
+			versions: vec![version(
+				compact,
+				Some(process(vec![process_account("a", false)])),
+			)],
+		};
+		assert!(
+			snapshot_compact_instruction
+				.validate(MigrationVersionType::U8)
+				.is_ok()
 		);
 	}
 

@@ -464,3 +464,149 @@ fn system_aliases_below_the_filesystem_root_are_trusted() {
 			.unwrap_or_else(|error| panic!("{} should be trusted: {error}", alias.display()));
 	}
 }
+
+#[test]
+fn renders_compact_instruction_cli_command() {
+	let temp = tempfile::TempDir::new().unwrap_or_else(|error| panic!("temp dir: {error}"));
+	let mut root = read_root_node(&fixture("counter_program"))
+		.unwrap_or_else(|error| panic!("fixture: {error}"));
+	let mut disc_arg = codama_nodes::InstructionArgumentNode::new(
+		"discriminator",
+		codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+	);
+	disc_arg.default_value = Box::new(Some(codama_nodes::NumberValueNode::new(1u8).into()));
+	disc_arg.default_value_strategy = Some(codama_nodes::DefaultValueStrategy::Omitted);
+
+	root.program.instructions = vec![codama_nodes::InstructionNode {
+		name: "verifyPayload".into(),
+		accounts: vec![],
+		arguments: vec![
+			disc_arg,
+			codama_nodes::InstructionArgumentNode::new(
+				"nonce",
+				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U64),
+			),
+			codama_nodes::InstructionArgumentNode::new(
+				"flag",
+				codama_nodes::BooleanTypeNode::default(),
+			),
+			codama_nodes::InstructionArgumentNode::new(
+				"digest",
+				codama_nodes::ArrayTypeNode::fixed(
+					codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+					32,
+				),
+			),
+			codama_nodes::InstructionArgumentNode::new(
+				"author",
+				codama_nodes::PublicKeyTypeNode::new(),
+			),
+			codama_nodes::InstructionArgumentNode::new(
+				"memo",
+				codama_nodes::PreOffsetTypeNode::new(
+					codama_nodes::SizePrefixTypeNode::new(
+						codama_nodes::StringTypeNode::utf8(),
+						codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+					),
+					codama_nodes::PreOffsetStrategy::Relative,
+					0,
+				),
+			),
+			codama_nodes::InstructionArgumentNode::new(
+				"signature",
+				codama_nodes::PostOffsetTypeNode::new(
+					codama_nodes::ArrayTypeNode::prefixed(
+						codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+						codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U16),
+					),
+					codama_nodes::PostOffsetStrategy::Relative,
+					0,
+				),
+			),
+		],
+		..codama_nodes::InstructionNode::default()
+	}];
+
+	let output = temp.path().join("compact_ix_cli");
+	render_root_node(&root, &output, &config())
+		.unwrap_or_else(|error| panic!("compact ix cli render failed: {error}"));
+
+	let cmd_rs = fs::read_to_string(output.join("src/commands/verify_payload.rs"))
+		.unwrap_or_else(|error| panic!("read verify_payload.rs: {error}"));
+	assert!(cmd_rs.contains("VerifyPayloadInstructionPatch"));
+	assert!(cmd_rs.contains(".nonce(args.nonce)"));
+	assert!(cmd_rs.contains(".flag(args.flag)"));
+	assert!(cmd_rs.contains(".digest(digest)"));
+	assert!(cmd_rs.contains(".author(author)"));
+	assert!(cmd_rs.contains(".memo(&args.memo)"));
+	assert!(cmd_rs.contains(".replace_signature(&signature)"));
+	assert!(cmd_rs.contains("VerifyPayloadInstructionData::new(patch)"));
+
+	let mut reject_cases: Vec<(&str, codama_nodes::TypeNode, &str)> = vec![
+		(
+			"non-string size prefix",
+			codama_nodes::SizePrefixTypeNode::new(
+				codama_nodes::BytesTypeNode::new(),
+				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+			)
+			.into(),
+			"only UTF-8 size-prefixed strings",
+		),
+		(
+			"non-number array item",
+			codama_nodes::ArrayTypeNode::prefixed(
+				codama_nodes::PublicKeyTypeNode::new(),
+				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+			)
+			.into(),
+			"only number items",
+		),
+		(
+			"non-u8 array item",
+			codama_nodes::ArrayTypeNode::prefixed(
+				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U16),
+				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+			)
+			.into(),
+			"only u8 items",
+		),
+		(
+			"big-endian u8 array item",
+			codama_nodes::ArrayTypeNode::prefixed(
+				codama_nodes::NumberTypeNode::be(codama_nodes::NumberFormat::U8),
+				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
+			)
+			.into(),
+			"only little-endian numbers",
+		),
+		(
+			"remainder array count",
+			codama_nodes::ArrayTypeNode::remainder(codama_nodes::NumberTypeNode::le(
+				codama_nodes::NumberFormat::U8,
+			))
+			.into(),
+			"a bounded item count",
+		),
+	];
+
+	for (label, ty, expected) in reject_cases.drain(..) {
+		let mut bad_root = read_root_node(&fixture("counter_program"))
+			.unwrap_or_else(|error| panic!("fixture: {error}"));
+		bad_root.program.instructions = vec![codama_nodes::InstructionNode {
+			name: "bad".into(),
+			accounts: vec![],
+			arguments: vec![codama_nodes::InstructionArgumentNode::new("field", ty)],
+			..codama_nodes::InstructionNode::default()
+		}];
+		let err = render_root_node(
+			&bad_root,
+			&temp.path().join(label.replace(' ', "_")),
+			&config(),
+		)
+		.expect_err(&format!("{label} must be rejected"));
+		assert!(
+			err.to_string().contains(expected),
+			"{label}: expected `{expected}`, got `{err}`"
+		);
+	}
+}

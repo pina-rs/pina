@@ -51,6 +51,7 @@ rustflags = [
 # SIMD-0500 rejects for new deploys. Fat LTO cut the escrow
 # example from 73,976 to 46,680 bytes (-37%) and its static CU by 34%.
 build-pina-bpf-program = "build-sbf --arch v3 --manifest-path examples/pina_bpf_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint,cpi-runtime-tests --lto"
+build-compact-instructions-program = "build-sbf --arch v3 --manifest-path examples/compact_instructions_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-escrow-program = "build-sbf --arch v3 --manifest-path examples/escrow_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-heap-alloc-program = "build-sbf --arch v3 --manifest-path examples/heap_alloc_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-migrations-program = "build-sbf --arch v3 --manifest-path examples/migrations_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"

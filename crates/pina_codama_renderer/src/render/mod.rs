@@ -23,6 +23,7 @@ pub(crate) use helpers::GENERATED_HEADER;
 pub(crate) use helpers::page;
 pub(crate) use helpers::program_id_const_name;
 pub(crate) use helpers::snake;
+pub(crate) use instructions::is_compact_instruction;
 pub(crate) use instructions::render_instruction_page;
 pub(crate) use instructions::render_instructions_mod;
 pub use instructions::render_migrate_instruction_page;

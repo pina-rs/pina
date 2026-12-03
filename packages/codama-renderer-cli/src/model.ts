@@ -174,11 +174,23 @@ const numberFormats = new Set([
 ]);
 
 function argKind(type: unknown, context: string): ArgKind {
-	const node = type as {
+	const unwrap = (value: unknown): unknown => {
+		const wrapped = value as { kind?: string; type?: unknown };
+		if (
+			wrapped?.kind === "preOffsetTypeNode" ||
+			wrapped?.kind === "postOffsetTypeNode"
+		) {
+			return unwrap(wrapped.type);
+		}
+		return value;
+	};
+	const node = unwrap(type) as {
 		kind?: string;
 		format?: string;
 		size?: number;
 		type?: unknown;
+		item?: { kind?: string; format?: string };
+		count?: { kind?: string; value?: number };
 	};
 	switch (node?.kind) {
 		case "numberTypeNode": {
@@ -193,6 +205,29 @@ function argKind(type: unknown, context: string): ArgKind {
 			return { kind: "bool" };
 		case "publicKeyTypeNode":
 			return { kind: "pubkey" };
+		case "sizePrefixTypeNode": {
+			const prefixed = node.type as { kind?: string };
+			if (prefixed?.kind === "stringTypeNode") {
+				return { kind: "fixedString", capacity: 0 };
+			}
+			throw new Error(
+				`${context}: only UTF-8 size-prefixed strings are supported`,
+			);
+		}
+		case "arrayTypeNode": {
+			if (node.item?.kind !== "numberTypeNode" || node.item.format !== "u8") {
+				throw new Error(`${context}: only u8 array items are supported`);
+			}
+			if (node.count?.kind === "fixedCountNode") {
+				return { kind: "fixedBytes", size: Number(node.count.value) };
+			}
+			if (node.count?.kind === "prefixedCountNode") {
+				return { kind: "byteVec", capacity: 0 };
+			}
+			throw new Error(
+				`${context}: only fixed or prefixed u8 arrays are supported`,
+			);
+		}
 		case "fixedSizeTypeNode": {
 			const inner = node.type as {
 				kind?: string;
