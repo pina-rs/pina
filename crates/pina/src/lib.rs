@@ -66,6 +66,8 @@ mod pda;
 #[cfg(any(target_os = "solana", target_arch = "bpf"))]
 mod pda_sbf;
 mod pod;
+#[cfg(feature = "quantum")]
+pub mod quantum;
 #[cfg(feature = "token")]
 pub mod token;
 #[cfg(feature = "token")]

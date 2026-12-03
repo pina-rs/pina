@@ -117,5 +117,6 @@ Add that block only when a host `cdylib` build actually requires it; a plain lib
 
 - Keep `pina` default features off when the project uses an explicit minimal feature set.
 - Enable token or Token-2022 support only for programs that call those APIs.
+- Keep `quantum` and verifier sub-features (`quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, `quantum-mldsa`) off unless the program verifies post-quantum signatures on-chain, so non-quantum binaries pay zero size or CU overhead.
 - Compile tests without the on-chain entrypoint when the project follows the common library-testing pattern.
 - Build the deployable program with the repository's pinned SBF toolchain and linker configuration.

@@ -726,6 +726,7 @@ const expectedPrograms = <String>[
   'privacy_pool_program',
   'profile_program',
   'prop_amm_program',
+  'quantum_vault_program',
   'role_registry_program',
   'staking_rewards_program',
   'system_accounts_program',

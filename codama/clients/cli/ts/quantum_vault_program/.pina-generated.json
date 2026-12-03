@@ -1,0 +1,20 @@
+{
+	"paths": [
+		"README.md",
+		"package.json",
+		"src/client.ts",
+		"src/commands/authorize_ml_dsa44.ts",
+		"src/commands/authorize_winternitz.ts",
+		"src/commands/authorize_xmss.ts",
+		"src/commands/close_vault.ts",
+		"src/commands/finalize_staged_key.ts",
+		"src/commands/grow_staged_key.ts",
+		"src/commands/init_staged_key.ts",
+		"src/commands/initialize_vault.ts",
+		"src/context.ts",
+		"src/endpoint.ts",
+		"src/fetch.ts",
+		"src/main.ts",
+		"tsconfig.json"
+	]
+}

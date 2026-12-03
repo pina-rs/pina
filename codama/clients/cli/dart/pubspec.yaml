@@ -23,6 +23,7 @@ executables:
   pina-bpf-program: pina_bpf_program
   profile-program: profile_program
   prop-amm-program: prop_amm_program
+  quantum-vault-program: quantum_vault_program
   role-registry-program: role_registry_program
   staking-rewards-program: staking_rewards_program
   system-accounts-program: system_accounts_program

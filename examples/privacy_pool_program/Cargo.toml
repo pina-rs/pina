@@ -37,6 +37,7 @@ prover = [
 	"dep:ark-relations",
 	"dep:ark-serialize",
 	"dep:ark-std",
+	"dep:fips203",
 	"dep:light-poseidon",
 	"dep:rand",
 ]
@@ -82,6 +83,10 @@ optional = true
 workspace = true
 optional = true
 
+[dependencies.fips203]
+workspace = true
+optional = true
+
 [dependencies.light-poseidon]
 workspace = true
 optional = true
@@ -98,6 +103,7 @@ ark-bn254 = { workspace = true, default-features = true }
 ark-ec = { workspace = true, default-features = true }
 ark-ff = { workspace = true, default-features = true }
 ark-serialize = { workspace = true, default-features = true }
+fips203 = { workspace = true }
 light-poseidon = { workspace = true, default-features = true }
 mollusk-svm = { workspace = true, default-features = true }
 pina = { workspace = true, features = ["alloc", "account-resize", "compact", "derive", "logs", "token"] }

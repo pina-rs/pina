@@ -59,6 +59,7 @@ build-multisig-program = "build-sbf --arch v3 --manifest-path examples/multisig_
 build-optional-accounts-program = "build-sbf --arch v3 --manifest-path examples/optional_accounts_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-privacy-pool-program = "build-sbf --arch v3 --manifest-path examples/privacy_pool_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-profile-program = "build-sbf --arch v3 --manifest-path examples/profile_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
+build-quantum-vault-program = "build-sbf --arch v3 --manifest-path examples/quantum_vault_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-role-registry-program = "build-sbf --arch v3 --manifest-path examples/role_registry_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-staking-rewards-program = "build-sbf --arch v3 --manifest-path examples/staking_rewards_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"
 build-vesting-program = "build-sbf --arch v3 --manifest-path examples/vesting_program/Cargo.toml --sbf-out-dir target/deploy --features bpf-entrypoint --lto"

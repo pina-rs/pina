@@ -762,4 +762,232 @@ mod tests {
 			Some(encrypted.tx_viewing_key)
 		);
 	}
+
+	#[test]
+	fn hybrid_x25519_ml_kem_768_note_encryption_round_trips_and_rejects_tampering() {
+		let recipient = HybridShieldedKeypair::from_seed([0xA5; 32]);
+		let wrong_recipient = HybridShieldedKeypair::from_seed([0x5A; 32]);
+		let ephemeral = [0x3C; 32];
+		let kem_seed = [0xC3; 32];
+
+		let mut plaintext = [0_u8; 40];
+		plaintext[..8].copy_from_slice(&42_000_000_u64.to_le_bytes());
+		plaintext[8..40].copy_from_slice(&[0xEE; 32]);
+
+		let encrypted =
+			encrypt_hybrid_note_envelope(&recipient.address(), &ephemeral, &kem_seed, &plaintext)
+				.expect("valid hybrid encryption");
+		assert_eq!(encrypted.bytes.len(), HYBRID_NOTE_ENVELOPE_BYTES);
+
+		// Recipient decrypts with combined X25519 + ML-KEM-768 keys.
+		assert_eq!(
+			decrypt_hybrid_note_envelope(&recipient, &encrypted.bytes),
+			Some(plaintext)
+		);
+		// Wrong recipient fails decapsulation / authentication.
+		assert_eq!(
+			decrypt_hybrid_note_envelope(&wrong_recipient, &encrypted.bytes),
+			None
+		);
+		// Selective disclosure works with the derived per-transaction viewing key.
+		assert_eq!(
+			decrypt_hybrid_with_tx_viewing_key(&encrypted.tx_viewing_key, &encrypted.bytes),
+			Some(plaintext)
+		);
+
+		// Tampering with ML-KEM ciphertext, X25519 pubkey, or payload ciphertext is rejected.
+		let mut tampered_kem = encrypted.bytes;
+		tampered_kem[40] ^= 1;
+		assert_eq!(
+			decrypt_hybrid_note_envelope(&recipient, &tampered_kem),
+			None
+		);
+		let mut tampered_ct = encrypted.bytes;
+		tampered_ct[HYBRID_NOTE_ENVELOPE_BYTES - 20] ^= 1;
+		assert_eq!(decrypt_hybrid_note_envelope(&recipient, &tampered_ct), None);
+		// Wrong envelope length or low-order X25519 key is rejected.
+		assert_eq!(decrypt_hybrid_note_envelope(&recipient, &[0_u8; 16]), None);
+		let mut zero_x25519_addr = recipient.address();
+		zero_x25519_addr.x25519_pubkey = [0_u8; 32];
+		assert!(
+			encrypt_hybrid_note_envelope(&zero_x25519_addr, &ephemeral, &kem_seed, &plaintext)
+				.is_none()
+		);
+	}
+}
+
+/// Domain tag for hybrid X25519 + ML-KEM-768 note key derivation.
+const DOMAIN_HYBRID_NOTE_KDF: &[u8] = b"pina:privacy-pool:x25519-mlkem768-note:v1";
+
+/// Encoded byte length of a hybrid X25519 + ML-KEM-768 note envelope:
+/// `ephemeral_x25519_pk (32) || ml_kem_768_ct (1088) || ciphertext (40) || tag (16) = 1,176 B`.
+pub const HYBRID_NOTE_ENVELOPE_BYTES: usize = 32 + fips203::ml_kem_768::CT_LEN + 40 + 16;
+
+/// Host-only hybrid shielded keypair pairing classical X25519 with NIST FIPS 203
+/// ML-KEM-768 so encrypted shielded notes resist harvest-now-decrypt-later
+/// quantum adversaries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HybridShieldedKeypair {
+	/// Classical X25519 viewing secret key.
+	pub x25519_secret: [u8; 32],
+	/// Classical X25519 viewing public key.
+	pub x25519_pubkey: [u8; 32],
+	/// Post-quantum ML-KEM-768 encapsulation (public) key (`1,184 B`).
+	pub ml_kem_ek: [u8; fips203::ml_kem_768::EK_LEN],
+	/// Post-quantum ML-KEM-768 decapsulation (secret) key (`2,400 B`).
+	pub ml_kem_dk: [u8; fips203::ml_kem_768::DK_LEN],
+}
+
+/// Public hybrid shielded address shared with senders (`32 B` X25519 + `1,184 B` ML-KEM-768).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HybridShieldedAddress {
+	/// Classical X25519 viewing public key.
+	pub x25519_pubkey: [u8; 32],
+	/// Post-quantum ML-KEM-768 encapsulation key.
+	pub ml_kem_ek: [u8; fips203::ml_kem_768::EK_LEN],
+}
+
+/// Result of encrypting a 40-byte note plaintext under hybrid X25519 + ML-KEM-768.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HybridEncryptedEnvelope {
+	/// Wire envelope (`1,176 B`): `eph_x25519_pk || ml_kem_ct || ct || tag`.
+	pub bytes: [u8; HYBRID_NOTE_ENVELOPE_BYTES],
+	/// Per-transaction viewing key combining both classical and PQ shared secrets.
+	pub tx_viewing_key: [u8; 32],
+}
+
+impl HybridShieldedKeypair {
+	/// Deterministically derive a hybrid X25519 + ML-KEM-768 keypair from a 32-byte seed.
+	#[must_use]
+	pub fn from_seed(master_seed: [u8; 32]) -> Self {
+		use fips203::traits::KeyGen as _;
+		use fips203::traits::SerDes as _;
+
+		let x25519_secret = hashv(&[b"pina:shielded:hybrid:x25519", &master_seed]).to_bytes();
+		let x25519_pubkey = x25519_public_key(&x25519_secret);
+		let kem_d = hashv(&[b"pina:shielded:hybrid:mlkem768:d", &master_seed]).to_bytes();
+		let kem_z = hashv(&[b"pina:shielded:hybrid:mlkem768:z", &master_seed]).to_bytes();
+		let (ek, dk) = fips203::ml_kem_768::KG::keygen_from_seed(kem_d, kem_z);
+		Self {
+			x25519_secret,
+			x25519_pubkey,
+			ml_kem_ek: ek.into_bytes(),
+			ml_kem_dk: dk.into_bytes(),
+		}
+	}
+
+	/// Export the recipient's public hybrid address.
+	#[must_use]
+	pub fn address(&self) -> HybridShieldedAddress {
+		HybridShieldedAddress {
+			x25519_pubkey: self.x25519_pubkey,
+			ml_kem_ek: self.ml_kem_ek,
+		}
+	}
+}
+
+/// Encrypt a 40-byte note payload (`amount || secret`) under hybrid X25519 +
+/// FIPS 203 ML-KEM-768.
+///
+/// The symmetric viewing key mixes both the X25519 ECDH shared secret and the
+/// ML-KEM-768 shared secret alongside the full key-exchange transcript so
+/// confidentiality holds as long as *either* X25519 or ML-KEM-768 remains unbroken.
+pub fn encrypt_hybrid_note_envelope(
+	recipient: &HybridShieldedAddress,
+	ephemeral_x25519_secret: &[u8; 32],
+	kem_seed: &[u8; 32],
+	plaintext: &[u8; 40],
+) -> Option<HybridEncryptedEnvelope> {
+	use fips203::traits::Encaps as _;
+	use fips203::traits::SerDes as _;
+
+	let ephemeral_pubkey = x25519_public_key(ephemeral_x25519_secret);
+	let x25519_ss = x25519_checked(ephemeral_x25519_secret, &recipient.x25519_pubkey)?;
+	let ek = fips203::ml_kem_768::EncapsKey::try_from_bytes(recipient.ml_kem_ek).ok()?;
+	let (kem_ss, kem_ct) = ek.encaps_from_seed(kem_seed);
+	let kem_ct_bytes = kem_ct.into_bytes();
+	let kem_ss_bytes = kem_ss.into_bytes();
+
+	let tx_viewing_key = hashv(&[
+		DOMAIN_HYBRID_NOTE_KDF,
+		&x25519_ss,
+		&kem_ss_bytes,
+		&ephemeral_pubkey,
+		&kem_ct_bytes,
+	])
+	.to_bytes();
+	let aad = hashv(&[
+		b"pina:privacy-pool:hybrid-aad:v1",
+		&ephemeral_pubkey,
+		&kem_ct_bytes,
+	])
+	.to_bytes();
+
+	let (ciphertext, tag) = aead_seal(&tx_viewing_key, &aad, plaintext);
+	let mut bytes = [0_u8; HYBRID_NOTE_ENVELOPE_BYTES];
+	let ct_end = 32 + fips203::ml_kem_768::CT_LEN;
+	bytes[..32].copy_from_slice(&ephemeral_pubkey);
+	bytes[32..ct_end].copy_from_slice(&kem_ct_bytes);
+	bytes[ct_end..ct_end + 40].copy_from_slice(&ciphertext);
+	bytes[ct_end + 40..].copy_from_slice(&tag);
+
+	Some(HybridEncryptedEnvelope {
+		bytes,
+		tx_viewing_key,
+	})
+}
+
+/// Decrypt a 1,176-byte hybrid X25519 + ML-KEM-768 note envelope.
+pub fn decrypt_hybrid_note_envelope(
+	recipient: &HybridShieldedKeypair,
+	envelope: &[u8],
+) -> Option<[u8; 40]> {
+	use fips203::traits::Decaps as _;
+	use fips203::traits::SerDes as _;
+
+	if envelope.len() != HYBRID_NOTE_ENVELOPE_BYTES {
+		return None;
+	}
+	let ct_end = 32 + fips203::ml_kem_768::CT_LEN;
+	let ephemeral_pubkey: [u8; 32] = envelope[..32].try_into().ok()?;
+	let kem_ct_bytes: [u8; fips203::ml_kem_768::CT_LEN] = envelope[32..ct_end].try_into().ok()?;
+
+	let x25519_ss = x25519_checked(&recipient.x25519_secret, &ephemeral_pubkey)?;
+	let dk = fips203::ml_kem_768::DecapsKey::try_from_bytes(recipient.ml_kem_dk).ok()?;
+	let kem_ct = fips203::ml_kem_768::CipherText::try_from_bytes(kem_ct_bytes).ok()?;
+	let kem_ss = dk.try_decaps(&kem_ct).ok()?.into_bytes();
+
+	let tx_viewing_key = hashv(&[
+		DOMAIN_HYBRID_NOTE_KDF,
+		&x25519_ss,
+		&kem_ss,
+		&ephemeral_pubkey,
+		&kem_ct_bytes,
+	])
+	.to_bytes();
+
+	decrypt_hybrid_with_tx_viewing_key(&tx_viewing_key, envelope)
+}
+
+/// Selective single-transaction disclosure for a hybrid X25519 + ML-KEM-768
+/// note envelope using only its derived per-transaction viewing key.
+pub fn decrypt_hybrid_with_tx_viewing_key(
+	tx_viewing_key: &[u8; 32],
+	envelope: &[u8],
+) -> Option<[u8; 40]> {
+	if envelope.len() != HYBRID_NOTE_ENVELOPE_BYTES {
+		return None;
+	}
+	let ct_end = 32 + fips203::ml_kem_768::CT_LEN;
+	let ephemeral_pubkey = &envelope[..32];
+	let kem_ct_bytes = &envelope[32..ct_end];
+	let aad = hashv(&[
+		b"pina:privacy-pool:hybrid-aad:v1",
+		ephemeral_pubkey,
+		kem_ct_bytes,
+	])
+	.to_bytes();
+	let ciphertext: [u8; 40] = envelope[ct_end..ct_end + 40].try_into().ok()?;
+	let tag: [u8; 16] = envelope[ct_end + 40..].try_into().ok()?;
+	aead_open(tx_viewing_key, &aad, &ciphertext, &tag)
 }

@@ -1,0 +1,1095 @@
+{
+	"kind": "rootNode",
+	"standard": "codama",
+	"version": "1.8.0",
+	"program": {
+		"kind": "programNode",
+		"name": "quantumVaultProgram",
+		"publicKey": "3K2o269QaN1NVe9LKqr7HLqspB9AWwzhi9F5HEFzJSva",
+		"version": "0.0.0",
+		"docs": [
+			"Post-quantum signature vault example showcasing Pina's opt-in `quantum`",
+			"module, compact instructions (`#[instruction(..., compact)]`), and staged",
+			"`> 10 KiB` account allocation over SIMD-0385 Transaction v1.",
+			"",
+			"Demonstrates three post-quantum signature families on-chain in `no_std`:",
+			"",
+			"- **Winternitz (DKKW25)** — one-time 849-byte compact signature verified",
+			"against a 41-byte public key bound to `vault.identity_hash`. Stateful",
+			"vaults enforce monotonic leaf advancement (`0 -> 1`) and refuse closure.",
+			"- **XMSS (256 leaves)** — stateful 1,037-byte compact signature carrying a",
+			"leaf index with monotonic skipping and replay rejection; non-closable.",
+			"- **ML-DSA-44 (NIST FIPS 204)** — stateless 2,420-byte compact signature",
+			"verified against a 20,544-byte `PreparedVerifyingKey` staged across three",
+			"`<= 10 KiB` steps (`InitStagedKey` + 2x `GrowStagedKey`), initialized in",
+			"place (`FinalizeStagedKey`) with 4-byte alignment, and closable with rent",
+			"reclamation."
+		],
+		"accounts": [
+			{
+				"kind": "accountNode",
+				"name": "vault",
+				"docs": [
+					"On-chain post-quantum vault state bound to a domain-separated identity hash."
+				],
+				"data": {
+					"kind": "structTypeNode",
+					"fields": [
+						{
+							"kind": "structFieldTypeNode",
+							"name": "discriminator",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "migrationVersion",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "bump",
+							"docs": [
+								"Canonical PDA bump."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "scheme",
+							"docs": [
+								"Active [`SignatureScheme`] wire tag."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "identityHash",
+							"docs": [
+								"32-byte `hash_identity(scheme, public_key)` commitment."
+							],
+							"type": {
+								"kind": "fixedSizeTypeNode",
+								"size": 32,
+								"type": {
+									"kind": "bytesTypeNode"
+								}
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "closeAuthority",
+							"docs": [
+								"Authority permitted to close stateless vaults (blocked for stateful OTS/XMSS)."
+							],
+							"type": {
+								"kind": "publicKeyTypeNode"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "nextUsedLeaf",
+							"docs": [
+								"Monotonic leaf index for stateful schemes (next unused leaf)."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u32",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "maxLeaves",
+							"docs": [
+								"Upper bound on valid leaf indices (`1` for Winternitz, `<= 256` for XMSS, `0` for stateless)."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u32",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "actionCount",
+							"docs": [
+								"Total verified post-quantum authorizations executed by this vault."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u64",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "lastDigest",
+							"docs": [
+								"Most recently authorized domain-separated 32-byte message digest."
+							],
+							"type": {
+								"kind": "fixedSizeTypeNode",
+								"size": 32,
+								"type": {
+									"kind": "bytesTypeNode"
+								}
+							}
+						}
+					]
+				},
+				"pda": {
+					"kind": "pdaLinkNode",
+					"name": "vault"
+				},
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						}
+					},
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 1,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			}
+		],
+		"instructions": [
+			{
+				"kind": "instructionNode",
+				"name": "initializeVault",
+				"docs": [
+					"Initialize a post-quantum vault PDA bound to `(scheme, identity_hash)`."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "payer",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "systemProgram",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"defaultValue": {
+							"kind": "publicKeyValueNode",
+							"publicKey": "11111111111111111111111111111111"
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 0
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "bump",
+						"docs": [
+							"Canonical PDA bump for `[b\"pq-vault\", &identity_hash]`."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "scheme",
+						"docs": [
+							"Post-quantum signature scheme tag (`SignatureScheme::as_u8()`)."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "identityHash",
+						"docs": [
+							"32-byte `hash_identity(scheme, public_key)` commitment."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 32,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "closeAuthority",
+						"docs": [
+							"Authority permitted to close stateless vaults."
+						],
+						"type": {
+							"kind": "publicKeyTypeNode"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "maxLeaves",
+						"docs": [
+							"Leaf upper bound (`1` for Winternitz, `1..=256` for XMSS, `0` for ML-DSA-44)."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u32",
+							"endian": "le"
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "authorizeWinternitz",
+				"docs": [
+					"Authorize a vault action using a one-time 849-byte Winternitz signature."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 1
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "actionTag",
+						"docs": [
+							"Application-level action identifier bound into the signed digest."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u64",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "publicKey",
+						"docs": [
+							"Raw 41-byte Winternitz verifying key whose hash matches `vault.identity_hash`."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 41,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "signature",
+						"docs": [
+							"Compact 849-byte DKKW25 target-sum Winternitz signature."
+						],
+						"type": {
+							"kind": "arrayTypeNode",
+							"item": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"count": {
+								"kind": "prefixedCountNode",
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u16",
+									"endian": "le"
+								}
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "authorizeXmss",
+				"docs": [
+					"Authorize a vault action using a 1,037-byte stateful 256-leaf XMSS signature."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 2
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "actionTag",
+						"docs": [
+							"Application-level action identifier bound into the signed digest."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u64",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "publicKey",
+						"docs": [
+							"Raw 41-byte XMSS root verifying key whose hash matches `vault.identity_hash`."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 41,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "signature",
+						"docs": [
+							"Compact 1,037-byte XMSS signature (carries its big-endian leaf index)."
+						],
+						"type": {
+							"kind": "arrayTypeNode",
+							"item": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"count": {
+								"kind": "prefixedCountNode",
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u16",
+									"endian": "le"
+								}
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 2
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "initStagedKey",
+				"docs": [
+					"Allocate the first `<= 10 KiB` chunk of a staged ML-DSA-44 prepared-key PDA",
+					"and pre-fund rent for the full `>20 KiB` target size."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "payer",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "stagedKey",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "systemProgram",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"defaultValue": {
+							"kind": "publicKeyValueNode",
+							"publicKey": "11111111111111111111111111111111"
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 3
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "bump",
+						"docs": [
+							"Canonical PDA bump for `[b\"staged-key\", &identity_hash]`."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "identityHash",
+						"docs": [
+							"32-byte `hash_identity(MlDsa44, raw_public_key)` commitment."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 32,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 3
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "growStagedKey",
+				"docs": [
+					"Grow a staged ML-DSA-44 prepared-key PDA by one `<= 10 KiB` step toward",
+					"`STAGED_MLDSA44_ACCOUNT_SIZE`."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "payer",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "stagedKey",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "systemProgram",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"defaultValue": {
+							"kind": "publicKeyValueNode",
+							"publicKey": "11111111111111111111111111111111"
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 4
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "identityHash",
+						"docs": [
+							"32-byte `hash_identity(MlDsa44, raw_public_key)` commitment."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 32,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 4
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "finalizeStagedKey",
+				"docs": [
+					"Prepare a 1,312-byte ML-DSA-44 public key in place into the 4-byte-aligned",
+					"staged account buffer and flip its lifecycle status to `Ready`."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "stagedKey",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 5
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "identityHash",
+						"docs": [
+							"32-byte `hash_identity(MlDsa44, raw_public_key)` commitment."
+						],
+						"type": {
+							"kind": "fixedSizeTypeNode",
+							"size": 32,
+							"type": {
+								"kind": "bytesTypeNode"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "rawPublicKey",
+						"docs": [
+							"Raw 1,312-byte NIST FIPS 204 ML-DSA-44 public key."
+						],
+						"type": {
+							"kind": "arrayTypeNode",
+							"item": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"count": {
+								"kind": "prefixedCountNode",
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u16",
+									"endian": "le"
+								}
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 5
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "authorizeMlDsa44",
+				"docs": [
+					"Authorize a vault action using a 2,420-byte FIPS 204 ML-DSA-44 signature",
+					"verified against a finalized 4-byte-aligned staged prepared-key account."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "stagedKey",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 6
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "actionTag",
+						"docs": [
+							"Application-level action identifier bound into the signed digest."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u64",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "signature",
+						"docs": [
+							"Compact 2,420-byte ML-DSA-44 signature."
+						],
+						"type": {
+							"kind": "arrayTypeNode",
+							"item": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"count": {
+								"kind": "prefixedCountNode",
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u16",
+									"endian": "le"
+								}
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 6
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "closeVault",
+				"docs": [
+					"Close a stateless post-quantum vault and reclaim its rent.",
+					"",
+					"Stateful vaults (`Winternitz`, `Xmss`) are unconditionally refused via",
+					"`assert_stateful_account_non_closable` so leaf counters cannot be reset."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "authority",
+						"isWritable": false,
+						"isSigner": true,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "recipient",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 7
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 7
+							}
+						}
+					}
+				]
+			}
+		],
+		"definedTypes": [
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI19AuthorizeWinternitzF9Signature",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 849,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI13AuthorizeXmssF9Signature",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 1037,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI17FinalizeStagedKeyF12RawPublicKey",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 1312,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI16AuthorizeMlDsa44F9Signature",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 2420,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			}
+		],
+		"pdas": [
+			{
+				"kind": "pdaNode",
+				"name": "vault",
+				"seeds": [
+					{
+						"kind": "constantPdaSeedNode",
+						"type": {
+							"kind": "stringTypeNode",
+							"encoding": "utf8"
+						},
+						"value": {
+							"kind": "stringValueNode",
+							"string": "pq-vault"
+						}
+					},
+					{
+						"kind": "variablePdaSeedNode",
+						"name": "identityHash",
+						"type": {
+							"kind": "publicKeyTypeNode"
+						}
+					}
+				]
+			},
+			{
+				"kind": "pdaNode",
+				"name": "stagedKey",
+				"seeds": [
+					{
+						"kind": "constantPdaSeedNode",
+						"type": {
+							"kind": "stringTypeNode",
+							"encoding": "utf8"
+						},
+						"value": {
+							"kind": "stringValueNode",
+							"string": "staged-key"
+						}
+					},
+					{
+						"kind": "variablePdaSeedNode",
+						"name": "identityHash",
+						"type": {
+							"kind": "publicKeyTypeNode"
+						}
+					}
+				]
+			}
+		],
+		"errors": [
+			{
+				"kind": "errorNode",
+				"name": "invalidScheme",
+				"code": 7200,
+				"message": "Provided signature scheme is unknown or not post-quantum.",
+				"docs": [
+					"Provided signature scheme is unknown or not post-quantum."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "schemeMismatch",
+				"code": 7201,
+				"message": "Provided vault account does not match the instruction's scheme.",
+				"docs": [
+					"Provided vault account does not match the instruction's scheme."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "invalidLeafBound",
+				"code": 7202,
+				"message": "Provided `max_leaves` is out of bounds for the selected scheme.",
+				"docs": [
+					"Provided `max_leaves` is out of bounds for the selected scheme."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "invalidStagedKey",
+				"code": 7203,
+				"message": "Staged prepared-key account header or identity commitment is invalid.",
+				"docs": [
+					"Staged prepared-key account header or identity commitment is invalid."
+				]
+			}
+		]
+	}
+}
