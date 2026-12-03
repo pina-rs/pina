@@ -18,7 +18,8 @@ Pina invokes the foreground equivalent of:
 
 ```bash
 surfpool start --watch --artifacts-path target/deploy \
-  --manifest-file-path txtx.yml --offline
+  --manifest-file-path txtx.yml --offline \
+  --feature ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK
 ```
 
 Surfpool remains in control of its terminal UI, logs, file watcher, redeployment, and shutdown. Pina intentionally leaves standard input, output, and errors attached to the foreground Surfpool process so prompts and Ctrl-C work normally. The short non-interactive version probe receives closed input and bounded output instead. Rebuild the program in another terminal to update the canonical `.so` and trigger redeployment.
@@ -33,7 +34,7 @@ Surfpool itself defaults to a mainnet datasource. Pina does not inherit that net
 
 An explicit `--rpc-url` must use HTTP or HTTPS and include a host. Pina rejects user information, query parameters, fragments, and control characters. Surfpool receives every accepted URL as a child-process argument, where local process inspection can reveal it. Never put a credential or other secret anywhere in the URL, including an otherwise valid host or path. Prefer a named `--network` or a credential-free endpoint.
 
-Pina requires Surfpool 1.5.0 or newer because its delegated `--watch`, `--artifacts-path`, and `--runbook` flags are tested against that contract. Pina's own workspace pins and exercises Surfpool 1.7.0, which you can install explicitly into Pina's managed cache with `pina tools install surfpool` (see [`pina tools`](./tools.md)). See the official [Surfpool CLI reference](https://docs.surfpool.run/toolchain/cli).
+Pina requires Surfpool 1.5.0 or newer because its delegated `--watch`, `--artifacts-path`, and `--runbook` flags are tested against that contract. Pina's own workspace pins and exercises Surfpool 1.8.0, which you can install explicitly into Pina's managed cache with `pina tools install surfpool` (see [`pina tools`](./tools.md)). See the official [Surfpool CLI reference](https://docs.surfpool.run/toolchain/cli).
 
 ## Options
 

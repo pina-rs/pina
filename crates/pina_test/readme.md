@@ -142,7 +142,7 @@ This crate is for host tests only. Do not enable it in an SBF build.
 When a test starts `OfflineSurfnet`, `pina_test` resolves the `surfpool` CLI explicitly (without auto-downloading) in order:
 
 1. `PINA_SURFPOOL` environment variable override.
-2. Pina's managed per-user cache (`$PINA_SURFPOOL_CACHE_DIR/1.7.0/surfpool[.exe]` or `<platform_cache_dir>/pina/surfpool/1.7.0/surfpool[.exe]`), installed with `pina tools install surfpool` (or `pina tools install --all`).
+2. Pina's managed per-user cache (`$PINA_SURFPOOL_CACHE_DIR/1.8.0/surfpool[.exe]` or `<platform_cache_dir>/pina/surfpool/1.8.0/surfpool[.exe]`), installed with `pina tools install surfpool` (or `pina tools install --all`).
 3. `PATH` fallback, which emits a stderr warning recommending `pina tools install surfpool`.
 
 See [security.md](security.md) for the offline-only trust boundary, dependency audit exceptions, and package-specific license policy.

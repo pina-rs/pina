@@ -135,7 +135,7 @@ fn refuses_a_loopback_endpoint_that_changed_between_surfpool_and_a_validator() {
 			match (method, version) {
 				("getGenesisHash", _) => fakes::Reply::Result(json!(identity::MAINNET_GENESIS)),
 				("getVersion", Some(true)) => {
-					fakes::Reply::Result(json!({ "surfnet-version": "1.7.0" }))
+					fakes::Reply::Result(json!({ "surfnet-version": "1.8.0" }))
 				}
 				("getVersion", Some(false)) => {
 					fakes::Reply::Result(json!({ "solana-core": "3.0.0" }))
@@ -206,7 +206,7 @@ fn refuses_a_loopback_endpoint_that_changed_surfpool_classification_during_read(
 					let call = version_calls.fetch_add(1, Ordering::SeqCst);
 					let is_surfpool = if call == 0 { planned } else { flipped };
 					if is_surfpool {
-						fakes::Reply::Result(json!({ "surfnet-version": "1.7.0" }))
+						fakes::Reply::Result(json!({ "surfnet-version": "1.8.0" }))
 					} else {
 						fakes::Reply::Result(json!({ "solana-core": "3.0.0" }))
 					}

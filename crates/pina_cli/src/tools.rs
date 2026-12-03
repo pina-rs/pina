@@ -37,13 +37,13 @@ pub const PINA_SURFPOOL_ENV: &str = "PINA_SURFPOOL";
 pub const PINA_SURFPOOL_CACHE_DIR: &str = "PINA_SURFPOOL_CACHE_DIR";
 
 /// Pinned Surfpool CLI version supported by `pina_test` and `pina_cli`.
-pub const SURFPOOL_VERSION: &str = "1.7.0";
+pub const SURFPOOL_VERSION: &str = "1.8.0";
 
 /// GitHub release tag for [`SURFPOOL_VERSION`].
-pub const SURFPOOL_RELEASE_TAG: &str = "v1.7.0";
+pub const SURFPOOL_RELEASE_TAG: &str = "v1.8.0";
 
 const SURFPOOL_RELEASE_BASE_URL: &str =
-	"https://github.com/solana-foundation/surfpool/releases/download/v1.7.0";
+	"https://github.com/solana-foundation/surfpool/releases/download/v1.8.0";
 
 /// Maximum compressed Surfpool archive size accepted during download (128 MiB).
 const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
@@ -290,28 +290,28 @@ pub(crate) fn surfpool_asset_for(os: &str, arch: &str) -> Option<ReleaseAsset> {
 		("linux", "x86_64") => {
 			Some(ReleaseAsset {
 				asset_name: "surfpool-linux-x64.tar.gz",
-				sha256: "5bef2b0b186a74622508f104b6d2e4e2db040932b6d8f3a811172e241f802a63",
+				sha256: "2431373caf9445f1e7fabfa4c1ab198381879124843d20678b16df77c2139f46",
 				binary_name: "surfpool",
 			})
 		}
 		("macos", "aarch64") => {
 			Some(ReleaseAsset {
 				asset_name: "surfpool-darwin-arm64.tar.gz",
-				sha256: "32c309e3b79bfa3913e384b3c9b109000720cfe7f346d145feb6693fccfb202f",
+				sha256: "c5d5ec8133f3f7446f643969a41d172b507140d0b496964269038d4bcf4108c3",
 				binary_name: "surfpool",
 			})
 		}
 		("macos", "x86_64") => {
 			Some(ReleaseAsset {
 				asset_name: "surfpool-darwin-x64.tar.gz",
-				sha256: "b9724b6a67ac33b9cc94fb41adaf47bd638269142c7ddc6a0dae7ca77fd9e760",
+				sha256: "a284b70d92e706cc190a60d7567d8c2f7d462cc01b0ec94902a99bf662dc71b2",
 				binary_name: "surfpool",
 			})
 		}
 		("windows", "x86_64") => {
 			Some(ReleaseAsset {
 				asset_name: "surfpool-windows-x64.tar.gz",
-				sha256: "a7ba3c1440dd523810d5ad569145ed8e96c8e0be8ce91186a75903a4bab484f2",
+				sha256: "bf34d320c58cf0223afa1463bbdcd0a2ff474fa71eb208c088b0e146b0fc5536",
 				binary_name: "surfpool.exe",
 			})
 		}
@@ -1293,7 +1293,7 @@ mod tests {
 	-> Result<(), Box<dyn std::error::Error>> {
 		let temp = tempfile::tempdir()?;
 		let destination = managed_surfpool_path(temp.path());
-		let payload = b"#!/bin/sh\necho surfpool 1.7.0\n";
+		let payload = b"#!/bin/sh\necho surfpool 1.8.0\n";
 		let archive = build_tar_gz(&[
 			("README.md", "docs", b'0', b"readme"),
 			("surfpool", "", b'0', payload),
@@ -1324,7 +1324,7 @@ mod tests {
 		assert_eq!(cached.status, InstallStatus::AlreadyInstalled);
 
 		// With --force, a fresh archive replaces the existing binary.
-		let updated_payload = b"#!/bin/sh\necho surfpool 1.7.0-reinstalled\n";
+		let updated_payload = b"#!/bin/sh\necho surfpool 1.8.0-reinstalled\n";
 		let updated_archive = build_tar_gz(&[("./surfpool", "", b'\0', updated_payload)])?;
 		let updated_digest = sha256_hex(&updated_archive);
 		let (url2, server2) = serve_once("200 OK", updated_archive)?;

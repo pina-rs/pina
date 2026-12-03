@@ -725,6 +725,146 @@ fn benchmark_minimum_balance_const() {
 }
 
 // ---------------------------------------------------------------------------
+// SIMD-0449 direct account pointer entrypoint benchmarks
+// ---------------------------------------------------------------------------
+
+#[test]
+#[allow(unsafe_code)]
+fn benchmark_simd0449_entrypoint_dispatch() {
+	use core::mem::size_of;
+
+	use pinocchio::SUCCESS;
+	use pinocchio::account::MAX_PERMITTED_DATA_INCREASE;
+	use pinocchio::entrypoint::NON_DUP_MARKER;
+
+	fn legacy_dispatch(input: pina::EntrypointInput, _program_id: &Address, _data: &[u8]) -> u64 {
+		let mut storage = [const { core::mem::MaybeUninit::<AccountView>::uninit() }; 4];
+		let parsed = input.parse_exact_route_with_mut::<4, false, 0b1110>(&mut storage);
+		let ok = black_box(parsed.is_ok());
+		u64::from(!ok)
+	}
+
+	fn direct_dispatch(
+		input: pina::DirectEntrypointInput<'_>,
+		_program_id: &Address,
+		_data: &[u8],
+	) -> u64 {
+		let mut single = core::mem::MaybeUninit::<AccountView>::uninit();
+		let parsed = input.parse_exact_route_with_mut::<4, false, 0b1110>(&mut single);
+		let ok = black_box(parsed.is_ok());
+		u64::from(!ok)
+	}
+
+	fn noop_process(
+		_program_id: &Address,
+		accounts: &mut [AccountView],
+		data: &[u8],
+	) -> pina::ProgramResult {
+		black_box((accounts.len(), data.len()));
+		Ok(())
+	}
+
+	let writables = [false, true, true, true];
+	let ix_data = [0_u8; 1];
+	let mut bytes = (writables.len() as u64).to_le_bytes().to_vec();
+	let mut record_offsets = Vec::with_capacity(writables.len());
+
+	for (index, &writable) in writables.iter().enumerate() {
+		record_offsets.push(bytes.len());
+		let mut header = [0_u8; size_of::<RuntimeAccount>()];
+		header[0] = NON_DUP_MARKER;
+		header[2] = u8::from(writable);
+		header[8] = u8::try_from(index + 1).expect("index fits u8");
+		header[40..72].copy_from_slice(SYSTEM_ID.as_ref());
+		bytes.extend_from_slice(&header);
+		bytes.resize(
+			bytes.len() + MAX_PERMITTED_DATA_INCREASE.next_multiple_of(8) + size_of::<u64>(),
+			0,
+		);
+	}
+
+	bytes.extend_from_slice(&(ix_data.len() as u64).to_le_bytes());
+	let ix_offset = bytes.len();
+	bytes.extend_from_slice(&ix_data);
+	bytes.extend_from_slice(SYSTEM_ID.as_ref());
+	bytes.resize(bytes.len().next_multiple_of(size_of::<u64>()), 0);
+	let ptr_table_offset = bytes.len();
+	bytes.resize(
+		ptr_table_offset + writables.len() * size_of::<*mut RuntimeAccount>(),
+		0,
+	);
+
+	let mut words: Vec<u64> = bytes
+		.chunks_exact(size_of::<u64>())
+		.map(|chunk| {
+			let mut word = [0_u8; 8];
+			word.copy_from_slice(chunk);
+			u64::from_ne_bytes(word)
+		})
+		.collect();
+
+	let base = words.as_mut_ptr().cast::<u8>();
+	// SAFETY: every record offset and `ptr_table_offset` is 8-byte aligned and
+	// lies within `words` for the duration of the benchmark.
+	let ix_ptr = unsafe {
+		let ptr_table = base.add(ptr_table_offset).cast::<*mut RuntimeAccount>();
+		for (i, &offset) in record_offsets.iter().enumerate() {
+			ptr_table
+				.add(i)
+				.write(base.add(offset).cast::<RuntimeAccount>());
+		}
+		base.add(ix_offset)
+	};
+
+	bench(
+		"entrypoint dispatch (legacy record walk, 1 ro + 3 mut)",
+		|| {
+			// SAFETY: `base` and `ix_ptr` point into the SIMD-0321/SIMD-0449 buffer.
+			let status = unsafe {
+				pina::__dispatch_entrypoint(black_box(base), black_box(ix_ptr), legacy_dispatch)
+			};
+			assert_eq!(black_box(status), SUCCESS);
+		},
+	);
+
+	bench(
+		"entrypoint dispatch (SIMD-0449 direct pointers, 1 ro + 3 mut)",
+		|| {
+			// SAFETY: `base` and `ix_ptr` point into the SIMD-0321/SIMD-0449 buffer.
+			let status = unsafe {
+				pina::__dispatch_entrypoint_direct(
+					black_box(base),
+					black_box(ix_ptr),
+					direct_dispatch,
+				)
+			};
+			assert_eq!(black_box(status), SUCCESS);
+		},
+	);
+
+	bench(
+		"entrypoint process (legacy record walk, 4 accounts)",
+		|| {
+			// SAFETY: `base` points into a valid loader buffer.
+			let status =
+				unsafe { pina::__process_entrypoint::<255>(black_box(base), noop_process) };
+			assert_eq!(black_box(status), SUCCESS);
+		},
+	);
+
+	bench(
+		"entrypoint process (SIMD-0449 direct pointers, 4 accounts)",
+		|| {
+			// SAFETY: `base` and `ix_ptr` point into the SIMD-0321/SIMD-0449 buffer.
+			let status = unsafe {
+				pina::__process_entrypoint_direct(black_box(base), black_box(ix_ptr), noop_process)
+			};
+			assert_eq!(black_box(status), SUCCESS);
+		},
+	);
+}
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 
@@ -740,6 +880,7 @@ fn benchmark_summary() {
 	eprintln!("    - PDA derivation, creation-validation, and const-PDA lookup");
 	eprintln!("    - Instruction parsing (valid, invalid, wrong program)");
 	eprintln!("    - Account parsing and symmetric aliasing / #[pina(unique)] validation");
+	eprintln!("    - Entrypoint dispatch and processing (legacy record walk vs SIMD-0449)");
 	eprintln!("    - Account deserialization (try_from_bytes) and zeroed initialization");
 	eprintln!("    - Pod type conversions (PodU64)");
 	eprintln!("    - Seed combination (combine_seeds_with_bump)");

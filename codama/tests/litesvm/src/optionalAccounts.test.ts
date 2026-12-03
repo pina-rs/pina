@@ -24,7 +24,7 @@ import {
 	getUtf8Encoder,
 	type KeyPairSigner,
 } from "@solana/kit";
-import { FailedTransactionMetadata, LiteSVM } from "litesvm";
+import { FailedTransactionMetadata, FeatureSet, LiteSVM } from "litesvm";
 import { describe, expect, test } from "vitest";
 import { getStoreStateCodec } from "../../../clients/js/optional_accounts_program/src/generated/accounts";
 
@@ -49,7 +49,9 @@ function loadProgram(): { svm: LiteSVM } {
 		);
 	}
 
-	const svm = new LiteSVM();
+	const svm = new LiteSVM()
+		.withFeatureSet(FeatureSet.allEnabled())
+		.withBuiltins();
 	svm.addProgramFromFile(PROGRAM_ADDRESS, soPath);
 	return { svm };
 }

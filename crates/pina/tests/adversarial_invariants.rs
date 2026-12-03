@@ -1332,8 +1332,9 @@ fn associated_token_loader_rejects_spoofed_mint_in_data() {
 	assert!(matches!(result, Err(ProgramError::InvalidAccountData)));
 }
 
-/// A program declared with `nostd_entrypoint!`, so its generated `entrypoint`
-/// symbol can be run over loader-format input.
+/// A program declared with `nostd_entrypoint_legacy!`, so its generated
+/// `entrypoint` symbol can be run over legacy loader-format input with a
+/// bounded account array.
 mod declared_entrypoint {
 	use core::sync::atomic::AtomicUsize;
 	use core::sync::atomic::Ordering;
@@ -1356,7 +1357,7 @@ mod declared_entrypoint {
 		}
 	}
 
-	pina::nostd_entrypoint!(process, 2);
+	pina::nostd_entrypoint_legacy!(process, 2);
 }
 
 /// The declared entrypoint hands the program only its array's accounts, finds

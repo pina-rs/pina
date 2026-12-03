@@ -1,6 +1,9 @@
 //! The runtime half of [`crate::nostd_entrypoint!`],
-//! [`crate::nostd_entrypoint_alloc!`], and [`crate::dispatch_entrypoint!`].
+//! [`crate::nostd_entrypoint_legacy!`], [`crate::nostd_entrypoint_alloc!`],
+//! [`crate::nostd_entrypoint_alloc_legacy!`], [`crate::dispatch_entrypoint!`],
+//! and [`crate::dispatch_entrypoint_legacy!`].
 
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
 use crate::AccountView;
@@ -1159,6 +1162,1042 @@ pub unsafe fn __process_entrypoint<const MAX_ACCOUNTS: usize>(
 		Ok(()) => pinocchio::SUCCESS,
 		Err(error) => error.into(),
 	}
+}
+
+/// Computes the 8-byte-aligned SIMD-0449 account-pointer slice immediately
+/// after the 32-byte program ID.
+///
+/// # Safety
+///
+/// `program_id_ptr` must point to the 32-byte program ID inside a complete
+/// SIMD-0449 loader input buffer.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn align_account_pointers(program_id_ptr: *mut u8) -> core::ptr::NonNull<AccountView> {
+	const {
+		assert!(
+			size_of::<AccountView>() == size_of::<*mut RuntimeAccount>(),
+			"AccountView must be layout-compatible with a single account pointer"
+		);
+		assert!(
+			align_of::<AccountView>() == RECORD_ALIGNMENT,
+			"AccountView alignment must match the 8-byte SIMD-0449 pointer table"
+		);
+	}
+
+	// SAFETY: under SIMD-0449 the loader writes 0..=7 zero padding bytes after
+	// the 32-byte program ID so the `[u64; accounts_len]` pointer slice starts
+	// on an 8-byte boundary inside (or one byte past the end of, when empty)
+	// the non-null loader input region.
+	unsafe {
+		let aligned = program_id_ptr
+			.add(size_of::<Address>())
+			.map_addr(|address| (address + RECORD_ALIGNMENT - 1) & !(RECORD_ALIGNMENT - 1))
+			.cast::<AccountView>();
+		// Tell LLVM explicitly that pointer alignment inside the non-null input
+		// region cannot produce null, eliminating spurious niche null checks on
+		// `Result<RouteAccounts, u64>`.
+		core::hint::assert_unchecked(!aligned.is_null());
+		core::ptr::NonNull::new_unchecked(aligned)
+	}
+}
+
+/// Copies an account's initial `data_len` into its `padding` header bytes so
+/// `AccountView::resize` can enforce the per-instruction growth cap.
+#[cfg(feature = "account-resize")]
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn store_original_data_len(account: *mut RuntimeAccount) {
+	// SAFETY: `account` points to a valid `RuntimeAccount` header inside the
+	// loader input buffer, and no references to it exist yet.
+	unsafe {
+		let data_len = core::ptr::addr_of!((*account).data_len).read() as u32;
+		core::ptr::addr_of_mut!((*account).padding).write(data_len.to_le_bytes());
+	}
+}
+
+/// Records every account's original `data_len` in `RuntimeAccount::padding`
+/// over a SIMD-0449 pointer slice using a compact inline loop (which LLVM
+/// completely unrolls for constant small `count` and emits as one tight loop
+/// for runtime `count`).
+#[cfg(feature = "account-resize")]
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn init_original_data_lengths_inline(accounts_ptr: *mut AccountView, count: usize) {
+	let mut cur = accounts_ptr.cast::<*mut RuntimeAccount>();
+	// SAFETY: `count` valid pointers exist at `accounts_ptr`.
+	let end = unsafe { cur.add(count) };
+
+	while cur < end {
+		// SAFETY: `cur < end`, so the pointer slot and its `RuntimeAccount`
+		// header are valid inside the loader input buffer.
+		unsafe {
+			store_original_data_len(*cur);
+			cur = cur.add(1);
+		}
+	}
+}
+
+/// Records every account's original `data_len` in `RuntimeAccount::padding`
+/// over a runtime-sized SIMD-0449 pointer slice, peeling slots 0 and 1 so
+/// 1- and 2-account instructions avoid loop setup overhead.
+#[cfg(feature = "account-resize")]
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn init_original_data_lengths_dynamic(accounts_ptr: *mut AccountView, count: usize) {
+	if count == 0 {
+		return;
+	}
+	let base = accounts_ptr.cast::<*mut RuntimeAccount>();
+	// SAFETY: `count >= 1`, so slot 0 exists.
+	unsafe { store_original_data_len(*base) };
+	if count == 1 {
+		return;
+	}
+	// SAFETY: `count >= 2`, so slot 1 exists.
+	unsafe { store_original_data_len(*base.add(1)) };
+	if count == 2 {
+		return;
+	}
+	// SAFETY: `count > 2` valid pointers exist at `accounts_ptr`.
+	let mut cur = unsafe { base.add(2) };
+	// SAFETY: `count` valid pointers exist at `accounts_ptr`.
+	let end = unsafe { base.add(count) };
+	while cur < end {
+		// SAFETY: `cur < end`, so the pointer slot and its `RuntimeAccount`
+		// header are valid inside the loader input buffer.
+		unsafe {
+			store_original_data_len(*cur);
+			cur = cur.add(1);
+		}
+	}
+}
+
+/// Initializes `RuntimeAccount::padding` for `count` accounts, choosing inline
+/// codegen or a single out-of-line helper for multi-route programs.
+#[cfg(feature = "account-resize")]
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn init_original_data_lengths_shared(accounts_ptr: *mut AccountView, count: usize) {
+	// SAFETY: caller upholds the loader pointer-slice contract.
+	unsafe { init_original_data_lengths_inline(accounts_ptr, count) };
+}
+
+#[cfg(feature = "account-resize")]
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn init_original_data_lengths<const SHARED: bool>(
+	accounts_ptr: *mut AccountView,
+	count: usize,
+) {
+	if SHARED {
+		// SAFETY: caller upholds the loader pointer-slice contract.
+		unsafe { init_original_data_lengths_shared(accounts_ptr, count) };
+	} else {
+		// SAFETY: caller upholds the loader pointer-slice contract.
+		unsafe { init_original_data_lengths_inline(accounts_ptr, count) };
+	}
+}
+
+/// Sound O(N) duplicate-flag scan over a SIMD-0449 account pointer slice.
+///
+/// Maintains the running maximum pointer address `prev`:
+/// - If `dup_flags & DUP_ANY_MASK == 0`, every address strictly exceeded all
+///   earlier addresses (`0 < p[0] < p[1] < ...`), proving no pair is equal.
+/// - If `dup_flags & DUP_WRITABLE_MASK == 0`, no writable account repeated an
+///   earlier address (since any earlier occurrence leaves `prev >= p[i]`, so a
+///   later equal writable slot necessarily sees `addr <= prev` and sets
+///   `DUP_WRITABLE_MASK`).
+///
+/// Distinguishing read-only duplicates from writable duplicates matches legacy
+/// `walk_accounts`, so omitted optional accounts filled with read-only
+/// `program_id` do not trigger the cold writable-aliasing validator.
+#[cfg(any(not(feature = "account-resize"), test, kani))]
+#[inline(always)]
+pub(crate) fn scan_direct_dup_flags(accounts: &[AccountView]) -> u8 {
+	let mut prev = 0_usize;
+	let mut dup_flags = 0_u8;
+
+	for &account in accounts {
+		let addr = account.account_ptr().addr();
+		if pinocchio::hint::unlikely(addr <= prev) {
+			dup_flags |= DUP_ANY_MASK;
+			if account.is_writable() {
+				dup_flags |= DUP_WRITABLE_MASK;
+			}
+		} else {
+			prev = addr;
+		}
+	}
+
+	dup_flags
+}
+
+/// Convenience wrapper returning whether `accounts` has strictly ascending
+/// pointer addresses (zero duplicates of any kind).
+#[cfg(any(test, kani))]
+#[inline(always)]
+pub(crate) fn has_no_duplicates_ascending(accounts: &[AccountView]) -> bool {
+	scan_direct_dup_flags(accounts) == 0
+}
+
+/// Prepares `count` accounts for direct route slicing in a single pass: when
+/// `account-resize` is enabled, records each account's original `data_len` in
+/// `RuntimeAccount::padding`; when `NEEDS_DUP_CHECK` is `true`, simultaneously
+/// computes `DUP_ANY_MASK` / `DUP_WRITABLE_MASK` via running-maximum pointer
+/// monotonicity so read-only duplicates (such as omitted optional-account
+/// `program_id` sentinels) do not trigger writable-aliasing checks.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn prepare_direct_route_inline(accounts_ptr: *mut AccountView, count: usize) -> u8 {
+	#[cfg(feature = "account-resize")]
+	{
+		let mut cur = accounts_ptr.cast::<*mut RuntimeAccount>();
+		// SAFETY: `count` valid pointers exist at `accounts_ptr`.
+		let end = unsafe { cur.add(count) };
+		let mut prev = 0_usize;
+		let mut dup_flags = 0_u8;
+
+		while cur < end {
+			// SAFETY: `cur < end`, so the pointer slot and its
+			// `RuntimeAccount` header are valid inside the loader input buffer.
+			let account = unsafe { *cur };
+			// SAFETY: no references to `account` exist yet.
+			unsafe { store_original_data_len(account) };
+			let addr = account.addr();
+			if pinocchio::hint::unlikely(addr <= prev) {
+				dup_flags |= DUP_ANY_MASK;
+				// SAFETY: `account` is a valid `RuntimeAccount` header.
+				if unsafe { AccountView::new_unchecked(account) }.is_writable() {
+					dup_flags |= DUP_WRITABLE_MASK;
+				}
+			} else {
+				prev = addr;
+			}
+			// SAFETY: `cur < end`.
+			cur = unsafe { cur.add(1) };
+		}
+
+		dup_flags
+	}
+
+	#[cfg(not(feature = "account-resize"))]
+	{
+		// SAFETY: `accounts_ptr` points to `count` valid `AccountView`s.
+		let accounts = unsafe { core::slice::from_raw_parts(accounts_ptr, count) };
+		scan_direct_dup_flags(accounts)
+	}
+}
+
+#[inline(never)]
+#[allow(unsafe_code)]
+unsafe fn prepare_direct_route_shared_with_dup(accounts_ptr: *mut AccountView, count: usize) -> u8 {
+	// SAFETY: caller upholds the loader pointer-slice contract.
+	unsafe { prepare_direct_route_inline(accounts_ptr, count) }
+}
+
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn prepare_direct_route<const NEEDS_DUP_CHECK: bool, const SHARED: bool>(
+	accounts_ptr: *mut AccountView,
+	count: usize,
+) -> u8 {
+	if const { NEEDS_DUP_CHECK } {
+		if SHARED {
+			// SAFETY: caller upholds the loader pointer-slice contract.
+			unsafe { prepare_direct_route_shared_with_dup(accounts_ptr, count) }
+		} else {
+			// SAFETY: caller upholds the loader pointer-slice contract.
+			unsafe { prepare_direct_route_inline(accounts_ptr, count) }
+		}
+	} else {
+		#[cfg(feature = "account-resize")]
+		// SAFETY: caller upholds the loader pointer-slice contract.
+		unsafe {
+			init_original_data_lengths::<SHARED>(accounts_ptr, count);
+		}
+		0
+	}
+}
+
+#[inline(always)]
+fn inline_count_mismatch_status(count: usize, expected: usize) -> u64 {
+	match count.cmp(&expected) {
+		core::cmp::Ordering::Less => {
+			builtin_program_error_to_u64(ProgramError::NotEnoughAccountKeys)
+		}
+		core::cmp::Ordering::Equal | core::cmp::Ordering::Greater => {
+			u64::from(PinaProgramError::TooManyAccountKeys as u32)
+		}
+	}
+}
+
+#[cold]
+#[inline(never)]
+fn direct_not_writable_status(account: AccountView) -> u64 {
+	let _ = crate::impls::validate_writable(account);
+	builtin_program_error_to_u64(ProgramError::InvalidAccountData)
+}
+
+/// Exact pairwise writability and mutable-aliasing validator returning the SVM
+/// `u64` status directly so cold fallbacks avoid an intermediate `u8 -> u64`
+/// status-mapping stub.
+#[cold]
+#[inline(never)]
+pub(crate) fn direct_validate_mut_aliasing_64_status(
+	mut accounts: &[AccountView],
+	mut mask_i: u64,
+) -> u64 {
+	while mask_i != 0 {
+		let Some((&account_i, rest)) = accounts.split_first() else {
+			break;
+		};
+		let next_mask = mask_i >> 1;
+		if (mask_i & 1) != 0 {
+			if !account_i.is_writable() {
+				let _ = crate::impls::validate_writable(account_i);
+				return builtin_program_error_to_u64(ProgramError::InvalidAccountData);
+			}
+			let mut rem = rest;
+			let mut mask_j = next_mask;
+			while mask_j != 0 {
+				let Some((&account_j, inner_rest)) = rem.split_first() else {
+					break;
+				};
+				if (mask_j & 1) != 0 && account_i == account_j {
+					return u64::from(PinaProgramError::DuplicateMutableAccount as u32);
+				}
+				rem = inner_rest;
+				mask_j >>= 1;
+			}
+		}
+		accounts = rest;
+		mask_i = next_mask;
+	}
+
+	pinocchio::SUCCESS
+}
+
+/// Linear O(K) writability and strict-monotonicity fast-path predicate over a
+/// direct pointer slice.
+///
+/// Returns `true` only when every slot marked in `mut_mask` is writable and its
+/// pointer address strictly exceeds every earlier mutable slot's address,
+/// guaranteeing pairwise distinctness. Returns `false` when any mutable slot is
+/// read-only or non-ascending so the caller can invoke the exact pairwise
+/// fallback [`direct_validate_mut_aliasing_64_status`].
+#[cfg(any(not(feature = "account-resize"), test, kani))]
+#[inline(always)]
+pub(crate) fn precheck_direct_mut_64_fast(accounts: &[AccountView], mut_mask: u64) -> bool {
+	let mut prev_addr = 0_usize;
+	let mut mask = mut_mask;
+	let mut index = 0_usize;
+
+	while index < accounts.len() && mask != 0 {
+		if (mask & 1) != 0 {
+			let account = accounts[index];
+			let addr = account.account_ptr().addr();
+			if pinocchio::hint::unlikely(!account.is_writable() || addr <= prev_addr) {
+				return false;
+			}
+			prev_addr = addr;
+		}
+		mask >>= 1;
+		index += 1;
+	}
+
+	true
+}
+
+/// Shared single-pass count, `account-resize` padding, writability, and
+/// strict-monotonicity precheck for multi-route (`SHARED == true`) or
+/// high-mutable-count (`K >= 5`) exact routes.
+///
+/// Places `(accounts_ptr, expected, mut_mask)` in `r1..r3` so the cold
+/// fallback to [`direct_validate_mut_aliasing_64_status`] needs zero register
+/// shuffles, then fuses count validation, `RuntimeAccount::padding`
+/// initialization (when `account-resize` is enabled), and mutable-slot
+/// writability + monotonicity verification into one out-of-line pass.
+#[inline(never)]
+#[allow(unsafe_code)]
+#[expect(
+	clippy::cast_ptr_alignment,
+	reason = "the loader 8-byte aligns its input region, including accounts_len"
+)]
+unsafe fn validate_exact_direct_shared(
+	accounts_ptr: *mut AccountView,
+	expected: usize,
+	mut_mask: u64,
+	input: *mut u8,
+) -> u64 {
+	// SAFETY: `input` begins with the 8-byte aligned `accounts_len`.
+	let accounts_len = unsafe { *input.cast::<u64>() } as usize;
+	if pinocchio::hint::unlikely(accounts_len != expected) {
+		return inline_count_mismatch_status(accounts_len, expected);
+	}
+
+	// SAFETY: `accounts_len == expected` valid pointers exist at `accounts_ptr`.
+	unsafe { validate_exact_direct_slice_shared(accounts_ptr, expected, mut_mask) }
+}
+
+/// Single-pass `account-resize` padding + mutable-slot writability and
+/// strict-monotonicity verification over `accounts_ptr[0..expected]`.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn validate_exact_direct_slice_shared(
+	accounts_ptr: *mut AccountView,
+	expected: usize,
+	mut_mask: u64,
+) -> u64 {
+	#[cfg(feature = "account-resize")]
+	{
+		let mut cur = accounts_ptr.cast::<*mut RuntimeAccount>();
+		// SAFETY: `expected` valid pointers exist at `accounts_ptr`.
+		let end = unsafe { cur.add(expected) };
+		let mut mask = mut_mask;
+		let mut prev_addr = 0_usize;
+
+		while cur < end {
+			// SAFETY: `cur < end`.
+			let account = unsafe { *cur };
+			// SAFETY: no references to `account` exist yet.
+			unsafe { store_original_data_len(account) };
+			if (mask & 1) != 0 {
+				let addr = account.addr();
+				// SAFETY: `account` is a valid `RuntimeAccount` header.
+				if pinocchio::hint::likely(
+					unsafe { AccountView::new_unchecked(account) }.is_writable()
+						&& addr > prev_addr,
+				) {
+					prev_addr = addr;
+				} else {
+					// Sentinel: `usize::MAX` cannot be exceeded by any valid
+					// address, so it stays latched for the rest of the loop
+					// while remaining accounts still get their original
+					// `data_len` stored, then triggers exact validation below.
+					prev_addr = usize::MAX;
+				}
+			}
+			mask >>= 1;
+			// SAFETY: `cur < end`.
+			cur = unsafe { cur.add(1) };
+		}
+
+		if pinocchio::hint::unlikely(prev_addr == usize::MAX) {
+			// SAFETY: `expected` valid `AccountView`s exist.
+			let accounts = unsafe { core::slice::from_raw_parts(accounts_ptr, expected) };
+			return direct_validate_mut_aliasing_64_status(accounts, mut_mask);
+		}
+
+		pinocchio::SUCCESS
+	}
+
+	#[cfg(not(feature = "account-resize"))]
+	{
+		// SAFETY: `expected` valid `AccountView`s exist at `accounts_ptr`.
+		let accounts = unsafe { core::slice::from_raw_parts(accounts_ptr, expected) };
+		if pinocchio::hint::likely(precheck_direct_mut_64_fast(accounts, mut_mask)) {
+			pinocchio::SUCCESS
+		} else {
+			direct_validate_mut_aliasing_64_status(accounts, mut_mask)
+		}
+	}
+}
+
+/// Fused single-pass `account-resize` padding + writability/monotonicity fast
+/// path for small constant `SLOTS <= 4` exact routes in multi-route routers.
+///
+/// Unrolls cleanly at compile time, loads each account pointer once, skips the
+/// `addr <= prev_addr` check on the first mutable slot, and uses exact `!=`
+/// when `K == 2`. Any failure returns `false` so the caller falls back to
+/// [`validate_exact_direct_shared`], which finishes any remaining padding
+/// stores and performs exact pairwise validation.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn validate_exact_direct_inline_fast_and_resize<const SLOTS: usize, const MUT_MASK: u64>(
+	accounts_ptr: *mut AccountView,
+) -> bool {
+	let base = accounts_ptr.cast::<*mut RuntimeAccount>();
+	let mut prev_addr = 0_usize;
+	let mut seen_mut = false;
+	let mut i = 0_usize;
+
+	while i < SLOTS {
+		// SAFETY: `i < SLOTS` valid pointers exist at `accounts_ptr`.
+		let account = unsafe { *base.add(i) };
+		#[cfg(feature = "account-resize")]
+		// SAFETY: no references to `account` exist yet.
+		unsafe {
+			store_original_data_len(account);
+		}
+		if (MUT_MASK & (1_u64 << i)) != 0 {
+			// SAFETY: `account` is a valid `RuntimeAccount` header.
+			if pinocchio::hint::unlikely(
+				!unsafe { AccountView::new_unchecked(account) }.is_writable(),
+			) {
+				return false;
+			}
+			let addr = account.addr();
+			if seen_mut {
+				let conflict = if const { MUT_MASK.count_ones() == 2 } {
+					addr == prev_addr
+				} else {
+					addr <= prev_addr
+				};
+				if pinocchio::hint::unlikely(conflict) {
+					return false;
+				}
+			}
+			prev_addr = addr;
+			seen_mut = true;
+		}
+		i += 1;
+	}
+
+	true
+}
+
+/// Validates an exact route on a shared multi-route router (`SHARED == true`),
+/// inlining the fused count + resize + writability/monotonicity fast path for
+/// small routes (`SLOTS <= 4` or `!account-resize`) with cold fallback to
+/// [`validate_exact_direct_shared`].
+#[inline(always)]
+#[allow(unsafe_code)]
+#[expect(
+	clippy::cast_ptr_alignment,
+	reason = "the loader 8-byte aligns its input region, including accounts_len"
+)]
+unsafe fn validate_exact_direct_shared_or_inline<const SLOTS: usize, const MUT_MASK: u64>(
+	accounts_ptr: *mut AccountView,
+	input: *mut u8,
+) -> u64 {
+	if const {
+		(SLOTS <= INLINE_PRECHECK_FAST_LIMIT || !cfg!(feature = "account-resize"))
+			&& MUT_MASK.count_ones() <= 4
+	} {
+		// SAFETY: `input` begins with the 8-byte aligned `accounts_len`.
+		let accounts_len = unsafe { *input.cast::<u64>() } as usize;
+		let fast_ok = pinocchio::hint::likely(accounts_len == SLOTS)
+			// SAFETY: `accounts_len == SLOTS` valid pointers exist at `accounts_ptr`.
+			&& unsafe {
+				validate_exact_direct_inline_fast_and_resize::<SLOTS, MUT_MASK>(accounts_ptr)
+			};
+		if pinocchio::hint::likely(fast_ok) {
+			return pinocchio::SUCCESS;
+		}
+	}
+
+	// SAFETY: `input` and `accounts_ptr` belong to the loader input.
+	unsafe { validate_exact_direct_shared(accounts_ptr, SLOTS, MUT_MASK, input) }
+}
+
+/// Inline boolean fast-path predicate for `2 <= K = MUT_MASK.count_ones() <= 4`.
+///
+/// Caller (`validate_exact_direct_inline`) already handles `K == 0` and
+/// `K == 1`. Returns `true` only when every mutable slot is writable and
+/// pairwise distinct (strictly ascending addresses for `K >= 3`).
+#[inline(always)]
+fn validate_exact_direct_inline_fast<const MUT_MASK: u64>(accounts: &[AccountView]) -> bool {
+	if const { MUT_MASK.count_ones() == 2 } {
+		let a = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 0) }];
+		let b = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 1) }];
+		a.is_writable() && b.is_writable() && a != b
+	} else if const { MUT_MASK.count_ones() == 3 } {
+		let a = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 0) }];
+		let b = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 1) }];
+		let c = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 2) }];
+		a.is_writable()
+			&& b.is_writable()
+			&& c.is_writable()
+			&& a.account_ptr().addr() < b.account_ptr().addr()
+			&& b.account_ptr().addr() < c.account_ptr().addr()
+	} else {
+		let a = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 0) }];
+		let b = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 1) }];
+		let c = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 2) }];
+		let d = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 3) }];
+		a.is_writable()
+			&& b.is_writable()
+			&& c.is_writable()
+			&& d.is_writable()
+			&& a.account_ptr().addr() < b.account_ptr().addr()
+			&& b.account_ptr().addr() < c.account_ptr().addr()
+			&& c.account_ptr().addr() < d.account_ptr().addr()
+	}
+}
+
+/// Inline writability and strict-monotonicity validation specialized by the
+/// compile-time mutable count `K = MUT_MASK.count_ones()` (`0..=4`).
+///
+/// Used directly by [`DirectEntrypointInput::parse_exact_route_with_mut`] and
+/// verified exhaustively by Kani against [`direct_validate_mut_aliasing_64_status`].
+#[inline(always)]
+pub(crate) fn validate_exact_direct_inline<const MUT_MASK: u64>(accounts: &[AccountView]) -> u64 {
+	if const { MUT_MASK.is_power_of_two() } {
+		let account = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 0) }];
+		if pinocchio::hint::unlikely(!account.is_writable()) {
+			return direct_not_writable_status(account);
+		}
+	} else if const { MUT_MASK != 0 }
+		&& pinocchio::hint::unlikely(!validate_exact_direct_inline_fast::<MUT_MASK>(accounts))
+	{
+		return direct_validate_mut_aliasing_64_status(accounts, MUT_MASK);
+	}
+
+	pinocchio::SUCCESS
+}
+
+/// Shared O(K) writability and strict-monotonicity check entry point for Kani
+/// proofs and direct slice unit tests (delegates to the same shared logic used
+/// by [`DirectEntrypointInput::parse_exact_route_with_mut`]).
+#[cfg(any(test, kani))]
+#[allow(unsafe_code)]
+pub(crate) fn precheck_direct_mut_64_shared(accounts: &mut [AccountView], mut_mask: u64) -> u64 {
+	// SAFETY: `accounts` is a valid mutable slice of `accounts.len()`
+	// `AccountView`s pointing to valid `RuntimeAccount` headers.
+	unsafe { validate_exact_direct_slice_shared(accounts.as_mut_ptr(), accounts.len(), mut_mask) }
+}
+
+/// Pre-resolved SIMD-0449 account-pointer slice used by multi-route
+/// (`SHARED_WALK == true`) generated routers so [`align_account_pointers`] is
+/// computed once before the route `match` instead of being duplicated in every
+/// match arm while keeping `input` in `r1`.
+#[doc(hidden)]
+pub struct ResolvedDirectInput<'a> {
+	input: *mut u8,
+	accounts_ptr: core::ptr::NonNull<AccountView>,
+	_marker: PhantomData<&'a mut [AccountView]>,
+}
+
+impl<'a> ResolvedDirectInput<'a> {
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	#[expect(
+		clippy::cast_ptr_alignment,
+		reason = "the loader 8-byte aligns its input region, including accounts_len"
+	)]
+	fn accounts_len(&self) -> usize {
+		// SAFETY: `self.input` begins with the 8-byte aligned `accounts_len`.
+		unsafe { *self.input.cast::<u64>() as usize }
+	}
+
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	pub fn parse_route<
+		const SLOTS: usize,
+		const MODE: u8,
+		const NEEDS_DUP_CHECK: bool,
+		const SHARED: bool,
+	>(
+		self,
+	) -> Result<RouteAccounts<'a>, ProgramError> {
+		let accounts_len = self.accounts_len();
+		let count = match MODE {
+			ROUTE_EXACT => {
+				if pinocchio::hint::unlikely(accounts_len != SLOTS) {
+					return Err(match accounts_len.cmp(&SLOTS) {
+						core::cmp::Ordering::Less => ProgramError::NotEnoughAccountKeys,
+						core::cmp::Ordering::Equal | core::cmp::Ordering::Greater => {
+							PinaProgramError::TooManyAccountKeys.into()
+						}
+					});
+				}
+				SLOTS
+			}
+			ROUTE_BOUNDED => {
+				if pinocchio::hint::unlikely(accounts_len > SLOTS) {
+					return Err(PinaProgramError::TooManyAccountKeys.into());
+				}
+				accounts_len
+			}
+			_ => accounts_len.min(SLOTS),
+		};
+
+		let accounts_ptr = self.accounts_ptr.as_ptr();
+		// SAFETY: `self.accounts_ptr` is `NonNull`.
+		unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
+		// SAFETY: `count <= accounts_len` pointers exist at `accounts_ptr`.
+		let dup_flags =
+			unsafe { prepare_direct_route::<NEEDS_DUP_CHECK, SHARED>(accounts_ptr, count) };
+		// SAFETY: `count <= accounts_len`, and consuming `self` by value
+		// guarantees unique mutable access for lifetime `'a`.
+		let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, count) };
+
+		Ok(RouteAccounts {
+			accounts,
+			dup_flags,
+		})
+	}
+
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	pub fn parse_exact_route_with_mut<
+		's,
+		const SLOTS: usize,
+		const SHARED: bool,
+		const MUT_MASK: u64,
+	>(
+		self,
+		_single: &'s mut MaybeUninit<AccountView>,
+	) -> Result<RouteAccounts<'s>, u64>
+	where
+		'a: 's,
+	{
+		const {
+			assert!(
+				SLOTS >= 64 || (MUT_MASK >> SLOTS) == 0,
+				"MUT_MASK names a slot outside SLOTS"
+			);
+		}
+
+		if const { SLOTS == 0 } {
+			if pinocchio::hint::unlikely(self.accounts_len() != 0) {
+				return Err(u64::from(PinaProgramError::TooManyAccountKeys as u32));
+			}
+			return Ok(RouteAccounts {
+				accounts: &mut [],
+				dup_flags: 0,
+			});
+		}
+
+		let accounts_ptr = self.accounts_ptr.as_ptr();
+
+		if const { SHARED } {
+			// SAFETY: `self.input` and `accounts_ptr` belong to the loader input.
+			let status = unsafe {
+				validate_exact_direct_shared_or_inline::<SLOTS, MUT_MASK>(accounts_ptr, self.input)
+			};
+			if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
+				return Err(status);
+			}
+			// SAFETY: `self.accounts_ptr` is `NonNull`, and the checks above
+			// verified `accounts_len == SLOTS`.
+			unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
+			let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
+			return Ok(RouteAccounts {
+				accounts,
+				dup_flags: 0,
+			});
+		}
+
+		if const { MUT_MASK.count_ones() >= 5 } {
+			// SAFETY: `self.input` and `accounts_ptr` belong to the loader input.
+			let status =
+				unsafe { validate_exact_direct_shared(accounts_ptr, SLOTS, MUT_MASK, self.input) };
+			if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
+				return Err(status);
+			}
+			// SAFETY: `self.accounts_ptr` is `NonNull`, and
+			// `validate_exact_direct_shared` verified `accounts_len == SLOTS`.
+			unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
+			let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
+			return Ok(RouteAccounts {
+				accounts,
+				dup_flags: 0,
+			});
+		}
+
+		let accounts_len = self.accounts_len();
+		if pinocchio::hint::unlikely(accounts_len != SLOTS) {
+			return Err(inline_count_mismatch_status(accounts_len, SLOTS));
+		}
+
+		#[cfg(feature = "account-resize")]
+		// SAFETY: `accounts_len == SLOTS` valid pointers exist at `accounts_ptr`.
+		unsafe {
+			init_original_data_lengths_inline(accounts_ptr, SLOTS);
+		}
+
+		// SAFETY: `self.accounts_ptr` is `NonNull` and `accounts_len == SLOTS`.
+		unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
+		let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
+		let status = validate_exact_direct_inline::<MUT_MASK>(accounts);
+		if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
+			return Err(status);
+		}
+
+		Ok(RouteAccounts {
+			accounts,
+			dup_flags: 0,
+		})
+	}
+}
+
+/// The loader's SIMD-0449 input state, before the routed instruction validates
+/// or claims its accounts.
+///
+/// [`crate::dispatch_entrypoint!`]'s entrypoint creates the only one, and the
+/// generated router consumes it by value so generated code never handles raw
+/// pointers and cannot construct aliasing mutable account slices.
+///
+/// Storing `input` (`r1`) and `program_id_ptr` defers `accounts_len` loads and
+/// pointer-table alignment until after program-ID and discriminator routing,
+/// lets `SLOTS == 0` / `SLOTS == 1` routes bypass pointer-table math
+/// completely, and lets multi-route programs hoist pointer resolution once via
+/// [`Self::resolve`].
+#[doc(hidden)]
+pub struct DirectEntrypointInput<'a> {
+	input: *mut u8,
+	program_id_ptr: *mut u8,
+	_marker: PhantomData<&'a mut [AccountView]>,
+}
+
+impl<'a> DirectEntrypointInput<'a> {
+	/// Resolves the aligned account-pointer table once for a multi-route router
+	/// (`SHARED_WALK == true`).
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	pub fn resolve(self) -> ResolvedDirectInput<'a> {
+		// SAFETY: `self.program_id_ptr` points to the 32-byte program ID inside
+		// a complete SIMD-0449 loader input buffer.
+		unsafe {
+			let accounts_ptr = align_account_pointers(self.program_id_ptr);
+			ResolvedDirectInput {
+				input: self.input,
+				accounts_ptr,
+				_marker: PhantomData,
+			}
+		}
+	}
+
+	/// Slices one route's accounts directly from the SIMD-0449 pointer table
+	/// with the mode `MODE` selects: [`ROUTE_EXACT`], [`ROUTE_BOUNDED`], or
+	/// [`ROUTE_UNBOUNDED`].
+	///
+	/// # Errors
+	///
+	/// Returns `NotEnoughAccountKeys` or `TooManyAccountKeys` on a count
+	/// violation.
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	pub fn parse_route<
+		const SLOTS: usize,
+		const MODE: u8,
+		const NEEDS_DUP_CHECK: bool,
+		const SHARED: bool,
+	>(
+		self,
+	) -> Result<RouteAccounts<'a>, ProgramError> {
+		if const { MODE == ROUTE_EXACT && SLOTS == 0 } {
+			#[expect(
+				clippy::cast_ptr_alignment,
+				reason = "the loader 8-byte aligns its input region, including accounts_len"
+			)]
+			// SAFETY: `self.input` begins with the 8-byte aligned `accounts_len`.
+			let accounts_len = unsafe { *self.input.cast::<u64>() } as usize;
+			if pinocchio::hint::unlikely(accounts_len != 0) {
+				return Err(PinaProgramError::TooManyAccountKeys.into());
+			}
+			return Ok(RouteAccounts {
+				accounts: &mut [],
+				dup_flags: 0,
+			});
+		}
+
+		self.resolve()
+			.parse_route::<SLOTS, MODE, NEEDS_DUP_CHECK, SHARED>()
+	}
+
+	/// Slices an exact-count route directly from the SIMD-0449 input and
+	/// verifies writability and non-aliasing of every slot in `MUT_MASK`.
+	///
+	/// Specializes `SLOTS == 0` (zero pointer-table math) and `SLOTS == 1`
+	/// (direct `r1 + 8` `RuntimeAccount` view into `single`, SROA'd into a
+	/// register by LLVM); delegates `SLOTS >= 2` to [`ResolvedDirectInput`].
+	///
+	/// # Errors
+	///
+	/// Returns the SVM `u64` status for `NotEnoughAccountKeys`,
+	/// `TooManyAccountKeys`, `InvalidAccountData`, or
+	/// `DuplicateMutableAccount`.
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	#[expect(
+		clippy::cast_ptr_alignment,
+		reason = "the loader 8-byte aligns its input region, including accounts_len"
+	)]
+	pub fn parse_exact_route_with_mut<
+		's,
+		const SLOTS: usize,
+		const SHARED: bool,
+		const MUT_MASK: u64,
+	>(
+		self,
+		single: &'s mut MaybeUninit<AccountView>,
+	) -> Result<RouteAccounts<'s>, u64>
+	where
+		'a: 's,
+	{
+		const {
+			assert!(
+				SLOTS >= 64 || (MUT_MASK >> SLOTS) == 0,
+				"MUT_MASK names a slot outside SLOTS"
+			);
+		}
+
+		if const { SLOTS == 0 } {
+			// SAFETY: `self.input` begins with the 8-byte aligned `accounts_len`.
+			let accounts_len = unsafe { *self.input.cast::<u64>() } as usize;
+			if pinocchio::hint::unlikely(accounts_len != 0) {
+				return Err(u64::from(PinaProgramError::TooManyAccountKeys as u32));
+			}
+			return Ok(RouteAccounts {
+				accounts: &mut [],
+				dup_flags: 0,
+			});
+		}
+
+		if const { SLOTS == 1 } {
+			// SAFETY: `self.input` begins with the 8-byte aligned `accounts_len`.
+			let accounts_len = unsafe { *self.input.cast::<u64>() } as usize;
+			if pinocchio::hint::unlikely(accounts_len != 1) {
+				return Err(inline_count_mismatch_status(accounts_len, 1));
+			}
+			// SAFETY: when `accounts_len == 1`, slot 0 can never be a
+			// duplicate and its `RuntimeAccount` header always starts at
+			// `input + 8`.
+			let account = unsafe { self.input.add(size_of::<u64>()).cast::<RuntimeAccount>() };
+			#[cfg(feature = "account-resize")]
+			// SAFETY: `account` is a valid `RuntimeAccount` header with no references yet.
+			unsafe {
+				store_original_data_len(account);
+			}
+			// SAFETY: `account` is a valid, aligned `RuntimeAccount` header.
+			let view = unsafe { AccountView::new_unchecked(account) };
+			if const { MUT_MASK != 0 } && pinocchio::hint::unlikely(!view.is_writable()) {
+				return Err(direct_not_writable_status(view));
+			}
+			single.write(view);
+			// SAFETY: `single` was initialized immediately above.
+			let accounts = unsafe { core::slice::from_raw_parts_mut(single.as_mut_ptr(), 1) };
+			return Ok(RouteAccounts {
+				accounts,
+				dup_flags: 0,
+			});
+		}
+
+		self.resolve()
+			.parse_exact_route_with_mut::<SLOTS, SHARED, MUT_MASK>(single)
+	}
+
+	/// Slices up to `MAX_ACCOUNTS` leading accounts directly from the SIMD-0449
+	/// pointer table for the reserved `Migrate` route.
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	pub fn parse_leading<const MAX_ACCOUNTS: usize, const SHARED: bool>(
+		self,
+	) -> &'a mut [AccountView] {
+		let resolved = self.resolve();
+		let count = resolved.accounts_len().min(MAX_ACCOUNTS);
+		let accounts_ptr = resolved.accounts_ptr.as_ptr();
+		#[cfg(feature = "account-resize")]
+		// SAFETY: `count <= resolved.accounts_len` pointers exist at `accounts_ptr`.
+		unsafe {
+			init_original_data_lengths::<SHARED>(accounts_ptr, count);
+		}
+		// SAFETY: `count <= resolved.accounts_len`, and consuming `self` by value
+		// guarantees unique mutable access for lifetime `'a`.
+		unsafe { core::slice::from_raw_parts_mut(accounts_ptr, count) }
+	}
+}
+
+/// Processes a Solana program entrypoint directly from the SIMD-0321 `r2`
+/// instruction-data pointer and the SIMD-0449 trailing account-pointer slice.
+///
+/// Allocates no stack array and walks no account records when `account-resize`
+/// is disabled. Under `account-resize`, initializes each account's original
+/// `data_len` in `RuntimeAccount::padding` before invoking
+/// `process_instruction`.
+///
+/// # Safety
+///
+/// `input` and `instruction_data` must be the `r1` and `r2` arguments passed by
+/// an SVM loader with both SIMD-0321 and SIMD-0449 active, valid for the whole
+/// instruction.
+#[doc(hidden)]
+#[inline(always)]
+#[allow(unsafe_code)]
+#[expect(
+	clippy::cast_ptr_alignment,
+	reason = "the loader 8-byte aligns its input region, including every u64 read here"
+)]
+pub unsafe fn __process_entrypoint_direct(
+	input: *mut u8,
+	instruction_data: *mut u8,
+	process_instruction: fn(&Address, &mut [AccountView], &[u8]) -> ProgramResult,
+) -> u64 {
+	// SAFETY: under SIMD-0321 + SIMD-0449 the loader writes `accounts_len` at
+	// `input`, `ix_data_len` at `instruction_data - 8`, `ix_data` at
+	// `instruction_data`, `program_id` immediately after `ix_data`, 0..=7 bytes
+	// of alignment padding, and `[AccountView; accounts_len]` immediately after.
+	let (program_id, accounts, data) = unsafe {
+		let ix_data_len = *instruction_data.sub(size_of::<u64>()).cast::<u64>() as usize;
+		let program_id_ptr = instruction_data.add(ix_data_len);
+		let program_id = &*program_id_ptr.cast::<Address>();
+		let accounts_len = *input.cast::<u64>() as usize;
+		let accounts_ptr = align_account_pointers(program_id_ptr).as_ptr();
+
+		#[cfg(feature = "account-resize")]
+		init_original_data_lengths_dynamic(accounts_ptr, accounts_len);
+
+		let accounts = core::slice::from_raw_parts_mut(accounts_ptr, accounts_len);
+		let data = core::slice::from_raw_parts(instruction_data, ix_data_len);
+
+		(program_id, accounts, data)
+	};
+
+	match process_instruction(program_id, accounts, data) {
+		Ok(()) => pinocchio::SUCCESS,
+		Err(error) => program_error_to_u64(error),
+	}
+}
+
+/// Dispatch-first entrypoint using SIMD-0321 (`r2`) and SIMD-0449 (direct
+/// account pointers).
+///
+/// Reads the instruction data and program ID once, then hands
+/// [`DirectEntrypointInput`] to the generated router so each route validates
+/// counts and mutable aliasing directly on the loader input with zero stack
+/// array and zero record walking.
+///
+/// # Safety
+///
+/// `input` and `instruction_data` must be the `r1` and `r2` arguments passed by
+/// an SVM loader with both SIMD-0321 and SIMD-0449 active, valid for the whole
+/// instruction.
+#[doc(hidden)]
+#[inline(always)]
+#[allow(unsafe_code)]
+#[expect(
+	clippy::cast_ptr_alignment,
+	reason = "the loader 8-byte aligns its input region, including every u64 read here"
+)]
+pub unsafe fn __dispatch_entrypoint_direct<R: DispatchReturn>(
+	input: *mut u8,
+	instruction_data: *mut u8,
+	dispatch: for<'a> fn(DirectEntrypointInput<'a>, &'a Address, &'a [u8]) -> R,
+) -> u64 {
+	// SAFETY: under SIMD-0321 + SIMD-0449 all regions below lie within the
+	// loader's input buffer for the duration of the instruction and are
+	// mutually disjoint byte ranges (`accounts` vs `data` vs `program_id`).
+	let (program_id, data, direct_input) = unsafe {
+		let ix_data_len = *instruction_data.sub(size_of::<u64>()).cast::<u64>() as usize;
+		let data = core::slice::from_raw_parts(instruction_data, ix_data_len);
+		let program_id_ptr = instruction_data.add(ix_data_len);
+		let program_id = &*program_id_ptr.cast::<Address>();
+
+		(
+			program_id,
+			data,
+			DirectEntrypointInput {
+				input,
+				program_id_ptr,
+				_marker: PhantomData,
+			},
+		)
+	};
+
+	dispatch(direct_input, program_id, data).into_status()
 }
 
 #[cfg(test)]
@@ -2389,6 +3428,1052 @@ mod tests {
 				.map(|account| account.address().as_ref()[0])
 				.collect();
 			assert_eq!(addrs, expected_addrs);
+		}
+	}
+
+	/// Serializes a complete SIMD-0449 loader input (including the trailing
+	/// pointer table populated with valid `*mut RuntimeAccount` provenance)
+	/// and returns `(words, ix_data_offset, ptr_table_offset, record_offsets)`.
+	fn serialize_direct(
+		slots: &[Slot],
+		instruction_data: &[u8],
+	) -> (Vec<u64>, usize, usize, Vec<usize>) {
+		let mut total_bytes = size_of::<u64>();
+		for slot in slots {
+			match slot {
+				Slot::Account { data_len, .. } | Slot::WritableAccount { data_len, .. } => {
+					let tail =
+						(usize::from(*data_len) + MAX_PERMITTED_DATA_INCREASE + size_of::<u64>())
+							.next_multiple_of(size_of::<u64>());
+					total_bytes += size_of::<RuntimeAccount>() + tail;
+				}
+				Slot::Duplicate(_) => total_bytes += size_of::<u64>(),
+			}
+		}
+		let ix_offset = total_bytes + size_of::<u64>();
+		let ptr_table_offset = (ix_offset + instruction_data.len() + size_of::<Address>())
+			.next_multiple_of(size_of::<u64>());
+		let final_bytes = ptr_table_offset + slots.len() * size_of::<*mut RuntimeAccount>();
+
+		let mut words = std::vec![0_u64; final_bytes.div_ceil(size_of::<u64>())];
+		let base = words.as_mut_ptr().cast::<u8>();
+		let mut record_offsets = Vec::with_capacity(slots.len());
+
+		// SAFETY: `words` is 8-byte aligned with `final_bytes` zeroed bytes;
+		// every write below stays strictly within `0..final_bytes`.
+		unsafe {
+			let write_slice = |cursor: &mut usize, src: &[u8]| {
+				core::ptr::copy_nonoverlapping(src.as_ptr(), base.add(*cursor), src.len());
+				*cursor += src.len();
+			};
+			let mut cursor = 0_usize;
+			write_slice(&mut cursor, &(slots.len() as u64).to_le_bytes());
+
+			for slot in slots {
+				match slot {
+					Slot::Account { address, data_len }
+					| Slot::WritableAccount { address, data_len } => {
+						record_offsets.push(cursor);
+						let writable = matches!(slot, Slot::WritableAccount { .. });
+						let mut header = [0_u8; size_of::<RuntimeAccount>()];
+						header[0] = NON_DUP_MARKER;
+						header[2] = u8::from(writable);
+						header[8..40].fill(*address);
+						header[80..88].copy_from_slice(&u64::from(*data_len).to_le_bytes());
+						write_slice(&mut cursor, &header);
+						let tail = (usize::from(*data_len)
+							+ MAX_PERMITTED_DATA_INCREASE
+							+ size_of::<u64>())
+						.next_multiple_of(size_of::<u64>());
+						cursor += tail;
+					}
+					Slot::Duplicate(index) => {
+						let target = record_offsets[usize::from(*index)];
+						record_offsets.push(target);
+						write_slice(&mut cursor, &[*index, 0, 0, 0, 0, 0, 0, 0]);
+					}
+				}
+			}
+
+			write_slice(&mut cursor, &(instruction_data.len() as u64).to_le_bytes());
+			write_slice(&mut cursor, instruction_data);
+			write_slice(&mut cursor, PROGRAM_ID.as_ref());
+
+			let ptr_table = base.add(ptr_table_offset).cast::<*mut RuntimeAccount>();
+			for (i, &offset) in record_offsets.iter().enumerate() {
+				ptr_table
+					.add(i)
+					.write(base.add(offset).cast::<RuntimeAccount>());
+			}
+		}
+
+		(words, ix_offset, ptr_table_offset, record_offsets)
+	}
+
+	/// Build a fresh `DirectEntrypointInput` over a serialized direct buffer,
+	/// optionally swapping two pointer slots to simulate non-ascending pointers.
+	fn direct_input_from<'a>(
+		words: &'a mut [u64],
+		ix_offset: usize,
+		ptr_table_offset: usize,
+		swap_ptrs: Option<(usize, usize)>,
+	) -> DirectEntrypointInput<'a> {
+		let base = words.as_mut_ptr().cast::<u8>();
+		// SAFETY: `words` is a complete SIMD-0449 input buffer produced by `serialize_direct`.
+		unsafe {
+			if let Some((i, j)) = swap_ptrs {
+				let accounts_ptr = base.add(ptr_table_offset).cast::<AccountView>();
+				let a = accounts_ptr.add(i).read();
+				let b = accounts_ptr.add(j).read();
+				accounts_ptr.add(i).write(b);
+				accounts_ptr.add(j).write(a);
+			}
+			let ix_len = *base.add(ix_offset).sub(size_of::<u64>()).cast::<u64>() as usize;
+			let program_id_ptr = base.add(ix_offset + ix_len);
+			DirectEntrypointInput {
+				input: base,
+				program_id_ptr,
+				_marker: PhantomData,
+			}
+		}
+	}
+
+	fn record_direct_dispatch(
+		input: DirectEntrypointInput<'_>,
+		program_id: &Address,
+		data: &[u8],
+	) -> ProgramResult {
+		let accounts = input.parse_leading::<4, false>();
+		DISPATCHED.set(Some((*program_id, data.to_vec(), accounts.len())));
+		RESULT.with_borrow(Clone::clone)
+	}
+
+	#[test]
+	fn direct_entrypoints_process_and_dispatch_over_simd_0449_input() {
+		let [first, second, third] = varied_accounts();
+		let layout = [first, second, third, Slot::Duplicate(0)];
+		let ix_data = [1, 2, 3];
+
+		for (result, expected_status) in [
+			(Ok(()), pinocchio::SUCCESS),
+			(
+				Err(ProgramError::InvalidAccountData),
+				u64::from(ProgramError::InvalidAccountData),
+			),
+		] {
+			RESULT.set(result.clone());
+			let (mut words, ix_offset, ..) = serialize_direct(&layout, &ix_data);
+			let base = words.as_mut_ptr().cast::<u8>();
+			// SAFETY: `words` is a complete SIMD-0449 input buffer.
+			let status = unsafe { __process_entrypoint_direct(base, base.add(ix_offset), record) };
+			assert_eq!(status, expected_status);
+			assert_eq!(SEEN_ACCOUNTS.get(), 4);
+
+			RESULT.set(result);
+			let (mut words, ix_offset, ..) = serialize_direct(&layout, &ix_data);
+			let base = words.as_mut_ptr().cast::<u8>();
+			// SAFETY: `words` is a complete SIMD-0449 input buffer.
+			let status = unsafe {
+				__dispatch_entrypoint_direct(base, base.add(ix_offset), record_direct_dispatch)
+			};
+			assert_eq!(status, expected_status);
+			assert_eq!(DISPATCHED.take(), Some((PROGRAM_ID, ix_data.to_vec(), 4)));
+		}
+
+		// Exercise 0, 1, 2, and 3+ accounts in `__process_entrypoint_direct`
+		// (covering every peeled branch of `init_original_data_lengths_dynamic`).
+		RESULT.set(Ok(()));
+		for count in 0..=4 {
+			let small_layout: Vec<Slot> = (0..count)
+				.map(|i| {
+					Slot::WritableAccount {
+						address: (i + 1) as u8,
+						data_len: (i * 2 + 1) as u8,
+					}
+				})
+				.collect();
+			let (mut words, ix_offset, ptr_off, _) = serialize_direct(&small_layout, &ix_data);
+			let base = words.as_mut_ptr().cast::<u8>();
+			// SAFETY: `words` is a complete SIMD-0449 input buffer.
+			let status = unsafe { __process_entrypoint_direct(base, base.add(ix_offset), record) };
+			assert_eq!(status, pinocchio::SUCCESS);
+			assert_eq!(SEEN_ACCOUNTS.get(), count);
+			#[cfg(feature = "account-resize")]
+			{
+				// SAFETY: `ptr_off` holds `count` aligned account pointers inside `words`.
+				let views = unsafe {
+					core::slice::from_raw_parts(base.add(ptr_off).cast::<AccountView>(), count)
+				};
+				let actual: Vec<u32> = views
+					.iter()
+					.map(|account| u32::from_le_bytes(unsafe { (*account.account_ptr()).padding }))
+					.collect();
+				let expected: Vec<u32> = (0..count).map(|i| (i * 2 + 1) as u32).collect();
+				assert_eq!(actual, expected, "count={count}");
+			}
+			#[cfg(not(feature = "account-resize"))]
+			let _ = ptr_off;
+		}
+	}
+
+	#[test]
+	fn direct_parse_route_and_parse_leading_cover_modes_shared_and_dup_checks() {
+		let layout = varied_accounts();
+		let (mut words, ix_off, ptr_off, _) = serialize_direct(&layout, &[1, 2]);
+
+		// SLOTS = 0 fast path on `DirectEntrypointInput::parse_route`.
+		let (mut w0, ix0, ptr0, _) = serialize_direct(&[], &[]);
+		assert_eq!(
+			direct_input_from(&mut w0, ix0, ptr0, None)
+				.parse_route::<0, ROUTE_EXACT, false, false>()
+				.unwrap()
+				.into_accounts()
+				.len(),
+			0
+		);
+		assert_eq!(
+			direct_input_from(&mut words, ix_off, ptr_off, None)
+				.parse_route::<0, ROUTE_EXACT, false, false>()
+				.map(|_| ()),
+			Err(PinaProgramError::TooManyAccountKeys.into())
+		);
+		assert_eq!(
+			direct_input_from(&mut words, ix_off, ptr_off, None)
+				.parse_route::<0, ROUTE_UNBOUNDED, false, false>()
+				.unwrap()
+				.into_accounts()
+				.len(),
+			0
+		);
+
+		// ROUTE_EXACT: exact match, too few, too many.
+		let route = direct_input_from(&mut words, ix_off, ptr_off, None)
+			.parse_route::<3, ROUTE_EXACT, false, false>()
+			.unwrap();
+		let (accts, dup) = route.into_parts();
+		assert_eq!(addresses(accts), std::vec![1, 2, 3]);
+		assert_eq!(dup, 0);
+
+		assert_eq!(
+			direct_input_from(&mut words, ix_off, ptr_off, None)
+				.parse_route::<4, ROUTE_EXACT, false, false>()
+				.map(|_| ()),
+			Err(ProgramError::NotEnoughAccountKeys)
+		);
+		assert_eq!(
+			direct_input_from(&mut words, ix_off, ptr_off, None)
+				.parse_route::<2, ROUTE_EXACT, false, false>()
+				.map(|_| ()),
+			Err(PinaProgramError::TooManyAccountKeys.into())
+		);
+
+		// ROUTE_BOUNDED: fits and exceeds.
+		let route = direct_input_from(&mut words, ix_off, ptr_off, None)
+			.parse_route::<4, ROUTE_BOUNDED, true, false>()
+			.unwrap();
+		let (accts, dup) = route.into_parts();
+		assert_eq!(addresses(accts), std::vec![1, 2, 3]);
+		assert_eq!(dup, 0);
+		assert_eq!(
+			direct_input_from(&mut words, ix_off, ptr_off, None)
+				.parse_route::<2, ROUTE_BOUNDED, true, true>()
+				.map(|_| ()),
+			Err(PinaProgramError::TooManyAccountKeys.into())
+		);
+
+		// ROUTE_UNBOUNDED & parse_leading (both inline and shared).
+		let route = direct_input_from(&mut words, ix_off, ptr_off, None)
+			.parse_route::<2, ROUTE_UNBOUNDED, true, true>()
+			.unwrap();
+		assert_eq!(route.into_parts().1, 0);
+		assert_eq!(
+			addresses(
+				direct_input_from(&mut words, ix_off, ptr_off, None).parse_leading::<2, false>()
+			),
+			std::vec![1, 2]
+		);
+		assert_eq!(
+			addresses(
+				direct_input_from(&mut words, ix_off, ptr_off, None).parse_leading::<5, true>()
+			),
+			std::vec![1, 2, 3]
+		);
+
+		// Writable duplicate sets `DUP_ANY_MASK | DUP_WRITABLE_MASK`.
+		let dup_layout = [
+			Slot::WritableAccount {
+				address: 1,
+				data_len: 1,
+			},
+			Slot::Duplicate(0),
+		];
+		let (mut dup_words, dup_ix, dup_off, _) = serialize_direct(&dup_layout, &[]);
+		let route = direct_input_from(&mut dup_words, dup_ix, dup_off, None)
+			.parse_route::<2, ROUTE_EXACT, true, false>()
+			.unwrap();
+		assert_eq!(route.into_parts().1, DUP_ANY_MASK | DUP_WRITABLE_MASK);
+
+		let route = direct_input_from(&mut dup_words, dup_ix, dup_off, None)
+			.parse_route::<2, ROUTE_EXACT, true, true>()
+			.unwrap();
+		assert_eq!(route.into_parts().1, DUP_ANY_MASK | DUP_WRITABLE_MASK);
+
+		// Read-only duplicate (e.g. omitted optional-account `program_id` sentinel)
+		// sets ONLY `DUP_ANY_MASK`, keeping `DUP_WRITABLE_MASK` clear.
+		let ro_dup_layout = [
+			Slot::Account {
+				address: 1,
+				data_len: 0,
+			},
+			Slot::WritableAccount {
+				address: 2,
+				data_len: 4,
+			},
+			Slot::Duplicate(0),
+		];
+		let (mut ro_dup_words, ro_dup_ix, ro_dup_off, _) = serialize_direct(&ro_dup_layout, &[]);
+		let route = direct_input_from(&mut ro_dup_words, ro_dup_ix, ro_dup_off, None)
+			.parse_route::<3, ROUTE_EXACT, true, false>()
+			.unwrap();
+		assert_eq!(route.into_parts().1, DUP_ANY_MASK);
+
+		let ro_views = unsafe {
+			core::slice::from_raw_parts(
+				ro_dup_words
+					.as_mut_ptr()
+					.cast::<u8>()
+					.add(ro_dup_off)
+					.cast::<AccountView>(),
+				3,
+			)
+		};
+		assert_eq!(scan_direct_dup_flags(ro_views), DUP_ANY_MASK);
+		assert!(!has_no_duplicates_ascending(ro_views));
+	}
+
+	#[test]
+	fn direct_parse_exact_route_with_mut_covers_k0_through_k5_and_fallbacks() {
+		let rw = |address: u8| {
+			Slot::WritableAccount {
+				address,
+				data_len: address,
+			}
+		};
+		let ro = |address: u8| {
+			Slot::Account {
+				address,
+				data_len: 0,
+			}
+		};
+		let mut single = MaybeUninit::<AccountView>::uninit();
+
+		// SLOTS = 0, K = 0: exact 0 ok, count 1 -> TooManyAccountKeys (both direct & resolved).
+		let (mut w0, ix0, off0, _) = serialize_direct(&[], &[]);
+		assert_eq!(
+			direct_input_from(&mut w0, ix0, off0, None)
+				.parse_exact_route_with_mut::<0, false, 0>(&mut single)
+				.unwrap()
+				.into_accounts()
+				.len(),
+			0
+		);
+		assert_eq!(
+			direct_input_from(&mut w0, ix0, off0, None)
+				.resolve()
+				.parse_exact_route_with_mut::<0, true, 0>(&mut single)
+				.unwrap()
+				.into_accounts()
+				.len(),
+			0
+		);
+		let (mut w1, ix1, off1, _) = serialize_direct(&[ro(1)], &[]);
+		assert_eq!(
+			direct_input_from(&mut w1, ix1, off1, None)
+				.parse_exact_route_with_mut::<0, false, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(PinaProgramError::TooManyAccountKeys as u32))
+		);
+		assert_eq!(
+			direct_input_from(&mut w1, ix1, off1, None)
+				.resolve()
+				.parse_exact_route_with_mut::<0, true, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(PinaProgramError::TooManyAccountKeys as u32))
+		);
+
+		// SLOTS = 1 fast path (r1 + 8 SROA): count mismatch (0 and 2), ro ok, rw ok, ro fails mut.
+		assert_eq!(
+			direct_input_from(&mut w0, ix0, off0, None)
+				.parse_exact_route_with_mut::<1, false, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(ProgramError::NotEnoughAccountKeys))
+		);
+		let (mut w1_rw, ix1_rw, off1_rw, _) = serialize_direct(&[rw(7)], &[]);
+		assert_eq!(
+			addresses(
+				direct_input_from(&mut w1_rw, ix1_rw, off1_rw, None)
+					.parse_exact_route_with_mut::<1, false, 0b1>(&mut single)
+					.unwrap()
+					.into_accounts()
+			),
+			std::vec![7]
+		);
+		assert_eq!(
+			addresses(
+				direct_input_from(&mut w1, ix1, off1, None)
+					.parse_exact_route_with_mut::<1, false, 0>(&mut single)
+					.unwrap()
+					.into_accounts()
+			),
+			std::vec![1]
+		);
+		assert_eq!(
+			direct_input_from(&mut w1, ix1, off1, None)
+				.parse_exact_route_with_mut::<1, false, 0b1>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(ProgramError::InvalidAccountData))
+		);
+
+		// Count mismatch inline (`SHARED = false`) and shared (`SHARED = true`).
+		assert_eq!(
+			direct_input_from(&mut w1, ix1, off1, None)
+				.parse_exact_route_with_mut::<2, false, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(ProgramError::NotEnoughAccountKeys))
+		);
+		assert_eq!(
+			direct_input_from(&mut w1, ix1, off1, None)
+				.resolve()
+				.parse_exact_route_with_mut::<2, true, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(ProgramError::NotEnoughAccountKeys))
+		);
+		let (mut w3, ix3, off3, _) = serialize_direct(&[ro(1), ro(2), ro(3)], &[]);
+		assert_eq!(
+			direct_input_from(&mut w3, ix3, off3, None)
+				.parse_exact_route_with_mut::<1, false, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(PinaProgramError::TooManyAccountKeys as u32))
+		);
+		assert_eq!(
+			direct_input_from(&mut w3, ix3, off3, None)
+				.parse_exact_route_with_mut::<2, false, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(PinaProgramError::TooManyAccountKeys as u32))
+		);
+		assert_eq!(
+			direct_input_from(&mut w3, ix3, off3, None)
+				.resolve()
+				.parse_exact_route_with_mut::<2, true, 0>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(PinaProgramError::TooManyAccountKeys as u32))
+		);
+
+		// K = 0 on SLOTS = 2 (both inline and shared).
+		let (mut k0_ok, k0_ix, k0_off, _) = serialize_direct(&[ro(1), ro(2)], &[]);
+		assert_eq!(
+			direct_input_from(&mut k0_ok, k0_ix, k0_off, None)
+				.parse_exact_route_with_mut::<2, false, 0>(&mut single)
+				.unwrap()
+				.into_accounts()
+				.len(),
+			2
+		);
+		assert_eq!(
+			direct_input_from(&mut k0_ok, k0_ix, k0_off, None)
+				.resolve()
+				.parse_exact_route_with_mut::<2, true, 0>(&mut single)
+				.unwrap()
+				.into_accounts()
+				.len(),
+			2
+		);
+
+		// K = 1: writable ok, read-only fails (both inline and shared).
+		for shared in [false, true] {
+			let (mut k1_ok, k1_ix, k1_off, _) = serialize_direct(&[ro(1), rw(2)], &[]);
+			let ok = if shared {
+				direct_input_from(&mut k1_ok, k1_ix, k1_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<2, true, 0b10>(&mut single)
+			} else {
+				direct_input_from(&mut k1_ok, k1_ix, k1_off, None)
+					.parse_exact_route_with_mut::<2, false, 0b10>(&mut single)
+			};
+			assert_eq!(ok.unwrap().into_accounts().len(), 2);
+
+			let (mut k1_ro, k1_ro_ix, k1_ro_off, _) = serialize_direct(&[ro(1), ro(2)], &[]);
+			let res = if shared {
+				direct_input_from(&mut k1_ro, k1_ro_ix, k1_ro_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<2, true, 0b10>(&mut single)
+					.map(|_| ())
+			} else {
+				direct_input_from(&mut k1_ro, k1_ro_ix, k1_ro_off, None)
+					.parse_exact_route_with_mut::<2, false, 0b10>(&mut single)
+					.map(|_| ())
+			};
+			assert_eq!(res, Err(u64::from(ProgramError::InvalidAccountData)));
+		}
+
+		// K = 2: distinct ok (ascending & non-ascending), duplicate fails, readonly fails.
+		for shared in [false, true] {
+			let (mut k2_ok, k2_ix, k2_off, _) = serialize_direct(&[rw(1), rw(2)], &[]);
+			let ok = if shared {
+				direct_input_from(&mut k2_ok, k2_ix, k2_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<2, true, 0b11>(&mut single)
+			} else {
+				direct_input_from(&mut k2_ok, k2_ix, k2_off, None)
+					.parse_exact_route_with_mut::<2, false, 0b11>(&mut single)
+			};
+			assert!(ok.is_ok());
+
+			let (mut k2_swap, k2_swap_ix, k2_swap_off, _) = serialize_direct(&[rw(1), rw(2)], &[]);
+			let swap_ok = if shared {
+				direct_input_from(&mut k2_swap, k2_swap_ix, k2_swap_off, Some((0, 1)))
+					.resolve()
+					.parse_exact_route_with_mut::<2, true, 0b11>(&mut single)
+			} else {
+				direct_input_from(&mut k2_swap, k2_swap_ix, k2_swap_off, Some((0, 1)))
+					.parse_exact_route_with_mut::<2, false, 0b11>(&mut single)
+			};
+			assert!(swap_ok.is_ok());
+
+			let (mut k2_dup, k2_dup_ix, k2_dup_off, _) =
+				serialize_direct(&[rw(1), Slot::Duplicate(0)], &[]);
+			let dup = if shared {
+				direct_input_from(&mut k2_dup, k2_dup_ix, k2_dup_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<2, true, 0b11>(&mut single)
+					.map(|_| ())
+			} else {
+				direct_input_from(&mut k2_dup, k2_dup_ix, k2_dup_off, None)
+					.parse_exact_route_with_mut::<2, false, 0b11>(&mut single)
+					.map(|_| ())
+			};
+			assert_eq!(
+				dup,
+				Err(u64::from(PinaProgramError::DuplicateMutableAccount as u32))
+			);
+
+			let (mut k2_ro, k2_ro_ix, k2_ro_off, _) =
+				serialize_direct(&[ro(1), Slot::Duplicate(0)], &[]);
+			let ro_err = if shared {
+				direct_input_from(&mut k2_ro, k2_ro_ix, k2_ro_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<2, true, 0b11>(&mut single)
+					.map(|_| ())
+			} else {
+				direct_input_from(&mut k2_ro, k2_ro_ix, k2_ro_off, None)
+					.parse_exact_route_with_mut::<2, false, 0b11>(&mut single)
+					.map(|_| ())
+			};
+			assert_eq!(ro_err, Err(u64::from(ProgramError::InvalidAccountData)));
+		}
+
+		// K = 3: ascending ok, non-ascending distinct ok (fallback returns 0), dup fails
+		// across both `SHARED = false` (inline) and `SHARED = true`.
+		for shared in [false, true] {
+			let (mut k3, k3_ix, k3_off, _) = serialize_direct(&[rw(1), rw(2), rw(3)], &[]);
+			let ok = if shared {
+				direct_input_from(&mut k3, k3_ix, k3_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<3, true, 0b111>(&mut single)
+			} else {
+				direct_input_from(&mut k3, k3_ix, k3_off, None)
+					.parse_exact_route_with_mut::<3, false, 0b111>(&mut single)
+			};
+			assert!(ok.is_ok(), "k3 ascending shared={shared}");
+
+			let (mut k3_swap, k3_swap_ix, k3_swap_off, _) =
+				serialize_direct(&[rw(1), rw(2), rw(3)], &[]);
+			let swapped = if shared {
+				direct_input_from(&mut k3_swap, k3_swap_ix, k3_swap_off, Some((0, 2)))
+					.resolve()
+					.parse_exact_route_with_mut::<3, true, 0b111>(&mut single)
+			} else {
+				direct_input_from(&mut k3_swap, k3_swap_ix, k3_swap_off, Some((0, 2)))
+					.parse_exact_route_with_mut::<3, false, 0b111>(&mut single)
+			};
+			let swapped_accts = swapped.expect("k3 non-ascending distinct must succeed");
+			#[cfg(feature = "account-resize")]
+			{
+				let recorded: Vec<u32> = swapped_accts
+					.into_accounts()
+					.iter()
+					// SAFETY: every view points to a valid header inside `k3_swap`.
+					.map(|account| u32::from_le_bytes(unsafe { (*account.account_ptr()).padding }))
+					.collect();
+				assert_eq!(recorded, std::vec![3, 2, 1]);
+			}
+			#[cfg(not(feature = "account-resize"))]
+			let _ = swapped_accts;
+
+			let (mut k3_dup, k3_dup_ix, k3_dup_off, _) =
+				serialize_direct(&[rw(1), rw(2), Slot::Duplicate(0)], &[]);
+			let dup_res = if shared {
+				direct_input_from(&mut k3_dup, k3_dup_ix, k3_dup_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<3, true, 0b111>(&mut single)
+					.map(|_| ())
+			} else {
+				direct_input_from(&mut k3_dup, k3_dup_ix, k3_dup_off, None)
+					.parse_exact_route_with_mut::<3, false, 0b111>(&mut single)
+					.map(|_| ())
+			};
+			assert_eq!(
+				dup_res,
+				Err(u64::from(PinaProgramError::DuplicateMutableAccount as u32))
+			);
+		}
+
+		// K = 4: ascending ok, non-ascending distinct ok, dup fails across inline & shared.
+		for shared in [false, true] {
+			let (mut k4, k4_ix, k4_off, _) = serialize_direct(&[rw(1), rw(2), rw(3), rw(4)], &[]);
+			let ok = if shared {
+				direct_input_from(&mut k4, k4_ix, k4_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<4, true, 0b1111>(&mut single)
+			} else {
+				direct_input_from(&mut k4, k4_ix, k4_off, None)
+					.parse_exact_route_with_mut::<4, false, 0b1111>(&mut single)
+			};
+			assert!(ok.is_ok(), "k4 ascending shared={shared}");
+
+			let (mut k4_swap, k4_swap_ix, k4_swap_off, _) =
+				serialize_direct(&[rw(1), rw(2), rw(3), rw(4)], &[]);
+			let swapped = if shared {
+				direct_input_from(&mut k4_swap, k4_swap_ix, k4_swap_off, Some((1, 3)))
+					.resolve()
+					.parse_exact_route_with_mut::<4, true, 0b1111>(&mut single)
+			} else {
+				direct_input_from(&mut k4_swap, k4_swap_ix, k4_swap_off, Some((1, 3)))
+					.parse_exact_route_with_mut::<4, false, 0b1111>(&mut single)
+			};
+			assert!(swapped.is_ok(), "k4 non-ascending shared={shared}");
+
+			let (mut k4_dup, k4_dup_ix, k4_dup_off, _) =
+				serialize_direct(&[rw(1), rw(2), rw(3), Slot::Duplicate(1)], &[]);
+			let dup_res = if shared {
+				direct_input_from(&mut k4_dup, k4_dup_ix, k4_dup_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<4, true, 0b1111>(&mut single)
+					.map(|_| ())
+			} else {
+				direct_input_from(&mut k4_dup, k4_dup_ix, k4_dup_off, None)
+					.parse_exact_route_with_mut::<4, false, 0b1111>(&mut single)
+					.map(|_| ())
+			};
+			assert_eq!(
+				dup_res,
+				Err(u64::from(PinaProgramError::DuplicateMutableAccount as u32))
+			);
+		}
+
+		// K = 5 with interspersed read-only slot 2 (`MUT_MASK = 0b111011`) across inline & shared.
+		for shared in [false, true] {
+			let (mut k5, k5_ix, k5_off, _) =
+				serialize_direct(&[rw(1), rw(2), ro(3), rw(4), rw(5), rw(6)], &[]);
+			let ok = if shared {
+				direct_input_from(&mut k5, k5_ix, k5_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<6, true, 0b11_1011>(&mut single)
+			} else {
+				direct_input_from(&mut k5, k5_ix, k5_off, None)
+					.parse_exact_route_with_mut::<6, false, 0b11_1011>(&mut single)
+			};
+			assert!(ok.is_ok(), "k5 ascending shared={shared}");
+
+			let (mut k5_swap, k5_swap_ix, k5_swap_off, _) =
+				serialize_direct(&[rw(1), rw(2), ro(3), rw(4), rw(5), rw(6)], &[]);
+			let swapped = if shared {
+				direct_input_from(&mut k5_swap, k5_swap_ix, k5_swap_off, Some((0, 5)))
+					.resolve()
+					.parse_exact_route_with_mut::<6, true, 0b11_1011>(&mut single)
+			} else {
+				direct_input_from(&mut k5_swap, k5_swap_ix, k5_swap_off, Some((0, 5)))
+					.parse_exact_route_with_mut::<6, false, 0b11_1011>(&mut single)
+			};
+			assert!(swapped.is_ok(), "k5 non-ascending shared={shared}");
+
+			let (mut k5_dup, k5_dup_ix, k5_dup_off, _) = serialize_direct(
+				&[rw(1), rw(2), ro(3), rw(4), rw(5), Slot::Duplicate(3)],
+				&[],
+			);
+			let dup_res = if shared {
+				direct_input_from(&mut k5_dup, k5_dup_ix, k5_dup_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<6, true, 0b11_1011>(&mut single)
+					.map(|_| ())
+			} else {
+				direct_input_from(&mut k5_dup, k5_dup_ix, k5_dup_off, None)
+					.parse_exact_route_with_mut::<6, false, 0b11_1011>(&mut single)
+					.map(|_| ())
+			};
+			assert_eq!(
+				dup_res,
+				Err(u64::from(PinaProgramError::DuplicateMutableAccount as u32))
+			);
+
+			let (mut k5_ro, k5_ro_ix, k5_ro_off, _) =
+				serialize_direct(&[rw(1), rw(2), ro(3), rw(4), rw(5), ro(6)], &[]);
+			let ro_res = if shared {
+				direct_input_from(&mut k5_ro, k5_ro_ix, k5_ro_off, None)
+					.resolve()
+					.parse_exact_route_with_mut::<6, true, 0b11_1011>(&mut single)
+					.map(|_| ())
+			} else {
+				direct_input_from(&mut k5_ro, k5_ro_ix, k5_ro_off, None)
+					.parse_exact_route_with_mut::<6, false, 0b11_1011>(&mut single)
+					.map(|_| ())
+			};
+			assert_eq!(ro_res, Err(u64::from(ProgramError::InvalidAccountData)));
+		}
+
+		// SLOTS = 5, K = 2 (`SHARED = true`): hits the out-of-line `validate_exact_direct_shared`
+		// path under `account-resize` and the inline path without `account-resize`.
+		let (mut s5, s5_ix, s5_off, _) =
+			serialize_direct(&[rw(1), ro(2), rw(3), ro(4), ro(5)], &[]);
+		assert!(
+			direct_input_from(&mut s5, s5_ix, s5_off, None)
+				.resolve()
+				.parse_exact_route_with_mut::<5, true, 0b00101>(&mut single)
+				.is_ok()
+		);
+		let (mut s5_short, s5_short_ix, s5_short_off, _) = serialize_direct(&[rw(1), ro(2)], &[]);
+		assert_eq!(
+			direct_input_from(&mut s5_short, s5_short_ix, s5_short_off, None)
+				.resolve()
+				.parse_exact_route_with_mut::<5, true, 0b00101>(&mut single)
+				.map(|_| ()),
+			Err(u64::from(ProgramError::NotEnoughAccountKeys))
+		);
+	}
+
+	#[test]
+	fn direct_mut_precheck_covers_adjacent_non_ascending_duplicates_and_fast_predicate() {
+		let rw = |address: u8| {
+			Slot::WritableAccount {
+				address,
+				data_len: address,
+			}
+		};
+		let ro = |address: u8| {
+			Slot::Account {
+				address,
+				data_len: 0,
+			}
+		};
+		let dup_err = Err(u64::from(PinaProgramError::DuplicateMutableAccount as u32));
+		let not_writable_err = Err(u64::from(ProgramError::InvalidAccountData));
+		let mut single = MaybeUninit::<AccountView>::uninit();
+
+		// ROUTE_BOUNDED accepts the exact upper bound (`accounts_len == SLOTS`).
+		let (mut bounded_exact, bounded_ix, bounded_off, _) =
+			serialize_direct(&[rw(1), rw(2)], &[]);
+		assert_eq!(
+			direct_input_from(&mut bounded_exact, bounded_ix, bounded_off, None)
+				.parse_route::<2, ROUTE_BOUNDED, false, false>()
+				.unwrap()
+				.into_accounts()
+				.len(),
+			2
+		);
+
+		// K = 3 adjacent duplicates `[a, a, c]`, `[a, b, b]` and non-ascending
+		// duplicate `[p1, p0, p1]` (`a > b && b < c` with `a == c`).
+		let k3_cases: &[(&[Slot], Option<(usize, usize)>)] = &[
+			(&[rw(1), Slot::Duplicate(0), rw(2)], None),
+			(&[rw(1), rw(2), Slot::Duplicate(1)], None),
+			(&[rw(1), rw(2), Slot::Duplicate(1)], Some((0, 1))),
+		];
+		for &(slots, swap) in k3_cases {
+			let (mut words, ix, off, _) = serialize_direct(slots, &[]);
+			assert_eq!(
+				direct_input_from(&mut words, ix, off, swap)
+					.parse_exact_route_with_mut::<3, false, 0b111>(&mut single)
+					.map(|_| ()),
+				dup_err
+			);
+		}
+
+		// K = 4 adjacent duplicates `[a, a, c, d]`, `[a, b, b, d]`, `[a, b, c, c]`
+		// and non-ascending duplicates `[p1, p0, p1, p2]` and `[p0, p2, p1, p2]`.
+		let k4_cases: &[(&[Slot], Option<(usize, usize)>)] = &[
+			(&[rw(1), Slot::Duplicate(0), rw(2), rw(3)], None),
+			(&[rw(1), rw(2), Slot::Duplicate(1), rw(3)], None),
+			(&[rw(1), rw(2), rw(3), Slot::Duplicate(2)], None),
+			(&[rw(1), rw(2), Slot::Duplicate(1), rw(3)], Some((0, 1))),
+			(&[rw(1), rw(2), rw(3), Slot::Duplicate(2)], Some((1, 2))),
+		];
+		for &(slots, swap) in k4_cases {
+			let (mut words, ix, off, _) = serialize_direct(slots, &[]);
+			assert_eq!(
+				direct_input_from(&mut words, ix, off, swap)
+					.parse_exact_route_with_mut::<4, false, 0b1111>(&mut single)
+					.map(|_| ()),
+				dup_err
+			);
+		}
+
+		// K = 5 all-mutable (`MUT_MASK = 0b1_1111`): duplicate at last bit and all-read-only.
+		let (mut k5_all_dup, k5_all_dup_ix, k5_all_dup_off, _) =
+			serialize_direct(&[rw(1), rw(2), rw(3), rw(4), Slot::Duplicate(0)], &[]);
+		assert_eq!(
+			direct_input_from(&mut k5_all_dup, k5_all_dup_ix, k5_all_dup_off, None)
+				.resolve()
+				.parse_exact_route_with_mut::<5, true, 0b1_1111>(&mut single)
+				.map(|_| ()),
+			dup_err
+		);
+		let (mut k5_all_ro, k5_all_ro_ix, k5_all_ro_off, _) =
+			serialize_direct(&[ro(1), ro(2), ro(3), ro(4), ro(5)], &[]);
+		assert_eq!(
+			direct_input_from(&mut k5_all_ro, k5_all_ro_ix, k5_all_ro_off, None)
+				.resolve()
+				.parse_exact_route_with_mut::<5, true, 0b1_1111>(&mut single)
+				.map(|_| ()),
+			not_writable_err
+		);
+
+		// Direct `precheck_direct_mut_64_fast`, `precheck_direct_mut_64_shared`,
+		// and `direct_validate_mut_aliasing_64_status` tests:
+		// 1. Ascending writable with interspersed read-only slot passes the fast path.
+		let (mut fast_words, _, fast_off, _) =
+			serialize_direct(&[rw(1), rw(2), ro(3), rw(4), rw(5), rw(6)], &[]);
+		// SAFETY: `fast_off` holds 6 aligned `AccountView` pointers inside `fast_words`.
+		let fast_views = unsafe {
+			core::slice::from_raw_parts_mut(
+				fast_words
+					.as_mut_ptr()
+					.cast::<u8>()
+					.add(fast_off)
+					.cast::<AccountView>(),
+				6,
+			)
+		};
+		assert!(precheck_direct_mut_64_fast(fast_views, 0b11_1011));
+		assert_eq!(
+			direct_validate_mut_aliasing_64_status(fast_views, 0b11_1011),
+			pinocchio::SUCCESS
+		);
+		assert_eq!(
+			validate_exact_direct_inline::<0>(fast_views),
+			pinocchio::SUCCESS
+		);
+		// Short slice with higher bits set in `mut_mask` stops at `accounts.len()`.
+		assert!(precheck_direct_mut_64_fast(&fast_views[..2], 0b1_1111));
+		assert_eq!(
+			precheck_direct_mut_64_shared(&mut fast_views[..2], 0b1_1111),
+			pinocchio::SUCCESS
+		);
+
+		// 2. Non-ascending distinct fails fast path (`false`) but succeeds via fallback.
+		let mut non_asc = [fast_views[1], fast_views[0]];
+		assert!(!precheck_direct_mut_64_fast(&non_asc, 0b11));
+		assert_eq!(
+			precheck_direct_mut_64_shared(&mut non_asc, 0b11),
+			pinocchio::SUCCESS
+		);
+		// Single mutable bit at index 1 skips writable index 0 and rejects read-only index 1.
+		non_asc = [fast_views[0], fast_views[2]];
+		assert!(!precheck_direct_mut_64_fast(&non_asc, 0b10));
+		assert_eq!(
+			precheck_direct_mut_64_shared(&mut non_asc, 0b10),
+			u64::from(ProgramError::InvalidAccountData)
+		);
+		// Writable duplicate in `scan_direct_dup_flags` sets both bits; `has_no_duplicates_ascending` agrees.
+		let rw_dup = [fast_views[0], fast_views[0]];
+		assert!(has_no_duplicates_ascending(fast_views));
+		assert!(!has_no_duplicates_ascending(&rw_dup));
+		assert_eq!(
+			scan_direct_dup_flags(&rw_dup),
+			DUP_ANY_MASK | DUP_WRITABLE_MASK
+		);
+		// Pairwise validator directly reports duplicate mutable accounts, stops at `accounts.len()`
+		// even when higher `mut_mask` bits are set, and ignores non-mutable slots aliasing a mutable slot.
+		assert_eq!(
+			direct_validate_mut_aliasing_64_status(&rw_dup, 0b11),
+			u64::from(PinaProgramError::DuplicateMutableAccount as u32)
+		);
+		assert_eq!(
+			direct_validate_mut_aliasing_64_status(&fast_views[..2], 0b111),
+			pinocchio::SUCCESS
+		);
+		assert_eq!(
+			direct_validate_mut_aliasing_64_status(
+				&[fast_views[0], fast_views[0], fast_views[1]],
+				0b101
+			),
+			pinocchio::SUCCESS
+		);
+
+		// 3. Direct `validate_exact_direct_inline_fast` coverage for K = 2, 3, 4:
+		// `fast_views` = [rw(1), rw(2), ro(3), rw(4), rw(5), rw(6)] in strictly ascending address order.
+		let (w0, w1, ro2, w3, w4) = (
+			fast_views[0],
+			fast_views[1],
+			fast_views[2],
+			fast_views[3],
+			fast_views[4],
+		);
+		// K = 2 (`0b11`): distinct writable (ascending or descending) succeeds; read-only or equal fails.
+		assert!(validate_exact_direct_inline_fast::<0b11>(&[w0, w1]));
+		assert!(validate_exact_direct_inline_fast::<0b11>(&[w1, w0]));
+		assert!(!validate_exact_direct_inline_fast::<0b11>(&[ro2, w1]));
+		assert!(!validate_exact_direct_inline_fast::<0b11>(&[w0, ro2]));
+		assert!(!validate_exact_direct_inline_fast::<0b11>(&[w0, w0]));
+		// K = 3 (`0b111`): strictly ascending writable succeeds; any read-only, equal, or descending pair fails.
+		assert!(validate_exact_direct_inline_fast::<0b111>(&[w0, w1, w3]));
+		assert!(!validate_exact_direct_inline_fast::<0b111>(&[ro2, w1, w3]));
+		assert!(!validate_exact_direct_inline_fast::<0b111>(&[w0, ro2, w3]));
+		assert!(!validate_exact_direct_inline_fast::<0b111>(&[w0, w1, ro2]));
+		assert!(!validate_exact_direct_inline_fast::<0b111>(&[w0, w0, w3]));
+		assert!(!validate_exact_direct_inline_fast::<0b111>(&[w0, w3, w3]));
+		assert!(!validate_exact_direct_inline_fast::<0b111>(&[w1, w0, w3]));
+		assert!(!validate_exact_direct_inline_fast::<0b111>(&[w0, w3, w1]));
+		// K = 4 (`0b1111`): strictly ascending writable succeeds; any read-only, equal, or descending pair fails.
+		assert!(validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w1, w3, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			ro2, w1, w3, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, ro2, w3, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w1, ro2, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w1, w3, ro2
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w0, w3, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w1, w1, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w1, w3, w3
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w1, w0, w3, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w3, w1, w4
+		]));
+		assert!(!validate_exact_direct_inline_fast::<0b1111>(&[
+			w0, w1, w4, w3
+		]));
+	}
+
+	#[cfg(feature = "account-resize")]
+	#[test]
+	fn direct_entrypoints_record_original_data_lengths_for_all_remainder_counts() {
+		for count in 0..=7 {
+			let layout: Vec<Slot> = (0..count)
+				.map(|i| {
+					Slot::WritableAccount {
+						address: (i + 1) as u8,
+						data_len: (i * 3 + 1) as u8,
+					}
+				})
+				.collect();
+			let expected: Vec<u32> = (0..count).map(|i| (i * 3 + 1) as u32).collect();
+
+			for shared in [false, true] {
+				let (mut words, ix_off, ptr_off, _) = serialize_direct(&layout, &[1, 2, 3]);
+				let accounts = if shared {
+					direct_input_from(&mut words, ix_off, ptr_off, None).parse_leading::<8, true>()
+				} else {
+					direct_input_from(&mut words, ix_off, ptr_off, None).parse_leading::<8, false>()
+				};
+				let actual: Vec<u32> = accounts
+					.iter()
+					// SAFETY: every view points to a valid header inside `words`.
+					.map(|account| u32::from_le_bytes(unsafe { (*account.account_ptr()).padding }))
+					.collect();
+				assert_eq!(actual, expected, "count={count}, shared={shared}");
+			}
+		}
+	}
+
+	proptest::proptest! {
+		#![proptest_config(proptest::prelude::ProptestConfig {
+			cases: if cfg!(miri) { 4 } else { 128 },
+			failure_persistence: None,
+			..proptest::prelude::ProptestConfig::default()
+		})]
+
+		/// For every layout and instruction-data alignment, `__process_entrypoint_direct`
+		/// produces the exact same account offsets, program ID, instruction data, and
+		/// input buffer mutations (`account-resize` padding) as `deserialize_input`
+		/// (and `pinocchio::entrypoint::process_program_input`).
+		#[test]
+		fn direct_process_entrypoint_matches_legacy_deserializer(
+			layout in layouts(),
+			ix_data in proptest::collection::vec(proptest::num::u8::ANY, 0..=16),
+		) {
+			let (mut direct_words, ix_offset, _, expected_offsets) =
+				serialize_direct(&layout, &ix_data);
+
+			let mut seen_offsets = Vec::new();
+			let base = direct_words.as_mut_ptr().cast::<u8>();
+			// SAFETY: `direct_words` is a complete SIMD-0449 loader input.
+			let (pid, accounts, data) = unsafe {
+				let ix_ptr = base.add(ix_offset);
+				let len = *ix_ptr.sub(size_of::<u64>()).cast::<u64>() as usize;
+				let pid_ptr = ix_ptr.add(len);
+				let pid = &*pid_ptr.cast::<Address>();
+				let accts_len = *base.cast::<u64>() as usize;
+				let accts_ptr = align_account_pointers(pid_ptr).as_ptr();
+				#[cfg(feature = "account-resize")]
+				init_original_data_lengths_dynamic(accts_ptr, accts_len);
+				let accts = core::slice::from_raw_parts_mut(accts_ptr, accts_len);
+				let data = core::slice::from_raw_parts(ix_ptr, len);
+				(pid, accts, data)
+			};
+			for account in accounts.iter() {
+				seen_offsets.push(account.account_ptr().addr() - base.addr());
+			}
+			proptest::prop_assert_eq!(pid, &PROGRAM_ID);
+			proptest::prop_assert_eq!(data, ix_data.as_slice());
+			proptest::prop_assert_eq!(seen_offsets, expected_offsets);
+
+			// Compare against `pinocchio::entrypoint::process_program_input` when not under
+			// Miri (`pinocchio`'s `align_pointer!` uses `expose_provenance`).
+			#[cfg(not(miri))]
+			{
+				let (mut pinocchio_words, pin_ix_offset, _, _) =
+					serialize_direct(&layout, &ix_data);
+				let pin_base = pinocchio_words.as_mut_ptr().cast::<u8>();
+				let mut pin_offsets = Vec::new();
+				// SAFETY: `pinocchio_words` is a complete SIMD-0449 loader input.
+				let status = unsafe {
+					pinocchio::entrypoint::process_program_input(
+						pin_base,
+						pin_base.add(pin_ix_offset),
+						|p_pid, p_accts, p_data| {
+							assert_eq!(p_pid, &PROGRAM_ID);
+							assert_eq!(p_data, ix_data.as_slice());
+							for account in p_accts.iter() {
+								pin_offsets.push(account.account_ptr().addr() - pin_base.addr());
+							}
+							Ok(())
+						},
+					)
+				};
+				proptest::prop_assert_eq!(status, pinocchio::SUCCESS);
+				proptest::prop_assert_eq!(pin_offsets.len(), layout.len());
+				// Account record headers (including `account-resize` padding) must match byte-for-byte.
+				let header_words = ix_offset / size_of::<u64>();
+				proptest::prop_assert_eq!(
+					&direct_words[..header_words],
+					&pinocchio_words[..header_words]
+				);
+			}
 		}
 	}
 }

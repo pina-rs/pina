@@ -525,9 +525,16 @@ in
         # its tests build that input byte for byte.
         MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-symbolic-alignment-check" \
           cargo +"$TOOLCHAIN" miri test --locked -p pina --lib --all-features entry::
-        # `dispatch_entrypoint!` programs walk that input from generated code.
+        # `dispatch_entrypoint_legacy!` programs walk that input from generated code.
         MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-symbolic-alignment-check" \
           cargo +"$TOOLCHAIN" miri test --locked -p pina --test dispatch_entrypoint --all-features
+        # Default SIMD-0449 direct-pointer entrypoints slice the trailing pointer table directly.
+        MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-symbolic-alignment-check" \
+          cargo +"$TOOLCHAIN" miri test --locked -p pina --test dispatch_entrypoint_direct --all-features
+        MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-symbolic-alignment-check" \
+          cargo +"$TOOLCHAIN" miri test --locked -p pina --test nostd_entrypoint_direct --all-features
+        MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-symbolic-alignment-check" \
+          cargo +"$TOOLCHAIN" miri test --locked -p pina --test nostd_entrypoint_alloc_direct --all-features
       '';
       description = "Run Miri regressions for loader guards, macro-generated schema storage, and the program entrypoints.";
       binary = "bash";

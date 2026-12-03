@@ -2279,7 +2279,7 @@ mod tests {
 				name: "surfpool",
 				required: false,
 				available: true,
-				version: Some("surfpool 1.7.0".to_owned()),
+				version: Some("surfpool 1.8.0".to_owned()),
 			},
 			Some(crate::tools::ToolOrigin::Path),
 		);
@@ -2292,7 +2292,7 @@ mod tests {
 				name: "surfpool",
 				required: false,
 				available: true,
-				version: Some("surfpool 1.7.0".to_owned()),
+				version: Some("surfpool 1.8.0".to_owned()),
 			},
 			Some(crate::tools::ToolOrigin::ManagedCache),
 		);

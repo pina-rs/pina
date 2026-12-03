@@ -325,11 +325,120 @@ pub(crate) fn expand_with_envelope_gate(
 		}
 	});
 
-	let dispatch_first_route_body = |route: &Route| {
+	let dispatch_route_body = |route: &Route, direct: bool| {
 		let Route {
 			variant, accounts, ..
 		} = route;
 		let versioned = versioned_dispatch_returns(crate_path, &enum_name, route, &enveloped);
+		let prechecked_gate = if direct {
+			quote!(MODE == #crate_path::ROUTE_EXACT)
+		} else {
+			quote!(SHARED_WALK && MODE == #crate_path::ROUTE_EXACT)
+		};
+		let parse_accounts_block = if direct {
+			quote! {
+				const NEEDS_DUP_CHECK: bool =
+					<#accounts as #crate_path::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+						&& {
+							const fn __pina_needs_dup_check<'a, T>() -> bool
+							where
+								T: #crate_path::ParseAccounts<'a>,
+							{
+								let layout = <T as #crate_path::ParseAccounts<'a>>::ALIAS_LAYOUT;
+								!layout.static_layout || layout.needs_alias_check()
+							}
+							__pina_needs_dup_check::<'static, #accounts>()
+						};
+
+				let mut __pina_single =
+					::core::mem::MaybeUninit::<#crate_path::AccountView>::uninit();
+				let __pina_accounts = if const { USE_PRECHECKED } {
+					let route = match input.parse_exact_route_with_mut::<
+						SLOTS,
+						SHARED_WALK,
+						MUT_MASK,
+					>(&mut __pina_single)
+					{
+						::core::result::Result::Ok(route) => route,
+						::core::result::Result::Err(status) => return status,
+					};
+					match <#accounts as #crate_path::TryFromAccountInfos>::__try_from_prechecked_route(
+						program_id,
+						route,
+					) {
+						::core::result::Result::Ok(accounts) => accounts,
+						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+					}
+				} else {
+					let route = match input
+						.parse_route::<SLOTS, MODE, NEEDS_DUP_CHECK, SHARED_WALK>()
+					{
+						::core::result::Result::Ok(route) => route,
+						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+					};
+					let parsed = if const {
+						<#accounts as #crate_path::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+					} {
+						<#accounts as #crate_path::TryFromAccountInfos>::try_from_route(
+							program_id,
+							route,
+						)
+					} else {
+						<#accounts as ::core::convert::TryFrom<(
+							&#crate_path::Address,
+							&mut [#crate_path::AccountView],
+						)>>::try_from((program_id, route.into_accounts()))
+					};
+					match parsed {
+						::core::result::Result::Ok(accounts) => accounts,
+						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+					}
+				};
+			}
+		} else {
+			quote! {
+				let mut slots = [const {
+					::core::mem::MaybeUninit::<#crate_path::AccountView>::uninit()
+				}; SLOTS];
+				let __pina_accounts = if const { USE_PRECHECKED } {
+					let route = match input
+						.parse_exact_route_with_mut::<SLOTS, SHARED_WALK, MUT_MASK>(&mut slots)
+					{
+						::core::result::Result::Ok(route) => route,
+						::core::result::Result::Err(status) => return status,
+					};
+					match <#accounts as #crate_path::TryFromAccountInfos>::__try_from_prechecked_route(
+						program_id,
+						route,
+					) {
+						::core::result::Result::Ok(accounts) => accounts,
+						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+					}
+				} else {
+					let route = match input.parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots) {
+						::core::result::Result::Ok(route) => route,
+						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+					};
+					let parsed = if const {
+						<#accounts as #crate_path::TryFromAccountInfos>::__USES_DERIVED_ROUTE
+					} {
+						<#accounts as #crate_path::TryFromAccountInfos>::try_from_route(
+							program_id,
+							route,
+						)
+					} else {
+						<#accounts as ::core::convert::TryFrom<(
+							&#crate_path::Address,
+							&mut [#crate_path::AccountView],
+						)>>::try_from((program_id, route.into_accounts()))
+					};
+					match parsed {
+						::core::result::Result::Ok(accounts) => accounts,
+						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+					}
+				};
+			}
+		};
 
 		quote_spanned! {variant.span()=>
 			const LIMIT: usize = {
@@ -363,8 +472,7 @@ pub(crate) fn expand_with_envelope_gate(
 				#crate_path::ROUTE_BOUNDED
 			};
 
-			const USE_PRECHECKED: bool = SHARED_WALK
-				&& MODE == #crate_path::ROUTE_EXACT
+			const USE_PRECHECKED: bool = #prechecked_gate
 				&& SLOTS <= 64
 				&& <#accounts as #crate_path::TryFromAccountInfos>::__USES_DERIVED_ROUTE
 				&& {
@@ -389,46 +497,7 @@ pub(crate) fn expand_with_envelope_gate(
 				0
 			};
 
-			let mut slots = [const {
-				::core::mem::MaybeUninit::<#crate_path::AccountView>::uninit()
-			}; SLOTS];
-			let __pina_accounts = if const { USE_PRECHECKED } {
-				let route = match input
-					.parse_exact_route_with_mut::<SLOTS, SHARED_WALK, MUT_MASK>(&mut slots)
-				{
-					::core::result::Result::Ok(route) => route,
-					::core::result::Result::Err(status) => return status,
-				};
-				match <#accounts as #crate_path::TryFromAccountInfos>::__try_from_prechecked_route(
-					program_id,
-					route,
-				) {
-					::core::result::Result::Ok(accounts) => accounts,
-					::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
-				}
-			} else {
-				let route = match input.parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots) {
-					::core::result::Result::Ok(route) => route,
-					::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
-				};
-				let parsed = if const {
-					<#accounts as #crate_path::TryFromAccountInfos>::__USES_DERIVED_ROUTE
-				} {
-					<#accounts as #crate_path::TryFromAccountInfos>::try_from_route(
-						program_id,
-						route,
-					)
-				} else {
-					<#accounts as ::core::convert::TryFrom<(
-						&#crate_path::Address,
-						&mut [#crate_path::AccountView],
-					)>>::try_from((program_id, route.into_accounts()))
-				};
-				match parsed {
-					::core::result::Result::Ok(accounts) => accounts,
-					::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
-				}
-			};
+			#parse_accounts_block
 
 			#(#versioned)*
 			#crate_path::__result_to_u64::<SHARED_ERROR>(
@@ -437,26 +506,35 @@ pub(crate) fn expand_with_envelope_gate(
 		}
 	};
 
+	let build_dispatch_arms = |direct: bool| {
+		routes
+			.iter()
+			.enumerate()
+			.map(|(index, route)| {
+				let variant = &route.variant;
+				let body = dispatch_route_body(route, direct);
+				let pattern = if has_envelope_gate {
+					quote!(#enum_name::#variant)
+				} else {
+					let const_ident = quote::format_ident!("__PINA_DISC_{index}");
+					quote!(#const_ident)
+				};
+
+				quote_spanned! {variant.span()=>
+					#pattern => {
+						#body
+					}
+				}
+			})
+			.collect::<Vec<_>>()
+	};
+
 	// The dispatch-first arms parse each route's accounts straight from the
 	// loader's input: at most the struct's `ACCOUNT_LIMIT`, or every account up to
 	// the entrypoint capacity for a parser with no limit. `SLOTS` keeps the
 	// unused branch's array type valid when the limit is unbounded.
-	let dispatch_first_arms = routes.iter().enumerate().map(|(index, route)| {
-		let variant = &route.variant;
-		let body = dispatch_first_route_body(route);
-		let pattern = if has_envelope_gate {
-			quote!(#enum_name::#variant)
-		} else {
-			let const_ident = quote::format_ident!("__PINA_DISC_{index}");
-			quote!(#const_ident)
-		};
-
-		quote_spanned! {variant.span()=>
-			#pattern => {
-				#body
-			}
-		}
-	});
+	let dispatch_first_arms = build_dispatch_arms(false);
+	let dispatch_direct_arms = build_dispatch_arms(true);
 
 	let route_bound = |route: &Route| {
 		let accounts = &route.accounts;
@@ -573,6 +651,7 @@ pub(crate) fn expand_with_envelope_gate(
 	let migrate_prelude = migration_ladder.as_ref().map(|route| &route.prelude);
 	let migrate_route = migration_ladder.as_ref();
 	let migrate_dispatch_prelude = migrate_route.map(|route| &route.dispatch_prelude);
+	let migrate_dispatch_direct_prelude = migrate_route.map(|route| &route.dispatch_direct_prelude);
 	let migrate_slots = migration_ladder.as_ref().map(|route| route.account_slots);
 	let shared_walk = routes.len() > INLINE_ACCOUNT_ROUTES;
 	let shared_error = routes.len() > INLINE_ERROR_ROUTES;
@@ -644,40 +723,46 @@ pub(crate) fn expand_with_envelope_gate(
 			}
 		}
 	};
-	let dispatch_body = if has_envelope_gate {
-		quote! {
-			let instruction: #enum_name = match #crate_path::parse_instruction(
-				program_id,
-				#checked_program_id,
-				data,
-			) {
-				::core::result::Result::Ok(instruction) => instruction,
-				::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
-			};
-
-			match instruction {
-				#(#dispatch_first_arms),*
+	let build_dispatch_body = |arms: &[proc_macro2::TokenStream], resolve_before_match: bool| {
+		let resolve_input = resolve_before_match.then(|| quote!(let input = input.resolve();));
+		if has_envelope_gate {
+			quote! {
+				let instruction: #enum_name = match #crate_path::parse_instruction(
+					program_id,
+					#checked_program_id,
+					data,
+				) {
+					::core::result::Result::Ok(instruction) => instruction,
+					::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+				};
+				#resolve_input
+				match instruction {
+					#(#arms),*
+				}
 			}
-		}
-	} else {
-		quote! {
-			#program_id_check_dispatch
-			let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
-				::core::result::Result::Ok(disc) => disc,
-				::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
-			};
-			#(#primitive_disc_consts)*
-			match __pina_disc {
-				#(#dispatch_first_arms),*
-				_ => {
-					#crate_path::__log_remap_custom_error(
-						#crate_path::PinaProgramError::InvalidDiscriminator as u32,
-					);
-					#crate_path::__error_to_u64(#crate_path::ProgramError::InvalidInstructionData)
+		} else {
+			quote! {
+				#program_id_check_dispatch
+				let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+					::core::result::Result::Ok(disc) => disc,
+					::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+				};
+				#resolve_input
+				#(#primitive_disc_consts)*
+				match __pina_disc {
+					#(#arms),*
+					_ => {
+						#crate_path::__log_remap_custom_error(
+							#crate_path::PinaProgramError::InvalidDiscriminator as u32,
+						);
+						#crate_path::__error_to_u64(#crate_path::ProgramError::InvalidInstructionData)
+					}
 				}
 			}
 		}
 	};
+	let dispatch_body = build_dispatch_body(&dispatch_first_arms, false);
+	let dispatch_direct_body = build_dispatch_body(&dispatch_direct_arms, shared_walk);
 
 	let implementation = quote! {
 		impl #enum_name {
@@ -688,11 +773,11 @@ pub(crate) fn expand_with_envelope_gate(
 			/// declares an unbounded trailing slice cannot inflate the cap.
 			///
 			/// This is the count a program declares, not a security boundary. Passing
-			/// it to `nostd_entrypoint!` would size the runtime's account array to
+			/// it to `nostd_entrypoint_legacy!` would size the runtime's account array to
 			/// exactly the widest instruction, and the loader *skips* any account
 			/// beyond that array instead of failing, so `finish_exact` would no longer
 			/// see — or reject — an extra trailing account. Pass
-			/// [`Self::ENTRYPOINT_ACCOUNT_CAPACITY`] to bound the array safely.
+			/// [`Self::ENTRYPOINT_ACCOUNT_CAPACITY`] to bound the legacy array safely.
 			pub const MAX_INSTRUCTION_ACCOUNTS: usize = {
 				const fn maximum(values: [usize; #bound_count]) -> usize {
 					let mut index = 0;
@@ -712,9 +797,9 @@ pub(crate) fn expand_with_envelope_gate(
 				clamp(maximum([#(#bound_values),*]), #maximum_accounts)
 			};
 
-			/// The account-array size to pass to `nostd_entrypoint!` as its second
-			/// argument: one slot more than any route can accept, or the transaction
-			/// maximum when a route accepts any number of accounts.
+			/// The account-array size to pass to `nostd_entrypoint_legacy!` as its
+			/// second argument: one slot more than any route can accept, or the
+			/// transaction maximum when a route accepts any number of accounts.
 			///
 			/// Each route contributes its accounts struct's `ACCOUNT_LIMIT`, not its
 			/// declared `ACCOUNT_BOUND`: a `#[pina(remaining)]` slice, directly or in
@@ -722,14 +807,14 @@ pub(crate) fn expand_with_envelope_gate(
 			/// limit all make it the transaction maximum, so such a route sees every
 			/// account it is sent.
 			///
-			/// Pinocchio's deserializer walks accounts five at a time, so an array
-			/// of five or fewer slots drops that loop and shrinks the deployed
+			/// Pinocchio's legacy deserializer walks accounts five at a time, so an
+			/// array of five or fewer slots drops that loop and shrinks the deployed
 			/// program. A larger bounded array keeps the loop and adds one that
 			/// skips accounts past the array, so it grows the program; measure
 			/// before passing a capacity above five.
 			///
-			/// The loader skips accounts beyond the entrypoint's array rather than
-			/// rejecting them, and the spare slot is what keeps a smaller array
+			/// The loader skips accounts beyond the legacy entrypoint's array rather
+			/// than rejecting them, and the spare slot is what keeps a smaller array
 			/// safe: every instruction whose accounts struct ends with
 			/// `finish_exact` still sees the first extra account and rejects it
 			/// with `TooManyAccountKeys`, exactly as it would with the full array.
@@ -772,9 +857,10 @@ pub(crate) fn expand_with_envelope_gate(
 				#process_body
 			}
 
-			/// The dispatch-first router behind `dispatch_entrypoint!`: validates
-			/// the configured program ID policy and discriminator, then parses
-			/// only the routed struct's accounts from the loader's input.
+			/// The legacy dispatch-first router behind
+			/// `dispatch_entrypoint_legacy!`: validates the configured program
+			/// ID policy and discriminator, then parses only the routed
+			/// struct's accounts from the loader's input.
 			#[doc(hidden)]
 			#inline_attribute
 			pub fn __dispatch(
@@ -787,6 +873,24 @@ pub(crate) fn expand_with_envelope_gate(
 
 				#migrate_dispatch_prelude
 				#dispatch_body
+			}
+
+			/// The SIMD-0449 dispatch-first router behind
+			/// `dispatch_entrypoint!`: validates the configured program ID
+			/// policy and discriminator, then slices the routed struct's
+			/// accounts directly from the loader's account-pointer table.
+			#[doc(hidden)]
+			#inline_attribute
+			pub fn __dispatch_direct<'a>(
+				input: #crate_path::DirectEntrypointInput<'a>,
+				program_id: &'a #crate_path::Address,
+				data: &'a [u8],
+			) -> u64 {
+				const SHARED_WALK: bool = #shared_walk;
+				const SHARED_ERROR: bool = #shared_error;
+
+				#migrate_dispatch_direct_prelude
+				#dispatch_direct_body
 			}
 
 			#migrate_helper
@@ -830,6 +934,8 @@ struct MigrateRoute {
 	prelude: proc_macro2::TokenStream,
 	/// The same guard for `__dispatch`, which walks the accounts itself.
 	dispatch_prelude: proc_macro2::TokenStream,
+	/// The same guard for `__dispatch_direct`, slicing the SIMD-0449 pointers.
+	dispatch_direct_prelude: proc_macro2::TokenStream,
 	/// Account slots the route reads: the leading slots plus one per ladder
 	/// entry.
 	account_slots: usize,
@@ -1013,10 +1119,19 @@ fn migrate_emission(
 		}
 	};
 
+	let dispatch_direct_prelude = quote! {
+		if #crate_path::#is_migrate_instruction(data) {
+			let accounts = input
+				.parse_leading::<{ Self::ENTRYPOINT_ACCOUNT_CAPACITY }, SHARED_WALK>();
+			return #crate_path::__result_to_u64::<SHARED_ERROR>(Self::process_migrate(program_id, accounts));
+		}
+	};
+
 	MigrateRoute {
 		helper,
 		prelude,
 		dispatch_prelude,
+		dispatch_direct_prelude,
 		account_slots: MIGRATE_LEADING_SLOTS + ladder.len(),
 	}
 }
@@ -1057,14 +1172,15 @@ mod tests {
 	}
 
 	#[test]
-	fn program_id_check_is_explicitly_optional_in_both_routers() {
+	fn program_id_check_is_explicitly_optional_in_all_routers() {
 		let item = quote! {
 			pub enum Instruction {
 				Run = 0,
 			}
 		};
 		let checked = expand_with(quote!(entrypoint, program_id = CUSTOM_ID), item.clone());
-		assert_eq!(checked.matches("program_id.ne(&CUSTOM_ID)").count(), 2);
+		assert_eq!(checked.matches("program_id.ne(&CUSTOM_ID)").count(), 3);
+		assert!(checked.contains("pubfn__dispatch_direct<'a>("));
 		let unchecked = expand_with(quote!(entrypoint, skip_program_id_check), item);
 		assert!(!unchecked.contains("program_id.ne("));
 		assert!(!unchecked.contains("IncorrectProgramId"));
@@ -1316,6 +1432,7 @@ mod tests {
 			helper,
 			prelude,
 			dispatch_prelude,
+			dispatch_direct_prelude,
 			account_slots,
 		} = migrate_emission(
 			&crate_path,
@@ -1359,14 +1476,26 @@ mod tests {
 		// The prelude routes through the associated helper.
 		assert!(prelude.contains("is_migrate_instruction(data)"));
 		assert!(prelude.contains("Self::process_migrate(program_id,accounts)"));
-		// The dispatch-first guard walks the accounts `nostd_entrypoint!` would
-		// before running the same helper.
+		// The dispatch-first guard walks the accounts `nostd_entrypoint_legacy!`
+		// would before running the same helper.
 		let dispatch_prelude = squeezed(&dispatch_prelude.to_string());
 		assert!(dispatch_prelude.contains("is_migrate_instruction(data)"));
 		assert!(dispatch_prelude.contains(
 			"input.parse_leading::<{Self::ENTRYPOINT_ACCOUNT_CAPACITY},SHARED_WALK>(&mutslots)"
 		));
 		assert!(dispatch_prelude.contains(
+			"__result_to_u64::<SHARED_ERROR>(Self::process_migrate(program_id,accounts))"
+		));
+		// The SIMD-0449 dispatch guard slices the pointer table directly with
+		// no stack array.
+		let dispatch_direct_prelude = squeezed(&dispatch_direct_prelude.to_string());
+		assert!(dispatch_direct_prelude.contains("is_migrate_instruction(data)"));
+		assert!(
+			dispatch_direct_prelude.contains(
+				"input.parse_leading::<{Self::ENTRYPOINT_ACCOUNT_CAPACITY},SHARED_WALK>()"
+			)
+		);
+		assert!(dispatch_direct_prelude.contains(
 			"__result_to_u64::<SHARED_ERROR>(Self::process_migrate(program_id,accounts))"
 		));
 	}

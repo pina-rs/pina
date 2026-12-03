@@ -498,8 +498,12 @@ jobs:
           # The entrypoint deserializes the loader's raw input through `unsafe`;
           # its tests build that input byte for byte.
           cargo miri test --locked -p pina --lib --all-features entry::
-          # `dispatch_entrypoint!` programs walk that input from generated code.
+          # `dispatch_entrypoint_legacy!` programs walk that input from generated code.
           cargo miri test --locked -p pina --test dispatch_entrypoint --all-features
+          # Default SIMD-0449 direct-pointer entrypoints slice the trailing pointer table directly.
+          cargo miri test --locked -p pina --test dispatch_entrypoint_direct --all-features
+          cargo miri test --locked -p pina --test nostd_entrypoint_direct --all-features
+          cargo miri test --locked -p pina --test nostd_entrypoint_alloc_direct --all-features
         shell: bash
 
   kani-quick:

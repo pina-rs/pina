@@ -1,10 +1,12 @@
 #![allow(unsafe_code)]
 
-//! A program declared with `dispatch_entrypoint!`, run through its generated
-//! `entrypoint` symbol over loader-format input.
+//! A program declared with `dispatch_entrypoint_legacy!`, run through its
+//! generated `entrypoint` symbol over legacy loader-format input (without
+//! SIMD-0449 trailing pointers).
 //!
 //! This lives in its own test binary because `entrypoint` is an unmangled
-//! symbol, and other suites declare one with `nostd_entrypoint!`.
+//! symbol, and other suites declare one with `dispatch_entrypoint!` or
+//! `nostd_entrypoint!`.
 
 use core::cell::RefCell;
 use core::mem::size_of;
@@ -71,7 +73,7 @@ impl<'a> ProcessAccountInfos<'a> for SweepAccounts<'a> {
 	}
 }
 
-dispatch_entrypoint!(Instruction);
+dispatch_entrypoint_legacy!(Instruction);
 
 std::thread_local! {
 	/// The first address byte of every account the last handler received.

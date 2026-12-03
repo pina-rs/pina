@@ -356,7 +356,11 @@ interface Network {
 }
 
 async function startNetwork(): Promise<Network> {
-	const surfnet = Surfnet.start();
+	const surfnet = Surfnet.startWithConfig({
+		offline: true,
+		blockProductionMode: "transaction",
+		enableFeatures: ["ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK"],
+	});
 	const payer = await createKeyPairSignerFromBytes(surfnet.payerSecretKey);
 
 	const rpc = createSolanaRpc(surfnet.rpcUrl);

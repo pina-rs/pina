@@ -114,11 +114,15 @@ pub fn accounts_derive(input: TokenStream) -> TokenStream {
 /// `FooAccounts`, overridable per variant with
 /// `#[dispatch(accounts = BarAccounts)]`.
 ///
-/// It also emits the router behind `dispatch_entrypoint!(CounterInstruction)`,
-/// which reads the instruction before any account and then walks only the
-/// accounts the routed struct reads. That entrypoint is smaller and cheaper for
-/// most programs; one with many routes may measure smaller with
-/// `nostd_entrypoint!`, because each route parses its own fixed-length struct.
+/// It also emits the routers behind `dispatch_entrypoint!(CounterInstruction)`
+/// and `dispatch_entrypoint_legacy!(CounterInstruction)`, which read the
+/// instruction before any account and then parse only the accounts the routed
+/// struct reads. `dispatch_entrypoint!` requires SIMD-0449
+/// (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) and slices the runtime's
+/// direct account-pointer table without walking records or reserving a stack
+/// array. For legacy runtimes without SIMD-0449, `dispatch_entrypoint_legacy!`
+/// walks serialized records into a stack array; programs with many routes may
+/// also compare against `nostd_entrypoint!` (or `nostd_entrypoint_legacy!`).
 ///
 /// At most one enum in a program may opt in: a module-level marker collides if
 /// a second one does. Only the instruction enum needs the flag; account-type

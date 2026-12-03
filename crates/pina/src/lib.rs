@@ -79,11 +79,17 @@ mod verification;
 #[doc(hidden)]
 pub use entry::__dispatch_entrypoint;
 #[doc(hidden)]
+pub use entry::__dispatch_entrypoint_direct;
+#[doc(hidden)]
 pub use entry::__error_to_u64;
 #[doc(hidden)]
 pub use entry::__process_entrypoint;
 #[doc(hidden)]
+pub use entry::__process_entrypoint_direct;
+#[doc(hidden)]
 pub use entry::__result_to_u64;
+#[doc(hidden)]
+pub use entry::DirectEntrypointInput;
 #[doc(hidden)]
 pub use entry::EntrypointInput;
 #[doc(hidden)]
@@ -92,6 +98,8 @@ pub use entry::ROUTE_BOUNDED;
 pub use entry::ROUTE_EXACT;
 #[doc(hidden)]
 pub use entry::ROUTE_UNBOUNDED;
+#[doc(hidden)]
+pub use entry::ResolvedDirectInput;
 #[doc(hidden)]
 pub use entry::RouteAccounts;
 #[doc(hidden)]
@@ -256,8 +264,9 @@ pub const VERBOSE_LOGS_ENABLED: bool = true;
 #[cfg(not(feature = "verbose-logs"))]
 pub const VERBOSE_LOGS_ENABLED: bool = false;
 
-/// Declares the `entrypoint` symbol for [`nostd_entrypoint!`] and
-/// [`nostd_entrypoint_alloc!`]. Not part of the API.
+/// Declares the legacy record-walking `entrypoint` symbol for
+/// [`nostd_entrypoint_legacy!`] and [`nostd_entrypoint_alloc_legacy!`]. Not
+/// part of the API.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __program_entrypoint {
@@ -274,13 +283,36 @@ macro_rules! __program_entrypoint {
 	};
 }
 
-/// Sets up a `no_std` Solana program entrypoint.
+/// Declares the SIMD-0449 direct-pointer `entrypoint` symbol for
+/// [`nostd_entrypoint!`] and [`nostd_entrypoint_alloc!`]. Not part of the API.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __program_entrypoint_direct {
+	($process_instruction:expr) => {
+		/// Program entrypoint.
+		#[unsafe(no_mangle)]
+		pub unsafe extern "C" fn entrypoint(input: *mut u8, instruction_data: *mut u8) -> u64 {
+			// SAFETY: the SVM loader calls `entrypoint` with its program input
+			// buffer (`r1`) and, since SIMD-0321 + SIMD-0449, the instruction
+			// data pointer (`r2`) followed by the program ID and the aligned
+			// account-pointer slice, all valid for the whole instruction.
+			unsafe {
+				$crate::__process_entrypoint_direct(input, instruction_data, $process_instruction)
+			}
+		}
+	};
+}
+
+/// Sets up a `no_std` Solana program entrypoint using SIMD-0449 direct account
+/// pointers.
 ///
 /// This macro wires up the BPF entrypoint, disables the default allocator, and
-/// installs a minimal panic handler. The entrypoint deserializes accounts with
-/// pinocchio exactly as `pinocchio::program_entrypoint!` does, but converts the
-/// returned `ProgramError` to its status code inline, so errors returned as
-/// constants cost no conversion code. The entry function receives:
+/// installs a minimal panic handler. The entrypoint receives the `r2`
+/// instruction-data pointer (SIMD-0321) and builds `&mut [AccountView]`
+/// directly from the runtime's trailing account-pointer table (SIMD-0449)
+/// without walking account records or reserving a stack array, converting any
+/// returned `ProgramError` to its status code compactly inline. The entry
+/// function receives:
 ///
 /// ```ignore
 /// fn process_instruction(
@@ -296,31 +328,64 @@ macro_rules! __program_entrypoint {
 /// nostd_entrypoint!(process_instruction);
 /// ```
 ///
-/// An optional second argument sizes the entrypoint's account array
-/// (defaults to `pinocchio::MAX_TX_ACCOUNTS`). The loader skips accounts beyond
-/// the array instead of rejecting them, so a smaller array hides extra
-/// accounts from `finish_exact` unless it keeps a spare slot. A smaller array
-/// only shrinks the program when it has five slots or fewer, because pinocchio
-/// walks accounts five at a time. Programs routed by
-/// `#[discriminator(entrypoint)]` get that bound, spare slot included, as the
-/// generated `ENTRYPOINT_ACCOUNT_CAPACITY`:
-///
-/// ```ignore
-/// nostd_entrypoint!(
-///     CounterInstruction::process_instruction,
-///     CounterInstruction::ENTRYPOINT_ACCOUNT_CAPACITY
-/// );
-/// ```
+/// A two-argument form `nostd_entrypoint!(process_instruction, MAX_ACCOUNTS)`
+/// is accepted for source compatibility with pre-SIMD-0449 code, but the bound
+/// is ignored because no stack array is allocated.
 ///
 /// The allocator is denied rather than merely unused, so code that reaches for
 /// `alloc` still links but aborts at runtime the moment it allocates. Programs
 /// that need the heap opt in with the `alloc` feature and use
 /// [`nostd_entrypoint_alloc!`], which is identical apart from the global
 /// allocator it installs.
+///
+/// # Runtime requirement
+///
+/// Requires **SIMD-0321** and **SIMD-0449**
+/// (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) to be active on the target
+/// runtime (active on Solana mainnet-beta since epoch 1102, devnet since epoch
+/// 1099, testnet since epoch 981, Mollusk 0.16.4+, and Surfpool when started
+/// with `--feature ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`, which
+/// `pina_test` and `pina dev` enable automatically). Programs that must deploy
+/// to older clusters without SIMD-0449 can opt into the legacy record-walking
+/// fallback [`nostd_entrypoint_legacy!`].
 #[macro_export]
 macro_rules! nostd_entrypoint {
 	($process_instruction:expr) => {
-		$crate::nostd_entrypoint!($process_instruction, $crate::pinocchio::MAX_TX_ACCOUNTS);
+		$crate::__program_entrypoint_direct!($process_instruction);
+		$crate::pinocchio::no_allocator!();
+		$crate::pinocchio::nostd_panic_handler!();
+	};
+	($process_instruction:expr, $maximum:expr) => {
+		const _: usize = $maximum;
+		$crate::nostd_entrypoint!($process_instruction);
+	};
+}
+
+/// Legacy pre-SIMD-0449 fallback for [`nostd_entrypoint!`].
+///
+/// Deserializes accounts by walking the loader's serialized account records
+/// into a stack-allocated `[MaybeUninit<AccountView>; MAX_ACCOUNTS]` array,
+/// requiring neither SIMD-0321 nor SIMD-0449. Prefer [`nostd_entrypoint!`]
+/// unless deploying to a validator or cluster where SIMD-0449
+/// (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) is not active.
+///
+/// An optional second argument sizes the entrypoint's account array
+/// (defaults to `pinocchio::MAX_TX_ACCOUNTS`). The loader skips accounts beyond
+/// the array instead of rejecting them, so a smaller array hides extra
+/// accounts from `finish_exact` unless it keeps a spare slot. Programs routed
+/// by `#[discriminator(entrypoint)]` get that bound, spare slot included, as
+/// the generated `ENTRYPOINT_ACCOUNT_CAPACITY`:
+///
+/// ```ignore
+/// nostd_entrypoint_legacy!(
+///     CounterInstruction::process_instruction,
+///     CounterInstruction::ENTRYPOINT_ACCOUNT_CAPACITY
+/// );
+/// ```
+#[macro_export]
+macro_rules! nostd_entrypoint_legacy {
+	($process_instruction:expr) => {
+		$crate::nostd_entrypoint_legacy!($process_instruction, $crate::pinocchio::MAX_TX_ACCOUNTS);
 	};
 	($process_instruction:expr, $maximum:expr) => {
 		$crate::__program_entrypoint!($process_instruction, $maximum);
@@ -329,35 +394,71 @@ macro_rules! nostd_entrypoint {
 	};
 }
 
-/// Sets up a `no_std` Solana program entrypoint that reads the instruction
-/// before any account.
+/// Sets up a `no_std` dispatch-first Solana program entrypoint using SIMD-0449
+/// direct account pointers.
 ///
 /// Takes the `#[discriminator(entrypoint)]` enum that routes the program. The
-/// entrypoint reads the instruction data through the pointer the loader passes
-/// since SIMD-0321, validates the program ID and discriminator exactly as the
-/// generated `process_instruction` does, then walks only the accounts the
-/// routed accounts struct can read: at most its `ACCOUNT_LIMIT`, rejecting an
-/// instruction with more as `TooManyAccountKeys`. Routes whose parser has no
-/// limit, such as a struct with a `#[pina(remaining)]` slice, and the reserved
-/// `Migrate` route walk up to `ENTRYPOINT_ACCOUNT_CAPACITY` accounts, as
-/// [`nostd_entrypoint!`] does for every instruction.
+/// entrypoint reads the instruction data through the `r2` pointer (SIMD-0321),
+/// validates the program ID and discriminator before touching accounts, then
+/// slices the routed struct's accounts directly from the runtime's trailing
+/// account-pointer table (SIMD-0449) with zero stack array and zero record
+/// walking. Duplicate-account safety is proved in linear time via strict
+/// pointer-address monotonicity with an exact pairwise fallback.
 ///
 /// ```ignore
 /// dispatch_entrypoint!(CounterInstruction);
 /// ```
 ///
 /// Every check the routed accounts struct and handler make still runs. Account
-/// counts take precedence over per-account checks, where `nostd_entrypoint!`
+/// counts take precedence over per-account checks, where [`nostd_entrypoint!`]
 /// can report an earlier field's failure first: an instruction with more
 /// accounts than its struct reads fails with `TooManyAccountKeys`, and one with
 /// fewer than a fixed-length struct reads fails with `NotEnoughAccountKeys`.
 ///
-/// The program must run where SIMD-0321 is active, which every public cluster
-/// is: without it the second entrypoint argument is undefined. Like
+/// # Runtime requirement
+///
+/// Requires **SIMD-0321** and **SIMD-0449**
+/// (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) to be active on the target
+/// runtime. Programs targeting clusters without SIMD-0449 can use the legacy
+/// record-walking fallback [`dispatch_entrypoint_legacy!`]. Like
 /// [`nostd_entrypoint!`], this denies the allocator and installs a minimal
 /// panic handler.
 #[macro_export]
 macro_rules! dispatch_entrypoint {
+	($instruction:ty) => {
+		/// Program entrypoint.
+		#[unsafe(no_mangle)]
+		pub unsafe extern "C" fn entrypoint(input: *mut u8, instruction_data: *mut u8) -> u64 {
+			// SAFETY: the SVM loader calls `entrypoint` with its program input
+			// buffer (`r1`) and, since SIMD-0321 + SIMD-0449, the instruction
+			// data pointer (`r2`) followed by the program ID and the aligned
+			// account-pointer slice, all valid for the whole instruction.
+			unsafe {
+				$crate::__dispatch_entrypoint_direct(
+					input,
+					instruction_data,
+					<$instruction>::__dispatch_direct,
+				)
+			}
+		}
+		$crate::pinocchio::no_allocator!();
+		$crate::pinocchio::nostd_panic_handler!();
+	};
+}
+
+/// Legacy pre-SIMD-0449 fallback for [`dispatch_entrypoint!`].
+///
+/// Reads the instruction data via SIMD-0321 (`r2`), validates the program ID
+/// and discriminator first, and walks only the routed struct's serialized
+/// account records into a stack array without relying on SIMD-0449's trailing
+/// pointer table. Prefer [`dispatch_entrypoint!`] unless targeting a runtime
+/// where SIMD-0449 (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) is inactive.
+///
+/// ```ignore
+/// dispatch_entrypoint_legacy!(CounterInstruction);
+/// ```
+#[macro_export]
+macro_rules! dispatch_entrypoint_legacy {
 	($instruction:ty) => {
 		/// Program entrypoint.
 		#[unsafe(no_mangle)]
@@ -374,7 +475,8 @@ macro_rules! dispatch_entrypoint {
 	};
 }
 
-/// Sets up a `no_std` Solana program entrypoint with a heap allocator.
+/// Sets up a `no_std` Solana program entrypoint with a heap allocator using
+/// SIMD-0449 direct account pointers.
 ///
 /// This is [`nostd_entrypoint!`] with one difference: it installs
 /// `pinocchio::default_allocator!` — a `BumpAllocator` over the runtime's heap
@@ -405,8 +507,10 @@ macro_rules! dispatch_entrypoint {
 /// nostd_entrypoint_alloc!(process_instruction);
 /// ```
 ///
-/// An optional second argument overrides the maximum number of transaction
-/// accounts (defaults to `pinocchio::MAX_TX_ACCOUNTS`).
+/// A two-argument form `nostd_entrypoint_alloc!(process_instruction, MAX)` is
+/// accepted for source compatibility; the bound is unused because no stack
+/// array is allocated. Programs targeting pre-SIMD-0449 runtimes can use
+/// [`nostd_entrypoint_alloc_legacy!`].
 ///
 /// # Costs of opting in
 ///
@@ -427,13 +531,39 @@ macro_rules! dispatch_entrypoint {
 #[macro_export]
 macro_rules! nostd_entrypoint_alloc {
 	($process_instruction:expr) => {
-		$crate::nostd_entrypoint_alloc!($process_instruction, $crate::pinocchio::MAX_TX_ACCOUNTS);
-	};
-	($process_instruction:expr, $maximum:expr) => {
 		// The allocator macro only exists when pinocchio's `alloc` feature is
 		// on, which the Pina `alloc` feature forwards. Referencing the marker
 		// first makes a missing feature an unresolved symbol that names the
 		// remedy, instead of an error about `default_allocator!`.
+		const _: () = $crate::ALLOC_FEATURE_REQUIRED_FOR_HEAP_ENTRYPOINT;
+		$crate::__program_entrypoint_direct!($process_instruction);
+		$crate::pinocchio::default_allocator!();
+		$crate::pinocchio::nostd_panic_handler!();
+	};
+	($process_instruction:expr, $maximum:expr) => {
+		const _: usize = $maximum;
+		$crate::nostd_entrypoint_alloc!($process_instruction);
+	};
+}
+
+/// Legacy pre-SIMD-0449 fallback for [`nostd_entrypoint_alloc!`].
+///
+/// Combines [`nostd_entrypoint_legacy!`] with `pinocchio::default_allocator!`
+/// (requiring Pina's `alloc` feature) for runtimes where SIMD-0449
+/// (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) is inactive.
+///
+/// ```ignore
+/// nostd_entrypoint_alloc_legacy!(process_instruction);
+/// ```
+#[macro_export]
+macro_rules! nostd_entrypoint_alloc_legacy {
+	($process_instruction:expr) => {
+		$crate::nostd_entrypoint_alloc_legacy!(
+			$process_instruction,
+			$crate::pinocchio::MAX_TX_ACCOUNTS
+		);
+	};
+	($process_instruction:expr, $maximum:expr) => {
 		const _: () = $crate::ALLOC_FEATURE_REQUIRED_FOR_HEAP_ENTRYPOINT;
 		$crate::__program_entrypoint!($process_instruction, $maximum);
 		$crate::pinocchio::default_allocator!();
