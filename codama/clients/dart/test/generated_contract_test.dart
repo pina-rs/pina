@@ -708,6 +708,7 @@ Uint8List _decodeHex(String value) {
 const expectedPrograms = <String>[
   'account_realloc_program',
   'compact_accounts_program',
+  'compact_instructions_program',
   'counter_program',
   'custom_errors_program',
   'declare_id_program',

@@ -1,0 +1,25 @@
+{
+	"paths": [
+		"package.json",
+		"src/generated/accounts/index.ts",
+		"src/generated/accounts/messageBoard.ts",
+		"src/generated/errors/compactInstructionsProgram.ts",
+		"src/generated/errors/index.ts",
+		"src/generated/index.ts",
+		"src/generated/instructions/index.ts",
+		"src/generated/instructions/initialize.ts",
+		"src/generated/instructions/migrate.ts",
+		"src/generated/instructions/postMemo.ts",
+		"src/generated/instructions/postPayload.ts",
+		"src/generated/pdas/index.ts",
+		"src/generated/pdas/messageBoard.ts",
+		"src/generated/pinaPodCodecs.ts",
+		"src/generated/programs/compactInstructionsProgram.ts",
+		"src/generated/programs/index.ts",
+		"src/generated/types/index.ts",
+		"src/generated/types/pinaPodV1CompactCapacityA12MessageBoardF4Memo.ts",
+		"src/generated/types/pinaPodV1CompactCapacityA12MessageBoardF7Payload.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI11PostPayloadF7Payload.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI8PostMemoF4Memo.ts"
+	]
+}

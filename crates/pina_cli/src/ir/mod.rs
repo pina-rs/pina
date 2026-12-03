@@ -125,10 +125,21 @@ pub struct InstructionIr {
 }
 
 impl InstructionIr {
+	pub(crate) fn is_compact(&self) -> bool {
+		self.docs
+			.iter()
+			.any(|doc| doc == COMPACT_ACCOUNT_DOC_MARKER)
+	}
+
 	pub(crate) fn visible_docs(&self) -> Vec<String> {
 		self.docs
 			.iter()
-			.filter(|doc| !matches!(doc.as_str(), MIGRATABLE_DOC_MARKER | RECORDED_DOC_MARKER))
+			.filter(|doc| {
+				!matches!(
+					doc.as_str(),
+					COMPACT_ACCOUNT_DOC_MARKER | MIGRATABLE_DOC_MARKER | RECORDED_DOC_MARKER
+				)
+			})
 			.cloned()
 			.collect()
 	}

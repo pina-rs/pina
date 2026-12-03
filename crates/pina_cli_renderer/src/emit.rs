@@ -275,7 +275,7 @@ use crate::context::CliContext;
 use crate::context::CliError;
 use @@CLIENT_CRATE@@::instructions::@@ACCOUNTS_STRUCT@@;
 use @@CLIENT_CRATE@@::instructions::@@DATA_IDENT@@;
-@@PUBKEY_IMPORT@@
+@@PATCH_IMPORT@@@@PUBKEY_IMPORT@@
 #[derive(Debug, Args)]
 pub struct @@PASCAL@@Args {
 @@FLAG_FIELDS@@}
@@ -296,6 +296,14 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 			Resolution::Pda { .. } | Resolution::Constant(_)
 		)
 	});
+	let patch_import = if instruction.compact {
+		format!(
+			"use {client_crate}::instructions::{}InstructionPatch;\n",
+			instruction.pascal
+		)
+	} else {
+		String::default()
+	};
 	let pubkey_import = if uses_pubkey {
 		"use solana_sdk::pubkey::Pubkey;\n".to_string()
 	} else {
@@ -426,6 +434,7 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 		&[
 			("@@HEADER@@", GENERATED_HEADER.to_string()),
 			("@@CLIENT_CRATE@@", client_crate.to_string()),
+			("@@PATCH_IMPORT@@", patch_import),
 			("@@PUBKEY_IMPORT@@", pubkey_import),
 			("@@ACCOUNTS_STRUCT@@", instruction.accounts_struct.clone()),
 			("@@DATA_IDENT@@", instruction.data_ident.clone()),
@@ -462,6 +471,34 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 }
 
 fn data_setup_for(instruction: &InstructionModel) -> String {
+	if instruction.compact {
+		let mut builders = String::default();
+		for arg in &instruction.args {
+			match arg.kind {
+				ArgKind::Number { .. } | ArgKind::Bool => {
+					builders.push_str(&format!("\n\t\t.{name}(args.{name})", name = arg.snake));
+				}
+				ArgKind::Pubkey | ArgKind::FixedBytes { .. } => {
+					builders.push_str(&format!("\n\t\t.{name}({name})", name = arg.snake));
+				}
+				ArgKind::FixedString { .. } => {
+					builders.push_str(&format!("\n\t\t.{name}(&args.{name})", name = arg.snake));
+				}
+				ArgKind::ByteVec { .. } => {
+					builders.push_str(&format!("\n\t\t.replace_{name}(&{name})", name = arg.snake));
+				}
+			}
+		}
+
+		return format!(
+			"\tlet patch = {pascal}InstructionPatch::new(){builders};\n\tlet data = \
+			 {ident}::new(patch).map_err(|_| CliError::InvalidData {{\n\t\tmessage: \
+			 \"instruction data rejected the provided arguments\".to_string(),\n\t}})?;\n",
+			pascal = instruction.pascal,
+			ident = instruction.data_ident,
+		);
+	}
+
 	if !instruction.has_data_args() {
 		return format!(
 			"\tlet data = {ident}::new(|_data| {{}})\n\t.map_err(|_| CliError::InvalidData \

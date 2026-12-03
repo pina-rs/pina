@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use codama_nodes::DefaultValueStrategy;
 use codama_nodes::DiscriminatorNode;
 use codama_nodes::HasKind;
@@ -15,6 +17,7 @@ use codama_nodes::PdaValuePda;
 use codama_nodes::ProgramNode;
 use codama_nodes::TypeNode;
 
+use super::capacity::CompactCapacityIndex;
 use super::discriminator::render_constant_discriminator;
 use super::discriminator::render_omitted_instruction_constant;
 use super::helpers::canonical_pubkey;
@@ -24,10 +27,19 @@ use super::helpers::render_docs;
 use super::helpers::shouty;
 use super::helpers::snake;
 use super::seeds::render_constant_seed_expression;
+use super::types::is_compact_tail;
+use super::types::render_type_for_compact_tail;
 use super::types::render_type_for_pod;
 use crate::compute_units::ComputeUnitBudget;
 use crate::error::RenderError;
 use crate::error::Result;
+
+pub(crate) fn is_compact_instruction(instruction: &InstructionNode) -> bool {
+	instruction
+		.arguments
+		.iter()
+		.any(|argument| is_compact_tail(&argument.r#type))
+}
 
 pub(crate) fn render_instructions_mod(
 	instructions: &[InstructionNode],
@@ -92,12 +104,20 @@ pub(crate) fn render_instruction_page(
 	instruction: &InstructionNode,
 	program: &ProgramNode,
 	primary_program_const: &str,
+	compact_capacities: &CompactCapacityIndex,
 ) -> Result<String> {
 	let instruction_name = pascal(instruction.name.as_ref());
 	let wire_name = format!("{instruction_name}InstructionWire");
 	let wire_zc_name = format!("{wire_name}Zc");
+	let wire_patch_name = format!("{wire_name}Patch");
+	let wire_ref_name = format!("{wire_name}Ref");
 	let data_name = format!("{instruction_name}InstructionData");
 	let context = format!("instruction `{instruction_name}`");
+	let compact_instruction = is_compact_instruction(instruction);
+	let first_compact_tail = instruction
+		.arguments
+		.iter()
+		.position(|argument| is_compact_tail(&argument.r#type));
 	let discriminator = render_constant_discriminator(
 		instruction.name.as_ref(),
 		&instruction.discriminators,
@@ -232,59 +252,163 @@ pub(crate) fn render_instruction_page(
 	lines.push("\tbytes: Vec<u8>,".to_string());
 	lines.push("}".to_string());
 	lines.push(String::new());
-	lines.push(format!("impl {data_name} {{"));
-	lines.push(format!(
-		"\tpub fn new(configure: impl FnOnce(&mut {wire_zc_name})) -> Result<Self, \
-		 solana_program_error::ProgramError> {{"
-	));
-	lines.push(format!(
-		"\t\tlet mut bytes = vec![0u8; core::mem::size_of::<{wire_zc_name}>()];"
-	));
-	lines.push(format!(
-		"\t\t<{wire_name} as pina::PinaPodFixed>::initialize(&mut bytes, |data| {{"
-	));
-	lines.push("\t\t\tconfigure(data);".to_string());
-	// Security: Discriminators and omitted constants are framework-owned
-	// metadata. Writing them after the callback prevents otherwise valid user
-	// configuration from changing instruction identity or ABI version.
-	lines.push(format!(
-		"\t\t\tdata.discriminator = {};",
-		discriminator.name
-	));
-	for constant in &omitted_constants {
+	if compact_instruction {
 		lines.push(format!(
-			"\t\t\tdata.{} = {};",
-			constant.field, constant.name
+			"/// Patch builder for compact `{instruction_name}` instruction data."
 		));
+		lines.push(format!(
+			"pub type {instruction_name}InstructionPatch<'patch> = {wire_patch_name}<'patch>;"
+		));
+		lines.push(format!(
+			"/// Zero-copy reader for compact `{instruction_name}` instruction data."
+		));
+		lines.push(format!(
+			"pub type {instruction_name}InstructionRef<'data> = {wire_ref_name}<'data>;"
+		));
+		lines.push(String::new());
+		lines.push(format!("impl {data_name} {{"));
+		lines.push(format!(
+			"\tpub const HEADER_SIZE: usize = <{wire_name} as pina::PinaPodCompact>::HEADER_SIZE;"
+		));
+		lines.push(format!(
+			"\tpub const MIN_SIZE: usize = <{wire_name} as pina::PinaPodCompact>::MIN_SIZE;"
+		));
+		lines.push(format!(
+			"\tpub const MAX_SIZE: usize = <{wire_name} as pina::PinaPodCompact>::MAX_SIZE;"
+		));
+		lines.push(String::new());
+		lines.push(format!(
+			"\tpub fn new(patch: {wire_patch_name}<'_>) -> Result<Self, \
+			 solana_program_error::ProgramError> {{"
+		));
+		let mut patch_chain = format!(
+			"\t\tlet patch = patch.discriminator({})",
+			discriminator.name
+		);
+		for constant in &omitted_constants {
+			let _ = write!(patch_chain, ".{}({})", constant.field, constant.name);
+		}
+		patch_chain.push(';');
+		lines.push(patch_chain);
+		lines.push("\t\tlet mut bytes = vec![0u8; Self::MAX_SIZE];".to_string());
+		lines.push("\t\tlet written = patch.initialize(&mut bytes)".to_string());
+		lines.push(
+			"\t\t\t.map_err(|_| solana_program_error::ProgramError::InvalidInstructionData)?;"
+				.to_string(),
+		);
+		lines.push("\t\tbytes.truncate(written);".to_string());
+		lines.push("\t\tOk(Self { bytes })".to_string());
+		lines.push("\t}".to_string());
+		lines.push(String::new());
+		lines.push("\t#[must_use]".to_string());
+		lines.push("\tpub fn as_bytes(&self) -> &[u8] {".to_string());
+		lines.push("\t\t&self.bytes".to_string());
+		lines.push("\t}".to_string());
+		lines.push(String::new());
+		lines.push(format!(
+			"\tpub fn from_bytes(data: &[u8]) -> Result<{wire_ref_name}<'_>, \
+			 solana_program_error::ProgramError> {{"
+		));
+		lines.push(format!("\t\tlet instruction = {wire_ref_name}::new(data)"));
+		lines.push(
+			"\t\t\t.map_err(|_| solana_program_error::ProgramError::InvalidInstructionData)?;"
+				.to_string(),
+		);
+		lines.push("\t\tif instruction.encoded_len() != data.len() {".to_string());
+		lines.push(
+			"\t\t\treturn Err(solana_program_error::ProgramError::InvalidInstructionData);"
+				.to_string(),
+		);
+		lines.push("\t\t}".to_string());
+		lines.push(format!(
+			"\t\tif instruction.discriminator != {} {{",
+			discriminator.name
+		));
+		lines.push(
+			"\t\t\treturn Err(solana_program_error::ProgramError::InvalidInstructionData);"
+				.to_string(),
+		);
+		lines.push("\t\t}".to_string());
+		for constant in &omitted_constants {
+			lines.push(format!(
+				"\t\tif instruction.{} != {} {{",
+				constant.field, constant.name
+			));
+			lines.push(
+				"\t\t\treturn Err(solana_program_error::ProgramError::InvalidInstructionData);"
+					.to_string(),
+			);
+			lines.push("\t\t}".to_string());
+		}
+		lines.push("\t\tOk(instruction)".to_string());
+		lines.push("\t}".to_string());
+		lines.push("}".to_string());
+	} else {
+		lines.push(format!("impl {data_name} {{"));
+		lines.push(format!(
+			"\tpub fn new(configure: impl FnOnce(&mut {wire_zc_name})) -> Result<Self, \
+			 solana_program_error::ProgramError> {{"
+		));
+		lines.push(format!(
+			"\t\tlet mut bytes = vec![0u8; core::mem::size_of::<{wire_zc_name}>()];"
+		));
+		lines.push(format!(
+			"\t\t<{wire_name} as pina::PinaPodFixed>::initialize(&mut bytes, |data| {{"
+		));
+		lines.push("\t\t\tconfigure(data);".to_string());
+		// Security: Discriminators and omitted constants are framework-owned
+		// metadata. Writing them after the callback prevents otherwise valid user
+		// configuration from changing instruction identity or ABI version.
+		lines.push(format!(
+			"\t\t\tdata.discriminator = {};",
+			discriminator.name
+		));
+		for constant in &omitted_constants {
+			lines.push(format!(
+				"\t\t\tdata.{} = {};",
+				constant.field, constant.name
+			));
+		}
+		lines.push("\t\t\tOk(())".to_string());
+		lines.push("\t\t})".to_string());
+		lines.push(
+			"\t\t\t.map_err(|_| solana_program_error::ProgramError::InvalidInstructionData)?;"
+				.to_string(),
+		);
+		lines.push("\t\tOk(Self { bytes })".to_string());
+		lines.push("\t}".to_string());
+		lines.push("}".to_string());
 	}
-	lines.push("\t\t\tOk(())".to_string());
-	lines.push("\t\t})".to_string());
-	lines.push(
-		"\t\t\t.map_err(|_| solana_program_error::ProgramError::InvalidInstructionData)?;"
-			.to_string(),
-	);
-	lines.push("\t\tOk(Self { bytes })".to_string());
-	lines.push("\t}".to_string());
-	lines.push("}".to_string());
 	lines.push(String::new());
 
 	let mut wire_fields = vec![format!("\tpub discriminator: {},", discriminator.ty)];
-	for argument in &instruction.arguments {
+	for (index, argument) in instruction.arguments.iter().enumerate() {
 		if argument.name.as_ref() == "discriminator" {
 			continue;
 		}
 		let argument_name = snake(argument.name.as_ref());
 		let field_context = format!("{instruction_name}.{argument_name}");
-		let argument_type = render_type_for_pod(&argument.r#type, &field_context)?;
+		let argument_type = if first_compact_tail.is_some_and(|start| index >= start) {
+			let capacity = compact_capacities
+				.instruction_capacity(instruction.name.as_ref(), argument.name.as_ref())?;
+			render_type_for_compact_tail(&argument.r#type, capacity, &field_context)?
+		} else {
+			render_type_for_pod(&argument.r#type, &field_context)?
+		};
 		for doc_line in render_docs(&argument.docs, 1) {
 			wire_fields.push(doc_line);
 		}
 		wire_fields.push(format!("\tpub {argument_name}: {argument_type},"));
 	}
-	lines.push("#[doc(hidden)]".to_string());
+	if !compact_instruction {
+		lines.push("#[doc(hidden)]".to_string());
+	}
 	lines.push("#[allow(clippy::len_without_is_empty)]".to_string());
 	lines.push("#[derive(pina::PinaPod)]".to_string());
 	lines.push("#[pinapod(crate = pina::pinapod, no_inherent)]".to_string());
+	if compact_instruction {
+		lines.push("#[pinapod(compact)]".to_string());
+	}
 	lines.push(format!("pub struct {wire_name} {{"));
 	// Clippy's `len_without_is_empty` fires only when a wire field is
 	// literally named `len` (the derive turns it into a `pub fn len`
@@ -295,7 +419,7 @@ pub(crate) fn render_instruction_page(
 	lines.extend(wire_fields);
 	lines.push("}".to_string());
 
-	if has_len_field {
+	if has_len_field && !compact_instruction {
 		lines.push(String::new());
 		lines.push(format!(
 			"impl {wire_name}Zc {{\n\t#[must_use]\n\tpub fn is_empty(&self) -> bool \

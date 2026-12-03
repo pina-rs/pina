@@ -5,6 +5,7 @@ use super::discriminator::extract_discriminator_and_variant;
 use super::doc_comments::extract_docs;
 use super::types::type_to_string;
 use crate::error::IdlError;
+use crate::ir::COMPACT_ACCOUNT_DOC_MARKER;
 use crate::ir::FieldIr;
 
 /// A parsed `#[instruction(discriminator = ..., variant = ...)]` struct.
@@ -43,7 +44,10 @@ pub fn extract_instruction_structs(file: &File) -> Result<Vec<InstructionStruct>
 		};
 
 		let fields = extract_named_fields(&item_struct.fields);
-		let docs = extract_docs(&item_struct.attrs);
+		let mut docs = extract_docs(&item_struct.attrs);
+		if has_compact_flag(&item_struct.attrs) {
+			docs.push(COMPACT_ACCOUNT_DOC_MARKER.to_owned());
+		}
 		let migrations = super::event_data::migrations_opt_in(&item_struct.attrs, "instruction")?
 			.unwrap_or_default();
 
@@ -58,6 +62,18 @@ pub fn extract_instruction_structs(file: &File) -> Result<Vec<InstructionStruct>
 	}
 
 	Ok(result)
+}
+
+fn has_compact_flag(attrs: &[syn::Attribute]) -> bool {
+	attrs.iter().any(|attr| {
+		if !attr.path().is_ident("instruction") {
+			return false;
+		}
+		attr.parse_args_with(
+			syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+		)
+		.is_ok_and(|items| items.iter().any(|item| item.path().is_ident("compact")))
+	})
 }
 
 fn extract_named_fields(fields: &syn::Fields) -> Vec<FieldIr> {

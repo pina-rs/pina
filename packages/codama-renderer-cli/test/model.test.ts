@@ -114,4 +114,68 @@ describe("extractCliModel", () => {
 		expect(undocumented.docs).toEqual([]);
 		expect(undocumented.about).toBe("Command-line interface for docsProgram");
 	});
+
+	it("extracts compact instruction string and byte-vector arguments", () => {
+		const model = extractCliModel({
+			program: {
+				name: "compact_ix_program",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				instructions: [
+					{
+						name: "verifyPayload",
+						arguments: [
+							{
+								name: "memo",
+								type: {
+									kind: "preOffsetTypeNode",
+									offset: 0,
+									strategy: "relative",
+									type: {
+										kind: "sizePrefixTypeNode",
+										prefix: {
+											kind: "numberTypeNode",
+											format: "u8",
+											endian: "le",
+										},
+										type: { kind: "stringTypeNode", encoding: "utf8" },
+									},
+								},
+							},
+							{
+								name: "signature",
+								type: {
+									kind: "postOffsetTypeNode",
+									offset: 0,
+									strategy: "relative",
+									type: {
+										kind: "arrayTypeNode",
+										count: {
+											kind: "prefixedCountNode",
+											prefix: {
+												kind: "numberTypeNode",
+												format: "u16",
+												endian: "le",
+											},
+										},
+										item: {
+											kind: "numberTypeNode",
+											format: "u8",
+											endian: "le",
+										},
+									},
+								},
+							},
+						],
+					},
+				],
+			},
+		});
+
+		expect(model.instructions[0]?.args.map((arg) => [arg.snake, arg.type.kind]))
+			.toEqual([
+				["memo", "fixedString"],
+				["signature", "byteVec"],
+			]);
+	});
 });
