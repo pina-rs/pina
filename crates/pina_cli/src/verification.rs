@@ -1679,10 +1679,7 @@ const V1_CONFIG_PRIORITY_FEE: u32 = 0b0_0011;
 const V1_CONFIG_COMPUTE_UNIT_LIMIT: u32 = 0b0_0100;
 const V1_CONFIG_LOADED_ACCOUNTS_DATA_SIZE: u32 = 0b0_1000;
 const V1_CONFIG_HEAP_SIZE: u32 = 0b1_0000;
-const V1_CONFIG_KNOWN_BITS: u32 = V1_CONFIG_PRIORITY_FEE
-	| V1_CONFIG_COMPUTE_UNIT_LIMIT
-	| V1_CONFIG_LOADED_ACCOUNTS_DATA_SIZE
-	| V1_CONFIG_HEAP_SIZE;
+const V1_CONFIG_KNOWN_BITS: u32 = 0b1_1111;
 
 fn validate_v1_transaction_wire(bytes: &[u8]) -> Result<(), ()> {
 	if bytes.len() > V1_MAX_TRANSACTION_SIZE {
@@ -2992,12 +2989,23 @@ mod tests {
 
 		// Full config mask (priority fee + CU limit + loaded accounts size + heap size)
 		// and a post-quantum-sized instruction payload exceeding legacy 1,232 B.
+		assert_eq!(V1_CONFIG_KNOWN_BITS, 0b1_1111);
+		for flag in [
+			V1_CONFIG_PRIORITY_FEE,
+			V1_CONFIG_COMPUTE_UNIT_LIMIT,
+			V1_CONFIG_LOADED_ACCOUNTS_DATA_SIZE,
+			V1_CONFIG_HEAP_SIZE,
+		] {
+			let single_flag = encode_v1_tx_wire(1, 0, 1, flag, 2, &[(1, &[0], &[1])]);
+			assert!(validate_transaction_wire(&single_flag).is_ok());
+		}
+
 		let pq_payload = vec![0x42_u8; 2_500];
 		let full_v1 = encode_v1_tx_wire(
 			2,
 			1,
 			1,
-			V1_CONFIG_KNOWN_BITS,
+			0b1_1111,
 			4,
 			&[(3, &[0, 1, 2], &pq_payload), (3, &[0], &[9])],
 		);
