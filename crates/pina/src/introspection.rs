@@ -270,10 +270,7 @@ pub fn get_stack_height() -> usize {
 		// SAFETY: `sol_get_stack_height` is a pure read-only Solana runtime
 		// syscall that takes no pointers and returns the current CPI stack depth.
 		unsafe {
-			unsafe extern "C" {
-				fn sol_get_stack_height() -> u64;
-			}
-			sol_get_stack_height() as usize
+			pinocchio::syscalls::sol_get_stack_height() as usize
 		}
 	}
 
