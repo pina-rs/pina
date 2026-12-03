@@ -32,6 +32,7 @@ use crate::solana_loader::fetch_deployed_program;
 use crate::verifiable::VerifiedBuildRecord;
 use crate::verifiable::read_record;
 use crate::verification::Cluster;
+use crate::verification::RepositoryUrl;
 use crate::verification::VerifyError;
 use crate::verification::read_signing_keypair;
 use crate::verification::write_export;
@@ -301,11 +302,42 @@ fn verify_checked_out_revision(observed: &str, expected: &str) -> Result<(), Ver
 	Ok(())
 }
 
+fn is_safe_relative_repo_path(path: &str) -> bool {
+	!path.is_empty()
+		&& !path.contains('\\')
+		&& Path::new(path).components().all(|component| {
+			matches!(
+				component,
+				std::path::Component::CurDir | std::path::Component::Normal(_)
+			)
+		})
+}
+
+fn is_safe_library_name(name: &str) -> bool {
+	!name.is_empty()
+		&& name.len() <= 128
+		&& name
+			.bytes()
+			.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 fn execute_git_hermetic_rebuild(
 	git_bin: &str,
 	spec: &RebuildSpec,
 	options: &VerifyProgramOptions,
 ) -> Result<RebuildOutcome, VerifyProgramError> {
+	if !is_safe_relative_repo_path(&spec.workspace_path)
+		|| !is_safe_relative_repo_path(&spec.program_path)
+	{
+		return Err(VerifyProgramError::RebuildFailed {
+			step: "validate-paths",
+			detail: format!(
+				"refusing unsafe repository path (workspace=`{}`, program=`{}`)",
+				spec.workspace_path, spec.program_path
+			),
+		});
+	}
+
 	let started = Instant::now();
 	let temp = tempfile::tempdir().map_err(|source| rebuild_io_error("tempdir", &source))?;
 	let repo_dir = temp.path();
@@ -314,13 +346,13 @@ fn execute_git_hermetic_rebuild(
 	run_git(
 		git_bin,
 		repo_dir,
-		&["remote", "add", "origin", &spec.repository],
+		&["remote", "add", "--", "origin", &spec.repository],
 		"git-remote",
 	)?;
 	run_git(
 		git_bin,
 		repo_dir,
-		&["fetch", "--depth", "1", "origin", &spec.revision],
+		&["fetch", "--depth", "1", "--", "origin", &spec.revision],
 		"git-fetch",
 	)?;
 	run_git(
@@ -514,10 +546,26 @@ pub(crate) fn verify_program_with_executor(
 		}
 	}
 
-	let primary = if let Some(parsed) = canonical_pmp {
-		Some(provenance_from_pmp(&parsed, true))
-	} else if let Some(bundle) = external_attestation {
+	let primary = if let Some(bundle) = external_attestation {
+		if let Some(parsed) = canonical_pmp {
+			if bundle.attested_sha256.as_deref() == Some(parsed.witness.executable_sha256.as_str())
+			{
+				diagnostics.push(format!(
+					"using explicit --attestation alongside matching on-chain canonical Program \
+					 Metadata witness ({})",
+					parsed.pda
+				));
+			} else {
+				diagnostics.push(format!(
+					"explicit --attestation overrides on-chain canonical Program Metadata witness \
+					 ({}) with a different executable hash",
+					parsed.pda
+				));
+			}
+		}
 		Some(bundle)
+	} else if let Some(parsed) = canonical_pmp {
+		Some(provenance_from_pmp(&parsed, true))
 	} else if let Some(parsed) = first_valid_witness {
 		Some(provenance_from_pmp(&parsed, false))
 	} else {
@@ -644,8 +692,9 @@ pub(crate) fn verify_program_with_executor(
 		}
 	};
 
+	let target_address = target_addr.to_string();
 	let independent_reproduction = build_independent_reproduction(
-		&options.target,
+		&target_address,
 		options.cluster.display_name(),
 		&deployed.executable_hash,
 		primary.as_ref(),
@@ -659,7 +708,7 @@ pub(crate) fn verify_program_with_executor(
 		mode: options.mode,
 		cluster: options.cluster.display_name().to_owned(),
 		target: VerdictTarget {
-			address: target_addr.to_string(),
+			address: target_address,
 			is_buffer: options.is_buffer,
 			loader: deployed.loader.as_str().to_owned(),
 			programdata_address: deployed.programdata_address.map(|a| a.to_string()),
@@ -865,6 +914,15 @@ fn read_attestation_file(path: &Path) -> Result<ExtractedProvenance, VerifyProgr
 				detail: error.to_string(),
 			}
 		})?;
+		let subject_matches =
+			record.subject.len() == 1 && record.subject[0].digest.sha256 == record.executable_hash;
+		if !is_hex_sha256(&record.executable_hash) || !subject_matches {
+			return Err(VerifyProgramError::InvalidAttestation {
+				path: path.to_path_buf(),
+				detail: "build record subject sha256 digest does not match executableHash"
+					.to_owned(),
+			});
+		}
 		return Ok(ExtractedProvenance {
 			status: ProvenanceStatus::ExternalBundle,
 			source: ProvenanceSource::AttestationBundle,
@@ -1022,17 +1080,19 @@ fn is_hex_sha256(value: &str) -> bool {
 }
 
 fn rebuild_spec_from_provenance(prov: &ExtractedProvenance) -> Option<RebuildSpec> {
-	let repository = prov.repository.as_ref()?.clone();
+	let repository = RepositoryUrl::from_str(prov.repository.as_deref()?).ok()?;
 	let revision = prov.revision.as_ref()?.clone();
 	if revision.len() != 40
 		|| !revision
 			.bytes()
 			.all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+		|| !is_safe_relative_repo_path(&prov.workspace_path)
+		|| !is_safe_relative_repo_path(&prov.program_path)
 	{
 		return None;
 	}
 	Some(RebuildSpec {
-		repository,
+		repository: repository.as_str().to_owned(),
 		revision,
 		workspace_path: prov.workspace_path.clone(),
 		program_path: prov.program_path.clone(),
@@ -1146,11 +1206,18 @@ fn build_independent_reproduction(
 
 	let repro = build_reproduce_instructions(&source, &inputs, &resolved, image_ref);
 	let docker_command = repro.steps.get(2).cloned();
-	let verify_hash_command = Some(format!(
-		"python3 -c 'import hashlib,pathlib; data=pathlib.Path(\"out/deploy/{}.so\").read_bytes()\
-		 .rstrip(b\"\\x00\"); assert hashlib.sha256(data).hexdigest() == \"{on_chain_sha256}\"'",
-		prov.library_name
-	));
+	let verify_hash_command = is_safe_library_name(&prov.library_name).then(|| {
+		let artifact_rel = match driver {
+			VerifyDriver::CargoBuildSbf => format!("out/deploy/{}.so", prov.library_name),
+			VerifyDriver::SbpfLinker => {
+				format!("out/bpfel-unknown-none/release/lib{}.so", prov.library_name)
+			}
+		};
+		format!(
+			"python3 -c 'import hashlib,pathlib; data=pathlib.Path(\"{artifact_rel}\").read_bytes()\
+			 .rstrip(b\"\\x00\"); assert hashlib.sha256(data).hexdigest() == \"{on_chain_sha256}\"'"
+		)
+	});
 
 	IndependentReproduction {
 		requires_pina: false,
@@ -1575,8 +1642,8 @@ mod tests {
 		listener.set_nonblocking(true).unwrap();
 		let port = listener.local_addr().unwrap().port();
 		let handle = thread::spawn(move || {
-			let deadline = Instant::now() + Duration::from_secs(3);
 			for body in responses {
+				let deadline = Instant::now() + Duration::from_secs(3);
 				let mut stream = loop {
 					match listener.accept() {
 						Ok((stream, _)) => {
@@ -1930,6 +1997,13 @@ mod tests {
 				.as_deref()
 				.unwrap()
 				.contains("bpfel-unknown-none")
+		);
+		assert!(
+			v3.independent_reproduction
+				.verify_hash_command
+				.as_deref()
+				.unwrap()
+				.contains("out/bpfel-unknown-none/release/libdemo.so")
 		);
 		assert_eq!(verdict_exit_code(&v3), 0);
 
@@ -2609,5 +2683,273 @@ exit 0
 		assert!(rendered_err.contains("Buffer    "));
 		err_verdict.mode = VerdictMode::Attestation;
 		assert!(render_trust_verdict_text(&err_verdict).contains("Mode      attestation"));
+	}
+
+	#[test]
+	fn hardens_paths_urls_attestation_precedence_and_reproduction_commands() {
+		assert!(is_safe_relative_repo_path("."));
+		assert!(is_safe_relative_repo_path("programs/demo"));
+		assert!(!is_safe_relative_repo_path(""));
+		assert!(!is_safe_relative_repo_path("../escape"));
+		assert!(!is_safe_relative_repo_path("/etc/passwd"));
+		assert!(!is_safe_relative_repo_path("programs\\demo"));
+
+		assert!(is_safe_library_name("demo_prog-1"));
+		assert!(is_safe_library_name(&"a".repeat(128)));
+		assert!(!is_safe_library_name(""));
+		assert!(!is_safe_library_name(&"a".repeat(129)));
+		assert!(!is_safe_library_name("bad\"quote"));
+
+		let dir = tempfile::tempdir().unwrap();
+		let elf = make_valid_elf(0x77);
+		let hash = executable_hash_bytes(&elf);
+		let prog = Address::new_from_array([30_u8; 32]);
+		let pd = Address::new_from_array([31_u8; 32]);
+		let (prog_rpc, pd_rpc) = make_upgradeable_program_rpc(&pd, None, &elf);
+		let dummy_opts = VerifyProgramOptions::new(
+			prog.to_string(),
+			false,
+			Cluster::from_str("mainnet").unwrap(),
+		);
+
+		// execute_git_hermetic_rebuild rejects traversal in either workspace_path or program_path.
+		let base_spec = RebuildSpec {
+			repository: "https://github.com/pina-rs/pina".to_owned(),
+			revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+			workspace_path: ".".to_owned(),
+			program_path: "programs/demo".to_owned(),
+			library_name: "demo".to_owned(),
+			features: Vec::new(),
+			default_features: true,
+			driver: None,
+			agave_version: None,
+			platform_tools_version: None,
+			sbpf_arch: None,
+			builder_image: None,
+		};
+		let mut bad_ws_spec = base_spec.clone();
+		bad_ws_spec.workspace_path = "../outside".to_owned();
+		assert!(matches!(
+			execute_git_hermetic_rebuild("git", &bad_ws_spec, &dummy_opts),
+			Err(VerifyProgramError::RebuildFailed {
+				step: "validate-paths",
+				..
+			})
+		));
+		let mut bad_prog_spec = base_spec;
+		bad_prog_spec.program_path = "/tmp/escape".to_owned();
+		assert!(matches!(
+			execute_git_hermetic_rebuild("git", &bad_prog_spec, &dummy_opts),
+			Err(VerifyProgramError::RebuildFailed {
+				step: "validate-paths",
+				..
+			})
+		));
+
+		// rebuild_spec_from_provenance rejects non-HTTPS repositories and unsafe paths.
+		let base_prov = provenance_from_pmp(
+			&ParsedPmpWitness {
+				pda: prog,
+				program: prog,
+				authority: None,
+				canonical: true,
+				mutable: false,
+				witness: make_witness(&prog, &hash),
+			},
+			true,
+		);
+		let mut file_repo_prov = base_prov.clone();
+		file_repo_prov.repository = Some("file:///tmp/evil".to_owned());
+		assert!(rebuild_spec_from_provenance(&file_repo_prov).is_none());
+
+		let mut flag_repo_prov = base_prov.clone();
+		flag_repo_prov.repository = Some("--upload-pack=evil".to_owned());
+		assert!(rebuild_spec_from_provenance(&flag_repo_prov).is_none());
+
+		let mut bad_ws_prov = base_prov.clone();
+		bad_ws_prov.workspace_path = "../outside".to_owned();
+		assert!(rebuild_spec_from_provenance(&bad_ws_prov).is_none());
+
+		let mut bad_pp_prov = base_prov.clone();
+		bad_pp_prov.program_path = "/etc/passwd".to_owned();
+		assert!(rebuild_spec_from_provenance(&bad_pp_prov).is_none());
+
+		// Unsafe library_name suppresses verify_hash_command to prevent shell/python injection.
+		let mut unsafe_lib_prov = base_prov;
+		unsafe_lib_prov.library_name = "evil\"); __import__('os').system('id')#".to_owned();
+		let catalog = crate::verify_toolchains::builtin_toolchain_catalog();
+		let tc = build_toolchain_dimension(Some(&unsafe_lib_prov), &catalog);
+		let repro = build_independent_reproduction(
+			&prog.to_string(),
+			"mainnet",
+			&hash,
+			Some(&unsafe_lib_prov),
+			&tc,
+		);
+		assert!(repro.verify_hash_command.is_none());
+
+		// read_attestation_file enforces build-record v2 subject/executableHash consistency.
+		let make_v2_doc = |exec_hash: &str, subjects: Value| {
+			json!({
+				"$schema": crate::verify_schema::BUILD_RECORD_SCHEMA_URI,
+				"schemaVersion": "2.0.0",
+				"_type": IN_TOTO_STATEMENT_TYPE,
+				"subject": subjects,
+				"predicateType": crate::verify_builder::PINA_SBF_PREDICATE_TYPE,
+				"predicate": {
+					"buildType": crate::verify_builder::PINA_SBF_BUILD_TYPE,
+					"builderId": "https://pina.rs/builders/pina-cli@0.25.1",
+					"builderImage": "ghcr.io/pina-rs/sbf-builder:v1.58-cbf4.6.0",
+					"containerRuntime": "docker",
+					"platform": "linux/amd64",
+					"network": "none",
+					"readOnlyRootfs": true,
+					"capDropAll": true,
+					"noNewPrivileges": true,
+					"sourceDateEpoch": "0"
+				},
+				"packageName": "demo",
+				"libraryName": "demo",
+				"executableHash": exec_hash,
+				"build": {
+					"mountPath": ".",
+					"workspacePath": ".",
+					"programPath": ".",
+					"libraryName": "demo",
+					"features": [],
+					"defaultFeatures": true,
+					"cargoLockSha256": "a".repeat(64)
+				},
+				"source": {
+					"repository": "https://github.com/pina-rs/pina",
+					"revision": "0123456789abcdef0123456789abcdef01234567",
+					"sourceTreeSha256": "b".repeat(64),
+					"dirty": false
+				},
+				"toolchain": {
+					"driver": "cargo-build-sbf",
+					"driverVersion": "4.6.0",
+					"agaveVersion": "4.4.2",
+					"platformToolsVersion": "v1.58",
+					"platformToolsSha256": null,
+					"sbpfArch": "v3",
+					"rustVersion": "1.95.0",
+					"builderImage": "ghcr.io/pina-rs/sbf-builder:v1.58-cbf4.6.0"
+				},
+				"buildTimeAudit": null,
+				"reproduce": null,
+				"diagnostics": []
+			})
+		};
+
+		let cases = [
+			("empty-subjects.json", hash.as_str(), json!([])),
+			(
+				"two-subjects.json",
+				hash.as_str(),
+				json!([
+					{ "name": "a.so", "digest": { "sha256": hash } },
+					{ "name": "b.so", "digest": { "sha256": hash } }
+				]),
+			),
+			(
+				"mismatched-subject.json",
+				hash.as_str(),
+				json!([{ "name": "demo.so", "digest": { "sha256": "f".repeat(64) } }]),
+			),
+			(
+				"bad-hex-hash.json",
+				"not-a-sha256",
+				json!([{ "name": "demo.so", "digest": { "sha256": "not-a-sha256" } }]),
+			),
+		];
+		for (name, exec_hash, subjects) in cases {
+			let path = dir.path().join(name);
+			let doc = make_v2_doc(exec_hash, subjects);
+			fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+			assert!(
+				matches!(
+					read_attestation_file(&path),
+					Err(VerifyProgramError::InvalidAttestation { .. })
+				),
+				"expected InvalidAttestation for {name}"
+			);
+		}
+
+		// Explicit --attestation takes precedence over on-chain canonical PMP (both matching & differing hashes).
+		let canon_bytes = make_pmp_bytes(&prog, None, true, &make_witness(&prog, &hash));
+		let failing_exec = MockRebuildExecutor {
+			response: Err("unused"),
+		};
+
+		let matching_att_path = dir.path().join("att-match.json");
+		let matching_doc = make_v2_doc(
+			&hash,
+			json!([{ "name": "demo.so", "digest": { "sha256": hash } }]),
+		);
+		fs::write(
+			&matching_att_path,
+			serde_json::to_vec(&matching_doc).unwrap(),
+		)
+		.unwrap();
+		let (url_m, hm) = spawn_mock_rpc(vec![
+			prog_rpc.clone(),
+			pd_rpc.clone(),
+			account_rpc(PMP_PROGRAM_ID, &canon_bytes),
+		]);
+		let ext_vsa_path = dir.path().join("ext.vsa.json");
+		let mut opts_m = VerifyProgramOptions::new(prog.to_string(), false, url_m.parse().unwrap());
+		opts_m.mode = VerdictMode::Attestation;
+		opts_m.attestation = Some(matching_att_path);
+		opts_m.emit_vsa = Some(ext_vsa_path.clone());
+		let vm =
+			verify_program_with_executor(&opts_m, Duration::from_secs(5), &failing_exec).unwrap();
+		hm.join().unwrap();
+		assert_eq!(vm.overall, VerdictOverall::PartiallyVerified);
+		assert_eq!(
+			vm.dimensions.provenance.status,
+			ProvenanceStatus::ExternalBundle
+		);
+		assert!(
+			vm.diagnostics
+				.iter()
+				.any(|d| d.contains("alongside matching"))
+		);
+		let ext_vsa: Value =
+			serde_json::from_str(&fs::read_to_string(&ext_vsa_path).unwrap()).unwrap();
+		assert_eq!(ext_vsa["predicate"]["verificationResult"], "PASSED");
+		assert_eq!(
+			ext_vsa["predicate"]["verifiedLevels"],
+			json!(["SOLANA_IMMUTABLE_PROGRAM"])
+		);
+
+		let diff_hash = "c".repeat(64);
+		let diff_att_path = dir.path().join("att-diff.json");
+		let diff_doc = make_v2_doc(
+			&diff_hash,
+			json!([{ "name": "demo.so", "digest": { "sha256": diff_hash } }]),
+		);
+		fs::write(&diff_att_path, serde_json::to_vec(&diff_doc).unwrap()).unwrap();
+		let (url_d, hd) = spawn_mock_rpc(vec![
+			prog_rpc,
+			pd_rpc,
+			account_rpc(PMP_PROGRAM_ID, &canon_bytes),
+		]);
+		let mut opts_d = VerifyProgramOptions::new(prog.to_string(), false, url_d.parse().unwrap());
+		opts_d.mode = VerdictMode::Attestation;
+		opts_d.attestation = Some(diff_att_path);
+		let vd =
+			verify_program_with_executor(&opts_d, Duration::from_secs(5), &failing_exec).unwrap();
+		hd.join().unwrap();
+		assert_eq!(vd.overall, VerdictOverall::Mismatch);
+		assert_eq!(
+			vd.dimensions.provenance.status,
+			ProvenanceStatus::ExternalBundle
+		);
+		assert!(
+			vd.diagnostics
+				.iter()
+				.any(|d| d.contains("overrides on-chain canonical"))
+		);
 	}
 }
