@@ -173,6 +173,12 @@ export const {constant}_COMPUTE_UNIT_LIMIT = {limit};
 /** The most compute units a transaction may request. */
 const MAX_COMPUTE_UNIT_LIMIT = {MAX_COMPUTE_UNIT_LIMIT};
 
+/** Default Transaction v1 compute unit limit when no measurement is recorded. */
+export const DEFAULT_V1_COMPUTE_UNIT_LIMIT = 200_000;
+
+/** Default Transaction v1 loaded accounts data size limit (64 MiB). */
+export const DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 67_108_864;
+
 /** Each measured instruction's discriminator and its recorded limit. */
 const COMPUTE_UNIT_LIMITS: ReadonlyArray<readonly [ReadonlyUint8Array, number]> = [
 {limits}
@@ -192,8 +198,8 @@ const COMPUTE_UNIT_LIMITS: ReadonlyArray<readonly [ReadonlyUint8Array, number]> 
  *
  * @example
  * ```ts
- * const limit = get{program_pascal}ComputeUnitLimit(instructions);
- * const message = setTransactionMessageComputeUnitLimit(limit, base);
+ * const v1Config = get{program_pascal}V1TransactionConfig(instructions);
+ * const message = setTransactionMessageConfig(v1Config, createTransactionMessage({{ version: 1 }}));
  * ```
  */
 export function get{program_pascal}ComputeUnitLimit(
@@ -225,6 +231,45 @@ export function get{program_pascal}ComputeUnitLimit(
 	}}
 
 	return counted ? Math.min(total, MAX_COMPUTE_UNIT_LIMIT) : undefined;
+}}
+
+/**
+ * Build a SIMD-0385 Transaction v1 resource configuration for `instructions`,
+ * ready to pass to `@solana/kit`'s `setTransactionMessageConfig`.
+ *
+ * Uses the recorded compute unit limit when every instruction for this program
+ * has a measurement, falling back to `DEFAULT_V1_COMPUTE_UNIT_LIMIT`, and
+ * sets `loadedAccountsDataSizeLimit` to `DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT`
+ * (64 MiB) so v1 transactions never default to zero.
+ */
+export function get{program_pascal}V1TransactionConfig(
+	instructions: ReadonlyArray<Pick<Instruction, "data" | "programAddress">>,
+	config: {{
+		programAddress?: Address;
+		loadedAccountsDataSizeLimit?: number;
+		heapSize?: number;
+		priorityFeeLamports?: bigint;
+	}} = {{}},
+): {{
+	computeUnitLimit: number;
+	loadedAccountsDataSizeLimit: number;
+	heapSize?: number;
+	priorityFeeLamports?: bigint;
+}} {{
+	const computeUnitLimit =
+		get{program_pascal}ComputeUnitLimit(instructions, config) ??
+		DEFAULT_V1_COMPUTE_UNIT_LIMIT;
+
+	return {{
+		computeUnitLimit,
+		loadedAccountsDataSizeLimit:
+			config.loadedAccountsDataSizeLimit ??
+			DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+		...(config.heapSize === undefined ? {{}} : {{ heapSize: config.heapSize }}),
+		...(config.priorityFeeLamports === undefined
+			? {{}}
+			: {{ priorityFeeLamports: config.priorityFeeLamports }}),
+	}};
 }}
 "#
 	);
@@ -623,6 +668,11 @@ mod tests {
 		assert!(js.contains("[new Uint8Array([1]), INCREMENT_COMPUTE_UNIT_LIMIT],"));
 		assert!(js.contains("import { COUNTER_PROGRAM_PROGRAM_ADDRESS } from \"./programs\";"));
 		assert!(js.contains("export function getCounterProgramComputeUnitLimit("));
+		assert!(js.contains("export const DEFAULT_V1_COMPUTE_UNIT_LIMIT = 200_000;"));
+		assert!(
+			js.contains("export const DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 67_108_864;")
+		);
+		assert!(js.contains("export function getCounterProgramV1TransactionConfig("));
 		assert!(!js.contains("CLOSE_"));
 
 		let dart = dart_module("counterProgram", &budgets)

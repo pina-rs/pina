@@ -72,9 +72,12 @@ fn cli_initializes_increments_and_fetches_against_surfpool()
 		.args(&["increment", "--simulate", "--compute-unit-limit", "200"])
 		.run()
 		.expect_err("a 200 unit budget cannot cover increment");
+	let starved_msg = starved.to_string();
 	assert!(
-		starved.to_string().contains("exceeded CUs meter"),
-		"the override must reach the transaction, got: {starved}"
+		starved_msg.contains("exceeded CUs meter")
+			|| starved_msg.contains("Computational budget exceeded")
+			|| starved_msg.contains("ComputationalBudgetExceeded"),
+		"the override must reach the transaction, got: {starved_msg}"
 	);
 
 	// counter-program-cli fetch counter-state --url <surfnet> --keypair <payer> \

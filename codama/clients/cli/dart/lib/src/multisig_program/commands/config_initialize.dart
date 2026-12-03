@@ -15,17 +15,8 @@ final class ConfigInitializeCommand extends Command<void> {
       ..addOption('bump', mandatory: true, help: "bump")
       ..addOption('treasury', mandatory: true, help: "treasury")
       ..addOption('creation_fee', mandatory: true, help: "creationFee")
-      ..addOption(
-        'program_config',
-        mandatory: false,
-        help: "The program_config account [default: derived]",
-      )
-      ..addOption(
-        'program_data',
-        mandatory: true,
-        help:
-            "Canonical loader-owned `ProgramData` authenticating the initial authority",
-      );
+      ..addOption('program_config', mandatory: false, help: "The program_config account [default: derived]")
+      ..addOption('program_data', mandatory: true, help: "Canonical loader-owned `ProgramData` authenticating the initial authority");
   }
 
   @override
@@ -42,18 +33,12 @@ final class ConfigInitializeCommand extends Command<void> {
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
         : (await findProgramConfigPda(
-            programAddress: context.programAddress,
-          )).$1;
-    final programData = pubkey(
-      '--program-data',
-      results['program_data']! as String,
-    );
+          programAddress: context.programAddress,
+        )).$1;
+    final programData = pubkey('--program-data', results['program_data']! as String);
     final bumpValue = integer('--bump', results['bump']! as String);
     final treasuryValue = pubkey('--treasury', results['treasury']! as String);
-    final creationFeeValue = bigInteger(
-      '--creation-fee',
-      results['creation_fee']! as String,
-    );
+    final creationFeeValue = bigInteger('--creation-fee', results['creation_fee']! as String);
     final instruction = getConfigInitializeInstruction(
       programAddress: context.programAddress,
       authority: authority,
@@ -64,8 +49,6 @@ final class ConfigInitializeCommand extends Command<void> {
       treasury: treasuryValue,
       creationFee: creationFeeValue,
     );
-    await context.send([
-      instruction,
-    ], recordedLimit: configInitializeComputeUnitLimit);
+    await context.send([instruction], recordedLimit: configInitializeComputeUnitLimit);
   }
 }

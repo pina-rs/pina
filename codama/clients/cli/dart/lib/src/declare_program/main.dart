@@ -8,40 +8,38 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-      'declare-program-cli',
-      "Anchor `declare-program` parity example ported to pina.\n\nThis adaptation focuses on the core behavior that maps to pina directly:\nvalidating that an \"external program\" account matches an expected program\nID before executing cross-program logic.",
-    )
+    'declare-program-cli',
+    "Anchor `declare-program` parity example ported to pina.\n\nThis adaptation focuses on the core behavior that maps to pina directly:\nvalidating that an \"external program\" account matches an expected program\nID before executing cross-program logic.",
+  )
     ..argParser.addOption(
-      'url',
-      abbr: 'u',
-      defaultsTo: 'devnet',
-      help:
-          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-    )
+        'url',
+        abbr: 'u',
+        defaultsTo: 'devnet',
+        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+      )
     ..argParser.addOption(
-      'keypair',
-      abbr: 'k',
-      defaultsTo: '~/.config/solana/id.json',
-      help: 'Payer keypair JSON file.',
-    )
+        'keypair',
+        abbr: 'k',
+        defaultsTo: '~/.config/solana/id.json',
+        help: 'Payer keypair JSON file.',
+      )
     ..argParser.addOption(
-      'program-id',
-      help: 'Override the on-chain program address.',
-    )
+        'program-id',
+        help: 'Override the on-chain program address.',
+      )
     ..argParser.addFlag(
-      'simulate',
-      help: 'Simulate the transaction and print logs instead of sending.',
-    )
+        'simulate',
+        help: 'Simulate the transaction and print logs instead of sending.',
+      )
     ..argParser.addFlag(
-      'json',
-      negatable: false,
-      help: 'Print machine-readable JSON output.',
-    )
+        'json',
+        negatable: false,
+        help: 'Print machine-readable JSON output.',
+      )
     ..argParser.addOption(
-      'compute-unit-limit',
-      valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
-    )
+        'compute-unit-limit',
+        valueHelp: 'units',
+        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
     ..addCommand(ValidateExternalProgramCommand());
 }

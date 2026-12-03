@@ -37,8 +37,6 @@ final class ProposalRejectCommand extends Command<void> {
       member: member,
       clock: clock,
     );
-    await context.send([
-      instruction,
-    ], recordedLimit: proposalRejectComputeUnitLimit);
+    await context.send([instruction], recordedLimit: proposalRejectComputeUnitLimit);
   }
 }

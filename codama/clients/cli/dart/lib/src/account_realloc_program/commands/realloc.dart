@@ -13,19 +13,14 @@ final class ReallocCommand extends Command<void> {
   ReallocCommand() {
     argParser
       ..addOption('len', mandatory: true, help: "len")
-      ..addOption(
-        'sample',
-        mandatory: false,
-        help: "The sample account [default: derived]",
-      );
+      ..addOption('sample', mandatory: false, help: "The sample account [default: derived]");
   }
 
   @override
   String get name => 'realloc';
 
   @override
-  String get description =>
-      "Resizes the complete account-data buffer to `len` bytes.  `len` must equal `Sample::projected_bytes` for an active value count.";
+  String get description => "Resizes the complete account-data buffer to `len` bytes.  `len` must equal `Sample::projected_bytes` for an active value count.";
 
   @override
   Future<void> run() async {
@@ -35,9 +30,9 @@ final class ReallocCommand extends Command<void> {
     final sample = (results['sample'] as String?) != null
         ? pubkey('--sample', results['sample']! as String)
         : (await findSamplePda(
-            seeds: SampleSeeds(authority: authority),
-            programAddress: context.programAddress,
-          )).$1;
+          seeds: SampleSeeds(authority: authority),
+          programAddress: context.programAddress,
+        )).$1;
     final lenValue = integer('--len', results['len']! as String);
     final instruction = getReallocInstruction(
       programAddress: context.programAddress,

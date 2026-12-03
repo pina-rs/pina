@@ -9,7 +9,8 @@ import 'package:pina_codama_clients/events_program.dart';
 
 final class InitializeCommand extends Command<void> {
   InitializeCommand() {
-    argParser;
+    argParser
+;
   }
 
   @override
@@ -20,13 +21,13 @@ final class InitializeCommand extends Command<void> {
 
   @override
   Future<void> run() async {
+
     final context = await createContext(globalResults!);
+
 
     final instruction = getInitializeInstruction(
       programAddress: context.programAddress,
     );
-    await context.send([
-      instruction,
-    ], recordedLimit: initializeComputeUnitLimit);
+    await context.send([instruction], recordedLimit: initializeComputeUnitLimit);
   }
 }

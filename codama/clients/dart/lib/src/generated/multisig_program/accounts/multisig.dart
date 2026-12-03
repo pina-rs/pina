@@ -1,6 +1,7 @@
 // Auto-generated. Do not edit.
 // ignore_for_file: type=lint
 
+
 import '../pina_pod_codecs.dart';
 import 'dart:typed_data';
 
@@ -11,6 +12,7 @@ import 'package:solana_kit_codecs_core/solana_kit_codecs_core.dart';
 import 'package:solana_kit_codecs_data_structures/solana_kit_codecs_data_structures.dart';
 import 'package:solana_kit_codecs_numbers/solana_kit_codecs_numbers.dart';
 import 'package:solana_kit_errors/solana_kit_errors.dart';
+
 
 @immutable
 class Multisig {
@@ -28,8 +30,9 @@ class Multisig {
     required this.memberRoster,
     required this.memberPermissions,
     required this.memberGenerations,
-  }) : discriminator = 2,
-       migrationVersion = 0;
+  }) :
+      discriminator = 2,
+      migrationVersion = 0;
 
   final int discriminator;
   final int migrationVersion;
@@ -69,28 +72,12 @@ class Multisig {
           memberGenerations == other.memberGenerations;
 
   @override
-  int get hashCode => Object.hash(
-    discriminator,
-    migrationVersion,
-    bump,
-    createKey,
-    configAuthority,
-    rentCollector,
-    threshold,
-    timelock,
-    ttl,
-    transactionIndex,
-    staleTransactionIndex,
-    memberGeneration,
-    memberRoster,
-    memberPermissions,
-    memberGenerations,
-  );
+  int get hashCode => Object.hash(discriminator, migrationVersion, bump, createKey, configAuthority, rentCollector, threshold, timelock, ttl, transactionIndex, staleTransactionIndex, memberGeneration, memberRoster, memberPermissions, memberGenerations);
 
   @override
-  String toString() =>
-      'Multisig(discriminator: $discriminator, migrationVersion: $migrationVersion, bump: $bump, createKey: $createKey, configAuthority: $configAuthority, rentCollector: $rentCollector, threshold: $threshold, timelock: $timelock, ttl: $ttl, transactionIndex: $transactionIndex, staleTransactionIndex: $staleTransactionIndex, memberGeneration: $memberGeneration, memberRoster: $memberRoster, memberPermissions: $memberPermissions, memberGenerations: $memberGenerations)';
+  String toString() => 'Multisig(discriminator: $discriminator, migrationVersion: $migrationVersion, bump: $bump, createKey: $createKey, configAuthority: $configAuthority, rentCollector: $rentCollector, threshold: $threshold, timelock: $timelock, ttl: $ttl, transactionIndex: $transactionIndex, staleTransactionIndex: $staleTransactionIndex, memberGeneration: $memberGeneration, memberRoster: $memberRoster, memberPermissions: $memberPermissions, memberGenerations: $memberGenerations)';
 }
+
 
 Encoder<Multisig> getMultisigEncoder() {
   final structEncoder = getStructEncoder(<(String, Encoder<Object?>)>[
@@ -106,63 +93,9 @@ Encoder<Multisig> getMultisigEncoder() {
     ('transactionIndex', getU64Encoder()),
     ('staleTransactionIndex', getU64Encoder()),
     ('memberGeneration', getU32Encoder()),
-    (
-      'memberRoster',
-      offsetEncoder(
-        getPinaPodBoundedArrayEncoder(
-          getArrayEncoder(
-            transformEncoder(getU8Encoder(), (int value) => value),
-            size: PrefixedArraySize(
-              offsetEncoder(
-                offsetEncoder(
-                  getU16Encoder(),
-                  OffsetConfig(preOffset: (scope) => 129),
-                ),
-                OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-              ),
-            ),
-          ),
-          512,
-        ),
-        OffsetConfig(preOffset: (scope) => scope.preOffset + 4),
-      ),
-    ),
-    (
-      'memberPermissions',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(
-            offsetEncoder(
-              offsetEncoder(
-                getU8Encoder(),
-                OffsetConfig(preOffset: (scope) => 131),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-          ),
-        ),
-        16,
-      ),
-    ),
-    (
-      'memberGenerations',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU32Encoder(), (int value) => value),
-          size: PrefixedArraySize(
-            offsetEncoder(
-              offsetEncoder(
-                getU8Encoder(),
-                OffsetConfig(preOffset: (scope) => 132),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-          ),
-        ),
-        16,
-      ),
-    ),
+    ('memberRoster', offsetEncoder(getPinaPodBoundedArrayEncoder(getArrayEncoder(transformEncoder(getU8Encoder(), (int value) => value), size: PrefixedArraySize(offsetEncoder(offsetEncoder(getU16Encoder(), OffsetConfig(preOffset: (scope) => 129)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))), 512), OffsetConfig(preOffset: (scope) => scope.preOffset + 4))),
+    ('memberPermissions', getPinaPodBoundedArrayEncoder(getArrayEncoder(transformEncoder(getU8Encoder(), (int value) => value), size: PrefixedArraySize(offsetEncoder(offsetEncoder(getU8Encoder(), OffsetConfig(preOffset: (scope) => 131)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))), 16)),
+    ('memberGenerations', getPinaPodBoundedArrayEncoder(getArrayEncoder(transformEncoder(getU32Encoder(), (int value) => value), size: PrefixedArraySize(offsetEncoder(offsetEncoder(getU8Encoder(), OffsetConfig(preOffset: (scope) => 132)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))), 16)),
   ]);
 
   return transformEncoder(
@@ -201,105 +134,26 @@ Decoder<Multisig> getMultisigDecoder() {
     ('transactionIndex', getU64Decoder()),
     ('staleTransactionIndex', getU64Decoder()),
     ('memberGeneration', getU32Decoder()),
-    (
-      'memberRoster',
-      offsetDecoder(
-        getPinaPodBoundedArrayDecoder(
-          getArrayDecoder(
-            getU8Decoder(),
-            size: PrefixedArraySize(
-              offsetDecoder(
-                offsetDecoder(
-                  getU16Decoder(),
-                  OffsetConfig(preOffset: (scope) => 129),
-                ),
-                OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-              ),
-            ),
-          ),
-          getPinaPodBoundedCountDecoder(
-            offsetDecoder(
-              offsetDecoder(
-                getU16Decoder(),
-                OffsetConfig(preOffset: (scope) => 129),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-            512,
-          ),
-          512,
-        ),
-        OffsetConfig(preOffset: (scope) => scope.preOffset + 4),
-      ),
-    ),
-    (
-      'memberPermissions',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(
-            offsetDecoder(
-              offsetDecoder(
-                getU8Decoder(),
-                OffsetConfig(preOffset: (scope) => 131),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-          ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU8Decoder(),
-              OffsetConfig(preOffset: (scope) => 131),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          16,
-        ),
-        16,
-      ),
-    ),
-    (
-      'memberGenerations',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU32Decoder(),
-          size: PrefixedArraySize(
-            offsetDecoder(
-              offsetDecoder(
-                getU8Decoder(),
-                OffsetConfig(preOffset: (scope) => 132),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-          ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU8Decoder(),
-              OffsetConfig(preOffset: (scope) => 132),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          16,
-        ),
-        16,
-      ),
-    ),
+    ('memberRoster', offsetDecoder(getPinaPodBoundedArrayDecoder(getArrayDecoder(getU8Decoder(), size: PrefixedArraySize(offsetDecoder(offsetDecoder(getU16Decoder(), OffsetConfig(preOffset: (scope) => 129)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))), getPinaPodBoundedCountDecoder(offsetDecoder(offsetDecoder(getU16Decoder(), OffsetConfig(preOffset: (scope) => 129)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)), 512), 512), OffsetConfig(preOffset: (scope) => scope.preOffset + 4))),
+    ('memberPermissions', getPinaPodBoundedArrayDecoder(getArrayDecoder(getU8Decoder(), size: PrefixedArraySize(offsetDecoder(offsetDecoder(getU8Decoder(), OffsetConfig(preOffset: (scope) => 131)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))), getPinaPodBoundedCountDecoder(offsetDecoder(offsetDecoder(getU8Decoder(), OffsetConfig(preOffset: (scope) => 131)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)), 16), 16)),
+    ('memberGenerations', getPinaPodBoundedArrayDecoder(getArrayDecoder(getU32Decoder(), size: PrefixedArraySize(offsetDecoder(offsetDecoder(getU8Decoder(), OffsetConfig(preOffset: (scope) => 132)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))), getPinaPodBoundedCountDecoder(offsetDecoder(offsetDecoder(getU8Decoder(), OffsetConfig(preOffset: (scope) => 132)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)), 16), 16)),
   ]);
 
   Never throwInvalidByteLength(int expected, int bytesLength) {
-    throw SolanaError(SolanaErrorCode.codecsInvalidByteLength, {
-      'codecDescription': 'multisig account decoder',
-      'expected': expected,
-      'bytesLength': bytesLength,
-    });
+    throw SolanaError(
+      SolanaErrorCode.codecsInvalidByteLength,
+      {
+        'codecDescription': 'multisig account decoder',
+        'expected': expected,
+        'bytesLength': bytesLength,
+      },
+    );
   }
 
   (Multisig, int) readTopLevel(Uint8List bytes, int offset) {
-    getConstantDecoder(getU8Encoder().encode(2)).read(bytes, offset + 0);
+    getConstantDecoder(
+      getU8Encoder().encode(2),
+    ).read(bytes, offset + 0);
     final (storedMigrationVersion, _) = getU8Decoder().read(bytes, offset + 1);
     if (storedMigrationVersion != 0) {
       throw StateError(
@@ -312,35 +166,36 @@ Decoder<Multisig> getMultisigDecoder() {
 
     return (
       Multisig(
-        bump: map['bump']! as int,
-        createKey: map['createKey']! as Address,
-        configAuthority: map['configAuthority']! as Address,
-        rentCollector: map['rentCollector']! as Address,
-        threshold: map['threshold']! as int,
-        timelock: map['timelock']! as int,
-        ttl: map['ttl']! as int,
-        transactionIndex: map['transactionIndex']! as BigInt,
-        staleTransactionIndex: map['staleTransactionIndex']! as BigInt,
-        memberGeneration: map['memberGeneration']! as int,
-        memberRoster: map['memberRoster']! as List<int>,
-        memberPermissions: map['memberPermissions']! as List<int>,
-        memberGenerations: map['memberGenerations']! as List<int>,
+      bump: map['bump']! as int,
+      createKey: map['createKey']! as Address,
+      configAuthority: map['configAuthority']! as Address,
+      rentCollector: map['rentCollector']! as Address,
+      threshold: map['threshold']! as int,
+      timelock: map['timelock']! as int,
+      ttl: map['ttl']! as int,
+      transactionIndex: map['transactionIndex']! as BigInt,
+      staleTransactionIndex: map['staleTransactionIndex']! as BigInt,
+      memberGeneration: map['memberGeneration']! as int,
+      memberRoster: map['memberRoster']! as List<int>,
+      memberPermissions: map['memberPermissions']! as List<int>,
+      memberGenerations: map['memberGenerations']! as List<int>,
       ),
       newOffset,
     );
   }
 
   return switch (structDecoder) {
-    FixedSizeDecoder<Map<String, Object?>>() => FixedSizeDecoder<Multisig>(
-      fixedSize: structDecoder.fixedSize,
-      read: (bytes, offset) {
-        final bytesLength = bytes.length - offset;
-        if (bytesLength < structDecoder.fixedSize) {
-          throwInvalidByteLength(structDecoder.fixedSize, bytesLength);
-        }
-        return readTopLevel(bytes, offset);
-      },
-    ),
+    FixedSizeDecoder<Map<String, Object?>>() =>
+      FixedSizeDecoder<Multisig>(
+        fixedSize: structDecoder.fixedSize,
+        read: (bytes, offset) {
+          final bytesLength = bytes.length - offset;
+          if (bytesLength < structDecoder.fixedSize) {
+            throwInvalidByteLength(structDecoder.fixedSize, bytesLength);
+          }
+          return readTopLevel(bytes, offset);
+        },
+      ),
     VariableSizeDecoder<Map<String, Object?>>() =>
       VariableSizeDecoder<Multisig>(
         read: readTopLevel,
@@ -365,11 +220,11 @@ const int multisigMigrationVersion = 0;
 /// than this client's schema — exactly the accounts [getMigrateInstruction]
 /// can bring current. Decoding reports every other mismatch.
 bool multisigNeedsMigration(List<int> data) {
-  if (data.length < 2) {
-    return false;
-  }
-  if (data[0] != 2) {
-    return false;
-  }
-  return data[1] < 0;
+	if (data.length < 2) {
+		return false;
+	}
+	if (data[0] != 2) {
+		return false;
+	}
+	return data[1] < 0;
 }

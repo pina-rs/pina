@@ -1,6 +1,7 @@
 // Auto-generated. Do not edit.
 // ignore_for_file: type=lint
 
+
 import 'dart:typed_data';
 
 import 'package:solana_kit_addresses/solana_kit_addresses.dart';
@@ -11,13 +12,15 @@ import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 
 import '../instructions/instructions.dart';
 
+
 /// The address of the UpstreamBpfProgram program.
-const upstreamBpfProgramProgramAddress = Address(
-  '2oYypU3qZSK14274jeqP8XXGmXWn6Zhf4RRpLSDGURmk',
-);
+const upstreamBpfProgramProgramAddress = Address('2oYypU3qZSK14274jeqP8XXGmXWn6Zhf4RRpLSDGURmk');
 
 /// Known instructions for the UpstreamBpfProgram program.
-enum UpstreamBpfProgramInstruction { hello, ping }
+enum UpstreamBpfProgramInstruction {
+  hello,
+  ping,
+}
 
 /// Identifies the type of a UpstreamBpfProgram instruction.
 UpstreamBpfProgramInstruction identifyUpstreamBpfProgramInstruction(
@@ -30,10 +33,13 @@ UpstreamBpfProgramInstruction identifyUpstreamBpfProgramInstruction(
     return UpstreamBpfProgramInstruction.ping;
   }
 
-  throw SolanaError(SolanaErrorCode.programClientsFailedToIdentifyInstruction, {
-    'instructionData': data,
-    'programName': 'upstreamBpfProgram',
-  });
+  throw SolanaError(
+    SolanaErrorCode.programClientsFailedToIdentifyInstruction,
+    {
+      'instructionData': data,
+      'programName': 'upstreamBpfProgram',
+    },
+  );
 }
 
 /// A parsed instruction from the UpstreamBpfProgram program.
@@ -46,7 +52,7 @@ sealed class ParsedUpstreamBpfProgramInstruction {
 /// A parsed Hello instruction.
 final class ParsedHello extends ParsedUpstreamBpfProgramInstruction {
   const ParsedHello({required this.data})
-    : super(UpstreamBpfProgramInstruction.hello);
+      : super(UpstreamBpfProgramInstruction.hello);
 
   final HelloInstructionData data;
 }
@@ -54,7 +60,7 @@ final class ParsedHello extends ParsedUpstreamBpfProgramInstruction {
 /// A parsed Ping instruction.
 final class ParsedPing extends ParsedUpstreamBpfProgramInstruction {
   const ParsedPing({required this.data})
-    : super(UpstreamBpfProgramInstruction.ping);
+      : super(UpstreamBpfProgramInstruction.ping);
 
   final PingInstructionData data;
 }

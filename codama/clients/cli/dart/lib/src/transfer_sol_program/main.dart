@@ -8,41 +8,39 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-      'transfer-sol-program-cli',
-      "Transfer SOL — demonstrates CPI and direct lamport transfers with pina.\n\nThis example shows two ways to move SOL between accounts:\n\n1. **CPI Transfer** (`TransferInstruction::CpiTransfer`) — calls the system\nprogram's `Transfer` instruction via Cross-Program Invocation. This is\nthe standard approach when the sender is an externally-owned account (a\nwallet). Requires the system program account in the transaction.\n\n2. **Direct Transfer** (`TransferInstruction::DirectTransfer`) — directly\nmanipulates lamport balances using pina's `LamportTransfer` trait. This\nworks **only when the sender is owned by this program**, since only the\nowning program may debit an account's lamports.\n\n## Key pina features demonstrated\n\n- **Instruction data payloads** — the `#[instruction]` macro creates\nzero-copy structs with a discriminator and typed fields (`PodU64`).\n- **`system::instructions::Transfer`** — pina re-exports pinocchio-system's\nstruct-based CPI helpers.\n- **`LamportTransfer` trait** — `account.send_owned(&ID, lamports, recipient)` for\nprogram-owned account transfers without CPI.\n- **Custom error types** — `#[error]` macro for program-specific errors with\nautomatic `ProgramError::Custom` conversion.",
-    )
+    'transfer-sol-program-cli',
+    "Transfer SOL — demonstrates CPI and direct lamport transfers with pina.\n\nThis example shows two ways to move SOL between accounts:\n\n1. **CPI Transfer** (`TransferInstruction::CpiTransfer`) — calls the system\nprogram's `Transfer` instruction via Cross-Program Invocation. This is\nthe standard approach when the sender is an externally-owned account (a\nwallet). Requires the system program account in the transaction.\n\n2. **Direct Transfer** (`TransferInstruction::DirectTransfer`) — directly\nmanipulates lamport balances using pina's `LamportTransfer` trait. This\nworks **only when the sender is owned by this program**, since only the\nowning program may debit an account's lamports.\n\n## Key pina features demonstrated\n\n- **Instruction data payloads** — the `#[instruction]` macro creates\nzero-copy structs with a discriminator and typed fields (`PodU64`).\n- **`system::instructions::Transfer`** — pina re-exports pinocchio-system's\nstruct-based CPI helpers.\n- **`LamportTransfer` trait** — `account.send_owned(&ID, lamports, recipient)` for\nprogram-owned account transfers without CPI.\n- **Custom error types** — `#[error]` macro for program-specific errors with\nautomatic `ProgramError::Custom` conversion.",
+  )
     ..argParser.addOption(
-      'url',
-      abbr: 'u',
-      defaultsTo: 'devnet',
-      help:
-          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-    )
+        'url',
+        abbr: 'u',
+        defaultsTo: 'devnet',
+        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+      )
     ..argParser.addOption(
-      'keypair',
-      abbr: 'k',
-      defaultsTo: '~/.config/solana/id.json',
-      help: 'Payer keypair JSON file.',
-    )
+        'keypair',
+        abbr: 'k',
+        defaultsTo: '~/.config/solana/id.json',
+        help: 'Payer keypair JSON file.',
+      )
     ..argParser.addOption(
-      'program-id',
-      help: 'Override the on-chain program address.',
-    )
+        'program-id',
+        help: 'Override the on-chain program address.',
+      )
     ..argParser.addFlag(
-      'simulate',
-      help: 'Simulate the transaction and print logs instead of sending.',
-    )
+        'simulate',
+        help: 'Simulate the transaction and print logs instead of sending.',
+      )
     ..argParser.addFlag(
-      'json',
-      negatable: false,
-      help: 'Print machine-readable JSON output.',
-    )
+        'json',
+        negatable: false,
+        help: 'Print machine-readable JSON output.',
+      )
     ..argParser.addOption(
-      'compute-unit-limit',
-      valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
-    )
+        'compute-unit-limit',
+        valueHelp: 'units',
+        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
     ..addCommand(CpiTransferCommand())
     ..addCommand(DirectTransferCommand());
 }

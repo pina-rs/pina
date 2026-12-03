@@ -12,25 +12,15 @@ import 'package:pina_codama_clients/counter_program.dart';
 final class InitializeCommand extends Command<void> {
   InitializeCommand() {
     argParser
-      ..addOption(
-        'bump',
-        mandatory: true,
-        help: "The PDA bump seed, computed off-chain.",
-      )
-      ..addOption(
-        'counter',
-        mandatory: false,
-        help:
-            "The counter PDA account (must be empty — not yet created) [default: derived]",
-      );
+      ..addOption('bump', mandatory: true, help: "The PDA bump seed, computed off-chain.")
+      ..addOption('counter', mandatory: false, help: "The counter PDA account (must be empty — not yet created) [default: derived]");
   }
 
   @override
   String get name => 'initialize';
 
   @override
-  String get description =>
-      "Instruction data for `Initialize`.  Contains the PDA bump seed so the client can pass a pre-computed bump (avoids the cost of `find_program_address` on-chain).";
+  String get description => "Instruction data for `Initialize`.  Contains the PDA bump seed so the client can pass a pre-computed bump (avoids the cost of `find_program_address` on-chain).";
 
   @override
   Future<void> run() async {
@@ -40,9 +30,9 @@ final class InitializeCommand extends Command<void> {
     final counter = (results['counter'] as String?) != null
         ? pubkey('--counter', results['counter']! as String)
         : (await findCounterPda(
-            seeds: CounterSeeds(authority: authority),
-            programAddress: context.programAddress,
-          )).$1;
+          seeds: CounterSeeds(authority: authority),
+          programAddress: context.programAddress,
+        )).$1;
     final bumpValue = integer('--bump', results['bump']! as String);
     final instruction = getInitializeInstruction(
       programAddress: context.programAddress,
@@ -51,8 +41,6 @@ final class InitializeCommand extends Command<void> {
       systemProgram: Address("11111111111111111111111111111111"),
       bump: bumpValue,
     );
-    await context.send([
-      instruction,
-    ], recordedLimit: initializeComputeUnitLimit);
+    await context.send([instruction], recordedLimit: initializeComputeUnitLimit);
   }
 }

@@ -9,18 +9,19 @@ import 'package:pina_codama_clients/upstream_bpf_program.dart';
 
 final class HelloCommand extends Command<void> {
   HelloCommand() {
-    argParser;
+    argParser
+;
   }
 
   @override
   String get name => 'hello';
 
   @override
-  String get description =>
-      "Greeting request: only the discriminator byte, no payload.";
+  String get description => "Greeting request: only the discriminator byte, no payload.";
 
   @override
   Future<void> run() async {
+
     final context = await createContext(globalResults!);
     final user = context.payerAddress;
 

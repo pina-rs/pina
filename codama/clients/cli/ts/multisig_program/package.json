@@ -11,7 +11,7 @@
 		"start": "tsx src/main.ts"
 	},
 	"dependencies": {
-		"@solana/kit": "^8.0.0",
+		"@solana/kit": "^8.6.0",
 		"commander": "^15.0.0"
 	},
 	"devDependencies": {
