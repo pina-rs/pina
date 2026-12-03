@@ -1201,7 +1201,13 @@ fn verified_relative_path(value: &str) -> Result<String, VerifyError> {
 
 struct ValidatedKeypair {
 	address: Address,
+	signing_key: SigningKey,
 	contents: Vec<u8>,
+}
+
+pub(crate) fn read_signing_keypair(path: &Path) -> Result<(Address, SigningKey), VerifyError> {
+	let kp = read_keypair(path)?;
+	Ok((kp.address, kp.signing_key))
 }
 
 fn read_keypair(path: &Path) -> Result<ValidatedKeypair, VerifyError> {
@@ -1232,6 +1238,7 @@ fn read_keypair(path: &Path) -> Result<ValidatedKeypair, VerifyError> {
 
 	Ok(ValidatedKeypair {
 		address: Address::new_from_array(expected_public),
+		signing_key,
 		contents,
 	})
 }
@@ -1672,7 +1679,7 @@ fn skip_bytes(bytes: &[u8], offset: &mut usize, len: usize) -> Result<(), ()> {
 /// empty lookup list; loaded-address extensions are out of scope for this
 /// export boundary). Semantic expectations (program ids, instruction counts)
 /// remain the operator's judgement recorded alongside the export.
-fn validate_transaction_wire(bytes: &[u8]) -> Result<(), ()> {
+pub(crate) fn validate_transaction_wire(bytes: &[u8]) -> Result<(), ()> {
 	let mut offset = 0;
 	let signature_count = read_compact_u16(bytes, &mut offset)?;
 	if signature_count == 0 || signature_count > 16 {
@@ -1743,7 +1750,7 @@ fn validate_transaction_wire(bytes: &[u8]) -> Result<(), ()> {
 	Ok(())
 }
 
-fn write_export(path: &Path, contents: &[u8]) -> Result<(), VerifyError> {
+pub(crate) fn write_export(path: &Path, contents: &[u8]) -> Result<(), VerifyError> {
 	let mut file = AtomicWriteFile::open(path).map_err(|source| {
 		VerifyError::WriteExport {
 			path: path.to_path_buf(),

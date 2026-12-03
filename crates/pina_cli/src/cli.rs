@@ -1897,11 +1897,16 @@ Output and status:
 		json: bool,
 	},
 
-	/// Build from an immutable repository revision and record verification metadata.
+	/// Anchor a verified build record on-chain (or export an unsigned transaction).
 	///
-	/// This writes on-chain state after the official repository build matches the
-	/// deployed executable. The authority signs and pays transaction fees because
-	/// solana-verify 0.5.2 does not support a separate payer.
+	/// By default, Pina verifies that the build record's executable hash matches
+	/// the deployed program over JSON-RPC and writes a compact, zlib-compressed
+	/// `pina-verify` witness to Solana's Program Metadata Program without
+	/// requiring `solana-verify` or Node.js. Supports separate `--payer`,
+	/// `--priority-fee`, third-party `--non-canonical` witnesses, legacy
+	/// `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass
+	/// `--solana-verify` on `pina verify` to use the legacy `solana-verify 0.5.2`
+	/// repository-rebuild flow instead.
 	#[command(after_help = r#"Examples:
   pina verify record --program-id <ADDRESS> --cluster devnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
@@ -1909,20 +1914,24 @@ Output and status:
 
   pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
-    --authority ./upgrade-authority.json --yes --acknowledge-mainnet
+    --authority ./upgrade-authority.json --payer ./fee-payer.json \
+    --priority-fee 10000 --yes --acknowledge-mainnet
 
   pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --export <MULTISIG_ADDRESS> --output ./verification.tx \
     --export-encoding base64
 
+  pina verify record --program-id <ADDRESS> --cluster devnet \
+    --build-record ./target/pina/verifiable/my_program-<HASH>.json \
+    --authority ./auditor.json --non-canonical --yes
+
 Safety:
   The build record binds the validated artifact hash to its public repository,
-  full revision, build paths, library, and Cargo features. Interactive recording
+  full revision, toolchain pins, and Cargo inputs. Interactive recording
   requires typing `record`; automation requires --yes. Submissions to mainnet and
   unknown remote RPC origins additionally require --acknowledge-mainnet. Export
-  never submits or rebuilds the repository; remote verification begins only after
-  the exported transaction is submitted. Export does not require that acknowledgement."#)]
+  never submits a transaction and does not require that acknowledgement."#)]
 	Record {
 		/// Deployed program address.
 		#[arg(long, value_name = "ADDRESS")]
@@ -1936,9 +1945,25 @@ Safety:
 		#[arg(long, value_name = "FILE")]
 		build_record: PathBuf,
 
-		/// Upgrade-authority keypair. It also pays fees with solana-verify 0.5.2.
+		/// Authority keypair (upgrade authority for canonical records, or auditor key for --non-canonical).
 		#[arg(long, value_name = "KEYPAIR", required_unless_present = "export")]
 		authority: Option<PathBuf>,
+
+		/// Optional separate fee-payer keypair (native PMP mode only; defaults to --authority).
+		#[arg(long, value_name = "KEYPAIR")]
+		payer: Option<PathBuf>,
+
+		/// Priority fee in microlamports per compute unit (native mode only).
+		#[arg(long, default_value_t = 0, value_name = "MICRO_LAMPORTS")]
+		priority_fee: u64,
+
+		/// Write a third-party non-canonical Program Metadata witness PDA (`[program, authority, seed]`).
+		#[arg(long)]
+		non_canonical: bool,
+
+		/// On-chain anchor protocol: `pmp` (default) or `otter-verify` (legacy compatibility).
+		#[arg(long, value_name = "BACKEND")]
+		compat: Option<String>,
 
 		/// Export without submitting. Optionally provide a public authority address.
 		#[arg(
@@ -1971,15 +1996,22 @@ Safety:
 		/// Acknowledge submission to mainnet or an unknown remote endpoint.
 		#[arg(long)]
 		acknowledge_mainnet: bool,
+
+		/// Emit the anchoring outcome as structured JSON (native mode only).
+		#[arg(long)]
+		json: bool,
 	},
 
-	/// Submit an existing on-chain verification record to the mainnet remote verifier.
-	#[command(
-		after_help = "Example:\n  pina verify submit --program-id <ADDRESS> --uploader \
-		              <ADDRESS>\n\nThis command always targets the official mainnet remote \
-		              verifier. UPLOADER is the public address that created the on-chain \
-		              verification record; it is not a keypair."
-	)]
+	/// Submit an existing on-chain verification PDA to a remote verification API.
+	///
+	/// Calls the remote verifier HTTP API directly (`https://verify.osec.io` on
+	/// mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`).
+	/// Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+	#[command(after_help = r#"Examples:
+  pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
+  pina verify submit --program-id <ADDRESS> --uploader <ADDRESS> --cluster devnet --json
+
+UPLOADER is the public address that created the on-chain verification record; it is not a keypair."#)]
 	Submit {
 		/// Program address whose recorded build should be verified.
 		#[arg(long, value_name = "ADDRESS")]
@@ -1988,17 +2020,46 @@ Safety:
 		/// Public address that uploaded the verification record.
 		#[arg(long, value_name = "ADDRESS")]
 		uploader: String,
+
+		/// Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`.
+		#[arg(long, default_value = "mainnet", value_name = "CLUSTER")]
+		cluster: String,
+
+		/// Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL.
+		#[arg(long, value_name = "URL")]
+		remote_url: Option<String>,
+
+		/// Emit the remote verifier response as structured JSON.
+		#[arg(long)]
+		json: bool,
 	},
 
-	/// Read the mainnet remote-verifier status for a program.
-	#[command(
-		after_help = "Example:\n  pina verify status --program-id <ADDRESS>\n\nThis command is \
-		              read-only and always queries the official mainnet remote verifier."
-	)]
+	/// Read the remote-verifier status for a program.
+	///
+	/// Queries the remote verifier HTTP API directly (`https://verify.osec.io` on
+	/// mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`).
+	/// Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+	#[command(after_help = r#"Examples:
+  pina verify status --program-id <ADDRESS>
+  pina verify status --program-id <ADDRESS> --cluster devnet --json
+
+This command is read-only."#)]
 	Status {
 		/// Program address to inspect.
 		#[arg(long, value_name = "ADDRESS")]
 		program_id: String,
+
+		/// Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`.
+		#[arg(long, default_value = "mainnet", value_name = "CLUSTER")]
+		cluster: String,
+
+		/// Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL.
+		#[arg(long, value_name = "URL")]
+		remote_url: Option<String>,
+
+		/// Emit the remote verification status as structured JSON.
+		#[arg(long)]
+		json: bool,
 	},
 
 	/// Print or list versioned JSON Schemas (Draft 2020-12) for verification documents.

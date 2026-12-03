@@ -10,19 +10,34 @@ info:
 success: true
 exit_code: 0
 ----- stdout -----
-Read the mainnet remote-verifier status for a program
+Read the remote-verifier status for a program.
 
-Usage: pina verify status --program-id <ADDRESS>
+Queries the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+
+Usage: pina verify status [OPTIONS] --program-id <ADDRESS>
 
 Options:
       --program-id <ADDRESS>
           Program address to inspect
+
+      --cluster <CLUSTER>
+          Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`
+          
+          [default: mainnet]
+
+      --remote-url <URL>
+          Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL
+
+      --json
+          Emit the remote verification status as structured JSON
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 
-Example:
+Examples:
   pina verify status --program-id <ADDRESS>
+  pina verify status --program-id <ADDRESS> --cluster devnet --json
 
-This command is read-only and always queries the official mainnet remote verifier.
+This command is read-only.
 
 ----- stderr -----

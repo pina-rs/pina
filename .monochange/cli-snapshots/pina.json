@@ -4064,8 +4064,8 @@
 					],
 					"hidden": false,
 					"max_bump": "major",
-					"summary": "Build from an immutable repository revision and record verification metadata",
-					"description": "Build from an immutable repository revision and record verification metadata.\n\nThis writes on-chain state after the official repository build matches the deployed executable. The authority signs and pays transaction fees because solana-verify 0.5.2 does not support a separate payer.",
+					"summary": "Anchor a verified build record on-chain (or export an unsigned transaction)",
+					"description": "Anchor a verified build record on-chain (or export an unsigned transaction).\n\nBy default, Pina verifies that the build record's executable hash matches the deployed program over JSON-RPC and writes a compact, zlib-compressed `pina-verify` witness to Solana's Program Metadata Program without requiring `solana-verify` or Node.js. Supports separate `--payer`, `--priority-fee`, third-party `--non-canonical` witnesses, legacy `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass `--solana-verify` on `pina verify` to use the legacy `solana-verify 0.5.2` repository-rebuild flow instead.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -4127,7 +4127,72 @@
 							"canonical_name": "--authority",
 							"hidden": false,
 							"global": false,
-							"summary": "Upgrade-authority keypair. It also pays fees with solana-verify 0.5.2",
+							"summary": "Authority keypair (upgrade authority for canonical records, or auditor key for --non-canonical)",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--payer"
+							],
+							"canonical_name": "--payer",
+							"hidden": false,
+							"global": false,
+							"summary": "Optional separate fee-payer keypair (native PMP mode only; defaults to --authority)",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--priority-fee"
+							],
+							"canonical_name": "--priority-fee",
+							"hidden": false,
+							"global": false,
+							"summary": "Priority fee in microlamports per compute unit (native mode only)",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "0"
+							}
+						},
+						{
+							"names": [
+								"--non-canonical"
+							],
+							"canonical_name": "--non-canonical",
+							"hidden": false,
+							"global": false,
+							"summary": "Write a third-party non-canonical Program Metadata witness PDA (`[program, authority, seed]`)",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--compat"
+							],
+							"canonical_name": "--compat",
+							"hidden": false,
+							"global": false,
+							"summary": "On-chain anchor protocol: `pmp` (default) or `otter-verify` (legacy compatibility)",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -4221,6 +4286,25 @@
 									"false"
 								]
 							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the anchoring outcome as structured JSON (native mode only)",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
 						}
 					]
 				},
@@ -4231,7 +4315,8 @@
 					],
 					"hidden": false,
 					"max_bump": "major",
-					"summary": "Submit an existing on-chain verification record to the mainnet remote verifier",
+					"summary": "Submit an existing on-chain verification PDA to a remote verification API",
+					"description": "Submit an existing on-chain verification PDA to a remote verification API.\n\nCalls the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -4270,6 +4355,56 @@
 								"repeatable": true,
 								"variadic": false
 							}
+						},
+						{
+							"names": [
+								"--cluster"
+							],
+							"canonical_name": "--cluster",
+							"hidden": false,
+							"global": false,
+							"summary": "Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "mainnet"
+							}
+						},
+						{
+							"names": [
+								"--remote-url"
+							],
+							"canonical_name": "--remote-url",
+							"hidden": false,
+							"global": false,
+							"summary": "Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the remote verifier response as structured JSON",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
 						}
 					]
 				},
@@ -4280,7 +4415,8 @@
 					],
 					"hidden": false,
 					"max_bump": "major",
-					"summary": "Read the mainnet remote-verifier status for a program",
+					"summary": "Read the remote-verifier status for a program",
+					"description": "Read the remote-verifier status for a program.\n\nQueries the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -4303,6 +4439,56 @@
 								"required": true,
 								"repeatable": true,
 								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--cluster"
+							],
+							"canonical_name": "--cluster",
+							"hidden": false,
+							"global": false,
+							"summary": "Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "mainnet"
+							}
+						},
+						{
+							"names": [
+								"--remote-url"
+							],
+							"canonical_name": "--remote-url",
+							"hidden": false,
+							"global": false,
+							"summary": "Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the remote verification status as structured JSON",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
 							}
 						}
 					]
