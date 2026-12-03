@@ -85,6 +85,10 @@ fn single_tail_compact_instruction_round_trips_and_saves_wire_bytes() {
 		.unwrap_or_else(|error| panic!("initialize failed: {error:?}"));
 	assert_eq!(written, projected);
 	assert!(PostMemoIx::matches_discriminator(&buffer[..written]));
+	assert_eq!(
+		PostMemoIx::validate_instruction_data(&buffer[..written]),
+		Ok(())
+	);
 
 	let decoded = PostMemoIx::try_from_bytes(&buffer[..written])
 		.unwrap_or_else(|error| panic!("try_from_bytes failed: {error:?}"));
@@ -109,6 +113,10 @@ fn compact_instruction_rejects_bad_discriminator_truncation_and_overflow() {
 	let written = VerifyPayloadIx::initialize(&mut buffer[..projected], &patch)
 		.unwrap_or_else(|error| panic!("initialize failed: {error:?}"));
 	assert_eq!(written, projected);
+	assert_eq!(
+		VerifyPayloadIx::validate_instruction_data(&buffer[..written]),
+		Ok(())
+	);
 
 	let decoded = VerifyPayloadIx::try_from_bytes(&buffer[..written])
 		.unwrap_or_else(|error| panic!("try_from_bytes failed: {error:?}"));
@@ -121,6 +129,10 @@ fn compact_instruction_rejects_bad_discriminator_truncation_and_overflow() {
 	let mut wrong_disc = buffer[..written].to_vec();
 	wrong_disc[0] = 99;
 	assert!(!VerifyPayloadIx::matches_discriminator(&wrong_disc));
+	assert_eq!(
+		VerifyPayloadIx::validate_instruction_data(&wrong_disc),
+		Err(ProgramError::InvalidInstructionData)
+	);
 	assert_eq!(
 		VerifyPayloadIx::try_from_bytes(&wrong_disc).err(),
 		Some(ProgramError::InvalidInstructionData)
