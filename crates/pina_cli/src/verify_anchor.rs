@@ -192,9 +192,13 @@ pub enum AnchorError {
 	ConfirmationTimeout { signature: String },
 
 	#[error(
-		"invalid remote verifier URL `{url}`: expected credential-free HTTPS or loopback HTTP origin"
+		"transaction {signature} was submitted, but confirmation status could not be polled (it \
+		 may still land): {detail}"
 	)]
-	InvalidRemoteUrl { url: String },
+	ConfirmationUnknown { signature: String, detail: String },
+
+	#[error("invalid remote verifier URL: {reason}")]
+	InvalidRemoteUrl { reason: &'static str },
 
 	#[error("remote verifier request to {url} failed: {detail}")]
 	RemoteHttp { url: String, detail: String },
@@ -551,6 +555,11 @@ pub fn sign_legacy_transaction(
 	required_signers: &[Address],
 	available_signers: &[(Address, &SigningKey)],
 ) -> Result<Vec<u8>, AnchorError> {
+	if message.first().copied().map(usize::from) != Some(required_signers.len()) {
+		return Err(AnchorError::InvalidTransaction {
+			reason: "signer count does not match compiled message header",
+		});
+	}
 	let mut wire = Vec::with_capacity(1 + required_signers.len() * 64 + message.len());
 	encode_compact_u16(required_signers.len(), &mut wire)?;
 	for expected in required_signers {
@@ -578,6 +587,11 @@ pub fn unsigned_legacy_transaction(
 	message: &[u8],
 	signature_count: usize,
 ) -> Result<Vec<u8>, AnchorError> {
+	if message.first().copied().map(usize::from) != Some(signature_count) {
+		return Err(AnchorError::InvalidTransaction {
+			reason: "signature count does not match compiled message header",
+		});
+	}
 	let mut wire = Vec::with_capacity(1 + signature_count * 64 + message.len());
 	encode_compact_u16(signature_count, &mut wire)?;
 	for _ in 0..signature_count {
@@ -726,6 +740,16 @@ pub fn parse_pmp_witness_account(
 			reason: error.to_string(),
 		}
 	})?;
+	let witness_program = parse_solana_address(&witness.program_id).map_err(|_| {
+		AnchorError::InvalidPmpAccount {
+			reason: "witness JSON programId is not a valid Solana address",
+		}
+	})?;
+	if witness_program != program {
+		return Err(AnchorError::InvalidPmpAccount {
+			reason: "witness JSON programId does not match Program Metadata header program",
+		});
+	}
 
 	Ok(ParsedPmpWitness {
 		pda,
@@ -1093,6 +1117,139 @@ pub(crate) fn fetch_otter_verify_pda_with_client(
 	parse_otter_verify_account(&account.data).map(Some)
 }
 
+/// Validated, frozen native verification anchoring plan ready for operator
+/// confirmation and execution without re-reading build records or keypairs.
+pub struct NativeRecordPlan {
+	program_id: Address,
+	cluster: Cluster,
+	backend: AnchorBackend,
+	canonical: bool,
+	pda: Address,
+	witness: OnChainVerifyWitness,
+	signers: ResolvedSigners,
+	priority_fee: u64,
+	export_encoding: ExportEncoding,
+	confirmed: bool,
+}
+
+impl NativeRecordPlan {
+	/// Mark this plan as confirmed by the operator for transaction submission.
+	pub fn confirm(&mut self) {
+		self.confirmed = true;
+	}
+
+	/// Return whether this plan exports an unsigned transaction instead of submitting.
+	#[must_use]
+	pub const fn is_export(&self) -> bool {
+		matches!(self.signers, ResolvedSigners::Export { .. })
+	}
+
+	/// Render the non-secret provenance and destination summary for operator review.
+	#[must_use]
+	pub fn render_plan_text(&self) -> String {
+		use std::fmt::Write as _;
+
+		let (authority, payer) = self.signers.addresses();
+		let mut out = String::new();
+		let _ = writeln!(out, "Verification record plan:");
+		let _ = writeln!(out, "  Backend     {}", self.backend);
+		let _ = writeln!(
+			out,
+			"  Canonical   {}",
+			if self.canonical { "yes" } else { "no" }
+		);
+		let _ = writeln!(out, "  Cluster     {}", self.cluster.display_name());
+		let _ = writeln!(out, "  Program     {}", self.program_id);
+		let _ = writeln!(out, "  PDA         {}", self.pda);
+		let _ = writeln!(out, "  Repository  {}", self.witness.repository);
+		let _ = writeln!(out, "  Revision    {}", self.witness.revision);
+		let _ = writeln!(out, "  Hash        {}", self.witness.executable_sha256);
+		let _ = writeln!(out, "  Authority   {authority}");
+		let _ = writeln!(out, "  Payer       {payer}");
+		if self.priority_fee > 0 {
+			let _ = writeln!(out, "  Priority    {} microlamports/CU", self.priority_fee);
+		}
+		out
+	}
+}
+
+/// Validate inputs, read and freeze the build record and keypairs in memory,
+/// and return a [`NativeRecordPlan`] ready for review and execution.
+///
+/// # Errors
+///
+/// Returns [`AnchorError`] if addresses, cluster safeguards, build record, or
+/// signer files are invalid.
+pub fn prepare_native_record(
+	options: &NativeRecordOptions,
+) -> Result<NativeRecordPlan, AnchorError> {
+	let program_id = parse_solana_address(&options.program_id)?;
+	let is_export = options.export_authority.is_some();
+
+	if !is_export
+		&& options.cluster.requires_mainnet_acknowledgement()
+		&& !options.mainnet_acknowledged
+	{
+		return Err(AnchorError::Verify(
+			VerifyError::MainnetAcknowledgementRequired,
+		));
+	}
+
+	let record = read_record(&options.build_record)?;
+	let witness = witness_from_build_record(&program_id, &record)?;
+	let signers = resolve_signers(options)?;
+	let (authority_addr, payer_addr) = signers.addresses();
+
+	if options.backend == AnchorBackend::OtterVerify && payer_addr != authority_addr {
+		return Err(AnchorError::SeparatePayerUnsupported);
+	}
+
+	let canonical = options.backend == AnchorBackend::Pmp && !options.non_canonical;
+	let pda = match options.backend {
+		AnchorBackend::Pmp => {
+			derive_pmp_pda(
+				&program_id,
+				if canonical {
+					None
+				} else {
+					Some(&authority_addr)
+				},
+			)
+			.0
+		}
+		AnchorBackend::OtterVerify => derive_otter_verify_pda(&program_id, &authority_addr).0,
+	};
+
+	Ok(NativeRecordPlan {
+		program_id,
+		cluster: options.cluster.clone(),
+		backend: options.backend,
+		canonical,
+		pda,
+		witness,
+		signers,
+		priority_fee: options.priority_fee,
+		export_encoding: options.export_encoding,
+		confirmed: options.confirmed || is_export,
+	})
+}
+
+/// Execute a previously validated [`NativeRecordPlan`].
+///
+/// # Errors
+///
+/// Returns [`AnchorError`] if confirmation was not recorded, if the local and
+/// deployed executable hashes differ (`exit_code() == 2`), or if RPC/tx
+/// execution fails.
+pub fn execute_native_record(plan: &NativeRecordPlan) -> Result<NativeRecordOutcome, AnchorError> {
+	execute_native_record_with_config(
+		plan,
+		DEFAULT_RPC_TIMEOUT,
+		DEFAULT_CONFIRM_ATTEMPTS,
+		DEFAULT_CONFIRM_POLL_INTERVAL,
+	)
+}
+
 /// Anchor a verified build record on-chain (or export an unsigned transaction
 /// for multisig/Squads execution) natively over JSON-RPC.
 ///
@@ -1118,34 +1275,24 @@ pub(crate) fn record_program_native_with_config(
 	confirm_attempts: usize,
 	confirm_interval: Duration,
 ) -> Result<NativeRecordOutcome, AnchorError> {
-	let program_id = parse_solana_address(&options.program_id)?;
-	let is_export = options.export_authority.is_some();
+	let plan = prepare_native_record(options)?;
+	execute_native_record_with_config(&plan, timeout, confirm_attempts, confirm_interval)
+}
 
-	if !is_export {
-		if !options.confirmed {
-			return Err(AnchorError::Verify(VerifyError::ConfirmationRequired));
-		}
-		if options.cluster.requires_mainnet_acknowledgement() && !options.mainnet_acknowledged {
-			return Err(AnchorError::Verify(
-				VerifyError::MainnetAcknowledgementRequired,
-			));
-		}
+pub(crate) fn execute_native_record_with_config(
+	plan: &NativeRecordPlan,
+	timeout: Duration,
+	confirm_attempts: usize,
+	confirm_interval: Duration,
+) -> Result<NativeRecordOutcome, AnchorError> {
+	if !plan.confirmed {
+		return Err(AnchorError::Verify(VerifyError::ConfirmationRequired));
 	}
 
-	let record = read_record(&options.build_record)?;
-	let witness = witness_from_build_record(&program_id, &record)?;
-	let signers = resolve_signers(options)?;
-	let (authority_addr, payer_addr) = signers.addresses();
+	let program_id = plan.program_id;
+	let (authority_addr, payer_addr) = plan.signers.addresses();
 
-	if options.backend == AnchorBackend::OtterVerify && payer_addr != authority_addr {
-		return Err(AnchorError::SeparatePayerUnsupported);
-	}
-
-	let client = JsonRpc::new(
-		options.cluster.rpc(),
-		timeout,
-		options.cluster.is_loopback(),
-	);
+	let client = JsonRpc::new(plan.cluster.rpc(), timeout, plan.cluster.is_loopback());
 	let deployed = fetch_deployed_program(&client, &program_id, false).map_err(|error| {
 		AnchorError::Rpc {
 			method: "getAccountInfo",
@@ -1153,22 +1300,22 @@ pub(crate) fn record_program_native_with_config(
 		}
 	})?;
 
-	if witness.executable_sha256 != deployed.executable_hash {
+	if plan.witness.executable_sha256 != deployed.executable_hash {
 		return Err(AnchorError::HashMismatch {
-			local: witness.executable_sha256,
+			local: plan.witness.executable_sha256.clone(),
 			deployed: deployed.executable_hash,
 		});
 	}
 
-	let canonical = options.backend == AnchorBackend::Pmp && !options.non_canonical;
 	let mut instructions: Vec<CompiledInstruction> = Vec::new();
-	if options.priority_fee > 0 {
-		instructions.push(build_compute_budget_price_ix(options.priority_fee));
+	if plan.priority_fee > 0 {
+		instructions.push(build_compute_budget_price_ix(plan.priority_fee));
 	}
 
-	let (pda, action) = match options.backend {
+	let pda = plan.pda;
+	let action = match plan.backend {
 		AnchorBackend::Pmp => {
-			let program_data = if canonical {
+			let program_data = if plan.canonical {
 				let pd = deployed
 					.programdata_address
 					.ok_or(AnchorError::CanonicalRequiresProgramData)?;
@@ -1176,16 +1323,26 @@ pub(crate) fn record_program_native_with_config(
 			} else {
 				None
 			};
-			let (pda, _) = derive_pmp_pda(
-				&program_id,
-				if canonical {
-					None
-				} else {
-					Some(&authority_addr)
-				},
-			);
 			let existing = fetch_optional_account(&client, &pda)?;
-			let compressed = encode_pmp_witness(&witness);
+			let is_update = match existing.as_ref() {
+				None => false,
+				Some(account) if account.owner == SYSTEM_PROGRAM_ID && account.data.is_empty() => {
+					false
+				}
+				Some(account)
+					if account.owner == PMP_PROGRAM_ID
+						&& account.data.len() >= PMP_HEADER_BYTES =>
+				{
+					true
+				}
+				Some(_) => {
+					return Err(AnchorError::InvalidPmpAccount {
+						reason: "target Program Metadata PDA has unexpected owner or uninitialized \
+						         data",
+					});
+				}
+			};
+			let compressed = encode_pmp_witness(&plan.witness);
 			let required_space = PMP_HEADER_BYTES + compressed.len();
 			let required_lamports = fetch_min_rent(&client, required_space)?;
 			let existing_lamports = existing.as_ref().map_or(0, |acc| acc.lamports);
@@ -1193,7 +1350,6 @@ pub(crate) fn record_program_native_with_config(
 			if top_up > 0 {
 				instructions.push(build_system_transfer_ix(payer_addr, pda, top_up));
 			}
-			let is_update = existing.is_some();
 			instructions.push(build_pmp_write_ix(
 				is_update,
 				pda,
@@ -1202,21 +1358,36 @@ pub(crate) fn record_program_native_with_config(
 				program_data,
 				&compressed,
 			));
-			(pda, if is_update { "update" } else { "initialize" })
+			if is_update { "update" } else { "initialize" }
 		}
 		AnchorBackend::OtterVerify => {
-			let (pda, _) = derive_otter_verify_pda(&program_id, &authority_addr);
-			let is_update = fetch_optional_account(&client, &pda)?.is_some();
+			let existing = fetch_optional_account(&client, &pda)?;
+			let is_update = match existing.as_ref() {
+				None => false,
+				Some(account) if account.owner == SYSTEM_PROGRAM_ID && account.data.is_empty() => {
+					false
+				}
+				Some(account)
+					if account.owner == OTTER_VERIFY_PROGRAM_ID && !account.data.is_empty() =>
+				{
+					true
+				}
+				Some(_) => {
+					return Err(AnchorError::InvalidOtterAccount {
+						reason: "target otter-verify PDA has unexpected owner or uninitialized data",
+					});
+				}
+			};
 			let deploy_slot = deployed.deployed_slot.unwrap_or(0);
 			instructions.push(build_otter_verify_ix(
 				is_update,
 				pda,
 				authority_addr,
 				program_id,
-				&witness,
+				&plan.witness,
 				deploy_slot,
 			));
-			(pda, if is_update { "update" } else { "initialize" })
+			if is_update { "update" } else { "initialize" }
 		}
 	};
 
@@ -1224,49 +1395,49 @@ pub(crate) fn record_program_native_with_config(
 	let (message, required_signers) =
 		compile_legacy_message(&payer_addr, blockhash, &instructions)?;
 
-	match signers {
+	match &plan.signers {
 		ResolvedSigners::Export { output, .. } => {
 			let wire = unsigned_legacy_transaction(&message, required_signers.len())?;
-			let encoded = match options.export_encoding {
+			let encoded = match plan.export_encoding {
 				ExportEncoding::Base64 => base64::engine::general_purpose::STANDARD.encode(&wire),
 				ExportEncoding::Base58 => bs58::encode(&wire).into_string(),
 			};
-			write_export(&output, encoded.as_bytes())?;
+			write_export(output, encoded.as_bytes())?;
 			Ok(NativeRecordOutcome {
-				backend: options.backend.as_str().to_owned(),
-				canonical,
+				backend: plan.backend.as_str().to_owned(),
+				canonical: plan.canonical,
 				action: format!("export-{action}"),
-				cluster: options.cluster.display_name().to_owned(),
+				cluster: plan.cluster.display_name().to_owned(),
 				program_id: program_id.to_string(),
 				pda_address: pda.to_string(),
 				authority: authority_addr.to_string(),
 				payer: payer_addr.to_string(),
-				executable_hash: witness.executable_sha256,
+				executable_hash: plan.witness.executable_sha256.clone(),
 				deployed_slot: deployed.deployed_slot,
 				signature: None,
 				exported_path: Some(output.display().to_string()),
 			})
 		}
 		ResolvedSigners::Sign { keys, .. } => {
-			let (authority_key, payer_key) = *keys;
-			let mut signer_refs: Vec<(Address, &SigningKey)> = vec![(payer_addr, &payer_key)];
+			let (authority_key, payer_key) = &**keys;
+			let mut signer_refs: Vec<(Address, &SigningKey)> = vec![(payer_addr, payer_key)];
 			if authority_addr != payer_addr {
-				signer_refs.push((authority_addr, &authority_key));
+				signer_refs.push((authority_addr, authority_key));
 			}
 			let wire = sign_legacy_transaction(&message, &required_signers, &signer_refs)?;
 			let signature =
 				send_and_confirm_transaction(&client, &wire, confirm_attempts, confirm_interval)?;
 
 			Ok(NativeRecordOutcome {
-				backend: options.backend.as_str().to_owned(),
-				canonical,
+				backend: plan.backend.as_str().to_owned(),
+				canonical: plan.canonical,
 				action: action.to_owned(),
-				cluster: options.cluster.display_name().to_owned(),
+				cluster: plan.cluster.display_name().to_owned(),
 				program_id: program_id.to_string(),
 				pda_address: pda.to_string(),
 				authority: authority_addr.to_string(),
 				payer: payer_addr.to_string(),
-				executable_hash: witness.executable_sha256,
+				executable_hash: plan.witness.executable_sha256.clone(),
 				deployed_slot: deployed.deployed_slot,
 				signature: Some(signature),
 				exported_path: None,
@@ -1280,23 +1451,36 @@ pub(crate) fn record_program_native_with_config(
 /// # Errors
 ///
 /// Returns [`AnchorError::InvalidRemoteUrl`] if an explicit override URL is not
-/// a credential-free HTTPS or loopback HTTP origin.
+/// a credential-free HTTPS or loopback HTTP origin, or if no default remote
+/// verifier exists for the selected cluster.
 pub fn resolve_remote_verifier_url(
 	cluster: &Cluster,
 	override_url: Option<&str>,
 ) -> Result<String, AnchorError> {
 	if let Some(raw) = override_url {
+		if !raw.contains("://") {
+			return Err(AnchorError::InvalidRemoteUrl {
+				reason: "expected an explicit https:// or loopback http:// origin, not a cluster \
+				         alias",
+			});
+		}
 		let parsed = raw.parse::<Cluster>().map_err(|_| {
 			AnchorError::InvalidRemoteUrl {
-				url: raw.to_owned(),
+				reason: "expected a credential-free HTTPS or loopback HTTP origin without path, \
+				         query, or fragment",
 			}
 		})?;
 		return Ok(parsed.rpc().trim_end_matches('/').to_owned());
 	}
 
 	let base = match cluster.display_name() {
+		"mainnet" => MAINNET_REMOTE_VERIFIER_URL,
 		"devnet" => DEVNET_REMOTE_VERIFIER_URL,
-		_ => MAINNET_REMOTE_VERIFIER_URL,
+		_ => {
+			return Err(AnchorError::InvalidRemoteUrl {
+				reason: "no default remote verifier exists for this cluster; pass `--remote-url`",
+			});
+		}
 	};
 	Ok(base.to_owned())
 }
@@ -1388,13 +1572,20 @@ pub fn fetch_remote_verification_status(
 		});
 	}
 
+	let is_verified = raw
+		.get("is_verified")
+		.and_then(Value::as_bool)
+		.ok_or_else(|| {
+			AnchorError::RemoteHttp {
+				url,
+				detail: "missing or non-boolean `is_verified` field in status response".to_owned(),
+			}
+		})?;
+
 	Ok(RemoteVerifyStatusResponse {
 		remote_url: base,
 		program_id: program_id.to_string(),
-		is_verified: raw
-			.get("is_verified")
-			.and_then(Value::as_bool)
-			.unwrap_or(false),
+		is_verified,
 		message: raw
 			.get("message")
 			.and_then(Value::as_str)
@@ -1458,7 +1649,12 @@ pub fn render_remote_submit_text(resp: &RemoteVerifySubmitResponse) -> String {
 	use std::fmt::Write as _;
 
 	let mut out = String::new();
-	let _ = writeln!(out, "Submitted remote verification job");
+	let status_label = resp
+		.body
+		.get("status")
+		.and_then(Value::as_str)
+		.unwrap_or("response");
+	let _ = writeln!(out, "Remote verification job ({status_label})");
 	let _ = writeln!(out, "  Verifier    {}", resp.remote_url);
 	let _ = writeln!(out, "  Program     {}", resp.program_id);
 	let _ = writeln!(out, "  Uploader    {}", resp.uploader);
@@ -1779,32 +1975,37 @@ fn send_and_confirm_transaction(
 		})?
 		.to_owned();
 
+	let mut last_poll_error: Option<String> = None;
 	for _ in 0..max_attempts {
-		let statuses = client
-			.call(
-				"getSignatureStatuses",
-				&json!([[&signature], { "searchTransactionHistory": true }]),
-			)
-			.map_err(|error| {
-				AnchorError::Rpc {
-					method: "getSignatureStatuses",
-					detail: error.to_string(),
+		match client.call(
+			"getSignatureStatuses",
+			&json!([[&signature], { "searchTransactionHistory": true }]),
+		) {
+			Ok(statuses) => {
+				last_poll_error = None;
+				let entry = &statuses["value"][0];
+				if !entry.is_null() {
+					if let Some(err) = entry.get("err").filter(|v| !v.is_null()) {
+						return Err(AnchorError::TransactionFailed {
+							signature,
+							detail: err.to_string(),
+						});
+					}
+					let status = entry.get("confirmationStatus").and_then(Value::as_str);
+					if matches!(status, Some("confirmed" | "finalized")) {
+						return Ok(signature);
+					}
 				}
-			})?;
-		let entry = &statuses["value"][0];
-		if !entry.is_null() {
-			if let Some(err) = entry.get("err").filter(|v| !v.is_null()) {
-				return Err(AnchorError::TransactionFailed {
-					signature,
-					detail: err.to_string(),
-				});
 			}
-			let status = entry.get("confirmationStatus").and_then(Value::as_str);
-			if matches!(status, Some("confirmed" | "finalized")) {
-				return Ok(signature);
+			Err(error) => {
+				last_poll_error = Some(error.to_string());
 			}
 		}
 		std::thread::sleep(poll_interval);
+	}
+
+	if let Some(detail) = last_poll_error {
+		return Err(AnchorError::ConfirmationUnknown { signature, detail });
 	}
 
 	Err(AnchorError::ConfirmationTimeout { signature })
@@ -1937,9 +2138,9 @@ mod tests {
 		listener.set_nonblocking(true).unwrap();
 		let addr = listener.local_addr().unwrap();
 		let handle = thread::spawn(move || {
-			let deadline = std::time::Instant::now() + Duration::from_secs(3);
 			let mut requests = Vec::new();
 			for (status, body) in responses {
+				let deadline = std::time::Instant::now() + Duration::from_secs(3);
 				let mut stream = loop {
 					match listener.accept() {
 						Ok((stream, _)) => {
@@ -2133,6 +2334,15 @@ mod tests {
 			sign_legacy_transaction(&msg, &req_signers, &[(payer_pk, &payer_sk)]),
 			Err(AnchorError::InvalidTransaction { .. })
 		));
+		// Signer count mismatch against message header fails closed.
+		assert!(matches!(
+			sign_legacy_transaction(&msg, &[payer_pk], &[(payer_pk, &payer_sk)]),
+			Err(AnchorError::InvalidTransaction { reason }) if reason.contains("header")
+		));
+		assert!(matches!(
+			unsigned_legacy_transaction(&msg, 1),
+			Err(AnchorError::InvalidTransaction { reason }) if reason.contains("header")
+		));
 
 		// Exact 255-account legacy message boundary succeeds; 256 fails.
 		let make_accounts = |extra: usize| {
@@ -2223,6 +2433,37 @@ mod tests {
 		assert!(!parsed_raw.canonical);
 		assert!(!parsed_raw.mutable);
 		assert_eq!(parsed_raw.witness, witness);
+
+		// Reject witness JSON whose programId is invalid or disagrees with the PMP header.
+		let mut bad_prog_witness = witness.clone();
+		bad_prog_witness.program_id = "not-a-pubkey".to_owned();
+		let bad_prog_acc = make_pmp_account_bytes(
+			&prog,
+			None,
+			true,
+			true,
+			PMP_COMPRESSION_NONE,
+			&serde_json::to_vec(&bad_prog_witness).unwrap(),
+		);
+		assert!(matches!(
+			parse_pmp_witness_account(pda, &bad_prog_acc),
+			Err(AnchorError::InvalidPmpAccount { reason }) if reason.contains("programId")
+		));
+
+		let mut wrong_prog_witness = witness.clone();
+		wrong_prog_witness.program_id = auth.to_string();
+		let wrong_prog_acc = make_pmp_account_bytes(
+			&prog,
+			None,
+			true,
+			true,
+			PMP_COMPRESSION_NONE,
+			&serde_json::to_vec(&wrong_prog_witness).unwrap(),
+		);
+		assert!(matches!(
+			parse_pmp_witness_account(pda, &wrong_prog_acc),
+			Err(AnchorError::InvalidPmpAccount { reason }) if reason.contains("header")
+		));
 
 		// Reject short (95 < 96), exact header with zero payload (96), wrong discriminator,
 		// wrong seed, wrong encoding/format/data-source, unsupported compression,
@@ -2629,7 +2870,8 @@ mod tests {
 			"jsonrpc": "2.0", "id": 3,
 			"result": { "context": { "slot": 100 }, "value": {
 				"lamports": 1_000_000, "owner": OTTER_VERIFY_PROGRAM_ID,
-				"executable": false, "rentEpoch": 0, "data": ["", "base64"]
+				"executable": false, "rentEpoch": 0,
+				"data": [base64::engine::general_purpose::STANDARD.encode([1_u8; 16]), "base64"]
 			}}
 		})
 		.to_string();
@@ -2637,7 +2879,7 @@ mod tests {
 			(200, prog_rpc.clone()),
 			(200, pd_rpc.clone()),
 			(200, existing_otter),
-			(200, bh_rpc),
+			(200, bh_rpc.clone()),
 		]);
 		let otter_exp = record_program_native_with_config(
 			&NativeRecordOptions {
@@ -2665,6 +2907,292 @@ mod tests {
 		assert_eq!(otter_exp.action, "export-update");
 		let b58 = fs::read_to_string(&otter_out).unwrap();
 		validate_transaction_wire(&bs58::decode(b58.trim()).into_vec().unwrap()).unwrap();
+
+		// 3b. Prefunded System-owned empty PMP PDA selects Initialize and reduces top-up.
+		let dusted_system_pda = json!({
+			"jsonrpc": "2.0", "id": 3,
+			"result": { "context": { "slot": 100 }, "value": {
+				"lamports": 500_000, "owner": SYSTEM_PROGRAM_ID,
+				"executable": false, "rentEpoch": 0, "data": ["", "base64"]
+			}}
+		})
+		.to_string();
+		let dusted_out = dir.path().join("dusted-pmp.tx");
+		let (rpc_url_dust, handle_dust) = spawn_mock_http_server(vec![
+			(200, prog_rpc.clone()),
+			(200, pd_rpc.clone()),
+			(200, dusted_system_pda.clone()),
+			(
+				200,
+				json!({ "jsonrpc": "2.0", "id": 4, "result": 2_500_000_u64 }).to_string(),
+			),
+			(200, bh_rpc.clone()),
+		]);
+		let dusted_pmp = record_program_native_with_config(
+			&NativeRecordOptions {
+				program_id: prog_id.to_string(),
+				cluster: rpc_url_dust.parse().unwrap(),
+				build_record: record_path.clone(),
+				authority: None,
+				payer: None,
+				export_authority: Some(auth_addr.to_string()),
+				export_output: Some(dusted_out),
+				export_encoding: ExportEncoding::Base64,
+				priority_fee: 0,
+				non_canonical: false,
+				backend: AnchorBackend::Pmp,
+				confirmed: false,
+				mainnet_acknowledged: false,
+			},
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.unwrap();
+		handle_dust.join().unwrap();
+		assert_eq!(dusted_pmp.action, "export-initialize");
+
+		// 3c. Absent and prefunded System-owned empty Otter PDAs both select Initialize,
+		//     while corrupted PMP / Otter PDA states fail closed.
+		let empty_otter_out = dir.path().join("empty-otter.tx");
+		let (rpc_url_empty_otter, handle_empty_otter) = spawn_mock_http_server(vec![
+			(200, prog_rpc.clone()),
+			(200, pd_rpc.clone()),
+			(200, null_acct),
+			(200, bh_rpc.clone()),
+		]);
+		let empty_otter = record_program_native_with_config(
+			&NativeRecordOptions {
+				program_id: prog_id.to_string(),
+				cluster: rpc_url_empty_otter.parse().unwrap(),
+				build_record: record_path.clone(),
+				authority: None,
+				payer: None,
+				export_authority: Some(auth_addr.to_string()),
+				export_output: Some(empty_otter_out),
+				export_encoding: ExportEncoding::Base64,
+				priority_fee: 0,
+				non_canonical: false,
+				backend: AnchorBackend::OtterVerify,
+				confirmed: false,
+				mainnet_acknowledged: false,
+			},
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.unwrap();
+		handle_empty_otter.join().unwrap();
+		assert_eq!(empty_otter.action, "export-initialize");
+
+		let dusted_otter_out = dir.path().join("dusted-otter.tx");
+		let (rpc_url_dust_otter, handle_dust_otter) = spawn_mock_http_server(vec![
+			(200, prog_rpc.clone()),
+			(200, pd_rpc.clone()),
+			(200, dusted_system_pda),
+			(200, bh_rpc),
+		]);
+		let dusted_otter = record_program_native_with_config(
+			&NativeRecordOptions {
+				program_id: prog_id.to_string(),
+				cluster: rpc_url_dust_otter.parse().unwrap(),
+				build_record: record_path.clone(),
+				authority: None,
+				payer: None,
+				export_authority: Some(auth_addr.to_string()),
+				export_output: Some(dusted_otter_out),
+				export_encoding: ExportEncoding::Base64,
+				priority_fee: 0,
+				non_canonical: false,
+				backend: AnchorBackend::OtterVerify,
+				confirmed: false,
+				mainnet_acknowledged: false,
+			},
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.unwrap();
+		handle_dust_otter.join().unwrap();
+		assert_eq!(dusted_otter.action, "export-initialize");
+
+		let bad_pmp_state = json!({
+			"jsonrpc": "2.0", "id": 3,
+			"result": { "context": { "slot": 100 }, "value": {
+				"lamports": 1_000_000, "owner": PMP_PROGRAM_ID,
+				"executable": false, "rentEpoch": 0, "data": ["AAAA", "base64"]
+			}}
+		})
+		.to_string();
+		let bad_pmp_system_nonempty = json!({
+			"jsonrpc": "2.0", "id": 3,
+			"result": { "context": { "slot": 100 }, "value": {
+				"lamports": 1_000_000, "owner": SYSTEM_PROGRAM_ID,
+				"executable": false, "rentEpoch": 0,
+				"data": [base64::engine::general_purpose::STANDARD.encode([1_u8; 100]), "base64"]
+			}}
+		})
+		.to_string();
+		let (rpc_url_bad_pmp, handle_bad_pmp) = spawn_mock_http_server(vec![
+			(200, prog_rpc.clone()),
+			(200, pd_rpc.clone()),
+			(200, bad_pmp_state),
+			(200, prog_rpc.clone()),
+			(200, pd_rpc.clone()),
+			(200, bad_pmp_system_nonempty),
+		]);
+		for _ in 0..2 {
+			assert!(matches!(
+				record_program_native_with_config(
+					&NativeRecordOptions {
+						program_id: prog_id.to_string(),
+						cluster: rpc_url_bad_pmp.parse().unwrap(),
+						build_record: record_path.clone(),
+						authority: None,
+						payer: None,
+						export_authority: Some(auth_addr.to_string()),
+						export_output: Some(dir.path().join("bad-pmp.tx")),
+						export_encoding: ExportEncoding::Base64,
+						priority_fee: 0,
+						non_canonical: false,
+						backend: AnchorBackend::Pmp,
+						confirmed: false,
+						mainnet_acknowledged: false,
+					},
+					Duration::from_secs(5),
+					1,
+					Duration::ZERO,
+				),
+				Err(AnchorError::InvalidPmpAccount { .. })
+			));
+		}
+		handle_bad_pmp.join().unwrap();
+
+		let bad_otter_state = json!({
+			"jsonrpc": "2.0", "id": 3,
+			"result": { "context": { "slot": 100 }, "value": {
+				"lamports": 1_000_000, "owner": OTTER_VERIFY_PROGRAM_ID,
+				"executable": false, "rentEpoch": 0, "data": ["", "base64"]
+			}}
+		})
+		.to_string();
+		let bad_otter_system_nonempty = json!({
+			"jsonrpc": "2.0", "id": 3,
+			"result": { "context": { "slot": 100 }, "value": {
+				"lamports": 1_000_000, "owner": SYSTEM_PROGRAM_ID,
+				"executable": false, "rentEpoch": 0,
+				"data": [base64::engine::general_purpose::STANDARD.encode([2_u8; 16]), "base64"]
+			}}
+		})
+		.to_string();
+		let (rpc_url_bad_otter, handle_bad_otter) = spawn_mock_http_server(vec![
+			(200, prog_rpc.clone()),
+			(200, pd_rpc.clone()),
+			(200, bad_otter_state),
+			(200, prog_rpc.clone()),
+			(200, pd_rpc),
+			(200, bad_otter_system_nonempty),
+		]);
+		for _ in 0..2 {
+			assert!(matches!(
+				record_program_native_with_config(
+					&NativeRecordOptions {
+						program_id: prog_id.to_string(),
+						cluster: rpc_url_bad_otter.parse().unwrap(),
+						build_record: record_path.clone(),
+						authority: None,
+						payer: None,
+						export_authority: Some(auth_addr.to_string()),
+						export_output: Some(dir.path().join("bad-otter.tx")),
+						export_encoding: ExportEncoding::Base64,
+						priority_fee: 0,
+						non_canonical: false,
+						backend: AnchorBackend::OtterVerify,
+						confirmed: false,
+						mainnet_acknowledged: false,
+					},
+					Duration::from_secs(5),
+					1,
+					Duration::ZERO,
+				),
+				Err(AnchorError::InvalidOtterAccount { .. })
+			));
+		}
+		handle_bad_otter.join().unwrap();
+
+		// 3d. NativeRecordPlan renders non-secret review text and rejects execution before confirm.
+		let mut plan = prepare_native_record(&NativeRecordOptions {
+			program_id: prog_id.to_string(),
+			cluster: "devnet".parse().unwrap(),
+			build_record: record_path.clone(),
+			authority: Some(auth_path.clone()),
+			payer: Some(payer_path.clone()),
+			export_authority: None,
+			export_output: None,
+			export_encoding: ExportEncoding::Base64,
+			priority_fee: 5_000,
+			non_canonical: false,
+			backend: AnchorBackend::Pmp,
+			confirmed: false,
+			mainnet_acknowledged: false,
+		})
+		.unwrap();
+		assert!(!plan.is_export());
+		let plan_text = plan.render_plan_text();
+		assert!(plan_text.contains("Verification record plan:"));
+		assert!(plan_text.contains("Canonical   yes"));
+		assert!(plan_text.contains(&auth_addr.to_string()));
+		assert!(plan_text.contains(&payer_addr.to_string()));
+		assert!(plan_text.contains("5000 microlamports/CU"));
+		assert!(matches!(
+			execute_native_record(&plan),
+			Err(AnchorError::Verify(VerifyError::ConfirmationRequired))
+		));
+		plan.confirm();
+		assert!(plan.confirmed);
+
+		// Mainnet export succeeds without `--acknowledge-mainnet`; mainnet submit with
+		// `--acknowledge-mainnet` also prepares cleanly.
+		let mainnet_export_plan = prepare_native_record(&NativeRecordOptions {
+			program_id: prog_id.to_string(),
+			cluster: "mainnet".parse().unwrap(),
+			build_record: record_path.clone(),
+			authority: None,
+			payer: None,
+			export_authority: Some(auth_addr.to_string()),
+			export_output: Some(dir.path().join("mainnet-exp.tx")),
+			export_encoding: ExportEncoding::Base64,
+			priority_fee: 0,
+			non_canonical: false,
+			backend: AnchorBackend::Pmp,
+			confirmed: false,
+			mainnet_acknowledged: false,
+		})
+		.unwrap();
+		assert!(mainnet_export_plan.is_export());
+		assert!(mainnet_export_plan.confirmed);
+
+		let mainnet_ack_plan = prepare_native_record(&NativeRecordOptions {
+			program_id: prog_id.to_string(),
+			cluster: "mainnet".parse().unwrap(),
+			build_record: record_path.clone(),
+			authority: Some(auth_path.clone()),
+			payer: None,
+			export_authority: None,
+			export_output: None,
+			export_encoding: ExportEncoding::Base64,
+			priority_fee: 0,
+			non_canonical: true,
+			backend: AnchorBackend::Pmp,
+			confirmed: true,
+			mainnet_acknowledged: true,
+		})
+		.unwrap();
+		assert!(!mainnet_ack_plan.is_export());
+		assert!(mainnet_ack_plan.confirmed);
+		let non_canon_text = mainnet_ack_plan.render_plan_text();
+		assert!(non_canon_text.contains("Canonical   no"));
+		assert!(!non_canon_text.contains("Priority"));
 
 		// 4. Hash mismatch returns HashMismatch (exit_code 2).
 		let mut other_elf = elf;
@@ -2780,9 +3308,35 @@ mod tests {
 			MAINNET_REMOTE_VERIFIER_URL
 		);
 		assert_eq!(
+			resolve_remote_verifier_url(&"mainnet-beta".parse().unwrap(), None).unwrap(),
+			MAINNET_REMOTE_VERIFIER_URL
+		);
+		assert_eq!(
 			resolve_remote_verifier_url(&"devnet".parse().unwrap(), None).unwrap(),
 			DEVNET_REMOTE_VERIFIER_URL
 		);
+		// Unsupported clusters fail closed unless `--remote-url` is supplied.
+		assert!(matches!(
+			resolve_remote_verifier_url(&"testnet".parse().unwrap(), None),
+			Err(AnchorError::InvalidRemoteUrl { .. })
+		));
+		assert!(matches!(
+			resolve_remote_verifier_url(&"localnet".parse().unwrap(), None),
+			Err(AnchorError::InvalidRemoteUrl { .. })
+		));
+		// Bare cluster aliases in `--remote-url` are rejected.
+		assert!(matches!(
+			resolve_remote_verifier_url(&"mainnet".parse().unwrap(), Some("devnet")),
+			Err(AnchorError::InvalidRemoteUrl { .. })
+		));
+		// Rejected URLs with credentials never echo secrets in the error message.
+		let cred_err = resolve_remote_verifier_url(
+			&"mainnet".parse().unwrap(),
+			Some("https://user:topsecret-token@verify.example.com"),
+		)
+		.unwrap_err();
+		assert!(matches!(cred_err, AnchorError::InvalidRemoteUrl { .. }));
+		assert!(!cred_err.to_string().contains("topsecret-token"));
 		assert!(matches!(
 			resolve_remote_verifier_url(
 				&"mainnet".parse().unwrap(),
@@ -2791,11 +3345,15 @@ mod tests {
 			Err(AnchorError::InvalidRemoteUrl { .. })
 		));
 
-		// Mock remote submit + status (verified + unverified + HTTP 500 error).
+		// Mock remote submit + status (queued, failed duplicate, verified, unverified, missing bool, HTTP 500 error).
 		let (http_url, handle) = spawn_mock_http_server(vec![
 			(
 				200,
 				r#"{"request_id":"job-123","status":"queued"}"#.to_owned(),
+			),
+			(
+				200,
+				r#"{"request_id":"job-456","status":"failed"}"#.to_owned(),
 			),
 			(
 				200,
@@ -2810,6 +3368,8 @@ mod tests {
 				.to_string(),
 			),
 			(200, r#"{"is_verified":false}"#.to_owned()),
+			(200, r#"{}"#.to_owned()),
+			(200, r#"{"is_verified":"true"}"#.to_owned()),
 			(500, r#"{"error":"boom"}"#.to_owned()),
 			(500, r#"{"error":"status boom"}"#.to_owned()),
 		]);
@@ -2824,7 +3384,20 @@ mod tests {
 		.unwrap();
 		assert_eq!(sub.status_code, 200);
 		assert_eq!(sub.body["request_id"], "job-123");
-		assert!(render_remote_submit_text(&sub).contains("job-123"));
+		let sub_text = render_remote_submit_text(&sub);
+		assert!(sub_text.contains("Remote verification job (queued)"));
+		assert!(sub_text.contains("job-123"));
+
+		let sub_failed = submit_remote_verification(
+			&devnet,
+			Some(&http_url),
+			&prog.to_string(),
+			&uploader.to_string(),
+		)
+		.unwrap();
+		let failed_text = render_remote_submit_text(&sub_failed);
+		assert!(failed_text.contains("Remote verification job (failed)"));
+		assert!(!failed_text.contains("Submitted remote verification job"));
 
 		let st =
 			fetch_remote_verification_status(&devnet, Some(&http_url), &prog.to_string()).unwrap();
@@ -2838,6 +3411,16 @@ mod tests {
 			fetch_remote_verification_status(&devnet, Some(&http_url), &prog.to_string()).unwrap();
 		assert!(!unv.is_verified);
 		assert!(render_remote_status_text(&unv).contains("NOT VERIFIED"));
+
+		// Missing or non-boolean `is_verified` fails closed.
+		assert!(matches!(
+			fetch_remote_verification_status(&devnet, Some(&http_url), &prog.to_string()),
+			Err(AnchorError::RemoteHttp { detail, .. }) if detail.contains("is_verified")
+		));
+		assert!(matches!(
+			fetch_remote_verification_status(&devnet, Some(&http_url), &prog.to_string()),
+			Err(AnchorError::RemoteHttp { detail, .. }) if detail.contains("is_verified")
+		));
 
 		assert!(matches!(
 			submit_remote_verification(
@@ -2855,7 +3438,7 @@ mod tests {
 
 		let reqs = handle.join().unwrap();
 		assert!(reqs[0].0.starts_with("POST /verify-with-signer "));
-		assert!(reqs[1].0.starts_with(&format!("GET /status/{prog} ")));
+		assert!(reqs[2].0.starts_with(&format!("GET /status/{prog} ")));
 
 		// Test fetch_pmp_witness and fetch_otter_verify_pda readers over mock RPC.
 		let witness = sample_witness(&prog, &"d".repeat(64));
@@ -3233,16 +3816,21 @@ mod tests {
 			(200, json!({"jsonrpc": "2.0", "id": 5, "result": {"value": {"blockhash": bs58::encode([1_u8, 2, 3]).into_string()}}}).to_string()),
 			// send_and_confirm: non-string signature
 			(200, json!({"jsonrpc": "2.0", "id": 6, "result": 12345}).to_string()),
-			// send_and_confirm: getSignatureStatuses RPC error
+			// send_and_confirm: persistent getSignatureStatuses RPC error preserves signature
 			(200, json!({"jsonrpc": "2.0", "id": 7, "result": "sigErrPoll"}).to_string()),
 			(200, json!({"jsonrpc": "2.0", "id": 8, "error": {"code": -32000, "message": "poll fail"}}).to_string()),
+			// send_and_confirm: transient poll error followed by confirmed succeeds
+			(200, json!({"jsonrpc": "2.0", "id": 9, "result": "sigRetryOk"}).to_string()),
+			(200, json!({"jsonrpc": "2.0", "id": 10, "error": {"code": -32000, "message": "transient"}}).to_string()),
+			(200, json!({"jsonrpc": "2.0", "id": 11, "result": {"value": [{"err": null, "confirmationStatus": "confirmed"}]}}).to_string()),
 			// send_and_confirm: on-chain transaction failure (`err != null`)
-			(200, json!({"jsonrpc": "2.0", "id": 9, "result": "sigTxFail"}).to_string()),
-			(200, json!({"jsonrpc": "2.0", "id": 10, "result": {"value": [{"err": {"InstructionError": [0, "Custom"]}}]}}).to_string()),
-			// send_and_confirm: null status -> sleep -> processed (not confirmed) -> timeout
-			(200, json!({"jsonrpc": "2.0", "id": 11, "result": "sigTimeout"}).to_string()),
-			(200, json!({"jsonrpc": "2.0", "id": 12, "result": {"value": [null]}}).to_string()),
-			(200, json!({"jsonrpc": "2.0", "id": 13, "result": {"value": [{"err": null, "confirmationStatus": "processed"}]}}).to_string()),
+			(200, json!({"jsonrpc": "2.0", "id": 12, "result": "sigTxFail"}).to_string()),
+			(200, json!({"jsonrpc": "2.0", "id": 13, "result": {"value": [{"err": {"InstructionError": [0, "Custom"]}}]}}).to_string()),
+			// send_and_confirm: transient poll error then null then processed -> timeout
+			(200, json!({"jsonrpc": "2.0", "id": 14, "result": "sigTimeout"}).to_string()),
+			(200, json!({"jsonrpc": "2.0", "id": 15, "error": {"code": -32000, "message": "blip"}}).to_string()),
+			(200, json!({"jsonrpc": "2.0", "id": 16, "result": {"value": [null]}}).to_string()),
+			(200, json!({"jsonrpc": "2.0", "id": 17, "result": {"value": [{"err": null, "confirmationStatus": "processed"}]}}).to_string()),
 		]);
 		let bad_client = JsonRpc::new(&bad_rpc_url, Duration::from_secs(5), true);
 		assert!(matches!(
@@ -3277,17 +3865,19 @@ mod tests {
 		));
 		assert!(matches!(
 			send_and_confirm_transaction(&bad_client, &[1_u8; 4], 1, Duration::ZERO),
-			Err(AnchorError::Rpc {
-				method: "getSignatureStatuses",
-				..
-			})
+			Err(AnchorError::ConfirmationUnknown { signature, detail })
+				if signature == "sigErrPoll" && detail.contains("poll fail")
 		));
+		assert_eq!(
+			send_and_confirm_transaction(&bad_client, &[1_u8; 4], 2, Duration::ZERO).unwrap(),
+			"sigRetryOk"
+		);
 		assert!(matches!(
 			send_and_confirm_transaction(&bad_client, &[1_u8; 4], 1, Duration::ZERO),
 			Err(AnchorError::TransactionFailed { signature, .. }) if signature == "sigTxFail"
 		));
 		assert!(matches!(
-			send_and_confirm_transaction(&bad_client, &[1_u8; 4], 2, Duration::from_millis(1)),
+			send_and_confirm_transaction(&bad_client, &[1_u8; 4], 3, Duration::from_millis(1)),
 			Err(AnchorError::ConfirmationTimeout { signature }) if signature == "sigTimeout"
 		));
 		bad_rpc_handle.join().unwrap();

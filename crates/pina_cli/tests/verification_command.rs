@@ -846,8 +846,8 @@ fn native_record_submit_and_status_cli_work_without_solana_verify() {
 		listener.set_nonblocking(true).unwrap();
 		let port = listener.local_addr().unwrap().port();
 		let handle = thread::spawn(move || {
-			let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
 			for (status, body) in responses {
+				let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
 				let mut stream = loop {
 					match listener.accept() {
 						Ok((stream, _)) => {
@@ -1262,6 +1262,92 @@ fn native_record_submit_and_status_cli_work_without_solana_verify() {
 		.output()
 		.unwrap();
 	assert_eq!(native_rec_err.status.code(), Some(1));
+
+	// Valid plan that fails during `execute_native_record` (unreachable loopback RPC).
+	let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+	let closed_port = closed_listener.local_addr().unwrap().port();
+	drop(closed_listener);
+	let native_exec_err = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			&format!("http://127.0.0.1:{closed_port}"),
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--yes",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(native_exec_err.status.code(), Some(1));
+
+	let legacy_record_native_flag = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			"solana-verify-definitely-missing-binary",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			"devnet",
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--non-canonical",
+			"--yes",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_record_native_flag.status.code(), Some(1));
+	assert!(
+		String::from_utf8_lossy(&legacy_record_native_flag.stderr)
+			.contains("require Pina's native verifier")
+	);
+
+	let legacy_submit_devnet = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			"solana-verify-definitely-missing-binary",
+			"submit",
+			"--program-id",
+			&prog_id,
+			"--uploader",
+			&prog_id,
+			"--cluster",
+			"devnet",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_submit_devnet.status.code(), Some(1));
+	assert!(
+		String::from_utf8_lossy(&legacy_submit_devnet.stderr)
+			.contains("require Pina's native verifier")
+	);
+
+	let legacy_status_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			"solana-verify-definitely-missing-binary",
+			"status",
+			"--program-id",
+			&prog_id,
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_status_json.status.code(), Some(1));
+	assert!(
+		String::from_utf8_lossy(&legacy_status_json.stderr)
+			.contains("require Pina's native verifier")
+	);
 
 	let legacy_submit_err = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.args([

@@ -2006,7 +2006,11 @@ Safety:
 	///
 	/// Calls the remote verifier HTTP API directly (`https://verify.osec.io` on
 	/// mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`).
-	/// Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+	/// The default endpoints look up an `otter-verify` PDA, so programs
+	/// submitted there must first be recorded with `pina verify record --compat
+	/// otter-verify`; custom endpoints via `--remote-url` may accept other
+	/// witness formats. Pass `--solana-verify` on `pina verify` to delegate to
+	/// the legacy CLI.
 	#[command(after_help = r#"Examples:
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS> --cluster devnet --json

@@ -12,7 +12,7 @@ exit_code: 0
 ----- stdout -----
 Submit an existing on-chain verification PDA to a remote verification API.
 
-Calls the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+Calls the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). The default endpoints look up an `otter-verify` PDA, so programs submitted there must first be recorded with `pina verify record --compat otter-verify`; custom endpoints via `--remote-url` may accept other witness formats. Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
 
 Usage: pina verify submit [OPTIONS] --program-id <ADDRESS> --uploader <ADDRESS>
 
