@@ -11,7 +11,7 @@ pina dev
 
 # Opt into remote state explicitly.
 pina dev --network devnet
-pina dev --rpc-url https://api.mainnet-beta.solana.com
+pina dev --rpc-url https://api.mainnet.solana.com
 ```
 
 Pina invokes the foreground equivalent of:

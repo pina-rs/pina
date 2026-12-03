@@ -1,0 +1,175 @@
+name: sbf builder images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/sbf-builder/**
+      - crates/pina_cli/src/verify_toolchains.rs
+      - scripts/verify-toolchains.ts
+      - .github/workflows/sbf-builder.yml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and run double-build determinism checks without pushing to GHCR.
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sbf-builder-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    uses: $/.github/workflows/authorize-main.yml
+
+  matrix:
+    needs: [authorize]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      include: ${{ steps.matrix.outputs.include }}
+    steps:
+      - name: checkout authorized revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.authorize.outputs.sha }}
+          persist-credentials: false
+
+      - name: setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: validate toolchain catalog and compute image matrix
+        id: matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-toolchains.ts --check
+          matrix_json="$(node scripts/verify-toolchains.ts --matrix)"
+          echo "include=$matrix_json" >> "$GITHUB_OUTPUT"
+
+  build-and-publish:
+    name: sbf-builder ${{ matrix.imageTag }}
+    needs: [authorize, matrix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.matrix.outputs.include) }}
+    steps:
+      - name: checkout authorized revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.authorize.outputs.sha }}
+          persist-credentials: false
+
+      - name: build deterministic SBF builder image
+        env:
+          IMAGE_TAG: ${{ matrix.imageTag }}
+          PLATFORM_TOOLS_VERSION: ${{ matrix.platformToolsVersion }}
+          PLATFORM_TOOLS_SHA256: ${{ matrix.platformToolsSha256 }}
+          PLATFORM_TOOLS_URL: ${{ matrix.platformToolsUrl }}
+          DRIVER_VERSION: ${{ matrix.driverVersion }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build \
+            --platform=linux/amd64 \
+            --build-arg "PLATFORM_TOOLS_VERSION=${PLATFORM_TOOLS_VERSION}" \
+            --build-arg "PLATFORM_TOOLS_SHA256=${PLATFORM_TOOLS_SHA256}" \
+            --build-arg "PLATFORM_TOOLS_URL=${PLATFORM_TOOLS_URL}" \
+            --build-arg "DRIVER_VERSION=${DRIVER_VERSION}" \
+            -f docker/sbf-builder/Dockerfile \
+            -t "ghcr.io/pina-rs/sbf-builder:${IMAGE_TAG}" \
+            .
+
+      - name: prove bit-exact determinism across two host paths
+        env:
+          IMAGE_TAG: ${{ matrix.imageTag }}
+          PLATFORM_TOOLS_VERSION: ${{ matrix.platformToolsVersion }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work_a="$(mktemp -d)"
+          work_b="$(mktemp -d)"
+          trap 'rm -rf "$work_a" "$work_b"' EXIT
+
+          for root in "$work_a" "$work_b"; do
+            mkdir -p "$root/src/src" "$root/out"
+            cat > "$root/src/Cargo.toml" <<'EOF'
+          [package]
+          name = "pina_determinism_probe"
+          version = "0.1.0"
+          edition = "2021"
+
+          [lib]
+          crate-type = ["cdylib"]
+
+          [profile.release]
+          overflow-checks = true
+          lto = "fat"
+          codegen-units = 1
+          opt-level = 3
+          strip = true
+          EOF
+            cat > "$root/src/src/lib.rs" <<'EOF'
+          #![no_std]
+          #[panic_handler]
+          fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+          #[unsafe(no_mangle)]
+          pub extern "C" fn entrypoint(_input: *mut u8) -> u64 { 0 }
+          EOF
+            docker run --rm --platform=linux/amd64 --network=none --read-only \
+              --cap-drop=ALL --security-opt=no-new-privileges \
+              --tmpfs /tmp:rw,nosuid,size=512m \
+              -e HOME=/tmp/home -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/target \
+              -e SOURCE_DATE_EPOCH=0 -e CARGO_INCREMENTAL=0 -e TZ=UTC -e LC_ALL=C \
+              -e RUSTFLAGS="--remap-path-prefix=/work=/pina-src --remap-path-prefix=/tmp/cargo=/pina-cargo" \
+              -v "$root/src:/work:ro" -v "$root/out:/target:rw" -w /work \
+              "ghcr.io/pina-rs/sbf-builder:${IMAGE_TAG}" \
+              /bin/sh -ec "mkdir -p /tmp/home /tmp/cargo && exec cargo-build-sbf --manifest-path /work/Cargo.toml --sbf-out-dir /target/deploy --tools-version ${PLATFORM_TOOLS_VERSION} --arch v3 --skip-tools-install --no-rustup-override --offline"
+          done
+
+          hash_a="$(sha256sum "$work_a/out/deploy/pina_determinism_probe.so" | awk '{print $1}')"
+          hash_b="$(sha256sum "$work_b/out/deploy/pina_determinism_probe.so" | awk '{print $1}')"
+          echo "Build A SHA-256: $hash_a"
+          echo "Build B SHA-256: $hash_b"
+          if [[ "$hash_a" != "$hash_b" ]]; then
+            echo "::error::Determinism check failed: $hash_a != $hash_b" >&2
+            exit 1
+          fi
+
+      - name: push image to GHCR
+        id: push
+        if: github.event_name == 'push' || inputs.dry_run != true
+        env:
+          IMAGE_TAG: ${{ matrix.imageTag }}
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_ACTOR: ${{ github.actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+          image="ghcr.io/pina-rs/sbf-builder:${IMAGE_TAG}"
+          docker push "$image"
+          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$image" | awk -F@ '{print $2}')"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: attest OCI image build provenance
+        if: steps.push.outputs.digest != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/pina-rs/sbf-builder
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

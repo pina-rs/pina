@@ -61,13 +61,13 @@ cargo test
 
 <!-- {/buildAndTestCommands} -->
 
-For a deterministic Docker build suitable for Solana's verified-build workflow, install `solana-verify` 0.5.2, start Docker, commit the complete source tree, and run:
+For a deterministic, air-gapped container build suitable for Solana's verified-build workflow, start Docker or Podman, commit the complete source tree, and run:
 
 ```bash
 pina build --verify
 ```
 
-This produces the canonical deploy artifact plus a hash-bound Pina build record. It does not perform on-chain verification. See [`pina build`](./cli/build.md#deterministic-verified-build-artifacts) for the trust model, prerequisites, and limitations.
+This produces the canonical deploy artifact plus a content-addressed `build-record.v2` (in-toto v1) receipt pinned to exact `anza-xyz/platform-tools` digests — no external `solana-verify` binary is required. See [`pina build`](./cli/build.md#deterministic-verified-build-artifacts) and [`pina verify`](./cli/verify.md) for on-chain anchoring and multidimensional program verification.
 
 ### Common quality checks
 

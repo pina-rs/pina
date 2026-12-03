@@ -39,3 +39,4 @@ Keep these boundaries explicit on every program built with Pina:
 - [Transfer SOL Program](./transfer-sol-program.md) — `examples/transfer_sol_program` (`CpiTransfer`, `DirectTransfer`)
 - [Prop AMM Program](./prop-amm-program.md) — `examples/prop_amm_program` (`Initialize`, `Update`, `RotateAuthority`)
 - [Escrow Program](./escrow-program.md) — `examples/escrow_program` (`Make`, `Take`, `Cancel`)
+- [Verified Build Specification (`pina-verify/v1`)](./verify.md) — open, Pina-independent verified-build, schema, on-chain anchoring, and trust-verdict specification

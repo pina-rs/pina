@@ -8,17 +8,17 @@ Call another on-chain program from your own without hand-writing its wire format
 pina import <NAME> --program-id <PUBKEY> [OPTIONS]
 ```
 
-| Input                             | Default        | Meaning                                                                                                                         |
-| --------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `<NAME>`                          | required       | Crate name; written to `clients/cpi/<NAME>`.                                                                                    |
-| `--program-id`                    | required       | Program ID the crate targets.                                                                                                   |
-| `--idl <FILE>`                    | none           | Read the IDL from a local file.                                                                                                 |
-| `--url <URL>`                     | none           | Fetch the IDL over HTTPS. Plain HTTP is accepted only from `localhost`/`127.0.0.1` for development.                             |
-| `--cluster`                       | `mainnet-beta` | Fetch the on-chain canonical IDL for this cluster.                                                                              |
-| `--output <DIR>`                  | `clients/cpi`  | Directory to write the crate into.                                                                                              |
-| `--mode <MODE>`                   | `auto`         | `auto`, `create`, `update`, or complete `overwrite`.                                                                            |
-| `--npx <COMMAND>`                 | `npx`          | Runner for Anchor IDL conversion.                                                                                               |
-| `--skip-unsupported-instructions` | off            | Skip instructions the renderer cannot express instead of failing; each skip is recorded in the generated `instructions/mod.rs`. |
+| Input                             | Default                             | Meaning                                                                                                                         |
+| --------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `<NAME>`                          | required                            | Crate name; written to `clients/cpi/<NAME>`.                                                                                    |
+| `--program-id`                    | required                            | Program ID the crate targets.                                                                                                   |
+| `--idl <FILE>`                    | none                                | Read the IDL from a local file.                                                                                                 |
+| `--url <URL>`                     | none                                | Fetch the IDL over HTTPS. Plain HTTP is accepted only from `localhost`/`127.0.0.1` for development.                             |
+| `--cluster`                       | `mainnet-beta` (`mainnet` accepted) | Fetch the on-chain canonical IDL for this cluster.                                                                              |
+| `--output <DIR>`                  | `clients/cpi`                       | Directory to write the crate into.                                                                                              |
+| `--mode <MODE>`                   | `auto`                              | `auto`, `create`, `update`, or complete `overwrite`.                                                                            |
+| `--npx <COMMAND>`                 | `npx`                               | Runner for Anchor IDL conversion.                                                                                               |
+| `--skip-unsupported-instructions` | off                                 | Skip instructions the renderer cannot express instead of failing; each skip is recorded in the generated `instructions/mod.rs`. |
 
 Give one of `--idl`, `--url`, or `--cluster`. Passing `--idl` with `--url` is rejected rather than silently preferring one.
 
@@ -36,7 +36,7 @@ pina import metaplex \
 # From the program's published on-chain IDL
 pina import squads \
   --program-id SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf \
-  --cluster mainnet-beta
+  --cluster mainnet
 ```
 
 URL imports require HTTPS, with HTTP allowed only for loopback development. Redirects may change the path or query on the original origin (scheme, host, and port), but must not contain credentials or change origins. At most five redirects are followed within the fetch's 30-second timeout. For a cross-origin redirect, pass the destination URL explicitly after checking it.

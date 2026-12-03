@@ -411,8 +411,8 @@ The transaction planner is the pinned official package `@solana-program/program-
 Use export mode to inspect or multisig-sign every planned transaction without submitting:
 
 ```text
-pina idl publish --cluster mainnet-beta --authority ./authority.json --export
-pina idl publish --cluster mainnet-beta --file ./idl.json \
+pina idl publish --cluster mainnet --authority ./authority.json --export
+pina idl publish --cluster mainnet --file ./idl.json \
   --export <MULTISIG_AUTHORITY> --export-encoding base58 --output ./idl-plan.txt
 ```
 

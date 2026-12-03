@@ -73,6 +73,7 @@
   - [Transfer SOL Program](./specs/transfer-sol-program.md)
   - [Prop AMM Program](./specs/prop-amm-program.md)
   - [Escrow Program](./specs/escrow-program.md)
+  - [Verified Build Specification (`pina-verify/v1`)](./specs/verify.md)
 - [PinaPod Safety Boundary](./pinapod-safety-boundary.md)
 - [Security Lints](./security-lints.md)
 - [Lint Reference](./lint-reference.md)
