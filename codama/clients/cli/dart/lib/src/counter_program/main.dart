@@ -8,41 +8,39 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-      'counter-program-cli',
-      "Counter program — demonstrates account state management with pina.\n\nThis example shows how to use pina's macro system to define on-chain state\nand mutate it across transactions. It covers:\n\n- **Account schemas** with `#[account]` — native Rust fields plus a\ngenerated, validated `PinaPod` view over account bytes.\n- **PDA-based accounts** — the counter is stored at a Program Derived\nAddress seeded by the authority's public key, so each user gets their own\ncounter.\n- **Instruction dispatch** — `#[discriminator]` + `#[instruction]` +\n`parse_instruction` for type-safe routing.\n- **Account validation chains** — `.assert_signer()?.assert_writable()?` for\nconcise, composable checks.\n- **`CreateProgramAccount`** — pina's CPI builder for PDA account creation.\n\n## Instructions\n\n| Variant     | Description                               |\n|-------------|-------------------------------------------|\n| `Initialize` | Create a new counter PDA for the signer. |\n| `Increment`  | Add 1 to the counter value.              |\n\nInstruction discriminator. Each variant maps to a unique `u8` tag that\nappears as the first byte of instruction data.\n\n`entrypoint` generates `CounterInstruction::process_instruction`, routing\neach variant to the accounts struct of the same name plus `Accounts`, and\nderives `CounterInstruction::MAX_INSTRUCTION_ACCOUNTS` from those structs'\ndeclared bounds.",
-    )
+    'counter-program-cli',
+    "Counter program — demonstrates account state management with pina.\n\nThis example shows how to use pina's macro system to define on-chain state\nand mutate it across transactions. It covers:\n\n- **Account schemas** with `#[account]` — native Rust fields plus a\ngenerated, validated `PinaPod` view over account bytes.\n- **PDA-based accounts** — the counter is stored at a Program Derived\nAddress seeded by the authority's public key, so each user gets their own\ncounter.\n- **Instruction dispatch** — `#[discriminator]` + `#[instruction]` +\n`parse_instruction` for type-safe routing.\n- **Account validation chains** — `.assert_signer()?.assert_writable()?` for\nconcise, composable checks.\n- **`CreateProgramAccount`** — pina's CPI builder for PDA account creation.\n\n## Instructions\n\n| Variant     | Description                               |\n|-------------|-------------------------------------------|\n| `Initialize` | Create a new counter PDA for the signer. |\n| `Increment`  | Add 1 to the counter value.              |\n\nInstruction discriminator. Each variant maps to a unique `u8` tag that\nappears as the first byte of instruction data.\n\n`entrypoint` generates `CounterInstruction::process_instruction`, routing\neach variant to the accounts struct of the same name plus `Accounts`, and\nderives `CounterInstruction::MAX_INSTRUCTION_ACCOUNTS` from those structs'\ndeclared bounds.",
+  )
     ..argParser.addOption(
-      'url',
-      abbr: 'u',
-      defaultsTo: 'devnet',
-      help:
-          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-    )
+        'url',
+        abbr: 'u',
+        defaultsTo: 'devnet',
+        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+      )
     ..argParser.addOption(
-      'keypair',
-      abbr: 'k',
-      defaultsTo: '~/.config/solana/id.json',
-      help: 'Payer keypair JSON file.',
-    )
+        'keypair',
+        abbr: 'k',
+        defaultsTo: '~/.config/solana/id.json',
+        help: 'Payer keypair JSON file.',
+      )
     ..argParser.addOption(
-      'program-id',
-      help: 'Override the on-chain program address.',
-    )
+        'program-id',
+        help: 'Override the on-chain program address.',
+      )
     ..argParser.addFlag(
-      'simulate',
-      help: 'Simulate the transaction and print logs instead of sending.',
-    )
+        'simulate',
+        help: 'Simulate the transaction and print logs instead of sending.',
+      )
     ..argParser.addFlag(
-      'json',
-      negatable: false,
-      help: 'Print machine-readable JSON output.',
-    )
+        'json',
+        negatable: false,
+        help: 'Print machine-readable JSON output.',
+      )
     ..argParser.addOption(
-      'compute-unit-limit',
-      valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
-    )
+        'compute-unit-limit',
+        valueHelp: 'units',
+        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
     ..addCommand(InitializeCommand())
     ..addCommand(IncrementCommand())
     ..addCommand(FetchCommand());

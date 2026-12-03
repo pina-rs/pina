@@ -1,6 +1,7 @@
 // Auto-generated. Do not edit.
 // ignore_for_file: type=lint
 
+
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -11,9 +12,11 @@ import 'package:solana_kit_codecs_numbers/solana_kit_codecs_numbers.dart';
 import 'package:solana_kit_errors/solana_kit_errors.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 
+
 @immutable
 class PingInstructionData {
-  const PingInstructionData() : discriminator = 1;
+  const PingInstructionData() :
+      discriminator = 1;
 
   final int discriminator;
 }
@@ -25,7 +28,9 @@ Encoder<PingInstructionData> getPingInstructionDataEncoder() {
 
   return transformEncoder(
     structEncoder,
-    (PingInstructionData value) => <String, Object?>{'discriminator': 1},
+    (PingInstructionData value) => <String, Object?>{
+      'discriminator': 1,
+    },
   );
 }
 
@@ -35,21 +40,31 @@ Decoder<PingInstructionData> getPingInstructionDataDecoder() {
   ]);
 
   Never throwInvalidByteLength(int expected, int bytesLength) {
-    throw SolanaError(SolanaErrorCode.codecsInvalidByteLength, {
-      'codecDescription': 'ping instruction decoder',
-      'expected': expected,
-      'bytesLength': bytesLength,
-    });
+    throw SolanaError(
+      SolanaErrorCode.codecsInvalidByteLength,
+      {
+        'codecDescription': 'ping instruction decoder',
+        'expected': expected,
+        'bytesLength': bytesLength,
+      },
+    );
   }
 
   (PingInstructionData, int) readTopLevel(Uint8List bytes, int offset) {
-    getConstantDecoder(getU8Encoder().encode(1)).read(bytes, offset + 0);
+    getConstantDecoder(
+      getU8Encoder().encode(1),
+    ).read(bytes, offset + 0);
     final (map, newOffset) = structDecoder.read(bytes, offset);
     if (newOffset != bytes.length) {
       throwInvalidByteLength(newOffset - offset, bytes.length - offset);
     }
 
-    return (PingInstructionData(), newOffset);
+    return (
+      PingInstructionData(
+
+      ),
+      newOffset,
+    );
   }
 
   return switch (structDecoder) {
@@ -73,10 +88,7 @@ Decoder<PingInstructionData> getPingInstructionDataDecoder() {
 }
 
 Codec<PingInstructionData, PingInstructionData> getPingInstructionDataCodec() {
-  return combineCodec(
-    getPingInstructionDataEncoder(),
-    getPingInstructionDataDecoder(),
-  );
+  return combineCodec(getPingInstructionDataEncoder(), getPingInstructionDataDecoder());
 }
 
 /// Creates a [Ping] instruction.
@@ -84,14 +96,17 @@ Instruction getPingInstruction({
   required Address programAddress,
   required Address user,
   required Address clock,
+
 }) {
-  final instructionData = PingInstructionData();
+  final instructionData = PingInstructionData(
+
+  );
 
   return Instruction(
     programAddress: programAddress,
     accounts: [
-      AccountMeta(address: user, role: AccountRole.readonlySigner),
-      AccountMeta(address: clock, role: AccountRole.readonly),
+    AccountMeta(address: user, role: AccountRole.readonlySigner),
+    AccountMeta(address: clock, role: AccountRole.readonly),
     ],
     data: getPingInstructionDataEncoder().encode(instructionData),
   );

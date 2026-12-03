@@ -1669,17 +1669,141 @@ fn skip_bytes(bytes: &[u8], offset: &mut usize, len: usize) -> Result<(), ()> {
 	Ok(())
 }
 
+/// Maximum serialized size of a SIMD-0385 Transaction v1 payload (4,096 bytes).
+const V1_MAX_TRANSACTION_SIZE: usize = 4_096;
+const V1_PREFIX: u8 = 0x81;
+const V1_MAX_SIGNATURES: usize = 12;
+const V1_MAX_ADDRESSES: usize = 64;
+const V1_MAX_INSTRUCTIONS: usize = 64;
+const V1_CONFIG_PRIORITY_FEE: u32 = 0b0_0011;
+const V1_CONFIG_COMPUTE_UNIT_LIMIT: u32 = 0b0_0100;
+const V1_CONFIG_LOADED_ACCOUNTS_DATA_SIZE: u32 = 0b0_1000;
+const V1_CONFIG_HEAP_SIZE: u32 = 0b1_0000;
+const V1_CONFIG_KNOWN_BITS: u32 = V1_CONFIG_PRIORITY_FEE
+	| V1_CONFIG_COMPUTE_UNIT_LIMIT
+	| V1_CONFIG_LOADED_ACCOUNTS_DATA_SIZE
+	| V1_CONFIG_HEAP_SIZE;
+
+fn validate_v1_transaction_wire(bytes: &[u8]) -> Result<(), ()> {
+	if bytes.len() > V1_MAX_TRANSACTION_SIZE {
+		return Err(());
+	}
+
+	// Byte 0 is 0x81 (already matched by the caller), followed by:
+	// - MessageHeader (3 bytes)
+	// - TransactionConfigMask (4 bytes LE)
+	// - LifetimeSpecifier / blockhash (32 bytes)
+	// - num_instructions (1 byte), num_addresses (1 byte)
+	let mut offset = 1;
+	let fixed_header = bytes.get(offset..offset + 41).ok_or(())?;
+	offset += 41;
+
+	let num_required_signatures = usize::from(fixed_header[0]);
+	let num_readonly_signed = usize::from(fixed_header[1]);
+	let num_readonly_unsigned = usize::from(fixed_header[2]);
+	if num_required_signatures == 0
+		|| num_required_signatures > V1_MAX_SIGNATURES
+		|| num_readonly_signed > num_required_signatures
+	{
+		return Err(());
+	}
+
+	let config_mask = u32::from_le_bytes([
+		fixed_header[3],
+		fixed_header[4],
+		fixed_header[5],
+		fixed_header[6],
+	]);
+	let priority_bits = config_mask & V1_CONFIG_PRIORITY_FEE;
+	if (config_mask & !V1_CONFIG_KNOWN_BITS) != 0
+		|| (priority_bits != 0 && priority_bits != V1_CONFIG_PRIORITY_FEE)
+	{
+		return Err(());
+	}
+
+	let num_instructions = usize::from(fixed_header[39]);
+	let num_addresses = usize::from(fixed_header[40]);
+	if num_instructions == 0
+		|| num_instructions > V1_MAX_INSTRUCTIONS
+		|| num_addresses == 0
+		|| num_addresses > V1_MAX_ADDRESSES
+		|| num_required_signatures + num_readonly_unsigned > num_addresses
+	{
+		return Err(());
+	}
+
+	// Static account table.
+	skip_bytes(bytes, &mut offset, num_addresses * 32)?;
+
+	// Positional inline config values matching the bits set in `config_mask`.
+	let mut config_bytes = 0_usize;
+	if priority_bits == V1_CONFIG_PRIORITY_FEE {
+		config_bytes += 8;
+	}
+	if (config_mask & V1_CONFIG_COMPUTE_UNIT_LIMIT) != 0 {
+		config_bytes += 4;
+	}
+	if (config_mask & V1_CONFIG_LOADED_ACCOUNTS_DATA_SIZE) != 0 {
+		config_bytes += 4;
+	}
+	if (config_mask & V1_CONFIG_HEAP_SIZE) != 0 {
+		config_bytes += 4;
+	}
+	skip_bytes(bytes, &mut offset, config_bytes)?;
+
+	// Packed 4-byte `WireInstructionHeader` table precedes the payloads.
+	let headers_len = num_instructions * 4;
+	let headers_end = offset + headers_len;
+	let headers = bytes.get(offset..headers_end).ok_or(())?;
+	offset = headers_end;
+
+	for header in headers.as_chunks::<4>().0 {
+		let program_index = usize::from(header[0]);
+		let accounts_len = usize::from(header[1]);
+		let data_len = usize::from(u16::from_le_bytes([header[2], header[3]]));
+		if program_index >= num_addresses {
+			return Err(());
+		}
+		let accounts_end = offset + accounts_len;
+		let account_indices = bytes.get(offset..accounts_end).ok_or(())?;
+		if account_indices
+			.iter()
+			.any(|index| usize::from(*index) >= num_addresses)
+		{
+			return Err(());
+		}
+		offset = accounts_end;
+		skip_bytes(bytes, &mut offset, data_len)?;
+	}
+
+	// Trailing signature array (`num_required_signatures * 64` bytes).
+	skip_bytes(bytes, &mut offset, num_required_signatures * 64)?;
+
+	if offset != bytes.len() {
+		return Err(());
+	}
+
+	Ok(())
+}
+
 /// Validate a decoded Solana transaction envelope without deserializing keys.
 ///
-/// Walks the real wire layout — `[compact-u16 signature count][signatures]
-/// [message]`, where a versioned message opens with `0x80 | version` after the
-/// signatures — with bounds checks on every field and full-consumption
-/// requirements: a legacy message must end with its last instruction, and a v0
-/// message must carry its address-table-lookup section (accepted only as an
-/// empty lookup list; loaded-address extensions are out of scope for this
-/// export boundary). Semantic expectations (program ids, instruction counts)
-/// remain the operator's judgement recorded alongside the export.
+/// Accepts:
+/// - **Legacy & v0 transactions:** `[compact-u16 signature count][signatures]
+///   [message]`, where a v0 message opens with `0x80` after the signatures and
+///   closes with an empty address-table-lookup list.
+/// - **Transaction v1 (`SIMD-0385`):** opens with `0x81` at byte `0`, carries
+///   its inline compute-budget configuration and packed instruction headers
+///   before the instruction payloads, and appends signatures at the tail (up to
+///   4,096 bytes).
+///
+/// Every field is bounds-checked with full-consumption requirements. Semantic
+/// expectations (program ids, instruction counts) remain the operator's
+/// judgement recorded alongside the export.
 pub(crate) fn validate_transaction_wire(bytes: &[u8]) -> Result<(), ()> {
+	if bytes.first().copied() == Some(V1_PREFIX) {
+		return validate_v1_transaction_wire(bytes);
+	}
 	let mut offset = 0;
 	let signature_count = read_compact_u16(bytes, &mut offset)?;
 	if signature_count == 0 || signature_count > 16 {
@@ -2812,6 +2936,167 @@ mod tests {
 
 		// A compact-u16 that runs off the end of the payload.
 		assert!(validate_transaction_wire(&[0xFF, 0xFF]).is_err());
+	}
+
+	fn encode_v1_tx_wire(
+		required_signatures: u8,
+		readonly_signed: u8,
+		readonly_unsigned: u8,
+		config_mask: u32,
+		account_count: u8,
+		instructions: &[(u8, &[u8], &[u8])],
+	) -> Vec<u8> {
+		let mut out = Vec::new();
+		out.push(V1_PREFIX);
+		out.push(required_signatures);
+		out.push(readonly_signed);
+		out.push(readonly_unsigned);
+		out.extend_from_slice(&config_mask.to_le_bytes());
+		out.extend_from_slice(&[0xBB; 32]); // lifetime specifier (blockhash)
+		out.push(u8::try_from(instructions.len()).unwrap());
+		out.push(account_count);
+		for index in 0..account_count {
+			out.extend_from_slice(&[index; 32]);
+		}
+		if (config_mask & V1_CONFIG_PRIORITY_FEE) == V1_CONFIG_PRIORITY_FEE {
+			out.extend_from_slice(&5_000_u64.to_le_bytes());
+		}
+		if (config_mask & V1_CONFIG_COMPUTE_UNIT_LIMIT) != 0 {
+			out.extend_from_slice(&200_000_u32.to_le_bytes());
+		}
+		if (config_mask & V1_CONFIG_LOADED_ACCOUNTS_DATA_SIZE) != 0 {
+			out.extend_from_slice(&(64 * 1024 * 1024_u32).to_le_bytes());
+		}
+		if (config_mask & V1_CONFIG_HEAP_SIZE) != 0 {
+			out.extend_from_slice(&(64 * 1024_u32).to_le_bytes());
+		}
+		for &(program_idx, accounts, data) in instructions {
+			out.push(program_idx);
+			out.push(u8::try_from(accounts.len()).unwrap());
+			out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
+		}
+		for &(_, accounts, data) in instructions {
+			out.extend_from_slice(accounts);
+			out.extend_from_slice(data);
+		}
+		for _ in 0..required_signatures {
+			out.extend_from_slice(&[0xCC; 64]);
+		}
+		out
+	}
+
+	#[test]
+	fn transaction_wire_accepts_v1_transactions_up_to_4096_bytes() {
+		let minimal = encode_v1_tx_wire(1, 0, 1, 0, 2, &[(1, &[0], &[1, 2, 3])]);
+		assert!(validate_transaction_wire(&minimal).is_ok());
+
+		// Full config mask (priority fee + CU limit + loaded accounts size + heap size)
+		// and a post-quantum-sized instruction payload exceeding legacy 1,232 B.
+		let pq_payload = vec![0x42_u8; 2_500];
+		let full_v1 = encode_v1_tx_wire(
+			2,
+			1,
+			1,
+			V1_CONFIG_KNOWN_BITS,
+			4,
+			&[(3, &[0, 1, 2], &pq_payload), (3, &[0], &[9])],
+		);
+		assert!(full_v1.len() > 1_232 && full_v1.len() <= V1_MAX_TRANSACTION_SIZE);
+		assert!(validate_transaction_wire(&full_v1).is_ok());
+
+		let encoded = base64::engine::general_purpose::STANDARD.encode(&full_v1);
+		assert_eq!(
+			split_export_output(encoded.as_bytes(), ExportEncoding::Base64)
+				.unwrap()
+				.1,
+			encoded
+		);
+	}
+
+	#[test]
+	fn transaction_wire_rejects_broken_v1_transactions() {
+		// Exceeding 4,096 B max v1 transaction size.
+		let oversized = encode_v1_tx_wire(1, 0, 1, 0, 2, &[(1, &[0], &vec![1_u8; 3_950])]);
+		assert!(oversized.len() > V1_MAX_TRANSACTION_SIZE);
+		assert!(validate_transaction_wire(&oversized).is_err());
+
+		// Truncated fixed header.
+		assert!(validate_transaction_wire(&[V1_PREFIX, 1, 0, 0]).is_err());
+
+		// Invalid signature counts and readonly-signed bounds.
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(0, 0, 0, 0, 2, &[(1, &[0], &[1])]))
+				.is_err()
+		);
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(13, 0, 0, 0, 14, &[(13, &[0], &[1])]))
+				.is_err()
+		);
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(1, 2, 0, 0, 3, &[(2, &[0], &[1])]))
+				.is_err()
+		);
+
+		// Invalid config masks: unknown bits or half-set priority fee bits.
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(
+				1,
+				0,
+				1,
+				0b10_0000,
+				2,
+				&[(1, &[0], &[1])]
+			))
+			.is_err()
+		);
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(1, 0, 1, 0b01, 2, &[(1, &[0], &[1])]))
+				.is_err()
+		);
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(1, 0, 1, 0b10, 2, &[(1, &[0], &[1])]))
+				.is_err()
+		);
+
+		// Instruction and address count bounds.
+		assert!(validate_transaction_wire(&encode_v1_tx_wire(1, 0, 1, 0, 2, &[])).is_err());
+		let sixty_five: Vec<(u8, &[u8], &[u8])> = vec![(1, &[0], &[]); 65];
+		assert!(validate_transaction_wire(&encode_v1_tx_wire(1, 0, 1, 0, 2, &sixty_five)).is_err());
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(1, 0, 0, 0, 0, &[(0, &[], &[])])).is_err()
+		);
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(1, 0, 1, 0, 65, &[(1, &[0], &[])]))
+				.is_err()
+		);
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(2, 0, 1, 0, 2, &[(1, &[0], &[])]))
+				.is_err()
+		);
+
+		// Out-of-range program index and account index.
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(1, 0, 1, 0, 2, &[(2, &[0], &[1])]))
+				.is_err()
+		);
+		assert!(
+			validate_transaction_wire(&encode_v1_tx_wire(1, 0, 1, 0, 2, &[(1, &[2], &[1])]))
+				.is_err()
+		);
+
+		// Truncations at each section boundary (accounts, config, headers, accounts list, data, sigs).
+		let valid = encode_v1_tx_wire(1, 0, 1, V1_CONFIG_KNOWN_BITS, 2, &[(1, &[0], &[7, 8])]);
+		for cut in [45, 110, 128, 130, 132, valid.len() - 1] {
+			assert!(
+				validate_transaction_wire(&valid[..cut]).is_err(),
+				"expected truncation at {cut} to fail"
+			);
+		}
+
+		// Trailing extra byte after valid trailing signatures.
+		let mut trailing = valid;
+		trailing.push(0xFF);
+		assert!(validate_transaction_wire(&trailing).is_err());
 	}
 	#[test]
 	fn export_payload_validation_covers_both_encodings_and_write_errors() {

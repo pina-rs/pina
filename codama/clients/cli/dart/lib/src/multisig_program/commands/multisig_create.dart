@@ -15,47 +15,14 @@ final class MultisigCreateCommand extends Command<void> {
       ..addOption('bump', mandatory: true, help: "bump")
       ..addOption('threshold', mandatory: true, help: "threshold")
       ..addOption('timelock', mandatory: true, help: "timelock")
-      ..addOption(
-        'ttl',
-        mandatory: true,
-        help: "Lifetime for proposals created by this multisig; zero disables.",
-      )
-      ..addOption(
-        'member_permissions',
-        mandatory: true,
-        help: "Permission masks aligned with the trailing member accounts.",
-      )
-      ..addOption(
-        'config_authority',
-        mandatory: true,
-        help: "The default address makes the multisig autonomous.",
-      )
-      ..addOption(
-        'rent_collector',
-        mandatory: true,
-        help: "The default address disables rent collection.",
-      )
-      ..addOption(
-        'program_config',
-        mandatory: false,
-        help: "The program_config account [default: derived]",
-      )
-      ..addOption(
-        'multisig',
-        mandatory: false,
-        help: "The multisig account [default: derived]",
-      )
-      ..addOption(
-        'treasury',
-        mandatory: true,
-        help: "Treasury that collects the creation fee; pass the program's own",
-      )
-      ..addOption(
-        'member_accounts',
-        mandatory: true,
-        help:
-            "The founding members, sorted by address; `member_permissions` indexes",
-      );
+      ..addOption('ttl', mandatory: true, help: "Lifetime for proposals created by this multisig; zero disables.")
+      ..addOption('member_permissions', mandatory: true, help: "Permission masks aligned with the trailing member accounts.")
+      ..addOption('config_authority', mandatory: true, help: "The default address makes the multisig autonomous.")
+      ..addOption('rent_collector', mandatory: true, help: "The default address disables rent collection.")
+      ..addOption('program_config', mandatory: false, help: "The program_config account [default: derived]")
+      ..addOption('multisig', mandatory: false, help: "The multisig account [default: derived]")
+      ..addOption('treasury', mandatory: true, help: "Treasury that collects the creation fee; pass the program's own")
+      ..addOption('member_accounts', mandatory: true, help: "The founding members, sorted by address; `member_permissions` indexes");
   }
 
   @override
@@ -71,40 +38,25 @@ final class MultisigCreateCommand extends Command<void> {
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
         : (await findProgramConfigPda(
-            programAddress: context.programAddress,
-          )).$1;
+          programAddress: context.programAddress,
+        )).$1;
     final createKey = context.payerAddress;
     final multisig = (results['multisig'] as String?) != null
         ? pubkey('--multisig', results['multisig']! as String)
         : (await findMultisigPda(
-            seeds: MultisigSeeds(createKey: createKey),
-            programAddress: context.programAddress,
-          )).$1;
+          seeds: MultisigSeeds(createKey: createKey),
+          programAddress: context.programAddress,
+        )).$1;
     final rentPayer = context.payerAddress;
     final treasury = pubkey('--treasury', results['treasury']! as String);
-    final memberAccounts = pubkey(
-      '--member-accounts',
-      results['member_accounts']! as String,
-    );
+    final memberAccounts = pubkey('--member-accounts', results['member_accounts']! as String);
     final bumpValue = integer('--bump', results['bump']! as String);
-    final thresholdValue = integer(
-      '--threshold',
-      results['threshold']! as String,
-    );
+    final thresholdValue = integer('--threshold', results['threshold']! as String);
     final timelockValue = integer('--timelock', results['timelock']! as String);
     final ttlValue = integer('--ttl', results['ttl']! as String);
-    final memberPermissionsValue = base58Bytes(
-      '--member-permissions',
-      results['member_permissions']! as String,
-    );
-    final configAuthorityValue = pubkey(
-      '--config-authority',
-      results['config_authority']! as String,
-    );
-    final rentCollectorValue = pubkey(
-      '--rent-collector',
-      results['rent_collector']! as String,
-    );
+    final memberPermissionsValue = base58Bytes('--member-permissions', results['member_permissions']! as String);
+    final configAuthorityValue = pubkey('--config-authority', results['config_authority']! as String);
+    final rentCollectorValue = pubkey('--rent-collector', results['rent_collector']! as String);
     final instruction = getMultisigCreateInstruction(
       programAddress: context.programAddress,
       programConfig: programConfig,
@@ -122,8 +74,6 @@ final class MultisigCreateCommand extends Command<void> {
       configAuthority: configAuthorityValue,
       rentCollector: rentCollectorValue,
     );
-    await context.send([
-      instruction,
-    ], recordedLimit: multisigCreateComputeUnitLimit);
+    await context.send([instruction], recordedLimit: multisigCreateComputeUnitLimit);
   }
 }

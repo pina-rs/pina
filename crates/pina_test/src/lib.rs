@@ -38,10 +38,8 @@ pub use solana_rent::Rent;
 use solana_rpc_client::api::client_error::Error as ClientError;
 use solana_rpc_client::api::request::RpcRequest;
 use solana_rpc_client::rpc_client::RpcClient;
-use solana_rpc_client::rpc_client::SerializableTransaction;
 pub use solana_signature::Signature;
 pub use solana_signer::Signer;
-use solana_transaction::Transaction;
 use solana_transaction::versioned::VersionedTransaction;
 pub use solana_transaction_error::TransactionError;
 
@@ -428,6 +426,7 @@ impl AccountSnapshot {
 /// tests to focus on instructions and state assertions.
 pub struct ProgramTest {
 	benchmark_program: Option<String>,
+	default_format: TransactionFormat,
 	program_id: Pubkey,
 	surfnet: OfflineSurfnet,
 }
@@ -449,6 +448,10 @@ impl ProgramTest {
 
 	/// Start an offline Surfnet and deploy an explicit SBF artifact.
 	///
+	/// Transactions default to [`TransactionFormat::V1`] with
+	/// [`default_budget()`] (SIMD-0385, 4,096-byte envelope and inline compute
+	/// budget). Call [`Self::with_transaction_format`] to override the default.
+	///
 	/// # Errors
 	///
 	/// Returns an error when `artifact` does not name a file or the Surfnet cannot
@@ -469,9 +472,24 @@ impl ProgramTest {
 
 		Ok(Self {
 			benchmark_program: None,
+			default_format: TransactionFormat::V1(default_budget()),
 			program_id,
 			surfnet,
 		})
+	}
+
+	/// Override the default [`TransactionFormat`] used by single-instruction
+	/// helpers (`send`, `send_instruction`, `send_with_signers`, `simulate_logs`).
+	#[must_use]
+	pub const fn with_transaction_format(mut self, format: TransactionFormat) -> Self {
+		self.default_format = format;
+		self
+	}
+
+	/// Active default [`TransactionFormat`] for this test harness.
+	#[must_use]
+	pub const fn transaction_format(&self) -> &TransactionFormat {
+		&self.default_format
 	}
 
 	/// Address where the program is deployed.
@@ -531,7 +549,9 @@ impl ProgramTest {
 		Instruction::new_with_bytes(self.program_id, data, accounts)
 	}
 
-	/// Build, sign with the pre-funded payer, submit, and confirm one program instruction.
+	/// Build, sign with the pre-funded payer, submit, and confirm one program
+	/// instruction using the harness's default [`TransactionFormat`] (Transaction
+	/// v1 by default).
 	///
 	/// # Errors
 	///
@@ -540,20 +560,24 @@ impl ProgramTest {
 		self.send_instruction(self.instruction(data, accounts))
 	}
 
-	/// Sign with the pre-funded payer, submit, and confirm one instruction.
+	/// Sign with the pre-funded payer, submit, and confirm one instruction using
+	/// the harness's default [`TransactionFormat`] (Transaction v1 by default).
 	///
 	/// # Errors
 	///
 	/// Returns an error when blockhash retrieval, submission, or confirmation fails.
 	pub fn send_instruction(&self, instruction: Instruction) -> Result<Signature, TestError> {
-		self.surfnet.send_program_instruction(
+		self.surfnet.send_program_instruction_with_format(
 			self.program_id,
 			self.benchmark_program.as_deref(),
 			instruction,
+			&[],
+			&self.default_format,
 		)
 	}
 
-	/// Simulate one instruction without submitting it and return its logs.
+	/// Simulate one instruction without submitting it and return its logs using
+	/// the harness's default [`TransactionFormat`] (Transaction v1 by default).
 	///
 	/// Because the transaction is never sent, this reads the `Program data:`
 	/// records a program emitted even when it also returned an error.
@@ -566,8 +590,12 @@ impl ProgramTest {
 		data: &[u8],
 		accounts: Vec<AccountMeta>,
 	) -> Result<Vec<String>, TestError> {
-		self.surfnet
-			.simulate_program_logs(self.program_id, data, accounts)
+		self.surfnet.simulate_program_logs_with_format(
+			self.program_id,
+			data,
+			accounts,
+			&self.default_format,
+		)
 	}
 
 	/// Build and sign a transaction addressed to the deployed program.
@@ -629,7 +657,9 @@ impl ProgramTest {
 		)
 	}
 
-	/// Submit and confirm one instruction with the payer and additional signers.
+	/// Submit and confirm one instruction with the payer and additional signers
+	/// using the harness's default [`TransactionFormat`] (Transaction v1 by
+	/// default).
 	///
 	/// The payer is always the transaction fee payer and first signer. Callers
 	/// only provide program-specific signers.
@@ -643,11 +673,12 @@ impl ProgramTest {
 		instruction: Instruction,
 		signers: &[&dyn Signer],
 	) -> Result<Signature, TestError> {
-		self.surfnet.send_program_instruction_with_signers(
+		self.surfnet.send_program_instruction_with_format(
 			self.program_id,
 			self.benchmark_program.as_deref(),
 			instruction,
 			signers,
+			&self.default_format,
 		)
 	}
 
@@ -657,6 +688,10 @@ impl ProgramTest {
 	/// The payer is always the fee payer and first signer; callers provide only
 	/// the additional signers. The transaction is not recorded for the
 	/// benchmark harness, because its consumption is not one instruction's.
+	///
+	/// For SIMD-0385 Transaction v1 multi-instruction workflows (which carry
+	/// their compute budget inline instead of via `ComputeBudget` instructions),
+	/// use [`Self::send_instructions_v1`] or [`Self::send_instructions_with_format`].
 	///
 	/// # Errors
 	///
@@ -668,6 +703,43 @@ impl ProgramTest {
 		signers: &[&dyn Signer],
 	) -> Result<Signature, TestError> {
 		self.surfnet.send_instructions(instructions, signers)
+	}
+
+	/// Submit and confirm a transaction carrying several instructions in `format`.
+	///
+	/// # Errors
+	///
+	/// Returns an error when blockhash retrieval, message compilation, signing,
+	/// submission, or confirmation fails.
+	pub fn send_instructions_with_format(
+		&self,
+		instructions: &[Instruction],
+		signers: &[&dyn Signer],
+		format: &TransactionFormat,
+	) -> Result<Signature, TestError> {
+		self.surfnet
+			.send_instructions_with_format(instructions, signers, format)
+	}
+
+	/// Submit and confirm a Transaction v1 carrying several instructions with an
+	/// inline [`TransactionConfig`] budget (for example, multi-instruction staged
+	/// account growth or post-quantum verification workflows).
+	///
+	/// # Errors
+	///
+	/// Returns an error when blockhash retrieval, message compilation, signing,
+	/// submission, or confirmation fails.
+	pub fn send_instructions_v1(
+		&self,
+		instructions: &[Instruction],
+		signers: &[&dyn Signer],
+		config: TransactionConfig,
+	) -> Result<Signature, TestError> {
+		self.surfnet.send_instructions_with_format(
+			instructions,
+			signers,
+			&TransactionFormat::V1(config),
+		)
 	}
 
 	/// Simulate a legacy transaction carrying `instructions` and return the
@@ -683,6 +755,23 @@ impl ProgramTest {
 		signers: &[&dyn Signer],
 	) -> Result<u64, TestError> {
 		self.surfnet.simulate_compute_units(instructions, signers)
+	}
+
+	/// Simulate a transaction carrying `instructions` in `format` and return the
+	/// compute units it consumed.
+	///
+	/// # Errors
+	///
+	/// Returns an error when signing or simulation fails, or when the simulated
+	/// transaction fails.
+	pub fn simulate_compute_units_with_format(
+		&self,
+		instructions: &[Instruction],
+		signers: &[&dyn Signer],
+		format: &TransactionFormat,
+	) -> Result<u64, TestError> {
+		self.surfnet
+			.simulate_compute_units_with_format(instructions, signers, format)
 	}
 
 	/// Install exact historical account bytes owned by this program.
@@ -885,8 +974,6 @@ impl OfflineSurfnet {
 		self.inner.payer().pubkey()
 	}
 
-	/// Build and sign a v1 transaction for one instruction.
-	///
 	/// Simulate one instruction addressed to `program_id` and return its logs.
 	///
 	/// The transaction is never submitted, so a failing program still yields
@@ -901,31 +988,41 @@ impl OfflineSurfnet {
 		data: &[u8],
 		accounts: Vec<AccountMeta>,
 	) -> Result<Vec<String>, TestError> {
-		let rpc = self.inner.rpc_client();
-		let payer = self.inner.payer();
-		let blockhash = rpc
-			.get_latest_blockhash()
-			.map_err(|error| test_error("fetch latest blockhash", error))?;
-		let message = Message::new(
-			&[Instruction::new_with_bytes(program_id, data, accounts)],
-			Some(&payer.pubkey()),
-		);
-		let mut transaction = Transaction::new_unsigned(message);
-		transaction
-			.try_sign(&[payer], blockhash)
-			.map_err(|error| test_error("sign program transaction", error))?;
-		let simulation = rpc
-			.simulate_transaction(&transaction)
-			.map_err(|error| test_error("simulate program instruction", error))?;
-
-		Ok(simulation.value.logs.unwrap_or_default())
+		self.simulate_program_logs_with_format(
+			program_id,
+			data,
+			accounts,
+			&TransactionFormat::V1(default_budget()),
+		)
 	}
 
-	/// The message carries its compute budget inline and appends signatures
-	/// after the message, so a v1 transaction can hold up to
-	/// [`solana_message::v1::MAX_TRANSACTION_SIZE`] bytes — more than three
-	/// times a legacy transaction — at the cost of address lookup tables,
-	/// which v1 does not support.
+	/// Simulate one instruction addressed to `program_id` in `format` and return
+	/// its logs, even if the program returned an error.
+	///
+	/// # Errors
+	///
+	/// Returns an error when blockhash retrieval, signing, or RPC simulation fails.
+	pub fn simulate_program_logs_with_format(
+		&self,
+		program_id: Pubkey,
+		data: &[u8],
+		accounts: Vec<AccountMeta>,
+		format: &TransactionFormat,
+	) -> Result<Vec<String>, TestError> {
+		let SimulationOutcome { logs, .. } = self.simulate_instructions(
+			&[Instruction::new_with_bytes(program_id, data, accounts)],
+			&[],
+			format,
+		)?;
+
+		Ok(logs)
+	}
+
+	/// Build and sign a transaction for one instruction in `format`.
+	///
+	/// For [`TransactionFormat::V1`], the message carries its compute budget
+	/// inline and appends signatures after the message, raising the limit to
+	/// [`solana_message::v1::MAX_TRANSACTION_SIZE`] (4,096) bytes.
 	///
 	/// # Errors
 	///
@@ -936,6 +1033,22 @@ impl OfflineSurfnet {
 		instruction: Instruction,
 		format: &TransactionFormat,
 	) -> Result<VersionedTransaction, TestError> {
+		self.sign_instructions(&[instruction], &[], format)
+	}
+
+	/// Build and sign a transaction carrying `instructions` with the payer and
+	/// additional `signers` in `format`.
+	///
+	/// # Errors
+	///
+	/// Returns an error when blockhash retrieval, message compilation, or
+	/// signing fails.
+	pub fn sign_instructions(
+		&self,
+		instructions: &[Instruction],
+		signers: &[&dyn Signer],
+		format: &TransactionFormat,
+	) -> Result<VersionedTransaction, TestError> {
 		let rpc = self.inner.rpc_client();
 		let payer = self.inner.payer();
 		let blockhash = rpc
@@ -943,13 +1056,15 @@ impl OfflineSurfnet {
 			.map_err(|error| test_error("fetch latest blockhash", error))?;
 		let message = match format {
 			TransactionFormat::Legacy => {
-				VersionedMessage::Legacy(Message::new(&[instruction], Some(&payer.pubkey())))
+				let mut message = Message::new(instructions, Some(&payer.pubkey()));
+				message.recent_blockhash = blockhash;
+				VersionedMessage::Legacy(message)
 			}
 			TransactionFormat::V1(config) => {
 				VersionedMessage::V1(
 					v1::Message::try_compile_with_config(
 						&payer.pubkey(),
-						&[instruction],
+						instructions,
 						blockhash,
 						*config,
 					)
@@ -957,8 +1072,10 @@ impl OfflineSurfnet {
 				)
 			}
 		};
-		let signers: Vec<&dyn Signer> = vec![payer];
-		VersionedTransaction::try_new(message, &signers)
+		let mut transaction_signers: Vec<&dyn Signer> = Vec::with_capacity(signers.len() + 1);
+		transaction_signers.push(payer);
+		transaction_signers.extend_from_slice(signers);
+		VersionedTransaction::try_new(message, &transaction_signers)
 			.map_err(|error| test_error("sign program transaction", error))
 	}
 
@@ -979,8 +1096,9 @@ impl OfflineSurfnet {
 			logs,
 			units: _,
 			error,
-		} = self.simulate(
-			Instruction::new_with_bytes(program_id, data, accounts),
+		} = self.simulate_instructions(
+			&[Instruction::new_with_bytes(program_id, data, accounts)],
+			&[],
 			format,
 		)?;
 
@@ -1000,12 +1118,13 @@ impl OfflineSurfnet {
 	/// V1 has no serde representation, so its transactions are submitted in
 	/// their own wire form through a generic request; the other formats use the
 	/// typed client.
-	fn simulate(
+	fn simulate_instructions(
 		&self,
-		instruction: Instruction,
+		instructions: &[Instruction],
+		signers: &[&dyn Signer],
 		format: &TransactionFormat,
 	) -> Result<SimulationOutcome, TestError> {
-		let transaction = self.sign_transaction(instruction, format)?;
+		let transaction = self.sign_instructions(instructions, signers, format)?;
 
 		if let VersionedMessage::V1(_) = &transaction.message {
 			let encoding = BASE64_STANDARD.encode(wire_bytes(&transaction)?);
@@ -1068,19 +1187,26 @@ impl OfflineSurfnet {
 					.parse()
 					.map_err(|error| test_error("parse transaction signature", error))?;
 
-				if !self
-					.inner
-					.rpc_client()
-					.confirm_transaction(&signature)
-					.map_err(|error| test_error("confirm transaction", error))?
-				{
-					return Err(test_error(
-						"confirm transaction",
-						"the transaction was not confirmed",
-					));
+				let rpc = self.inner.rpc_client();
+				let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+				loop {
+					match rpc.get_signature_status_with_commitment(&signature, rpc.commitment()) {
+						Ok(Some(Ok(()))) => return Ok(signature),
+						Ok(Some(Err(tx_error))) => {
+							return Err(execution_error(ClientError::from(tx_error)));
+						}
+						Ok(None) if std::time::Instant::now() < deadline => {
+							std::thread::sleep(std::time::Duration::from_millis(25));
+						}
+						Ok(None) => {
+							return Err(test_error(
+								"confirm transaction",
+								"the transaction was not confirmed",
+							));
+						}
+						Err(error) => return Err(test_error("confirm transaction", error)),
+					}
 				}
-
-				Ok(signature)
 			}
 			_ => {
 				self.inner
@@ -1206,16 +1332,23 @@ impl OfflineSurfnet {
 			.map_err(|error| test_error("fetch deployed program account", error))
 	}
 
-	/// Sign, submit, and confirm one instruction with the pre-funded payer.
+	/// Sign, submit, and confirm one instruction with the pre-funded payer
+	/// using Transaction v1 (`default_budget()`).
 	///
 	/// # Errors
 	///
 	/// Returns an error when blockhash retrieval, submission, or confirmation fails.
 	pub fn send_instruction(&self, instruction: Instruction) -> Result<Signature, TestError> {
-		self.send_instruction_with_signers_inner(instruction, &[], None)
+		self.send_instruction_with_signers_inner(
+			instruction,
+			&[],
+			None,
+			&TransactionFormat::V1(default_budget()),
+		)
 	}
 
-	/// Sign, submit, and confirm one instruction with additional signers.
+	/// Sign, submit, and confirm one instruction with additional signers
+	/// using Transaction v1 (`default_budget()`).
 	///
 	/// The pre-funded payer remains the fee payer and is added automatically.
 	///
@@ -1228,37 +1361,30 @@ impl OfflineSurfnet {
 		instruction: Instruction,
 		signers: &[&dyn Signer],
 	) -> Result<Signature, TestError> {
-		self.send_instruction_with_signers_inner(instruction, signers, None)
+		self.send_instruction_with_signers_inner(
+			instruction,
+			signers,
+			None,
+			&TransactionFormat::V1(default_budget()),
+		)
 	}
 
-	fn send_program_instruction(
-		&self,
-		program_id: Pubkey,
-		benchmark_program: Option<&str>,
-		instruction: Instruction,
-	) -> Result<Signature, TestError> {
-		let record = (instruction.program_id == program_id)
-			.then_some(benchmark_program)
-			.flatten();
-
-		self.send_instruction_with_signers_inner(instruction, &[], record)
-	}
-
-	fn send_program_instruction_with_signers(
+	fn send_program_instruction_with_format(
 		&self,
 		program_id: Pubkey,
 		benchmark_program: Option<&str>,
 		instruction: Instruction,
 		signers: &[&dyn Signer],
+		format: &TransactionFormat,
 	) -> Result<Signature, TestError> {
 		let record = (instruction.program_id == program_id)
 			.then_some(benchmark_program)
 			.flatten();
 
-		self.send_instruction_with_signers_inner(instruction, signers, record)
+		self.send_instruction_with_signers_inner(instruction, signers, record, format)
 	}
 
-	/// Build, optionally measure, and submit one instruction as a v1 transaction.
+	/// Build, optionally measure, and submit one instruction in `format`.
 	///
 	/// # Errors
 	///
@@ -1272,20 +1398,12 @@ impl OfflineSurfnet {
 		accounts: Vec<AccountMeta>,
 		format: &TransactionFormat,
 	) -> Result<Signature, TestError> {
-		let transaction = self.sign_transaction(
-			Instruction::new_with_bytes(program_id, data, accounts.clone()),
+		self.send_instruction_with_signers_inner(
+			Instruction::new_with_bytes(program_id, data, accounts),
+			&[],
+			benchmark_program,
 			format,
-		)?;
-
-		if let Some(program) = benchmark_program.filter(|_| !data.is_empty()) {
-			self.record_transaction_compute_units(
-				program,
-				Instruction::new_with_bytes(program_id, data, accounts),
-				format,
-			)?;
-		}
-
-		self.submit_transaction(&transaction)
+		)
 	}
 
 	/// Simulate one instruction in `format` and record what it consumed.
@@ -1297,6 +1415,7 @@ impl OfflineSurfnet {
 		&self,
 		program: &str,
 		instruction: Instruction,
+		signers: &[&dyn Signer],
 		format: &TransactionFormat,
 	) -> Result<(), TestError> {
 		if std::env::var_os("PINA_CU_RECORD_FILE").is_none() {
@@ -1304,7 +1423,8 @@ impl OfflineSurfnet {
 		}
 
 		let data = instruction.data.clone();
-		let SimulationOutcome { units, error, .. } = self.simulate(instruction, format)?;
+		let SimulationOutcome { units, error, .. } =
+			self.simulate_instructions(&[instruction], signers, format)?;
 		let compute_units = units.ok_or_else(|| {
 			test_error("record compute units", "simulation omitted compute units")
 		})?;
@@ -1322,40 +1442,17 @@ impl OfflineSurfnet {
 		instruction: Instruction,
 		signers: &[&dyn Signer],
 		record_program: Option<&str>,
+		format: &TransactionFormat,
 	) -> Result<Signature, TestError> {
-		let rpc = self.inner.rpc_client();
 		let data = instruction.data.clone();
-		let transaction = self.sign_legacy_transaction(&[instruction], signers)?;
+		let transaction =
+			self.sign_instructions(std::slice::from_ref(&instruction), signers, format)?;
 
 		if let Some(program) = record_program.filter(|_| !data.is_empty()) {
-			record_compute_units(&rpc, &transaction, program, &data)?;
+			self.record_transaction_compute_units(program, instruction, signers, format)?;
 		}
 
-		rpc.send_and_confirm_transaction(&transaction)
-			.map_err(execution_error)
-	}
-
-	/// Sign a legacy transaction carrying `instructions` with the payer first.
-	fn sign_legacy_transaction(
-		&self,
-		instructions: &[Instruction],
-		signers: &[&dyn Signer],
-	) -> Result<Transaction, TestError> {
-		let rpc = self.inner.rpc_client();
-		let payer = self.inner.payer();
-		let mut transaction_signers: Vec<&dyn Signer> = Vec::with_capacity(signers.len() + 1);
-		transaction_signers.push(payer);
-		transaction_signers.extend_from_slice(signers);
-		let blockhash = rpc
-			.get_latest_blockhash()
-			.map_err(|error| test_error("fetch latest blockhash", error))?;
-		let message = Message::new(instructions, Some(&payer.pubkey()));
-		let mut transaction = Transaction::new_unsigned(message);
-		transaction
-			.try_sign(&transaction_signers, blockhash)
-			.map_err(|error| test_error("sign program transaction", error))?;
-
-		Ok(transaction)
+		self.submit_transaction(&transaction)
 	}
 
 	/// Sign, submit, and confirm a legacy transaction carrying several
@@ -1374,12 +1471,25 @@ impl OfflineSurfnet {
 		instructions: &[Instruction],
 		signers: &[&dyn Signer],
 	) -> Result<Signature, TestError> {
-		let transaction = self.sign_legacy_transaction(instructions, signers)?;
+		self.send_instructions_with_format(instructions, signers, &TransactionFormat::Legacy)
+	}
 
-		self.inner
-			.rpc_client()
-			.send_and_confirm_transaction(&transaction)
-			.map_err(execution_error)
+	/// Sign, submit, and confirm a transaction carrying several instructions in
+	/// `format`.
+	///
+	/// # Errors
+	///
+	/// Returns an error when blockhash retrieval, message compilation, signing,
+	/// submission, or confirmation fails.
+	pub fn send_instructions_with_format(
+		&self,
+		instructions: &[Instruction],
+		signers: &[&dyn Signer],
+		format: &TransactionFormat,
+	) -> Result<Signature, TestError> {
+		let transaction = self.sign_instructions(instructions, signers, format)?;
+
+		self.submit_transaction(&transaction)
 	}
 
 	/// Simulate a legacy transaction carrying `instructions` and return the
@@ -1399,25 +1509,34 @@ impl OfflineSurfnet {
 		instructions: &[Instruction],
 		signers: &[&dyn Signer],
 	) -> Result<u64, TestError> {
-		let transaction = self.sign_legacy_transaction(instructions, signers)?;
-		let simulation = self
-			.inner
-			.rpc_client()
-			.simulate_transaction(&transaction)
-			.map_err(|error| test_error("simulate transaction", error))?
-			.value;
+		self.simulate_compute_units_with_format(instructions, signers, &TransactionFormat::Legacy)
+	}
 
-		if let Some(error) = simulation.err {
-			let logs = simulation.logs.unwrap_or_default().join("\n");
+	/// Simulate a transaction carrying `instructions` in `format` and return the
+	/// compute units it consumed.
+	///
+	/// # Errors
+	///
+	/// Returns an error when signing or simulation fails, when the simulated
+	/// transaction fails (with its logs), or when the runtime reports no
+	/// consumption.
+	pub fn simulate_compute_units_with_format(
+		&self,
+		instructions: &[Instruction],
+		signers: &[&dyn Signer],
+		format: &TransactionFormat,
+	) -> Result<u64, TestError> {
+		let SimulationOutcome { logs, units, error } =
+			self.simulate_instructions(instructions, signers, format)?;
+
+		if let Some(error) = error {
 			return Err(test_error(
 				"simulate transaction",
-				format_args!("{error}\n{logs}"),
+				format_args!("{error}\n{}", logs.join("\n")),
 			));
 		}
 
-		simulation
-			.units_consumed
-			.ok_or_else(|| test_error("simulate transaction", "simulation omitted compute units"))
+		units.ok_or_else(|| test_error("simulate transaction", "simulation omitted compute units"))
 	}
 
 	/// Submit exact historical bytes and account metas to `program_id`.
@@ -1706,37 +1825,6 @@ impl ComputeUnitSample<'_> {
 			"success": self.success,
 		})
 	}
-}
-
-/// Record the compute units a legacy-encoded transaction consumed.
-///
-/// The transaction is simulated first, so a sample exists whether or not it
-/// succeeds; the record marks which, and the caller still submits the
-/// transaction and reports its real outcome.
-fn record_compute_units(
-	rpc: &solana_rpc_client::rpc_client::RpcClient,
-	transaction: &impl SerializableTransaction,
-	program: &str,
-	data: &[u8],
-) -> Result<(), TestError> {
-	if std::env::var_os("PINA_CU_RECORD_FILE").is_none() {
-		return Ok(());
-	}
-
-	let simulation = rpc
-		.simulate_transaction(transaction)
-		.map_err(|error| test_error("simulate program instruction", error))?;
-	let compute_units = simulation
-		.value
-		.units_consumed
-		.ok_or_else(|| test_error("record compute units", "simulation omitted compute units"))?;
-
-	write_compute_units(&ComputeUnitSample {
-		program,
-		data,
-		compute_units,
-		success: simulation.value.err.is_none(),
-	})
 }
 
 fn write_compute_units(sample: &ComputeUnitSample<'_>) -> Result<(), TestError> {
@@ -2347,9 +2435,20 @@ mod tests {
 		run(async {
 			let mut program = ProgramTest {
 				benchmark_program: None,
+				default_format: TransactionFormat::V1(default_budget()),
 				program_id: Pubkey::new_from_array([39; 32]),
 				surfnet: OfflineSurfnet::start().await.unwrap(),
 			};
+
+			assert!(matches!(
+				program.transaction_format(),
+				TransactionFormat::V1(_)
+			));
+			program = program.with_transaction_format(TransactionFormat::Legacy);
+			assert!(matches!(
+				program.transaction_format(),
+				TransactionFormat::Legacy
+			));
 
 			for authority in [Some(program.payer()), None] {
 				let error = program
@@ -2360,6 +2459,52 @@ mod tests {
 			}
 
 			program.stop().unwrap();
+		});
+	}
+
+	#[test]
+	fn v1_multi_instruction_and_inline_cu_budget_work_on_surfpool() {
+		run(async {
+			let mut surfnet = OfflineSurfnet::start()
+				.await
+				.unwrap_or_else(|error| panic!("start offline Surfpool test instance: {error}"));
+			let recipient_a = Pubkey::new_from_array([11; 32]);
+			let recipient_b = Pubkey::new_from_array([12; 32]);
+			let ix_a = surfnet.transfer_instruction(&recipient_a, 1_000_000);
+			let ix_b = surfnet.transfer_instruction(&recipient_b, 2_000_000);
+
+			let v1_cu = surfnet
+				.simulate_compute_units_with_format(
+					&[ix_a.clone(), ix_b.clone()],
+					&[],
+					&TransactionFormat::V1(default_budget()),
+				)
+				.unwrap_or_else(|error| panic!("simulate v1 multi-ix: {error}"));
+			let legacy_cu = surfnet
+				.simulate_compute_units(&[ix_a.clone(), ix_b.clone()], &[])
+				.unwrap_or_else(|error| panic!("simulate legacy multi-ix: {error}"));
+			assert_eq!(
+				v1_cu, legacy_cu,
+				"v1 and legacy should consume identical CUs for the same instructions"
+			);
+
+			let exact_budget = default_budget().with_compute_unit_limit(
+				u32::try_from(v1_cu).unwrap_or_else(|error| panic!("fits u32: {error}")),
+			);
+			surfnet
+				.send_instructions_with_format(
+					&[ix_a, ix_b],
+					&[],
+					&TransactionFormat::V1(exact_budget),
+				)
+				.unwrap_or_else(|error| panic!("send v1 multi-ix: {error}"));
+
+			assert_eq!(surfnet.balance(&recipient_a).unwrap(), 1_000_000);
+			assert_eq!(surfnet.balance(&recipient_b).unwrap(), 2_000_000);
+
+			surfnet
+				.stop()
+				.unwrap_or_else(|error| panic!("stop offline Surfpool test instance: {error}"));
 		});
 	}
 

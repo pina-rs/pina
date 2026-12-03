@@ -8,41 +8,39 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-      'todo-program-cli',
-      "Todo program example built with pina.\n\nThis example demonstrates a compact PDA-backed account with three\ninstruction paths:\n- `Initialize`: creates a todo account for an authority.\n- `ToggleCompleted`: flips the completion flag.\n- `UpdateDigest`: updates a fixed-size digest payload.",
-    )
+    'todo-program-cli',
+    "Todo program example built with pina.\n\nThis example demonstrates a compact PDA-backed account with three\ninstruction paths:\n- `Initialize`: creates a todo account for an authority.\n- `ToggleCompleted`: flips the completion flag.\n- `UpdateDigest`: updates a fixed-size digest payload.",
+  )
     ..argParser.addOption(
-      'url',
-      abbr: 'u',
-      defaultsTo: 'devnet',
-      help:
-          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-    )
+        'url',
+        abbr: 'u',
+        defaultsTo: 'devnet',
+        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+      )
     ..argParser.addOption(
-      'keypair',
-      abbr: 'k',
-      defaultsTo: '~/.config/solana/id.json',
-      help: 'Payer keypair JSON file.',
-    )
+        'keypair',
+        abbr: 'k',
+        defaultsTo: '~/.config/solana/id.json',
+        help: 'Payer keypair JSON file.',
+      )
     ..argParser.addOption(
-      'program-id',
-      help: 'Override the on-chain program address.',
-    )
+        'program-id',
+        help: 'Override the on-chain program address.',
+      )
     ..argParser.addFlag(
-      'simulate',
-      help: 'Simulate the transaction and print logs instead of sending.',
-    )
+        'simulate',
+        help: 'Simulate the transaction and print logs instead of sending.',
+      )
     ..argParser.addFlag(
-      'json',
-      negatable: false,
-      help: 'Print machine-readable JSON output.',
-    )
+        'json',
+        negatable: false,
+        help: 'Print machine-readable JSON output.',
+      )
     ..argParser.addOption(
-      'compute-unit-limit',
-      valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
-    )
+        'compute-unit-limit',
+        valueHelp: 'units',
+        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
     ..addCommand(InitializeCommand())
     ..addCommand(ToggleCompletedCommand())
     ..addCommand(UpdateDigestCommand())

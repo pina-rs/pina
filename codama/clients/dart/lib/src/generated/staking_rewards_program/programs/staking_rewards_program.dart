@@ -1,6 +1,7 @@
 // Auto-generated. Do not edit.
 // ignore_for_file: type=lint
 
+
 import 'dart:typed_data';
 
 import 'package:solana_kit_addresses/solana_kit_addresses.dart';
@@ -11,13 +12,15 @@ import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 
 import '../instructions/instructions.dart';
 
+
 /// The address of the StakingRewardsProgram program.
-const stakingRewardsProgramProgramAddress = Address(
-  '9MBwKBjzTLtLe8PkHVhi5CfGxKo8gCYbMEg5NMt1tcvr',
-);
+const stakingRewardsProgramProgramAddress = Address('9MBwKBjzTLtLe8PkHVhi5CfGxKo8gCYbMEg5NMt1tcvr');
 
 /// Known accounts for the StakingRewardsProgram program.
-enum StakingRewardsProgramAccount { poolState, positionState }
+enum StakingRewardsProgramAccount {
+  poolState,
+  positionState,
+}
 
 /// Known instructions for the StakingRewardsProgram program.
 enum StakingRewardsProgramInstruction {
@@ -52,10 +55,13 @@ StakingRewardsProgramInstruction identifyStakingRewardsProgramInstruction(
     return StakingRewardsProgramInstruction.setRewardIndex;
   }
 
-  throw SolanaError(SolanaErrorCode.programClientsFailedToIdentifyInstruction, {
-    'instructionData': data,
-    'programName': 'stakingRewardsProgram',
-  });
+  throw SolanaError(
+    SolanaErrorCode.programClientsFailedToIdentifyInstruction,
+    {
+      'instructionData': data,
+      'programName': 'stakingRewardsProgram',
+    },
+  );
 }
 
 /// A parsed instruction from the StakingRewardsProgram program.
@@ -66,10 +72,9 @@ sealed class ParsedStakingRewardsProgramInstruction {
 }
 
 /// A parsed InitializePool instruction.
-final class ParsedInitializePool
-    extends ParsedStakingRewardsProgramInstruction {
+final class ParsedInitializePool extends ParsedStakingRewardsProgramInstruction {
   const ParsedInitializePool({required this.data})
-    : super(StakingRewardsProgramInstruction.initializePool);
+      : super(StakingRewardsProgramInstruction.initializePool);
 
   final InitializePoolInstructionData data;
 }
@@ -77,7 +82,7 @@ final class ParsedInitializePool
 /// A parsed OpenPosition instruction.
 final class ParsedOpenPosition extends ParsedStakingRewardsProgramInstruction {
   const ParsedOpenPosition({required this.data})
-    : super(StakingRewardsProgramInstruction.openPosition);
+      : super(StakingRewardsProgramInstruction.openPosition);
 
   final OpenPositionInstructionData data;
 }
@@ -85,7 +90,7 @@ final class ParsedOpenPosition extends ParsedStakingRewardsProgramInstruction {
 /// A parsed Deposit instruction.
 final class ParsedDeposit extends ParsedStakingRewardsProgramInstruction {
   const ParsedDeposit({required this.data})
-    : super(StakingRewardsProgramInstruction.deposit);
+      : super(StakingRewardsProgramInstruction.deposit);
 
   final DepositInstructionData data;
 }
@@ -93,7 +98,7 @@ final class ParsedDeposit extends ParsedStakingRewardsProgramInstruction {
 /// A parsed Withdraw instruction.
 final class ParsedWithdraw extends ParsedStakingRewardsProgramInstruction {
   const ParsedWithdraw({required this.data})
-    : super(StakingRewardsProgramInstruction.withdraw);
+      : super(StakingRewardsProgramInstruction.withdraw);
 
   final WithdrawInstructionData data;
 }
@@ -101,16 +106,15 @@ final class ParsedWithdraw extends ParsedStakingRewardsProgramInstruction {
 /// A parsed Claim instruction.
 final class ParsedClaim extends ParsedStakingRewardsProgramInstruction {
   const ParsedClaim({required this.data})
-    : super(StakingRewardsProgramInstruction.claim);
+      : super(StakingRewardsProgramInstruction.claim);
 
   final ClaimInstructionData data;
 }
 
 /// A parsed SetRewardIndex instruction.
-final class ParsedSetRewardIndex
-    extends ParsedStakingRewardsProgramInstruction {
+final class ParsedSetRewardIndex extends ParsedStakingRewardsProgramInstruction {
   const ParsedSetRewardIndex({required this.data})
-    : super(StakingRewardsProgramInstruction.setRewardIndex);
+      : super(StakingRewardsProgramInstruction.setRewardIndex);
 
   final SetRewardIndexInstructionData data;
 }

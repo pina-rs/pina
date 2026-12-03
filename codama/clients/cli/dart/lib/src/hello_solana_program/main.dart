@@ -8,40 +8,38 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-      'hello-solana-program-cli',
-      "Hello Solana — minimal pina program example.\n\nThis is the simplest possible Solana program built with pina. It\ndemonstrates the basic structure every pina program follows:\n\n1. Declare a program ID with [`declare_id!`].\n2. Define an instruction discriminator enum with [`#[discriminator]`].\n3. Define instruction data structs with [`#[instruction]`].\n4. Define an accounts struct with [`#[derive(Accounts)]`].\n5. Implement [`ProcessAccountInfos`] to hold the instruction logic.\n6. Wire up the entrypoint with [`nostd_entrypoint!`] and\n[`parse_instruction`].\n\nWhen invoked, this program simply logs \"Hello, Solana!\".\n\nThe top-level instruction router.\n\n1. `parse_instruction` reads the discriminator byte from `data` and\nconverts it into `HelloInstruction`, verifying the program ID.\n2. The `match` dispatches to the appropriate accounts struct which\nhandles validation and execution.",
-    )
+    'hello-solana-program-cli',
+    "Hello Solana — minimal pina program example.\n\nThis is the simplest possible Solana program built with pina. It\ndemonstrates the basic structure every pina program follows:\n\n1. Declare a program ID with [`declare_id!`].\n2. Define an instruction discriminator enum with [`#[discriminator]`].\n3. Define instruction data structs with [`#[instruction]`].\n4. Define an accounts struct with [`#[derive(Accounts)]`].\n5. Implement [`ProcessAccountInfos`] to hold the instruction logic.\n6. Wire up the entrypoint with [`nostd_entrypoint!`] and\n[`parse_instruction`].\n\nWhen invoked, this program simply logs \"Hello, Solana!\".\n\nThe top-level instruction router.\n\n1. `parse_instruction` reads the discriminator byte from `data` and\nconverts it into `HelloInstruction`, verifying the program ID.\n2. The `match` dispatches to the appropriate accounts struct which\nhandles validation and execution.",
+  )
     ..argParser.addOption(
-      'url',
-      abbr: 'u',
-      defaultsTo: 'devnet',
-      help:
-          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-    )
+        'url',
+        abbr: 'u',
+        defaultsTo: 'devnet',
+        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+      )
     ..argParser.addOption(
-      'keypair',
-      abbr: 'k',
-      defaultsTo: '~/.config/solana/id.json',
-      help: 'Payer keypair JSON file.',
-    )
+        'keypair',
+        abbr: 'k',
+        defaultsTo: '~/.config/solana/id.json',
+        help: 'Payer keypair JSON file.',
+      )
     ..argParser.addOption(
-      'program-id',
-      help: 'Override the on-chain program address.',
-    )
+        'program-id',
+        help: 'Override the on-chain program address.',
+      )
     ..argParser.addFlag(
-      'simulate',
-      help: 'Simulate the transaction and print logs instead of sending.',
-    )
+        'simulate',
+        help: 'Simulate the transaction and print logs instead of sending.',
+      )
     ..argParser.addFlag(
-      'json',
-      negatable: false,
-      help: 'Print machine-readable JSON output.',
-    )
+        'json',
+        negatable: false,
+        help: 'Print machine-readable JSON output.',
+      )
     ..argParser.addOption(
-      'compute-unit-limit',
-      valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
-    )
+        'compute-unit-limit',
+        valueHelp: 'units',
+        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
     ..addCommand(HelloCommand());
 }

@@ -8,41 +8,39 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-      'escrow-program-cli',
-      "Token escrow program built with pina.\n\nFlow:\n1. **Make** — the maker deposits token A into a PDA-owned vault and records\nthe desired amount of token B in the escrow state.\n2. **Take** — the taker sends token B to the maker's ATA, then the vault\nreleases token A to the taker's ATA. The escrow is closed and rent is\nreturned to the maker.\n3. **Cancel** — the maker aborts the offer before a taker appears: the\nvault returns the full token A balance to the maker's ATA, then the\nvault and the escrow close and both rents return to the maker.",
-    )
+    'escrow-program-cli',
+    "Token escrow program built with pina.\n\nFlow:\n1. **Make** — the maker deposits token A into a PDA-owned vault and records\nthe desired amount of token B in the escrow state.\n2. **Take** — the taker sends token B to the maker's ATA, then the vault\nreleases token A to the taker's ATA. The escrow is closed and rent is\nreturned to the maker.\n3. **Cancel** — the maker aborts the offer before a taker appears: the\nvault returns the full token A balance to the maker's ATA, then the\nvault and the escrow close and both rents return to the maker.",
+  )
     ..argParser.addOption(
-      'url',
-      abbr: 'u',
-      defaultsTo: 'devnet',
-      help:
-          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-    )
+        'url',
+        abbr: 'u',
+        defaultsTo: 'devnet',
+        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+      )
     ..argParser.addOption(
-      'keypair',
-      abbr: 'k',
-      defaultsTo: '~/.config/solana/id.json',
-      help: 'Payer keypair JSON file.',
-    )
+        'keypair',
+        abbr: 'k',
+        defaultsTo: '~/.config/solana/id.json',
+        help: 'Payer keypair JSON file.',
+      )
     ..argParser.addOption(
-      'program-id',
-      help: 'Override the on-chain program address.',
-    )
+        'program-id',
+        help: 'Override the on-chain program address.',
+      )
     ..argParser.addFlag(
-      'simulate',
-      help: 'Simulate the transaction and print logs instead of sending.',
-    )
+        'simulate',
+        help: 'Simulate the transaction and print logs instead of sending.',
+      )
     ..argParser.addFlag(
-      'json',
-      negatable: false,
-      help: 'Print machine-readable JSON output.',
-    )
+        'json',
+        negatable: false,
+        help: 'Print machine-readable JSON output.',
+      )
     ..argParser.addOption(
-      'compute-unit-limit',
-      valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
-    )
+        'compute-unit-limit',
+        valueHelp: 'units',
+        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
     ..addCommand(MakeCommand())
     ..addCommand(TakeCommand())
     ..addCommand(CancelCommand())

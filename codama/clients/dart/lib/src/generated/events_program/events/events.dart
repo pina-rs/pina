@@ -10,8 +10,7 @@ import 'my_event.dart';
 import 'my_other_event.dart';
 
 /// The program whose invocation frames emit the events decoded here.
-const eventsProgramEventSourceAddress =
-    '2dhGsWUzy5YKUsjZdLHLmkNpUDAXkNa9MYWsPc4Ziqzy';
+const eventsProgramEventSourceAddress = '2dhGsWUzy5YKUsjZdLHLmkNpUDAXkNa9MYWsPc4Ziqzy';
 
 final _programInvokeLog = RegExp(r'^Program (\S+) invoke \[\d+\]$');
 final _programExitLog = RegExp(r'^Program (\S+) (?:success|failed: .*)$');

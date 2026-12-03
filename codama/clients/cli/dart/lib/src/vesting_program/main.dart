@@ -8,41 +8,39 @@ import 'commands/commands.dart';
 
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
-      'vesting-program-cli',
-      "Vesting schedule with cliff and linear unlock, built with pina.\n\nThis example demonstrates a complete vesting lifecycle:\n- initialize a vesting schedule and fund its PDA-owned vault ATA\n- release the vested portion of the allocation on claim\n- return the unclaimed remainder to the admin on cancellation\n\n`Claim` reads the Clock sysvar, so a claim before the cliff is rejected and\nthe vested entitlement grows linearly to `end_ts`. Token release uses\n`TransferChecked` signed by the vesting PDA, and `Cancel` refunds the\nremaining vault balance and closes the vault.",
-    )
+    'vesting-program-cli',
+    "Vesting schedule with cliff and linear unlock, built with pina.\n\nThis example demonstrates a complete vesting lifecycle:\n- initialize a vesting schedule and fund its PDA-owned vault ATA\n- release the vested portion of the allocation on claim\n- return the unclaimed remainder to the admin on cancellation\n\n`Claim` reads the Clock sysvar, so a claim before the cliff is rejected and\nthe vested entitlement grows linearly to `end_ts`. Token release uses\n`TransferChecked` signed by the vesting PDA, and `Cancel` refunds the\nremaining vault balance and closes the vault.",
+  )
     ..argParser.addOption(
-      'url',
-      abbr: 'u',
-      defaultsTo: 'devnet',
-      help:
-          'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
-    )
+        'url',
+        abbr: 'u',
+        defaultsTo: 'devnet',
+        help: 'RPC endpoint: mainnet, devnet, testnet, localhost, or an https URL.',
+      )
     ..argParser.addOption(
-      'keypair',
-      abbr: 'k',
-      defaultsTo: '~/.config/solana/id.json',
-      help: 'Payer keypair JSON file.',
-    )
+        'keypair',
+        abbr: 'k',
+        defaultsTo: '~/.config/solana/id.json',
+        help: 'Payer keypair JSON file.',
+      )
     ..argParser.addOption(
-      'program-id',
-      help: 'Override the on-chain program address.',
-    )
+        'program-id',
+        help: 'Override the on-chain program address.',
+      )
     ..argParser.addFlag(
-      'simulate',
-      help: 'Simulate the transaction and print logs instead of sending.',
-    )
+        'simulate',
+        help: 'Simulate the transaction and print logs instead of sending.',
+      )
     ..argParser.addFlag(
-      'json',
-      negatable: false,
-      help: 'Print machine-readable JSON output.',
-    )
+        'json',
+        negatable: false,
+        help: 'Print machine-readable JSON output.',
+      )
     ..argParser.addOption(
-      'compute-unit-limit',
-      valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
-    )
+        'compute-unit-limit',
+        valueHelp: 'units',
+        help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
     ..addCommand(InitializeCommand())
     ..addCommand(ClaimCommand())
     ..addCommand(CancelCommand())

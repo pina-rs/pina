@@ -11,11 +11,7 @@ final class FillCommand extends Command<void> {
   FillCommand() {
     argParser
       ..addOption('bytes', mandatory: true, help: "Bytes to allocate.")
-      ..addOption(
-        'fill',
-        mandatory: true,
-        help: "The byte written into every element of the buffer.",
-      );
+      ..addOption('fill', mandatory: true, help: "The byte written into every element of the buffer.");
   }
 
   @override

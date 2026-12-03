@@ -11,19 +11,71 @@
 use solana_pubkey::Pubkey;
 use solana_pubkey::pubkey;
 
-/// The Compute Budget program, which sets a transaction's compute unit limit.
+/// The Compute Budget program, which sets a legacy/v0 transaction's compute
+/// unit limit.
+///
+/// Note: on SIMD-0385 Transaction v1, `ComputeBudget` instructions are 150-CU
+/// no-ops; use [`v1_transaction_budget`] to populate `TransactionConfig`
+/// inline instead.
 pub const COMPUTE_BUDGET_PROGRAM_ID: Pubkey =
 	pubkey!("ComputeBudget111111111111111111111111111111");
+
+/// Compute unit limit matching the runtime's default allowance for a single
+/// instruction.
+pub const DEFAULT_V1_COMPUTE_UNIT_LIMIT: u32 = 200_000;
+
+/// Loaded accounts data size limit (64 MiB) matching the runtime's legacy
+/// default. Transaction v1 requires setting this explicitly because unset v1
+/// limits default to zero.
+pub const DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT: u32 = 64 * 1024 * 1024;
 
 /// `SetComputeUnitLimit`'s instruction tag in the Compute Budget program.
 const SET_COMPUTE_UNIT_LIMIT_TAG: u8 = 2;
 
-/// Build the Compute Budget program's `SetComputeUnitLimit(units)` instruction.
+/// Inline resource limits for a SIMD-0385 Transaction v1 message.
 ///
-/// Add it to a transaction carrying this program's instructions with the sum
-/// of their `*_COMPUTE_UNIT_LIMIT` constants. The transaction then requests,
-/// and pays priority fees for, the compute units its recorded measurements
-/// justify instead of the runtime's default allowance. The sum is
+/// Pass these fields into `solana_message::v1::TransactionConfig` when
+/// compiling v1 transactions (which carry up to 4,096 bytes and replace
+/// `ComputeBudget` instructions with inline message fields).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct V1TransactionBudget {
+	/// Maximum compute units the transaction may consume.
+	pub compute_unit_limit: u32,
+	/// Maximum total loaded account data size in bytes (defaults to 64 MiB).
+	pub loaded_accounts_data_size_limit: u32,
+	/// Optional requested heap frame size in bytes.
+	pub heap_size: Option<u32>,
+	/// Optional total priority fee in lamports.
+	pub priority_fee: Option<u64>,
+}
+
+/// Build an inline [`V1TransactionBudget`] for a Transaction v1 carrying this
+/// program's instructions with the sum of their `*_COMPUTE_UNIT_LIMIT`
+/// constants.
+///
+/// Sets `loaded_accounts_data_size_limit` to
+/// [`DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT`] (64 MiB) so v1 transactions
+/// do not fail with `MaxLoadedAccountsDataSizeExceeded`.
+#[must_use]
+pub const fn v1_transaction_budget(units: u32) -> V1TransactionBudget {
+	V1TransactionBudget {
+		compute_unit_limit: units,
+		loaded_accounts_data_size_limit: DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+		heap_size: None,
+		priority_fee: None,
+	}
+}
+
+/// Build the Compute Budget program's `SetComputeUnitLimit(units)` instruction
+/// for legacy and v0 transactions.
+///
+/// For Transaction v1 (`SIMD-0385`), prefer [`v1_transaction_budget`] because
+/// `ComputeBudget` instructions are no-ops on v1.
+///
+/// Add it to a legacy/v0 transaction carrying this program's instructions with
+/// the sum of their `*_COMPUTE_UNIT_LIMIT` constants. The transaction then
+/// requests, and pays priority fees for, the compute units its recorded
+/// measurements justify instead of the runtime's default allowance. The sum is
 /// conservative: every constant carries its own margin and the compute budget
 /// instructions' cost. Instructions for other programs need budgets of their
 /// own on top.

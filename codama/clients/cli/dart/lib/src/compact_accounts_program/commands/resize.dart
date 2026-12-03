@@ -12,22 +12,9 @@ import 'package:pina_codama_clients/compact_accounts_program.dart';
 final class ResizeCommand extends Command<void> {
   ResizeCommand() {
     argParser
-      ..addOption(
-        'entry_count',
-        mandatory: true,
-        help:
-            "New logical length. Growth appends each new entry's index as its value.",
-      )
-      ..addOption(
-        'marker_count',
-        mandatory: true,
-        help: "New marker length, independent of `entry_count`.",
-      )
-      ..addOption(
-        'journal',
-        mandatory: false,
-        help: "The journal account [default: derived]",
-      );
+      ..addOption('entry_count', mandatory: true, help: "New logical length. Growth appends each new entry's index as its value.")
+      ..addOption('marker_count', mandatory: true, help: "New marker length, independent of `entry_count`.")
+      ..addOption('journal', mandatory: false, help: "The journal account [default: derived]");
   }
 
   @override
@@ -44,17 +31,11 @@ final class ResizeCommand extends Command<void> {
     final journal = (results['journal'] as String?) != null
         ? pubkey('--journal', results['journal']! as String)
         : (await findJournalPda(
-            seeds: JournalSeeds(authority: authority),
-            programAddress: context.programAddress,
-          )).$1;
-    final entryCountValue = integer(
-      '--entry-count',
-      results['entry_count']! as String,
-    );
-    final markerCountValue = integer(
-      '--marker-count',
-      results['marker_count']! as String,
-    );
+          seeds: JournalSeeds(authority: authority),
+          programAddress: context.programAddress,
+        )).$1;
+    final entryCountValue = integer('--entry-count', results['entry_count']! as String);
+    final markerCountValue = integer('--marker-count', results['marker_count']! as String);
     final instruction = getResizeInstruction(
       programAddress: context.programAddress,
       authority: authority,
