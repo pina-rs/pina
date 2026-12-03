@@ -372,12 +372,12 @@ pub const LINT_REFERENCE: &[LintExplanation] = &[
 		contract: "Avoid by-value stack bindings of byte arrays or `*Zc` structs larger than 768 \
 		           bytes inside on-chain instruction handlers.",
 		rationale: "Solana's SBF per-frame stack limit is 4,096 bytes. Post-quantum public keys, \
-		            signatures, and prepared keys range from 897 to 21,932 bytes, so copying them \
+		            signatures, and prepared keys range from 897 to 20,544 bytes, so copying them \
 		            onto the stack risks silent SBF stack overflow and unnecessary CU overhead.",
 		blessing: "Borrow account and instruction bytes in place via `as_account()`, \
-		           `as_account_mut()`, or `pina::quantum::AlignedAccountSlice`. If a bounded \
-		           scratch buffer is verified under SBF stack profiling, scope `#[allow]` to the \
-		           binding and note its measured stack frame size.",
+		           `as_account_mut()`, or `pina::quantum::aligned_subslice`. If a bounded scratch \
+		           buffer is verified under SBF stack profiling, scope `#[allow]` to the binding \
+		           and note its measured stack frame size.",
 	},
 	LintExplanation {
 		name: "warn_on_curve_signer_assumption",
