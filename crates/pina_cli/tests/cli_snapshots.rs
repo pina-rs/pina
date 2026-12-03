@@ -564,6 +564,13 @@ fn verify_check_help_snapshot() {
 }
 
 #[test]
+fn verify_program_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["verify", "program", "--help"]);
+	assert_cmd_snapshot!("verify_program_help", command);
+}
+
+#[test]
 fn verify_record_help_snapshot() {
 	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
 	command.args(["verify", "record", "--help"]);

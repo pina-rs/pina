@@ -1267,6 +1267,94 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 		VerifyCommands::Toolchains { catalog, json } => {
 			run_verify_toolchains(catalog.as_deref(), json);
 		}
+		VerifyCommands::Program {
+			program_id,
+			buffer,
+			cluster,
+			mode,
+			witness,
+			attestation,
+			toolchain_catalog,
+			container_runtime,
+			local_builder,
+			emit_vsa,
+			sign_vsa,
+			json,
+		} => {
+			run_verify_program(
+				program_id,
+				buffer,
+				&cluster,
+				&mode,
+				witness,
+				attestation,
+				toolchain_catalog,
+				container_runtime,
+				local_builder,
+				emit_vsa,
+				sign_vsa,
+				json,
+			);
+		}
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_verify_program(
+	program_id: Option<String>,
+	buffer: Option<String>,
+	cluster: &str,
+	mode: &str,
+	witness: Vec<String>,
+	attestation: Option<PathBuf>,
+	toolchain_catalog: Option<PathBuf>,
+	container_runtime: Option<std::ffi::OsString>,
+	local_builder: bool,
+	emit_vsa: Option<PathBuf>,
+	sign_vsa: Option<PathBuf>,
+	json: bool,
+) {
+	let cluster = cluster
+		.parse::<pina_cli::verification::Cluster>()
+		.unwrap_or_else(|error| exit_verify_error(error));
+	let parsed_mode = pina_cli::verify_program::parse_verdict_mode(mode).unwrap_or_else(|error| {
+		eprintln!("{} {error}", "Error".red().bold());
+		std::process::exit(1);
+	});
+	let (target, is_buffer) = match buffer {
+		Some(addr) => (addr, true),
+		None => (program_id.unwrap_or_default(), false),
+	};
+
+	let mut options =
+		pina_cli::verify_program::VerifyProgramOptions::new(target, is_buffer, cluster);
+	options.mode = parsed_mode;
+	options.witnesses = witness;
+	options.attestation = attestation;
+	options.toolchain_catalog = toolchain_catalog;
+	options.container_runtime = container_runtime;
+	options.local_builder = local_builder;
+	options.emit_vsa = emit_vsa;
+	options.sign_vsa = sign_vsa;
+
+	let verdict = pina_cli::verify_program::verify_program(&options).unwrap_or_else(|error| {
+		eprintln!("{} {error}", "Error".red().bold());
+		std::process::exit(1);
+	});
+	let exit_code = pina_cli::verify_program::verdict_exit_code(&verdict);
+
+	if json {
+		let rendered = serde_json::to_string_pretty(&verdict).unwrap_or_default();
+		println!("{rendered}");
+	} else {
+		print!(
+			"{}",
+			pina_cli::verify_program::render_trust_verdict_text(&verdict)
+		);
+	}
+
+	if exit_code != 0 {
+		std::process::exit(exit_code);
 	}
 }
 
