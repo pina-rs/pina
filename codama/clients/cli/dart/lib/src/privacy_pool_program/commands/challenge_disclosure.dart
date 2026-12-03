@@ -11,7 +11,11 @@ final class ChallengeDisclosureCommand extends Command<void> {
   ChallengeDisclosureCommand() {
     argParser
       ..addOption('reserved', mandatory: true, help: "reserved")
-      ..addOption('disclosure_request', mandatory: true, help: "The disclosure_request account")
+      ..addOption(
+        'disclosure_request',
+        mandatory: true,
+        help: "The disclosure_request account",
+      )
       ..addOption('clock', mandatory: true, help: "The clock account");
   }
 
@@ -25,7 +29,10 @@ final class ChallengeDisclosureCommand extends Command<void> {
   Future<void> run() async {
     final results = argResults!;
     final context = await createContext(globalResults!);
-    final disclosureRequest = pubkey('--disclosure-request', results['disclosure_request']! as String);
+    final disclosureRequest = pubkey(
+      '--disclosure-request',
+      results['disclosure_request']! as String,
+    );
     final viewer = context.payerAddress;
     final clock = pubkey('--clock', results['clock']! as String);
     final reservedValue = integer('--reserved', results['reserved']! as String);
@@ -36,6 +43,8 @@ final class ChallengeDisclosureCommand extends Command<void> {
       clock: clock,
       reserved: reservedValue,
     );
-    await context.send([instruction], recordedLimit: challengeDisclosureComputeUnitLimit);
+    await context.send([
+      instruction,
+    ], recordedLimit: challengeDisclosureComputeUnitLimit);
   }
 }

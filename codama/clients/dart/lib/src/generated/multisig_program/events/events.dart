@@ -8,7 +8,8 @@ import 'event_log.dart';
 import 'proposal_status_event.dart';
 
 /// The program whose invocation frames emit the events decoded here.
-const multisigProgramEventSourceAddress = '5BeQ7VMZHYdnUD6PyrMd29WQo2DLfo7N2NDXCDQZ5MQc';
+const multisigProgramEventSourceAddress =
+    '5BeQ7VMZHYdnUD6PyrMd29WQo2DLfo7N2NDXCDQZ5MQc';
 
 final _programInvokeLog = RegExp(r'^Program (\S+) invoke \[\d+\]$');
 final _programExitLog = RegExp(r'^Program (\S+) (?:success|failed: .*)$');

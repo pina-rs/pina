@@ -10,7 +10,8 @@ import 'value_changed_event.dart';
 import 'value_changed_event_v0.dart';
 
 /// The program whose invocation frames emit the events decoded here.
-const migrationsProgramEventSourceAddress = 'GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS';
+const migrationsProgramEventSourceAddress =
+    'GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS';
 
 final _programInvokeLog = RegExp(r'^Program (\S+) invoke \[\d+\]$');
 final _programExitLog = RegExp(r'^Program (\S+) (?:success|failed: .*)$');

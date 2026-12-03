@@ -8,7 +8,8 @@ import 'event_log.dart';
 import 'policy_checked.dart';
 
 /// The program whose invocation frames emit the events decoded here.
-const validationProgramEventSourceAddress = 'GKYaKKaAJvuzkH2GKkaEFAqESh9NEobZ3V2Ub7qbpVYn';
+const validationProgramEventSourceAddress =
+    'GKYaKKaAJvuzkH2GKkaEFAqESh9NEobZ3V2Ub7qbpVYn';
 
 final _programInvokeLog = RegExp(r'^Program (\S+) invoke \[\d+\]$');
 final _programExitLog = RegExp(r'^Program (\S+) (?:success|failed: .*)$');

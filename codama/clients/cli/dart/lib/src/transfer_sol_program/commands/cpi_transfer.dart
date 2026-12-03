@@ -12,15 +12,24 @@ import 'package:pina_codama_clients/transfer_sol_program.dart';
 final class CpiTransferCommand extends Command<void> {
   CpiTransferCommand() {
     argParser
-      ..addOption('amount', mandatory: true, help: "Amount of lamports to transfer.")
-      ..addOption('recipient', mandatory: true, help: "The recipient. Must be writable (lamports will be credited)");
+      ..addOption(
+        'amount',
+        mandatory: true,
+        help: "Amount of lamports to transfer.",
+      )
+      ..addOption(
+        'recipient',
+        mandatory: true,
+        help: "The recipient. Must be writable (lamports will be credited)",
+      );
   }
 
   @override
   String get name => 'cpi_transfer';
 
   @override
-  String get description => "Instruction data for `CpiTransfer`.  Layout: ```text | offset | size | field         | |--------|------|---------------| | 0      | 1    | discriminator | | 1      | 8    | amount (u64)  | ```";
+  String get description =>
+      "Instruction data for `CpiTransfer`.  Layout: ```text | offset | size | field         | |--------|------|---------------| | 0      | 1    | discriminator | | 1      | 8    | amount (u64)  | ```";
 
   @override
   Future<void> run() async {
@@ -36,6 +45,8 @@ final class CpiTransferCommand extends Command<void> {
       systemProgram: Address("11111111111111111111111111111111"),
       amount: amountValue,
     );
-    await context.send([instruction], recordedLimit: cpiTransferComputeUnitLimit);
+    await context.send([
+      instruction,
+    ], recordedLimit: cpiTransferComputeUnitLimit);
   }
 }

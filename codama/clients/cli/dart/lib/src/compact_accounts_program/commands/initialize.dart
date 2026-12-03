@@ -13,9 +13,23 @@ final class InitializeCommand extends Command<void> {
   InitializeCommand() {
     argParser
       ..addOption('bump', mandatory: true, help: "bump")
-      ..addOption('entry_count', mandatory: true, help: "Initial number of active entries. They are filled with `0..entry_count`.")
-      ..addOption('marker_count', mandatory: true, help: "Initial number of active markers. They are filled with `0..marker_count`.")
-      ..addOption('journal', mandatory: false, help: "Empty canonical journal PDA [default: derived]");
+      ..addOption(
+        'entry_count',
+        mandatory: true,
+        help:
+            "Initial number of active entries. They are filled with `0..entry_count`.",
+      )
+      ..addOption(
+        'marker_count',
+        mandatory: true,
+        help:
+            "Initial number of active markers. They are filled with `0..marker_count`.",
+      )
+      ..addOption(
+        'journal',
+        mandatory: false,
+        help: "Empty canonical journal PDA [default: derived]",
+      );
   }
 
   @override
@@ -32,12 +46,18 @@ final class InitializeCommand extends Command<void> {
     final journal = (results['journal'] as String?) != null
         ? pubkey('--journal', results['journal']! as String)
         : (await findJournalPda(
-          seeds: JournalSeeds(authority: authority),
-          programAddress: context.programAddress,
-        )).$1;
+            seeds: JournalSeeds(authority: authority),
+            programAddress: context.programAddress,
+          )).$1;
     final bumpValue = integer('--bump', results['bump']! as String);
-    final entryCountValue = integer('--entry-count', results['entry_count']! as String);
-    final markerCountValue = integer('--marker-count', results['marker_count']! as String);
+    final entryCountValue = integer(
+      '--entry-count',
+      results['entry_count']! as String,
+    );
+    final markerCountValue = integer(
+      '--marker-count',
+      results['marker_count']! as String,
+    );
     final instruction = getInitializeInstruction(
       programAddress: context.programAddress,
       authority: authority,
@@ -47,6 +67,8 @@ final class InitializeCommand extends Command<void> {
       entryCount: entryCountValue,
       markerCount: markerCountValue,
     );
-    await context.send([instruction], recordedLimit: initializeComputeUnitLimit);
+    await context.send([
+      instruction,
+    ], recordedLimit: initializeComputeUnitLimit);
   }
 }

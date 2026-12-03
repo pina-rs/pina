@@ -9,15 +9,19 @@ import 'package:pina_codama_clients/upstream_bpf_program.dart';
 
 final class PingCommand extends Command<void> {
   PingCommand() {
-    argParser
-      ..addOption('clock', mandatory: true, help: "The clock sysvar account, validated against `CLOCK_SYSVAR_ID`");
+    argParser..addOption(
+      'clock',
+      mandatory: true,
+      help: "The clock sysvar account, validated against `CLOCK_SYSVAR_ID`",
+    );
   }
 
   @override
   String get name => 'ping';
 
   @override
-  String get description => "Clock request: only the discriminator byte, no payload.";
+  String get description =>
+      "Clock request: only the discriminator byte, no payload.";
 
   @override
   Future<void> run() async {

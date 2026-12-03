@@ -13,16 +13,47 @@ final class MultisigImportCommand extends Command<void> {
   MultisigImportCommand() {
     argParser
       ..addOption('bump', mandatory: true, help: "bump")
-      ..addOption('legacy_program', mandatory: true, help: "Program expected to own the legacy account.")
-      ..addOption('legacy_discriminator', mandatory: true, help: "Anchor account discriminator the legacy data must start with.")
-      ..addFlag('set_config_authority', help: "When set, `config_authority` overrides the legacy value.")
+      ..addOption(
+        'legacy_program',
+        mandatory: true,
+        help: "Program expected to own the legacy account.",
+      )
+      ..addOption(
+        'legacy_discriminator',
+        mandatory: true,
+        help: "Anchor account discriminator the legacy data must start with.",
+      )
+      ..addFlag(
+        'set_config_authority',
+        help: "When set, `config_authority` overrides the legacy value.",
+      )
       ..addOption('config_authority', mandatory: true, help: "configAuthority")
-      ..addFlag('set_rent_collector', help: "When set, `rent_collector` overrides the legacy value.")
+      ..addFlag(
+        'set_rent_collector',
+        help: "When set, `rent_collector` overrides the legacy value.",
+      )
       ..addOption('rent_collector', mandatory: true, help: "rentCollector")
-      ..addOption('legacy_multisig', mandatory: true, help: "The legacy_multisig account")
-      ..addOption('program_config', mandatory: false, help: "The program_config account [default: derived]")
-      ..addOption('multisig', mandatory: false, help: "The multisig account [default: derived]")
-      ..addOption('treasury', mandatory: true, help: "Treasury that collects the creation fee; absent when the fee is zero");
+      ..addOption(
+        'legacy_multisig',
+        mandatory: true,
+        help: "The legacy_multisig account",
+      )
+      ..addOption(
+        'program_config',
+        mandatory: false,
+        help: "The program_config account [default: derived]",
+      )
+      ..addOption(
+        'multisig',
+        mandatory: false,
+        help: "The multisig account [default: derived]",
+      )
+      ..addOption(
+        'treasury',
+        mandatory: true,
+        help:
+            "Treasury that collects the creation fee; absent when the fee is zero",
+      );
   }
 
   @override
@@ -35,29 +66,46 @@ final class MultisigImportCommand extends Command<void> {
   Future<void> run() async {
     final results = argResults!;
     final context = await createContext(globalResults!);
-    final legacyMultisig = pubkey('--legacy-multisig', results['legacy_multisig']! as String);
+    final legacyMultisig = pubkey(
+      '--legacy-multisig',
+      results['legacy_multisig']! as String,
+    );
     final legacyCreateKey = context.payerAddress;
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
         : (await findProgramConfigPda(
-          programAddress: context.programAddress,
-        )).$1;
+            programAddress: context.programAddress,
+          )).$1;
     final createKey = context.payerAddress;
     final multisig = (results['multisig'] as String?) != null
         ? pubkey('--multisig', results['multisig']! as String)
         : (await findMultisigPda(
-          seeds: MultisigSeeds(createKey: createKey),
-          programAddress: context.programAddress,
-        )).$1;
+            seeds: MultisigSeeds(createKey: createKey),
+            programAddress: context.programAddress,
+          )).$1;
     final rentPayer = context.payerAddress;
     final treasury = pubkey('--treasury', results['treasury']! as String);
     final bumpValue = integer('--bump', results['bump']! as String);
-    final legacyProgramValue = pubkey('--legacy-program', results['legacy_program']! as String);
-    final legacyDiscriminatorValue = base58Bytes('--legacy-discriminator', results['legacy_discriminator']! as String);
-    final setConfigAuthorityValue = results['set_config_authority'] as bool? ?? false;
-    final configAuthorityValue = pubkey('--config-authority', results['config_authority']! as String);
-    final setRentCollectorValue = results['set_rent_collector'] as bool? ?? false;
-    final rentCollectorValue = pubkey('--rent-collector', results['rent_collector']! as String);
+    final legacyProgramValue = pubkey(
+      '--legacy-program',
+      results['legacy_program']! as String,
+    );
+    final legacyDiscriminatorValue = base58Bytes(
+      '--legacy-discriminator',
+      results['legacy_discriminator']! as String,
+    );
+    final setConfigAuthorityValue =
+        results['set_config_authority'] as bool? ?? false;
+    final configAuthorityValue = pubkey(
+      '--config-authority',
+      results['config_authority']! as String,
+    );
+    final setRentCollectorValue =
+        results['set_rent_collector'] as bool? ?? false;
+    final rentCollectorValue = pubkey(
+      '--rent-collector',
+      results['rent_collector']! as String,
+    );
     final instruction = getMultisigImportInstruction(
       programAddress: context.programAddress,
       legacyMultisig: legacyMultisig,

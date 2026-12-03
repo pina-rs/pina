@@ -1,7 +1,6 @@
 // Auto-generated. Do not edit.
 // ignore_for_file: type=lint
 
-
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -12,16 +11,15 @@ import 'package:solana_kit_codecs_numbers/solana_kit_codecs_numbers.dart';
 import 'package:solana_kit_errors/solana_kit_errors.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 
-
 @immutable
 class ProposalRevokeInstructionData {
-  const ProposalRevokeInstructionData() :
-      discriminator = 8;
+  const ProposalRevokeInstructionData() : discriminator = 8;
 
   final int discriminator;
 }
 
-Encoder<ProposalRevokeInstructionData> getProposalRevokeInstructionDataEncoder() {
+Encoder<ProposalRevokeInstructionData>
+getProposalRevokeInstructionDataEncoder() {
   final structEncoder = getStructEncoder(<(String, Encoder<Object?>)>[
     ('discriminator', getU8Encoder()),
   ]);
@@ -34,37 +32,31 @@ Encoder<ProposalRevokeInstructionData> getProposalRevokeInstructionDataEncoder()
   );
 }
 
-Decoder<ProposalRevokeInstructionData> getProposalRevokeInstructionDataDecoder() {
+Decoder<ProposalRevokeInstructionData>
+getProposalRevokeInstructionDataDecoder() {
   final structDecoder = getStructDecoder(<(String, Decoder<Object?>)>[
     ('discriminator', getU8Decoder()),
   ]);
 
   Never throwInvalidByteLength(int expected, int bytesLength) {
-    throw SolanaError(
-      SolanaErrorCode.codecsInvalidByteLength,
-      {
-        'codecDescription': 'proposalRevoke instruction decoder',
-        'expected': expected,
-        'bytesLength': bytesLength,
-      },
-    );
+    throw SolanaError(SolanaErrorCode.codecsInvalidByteLength, {
+      'codecDescription': 'proposalRevoke instruction decoder',
+      'expected': expected,
+      'bytesLength': bytesLength,
+    });
   }
 
-  (ProposalRevokeInstructionData, int) readTopLevel(Uint8List bytes, int offset) {
-    getConstantDecoder(
-      getU8Encoder().encode(8),
-    ).read(bytes, offset + 0);
+  (ProposalRevokeInstructionData, int) readTopLevel(
+    Uint8List bytes,
+    int offset,
+  ) {
+    getConstantDecoder(getU8Encoder().encode(8)).read(bytes, offset + 0);
     final (map, newOffset) = structDecoder.read(bytes, offset);
     if (newOffset != bytes.length) {
       throwInvalidByteLength(newOffset - offset, bytes.length - offset);
     }
 
-    return (
-      ProposalRevokeInstructionData(
-
-      ),
-      newOffset,
-    );
+    return (ProposalRevokeInstructionData(), newOffset);
   }
 
   return switch (structDecoder) {
@@ -87,8 +79,12 @@ Decoder<ProposalRevokeInstructionData> getProposalRevokeInstructionDataDecoder()
   };
 }
 
-Codec<ProposalRevokeInstructionData, ProposalRevokeInstructionData> getProposalRevokeInstructionDataCodec() {
-  return combineCodec(getProposalRevokeInstructionDataEncoder(), getProposalRevokeInstructionDataDecoder());
+Codec<ProposalRevokeInstructionData, ProposalRevokeInstructionData>
+getProposalRevokeInstructionDataCodec() {
+  return combineCodec(
+    getProposalRevokeInstructionDataEncoder(),
+    getProposalRevokeInstructionDataDecoder(),
+  );
 }
 
 /// Creates a [ProposalRevoke] instruction.
@@ -98,25 +94,24 @@ Instruction getProposalRevokeInstruction({
   required Address proposal,
   required Address member,
   required Address clock,
-
 }) {
-  final instructionData = ProposalRevokeInstructionData(
-
-  );
+  final instructionData = ProposalRevokeInstructionData();
 
   return Instruction(
     programAddress: programAddress,
     accounts: [
-    AccountMeta(address: multisig, role: AccountRole.readonly),
-    AccountMeta(address: proposal, role: AccountRole.writable),
-    AccountMeta(address: member, role: AccountRole.readonlySigner),
-    AccountMeta(address: clock, role: AccountRole.readonly),
+      AccountMeta(address: multisig, role: AccountRole.readonly),
+      AccountMeta(address: proposal, role: AccountRole.writable),
+      AccountMeta(address: member, role: AccountRole.readonlySigner),
+      AccountMeta(address: clock, role: AccountRole.readonly),
     ],
     data: getProposalRevokeInstructionDataEncoder().encode(instructionData),
   );
 }
 
 /// Parses a [ProposalRevoke] instruction from raw instruction data.
-ProposalRevokeInstructionData parseProposalRevokeInstruction(Instruction instruction) {
+ProposalRevokeInstructionData parseProposalRevokeInstruction(
+  Instruction instruction,
+) {
   return getProposalRevokeInstructionDataDecoder().decode(instruction.data!);
 }

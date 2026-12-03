@@ -2998,6 +2998,22 @@ mod tests {
 		assert!(full_v1.len() > 1_232 && full_v1.len() <= V1_MAX_TRANSACTION_SIZE);
 		assert!(validate_transaction_wire(&full_v1).is_ok());
 
+		// Exact upper bounds: 4,096 B wire size, 12 signatures, 64 instructions,
+		// 64 addresses, and `readonly_signed == required_signatures`.
+		let exact_4096 = encode_v1_tx_wire(1, 1, 1, 0, 2, &[(1, &[0], &vec![0x77_u8; 3_921])]);
+		assert_eq!(exact_4096.len(), V1_MAX_TRANSACTION_SIZE);
+		assert!(validate_transaction_wire(&exact_4096).is_ok());
+
+		let max_sigs = encode_v1_tx_wire(12, 12, 0, 0, 13, &[(12, &[0], &[1])]);
+		assert!(validate_transaction_wire(&max_sigs).is_ok());
+
+		let sixty_four_ixs: Vec<(u8, &[u8], &[u8])> = vec![(1, &[0], &[]); 64];
+		let max_ixs = encode_v1_tx_wire(1, 0, 1, 0, 2, &sixty_four_ixs);
+		assert!(validate_transaction_wire(&max_ixs).is_ok());
+
+		let max_addrs = encode_v1_tx_wire(1, 0, 63, 0, 64, &[(63, &[0], &[1])]);
+		assert!(validate_transaction_wire(&max_addrs).is_ok());
+
 		let encoded = base64::engine::general_purpose::STANDARD.encode(&full_v1);
 		assert_eq!(
 			split_export_output(encoded.as_bytes(), ExportEncoding::Base64)
