@@ -43,6 +43,7 @@ pub mod verification;
 pub mod verify_anchor;
 pub mod verify_audit;
 pub mod verify_builder;
+pub mod verify_program;
 pub mod verify_schema;
 pub mod verify_toolchains;
 pub mod workflow;

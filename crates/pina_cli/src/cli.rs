@@ -2149,6 +2149,83 @@ Safety:
 		#[arg(long)]
 		json: bool,
 	},
+
+	/// Verify a deployed program or buffer and emit a Multidimensional Trust Verdict.
+	///
+	/// Independently evaluates six security dimensions (bytecode, upgrade
+	/// authority, on-chain/external provenance, decoupled toolchain pins,
+	/// build-time attack surface, and hermetic reproducibility), emits
+	/// Pina-free reproduction steps (`requiresPina: false`), and optionally
+	/// writes an SLSA v1.0 Verification Summary Attestation (`--emit-vsa`).
+	#[command(after_help = r#"Examples:
+  pina verify program <PROGRAM_ID>
+  pina verify program <PROGRAM_ID> --cluster devnet --mode inspect --json
+  pina verify program --buffer <BUFFER_ADDRESS> --attestation ./record.json --json
+  pina verify program <PROGRAM_ID> --witness <AUTHORITY> --emit-vsa ./verdict.vsa.json
+
+Output and exit codes:
+  Exit 0: verified, partially_verified, or inspect mode without mismatch.
+  Exit 2: bytecode mismatch (rebuilt or attested hash differs from on-chain).
+  Exit 3: unverified (no matching provenance in non-inspect modes).
+  Exit 1: operational, RPC, validation, or forced-rebuild error."#)]
+	Program {
+		/// Deployed program address. Conflicts with --buffer.
+		#[arg(
+			value_name = "PROGRAM_ID",
+			required_unless_present = "buffer",
+			conflicts_with = "buffer"
+		)]
+		program_id: Option<String>,
+
+		/// Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with `PROGRAM_ID`.
+		#[arg(
+			long,
+			value_name = "ADDRESS",
+			required_unless_present = "program_id",
+			conflicts_with = "program_id"
+		)]
+		buffer: Option<String>,
+
+		/// Target Solana cluster alias or credential-free RPC URL. Defaults to `mainnet`.
+		#[arg(long, default_value = "mainnet", value_name = "CLUSTER")]
+		cluster: String,
+
+		/// Verification mode: `auto`, `rebuild`, `attestation`, or `inspect`.
+		#[arg(long, default_value = "auto", value_name = "MODE")]
+		mode: String,
+
+		/// Third-party witness authority whose non-canonical PMP PDA should be checked (repeatable).
+		#[arg(long, value_name = "PUBKEY")]
+		witness: Vec<String>,
+
+		/// External `build-record` v2 (in-toto v1) or v1 JSON attestation file.
+		#[arg(long, value_name = "FILE")]
+		attestation: Option<PathBuf>,
+
+		/// Optional Day-0 `toolchain-catalog` JSON file for custom toolchain recognition.
+		#[arg(long, value_name = "FILE")]
+		toolchain_catalog: Option<PathBuf>,
+
+		/// Explicit container runtime binary (`docker` or `podman`) for hermetic rebuilds.
+		#[arg(long, value_name = "COMMAND")]
+		container_runtime: Option<OsString>,
+
+		/// Synthesize and build the deterministic builder image locally instead of pulling.
+		#[arg(long)]
+		local_builder: bool,
+
+		/// Emit an SLSA v1.0 Verification Summary Attestation (in-toto v1 JSON) to FILE.
+		#[arg(long, value_name = "FILE")]
+		emit_vsa: Option<PathBuf>,
+
+		/// Sign the emitted VSA inside a DSSE Ed25519 envelope using KEYPAIR.
+		#[arg(long, value_name = "KEYPAIR", requires = "emit_vsa")]
+		sign_vsa: Option<PathBuf>,
+
+		/// Emit the strict `SemVer` Multidimensional Trust Verdict JSON (`verdict.v1.schema.json`).
+		#[arg(long)]
+		json: bool,
+	},
 }
 
 /// Transaction encoding supported by solana-verify exports.
