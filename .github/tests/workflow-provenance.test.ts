@@ -2266,7 +2266,7 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 	}
 });
 
-test("publish job serializes across tags while top-level workflow concurrency remains per-tag", () => {
+test("publish job serializes across tags with queue: max and computes latest flag before writes", () => {
 	const publish = readFileSync(
 		new URL("../workflows/publish.yml", import.meta.url),
 		"utf8",
@@ -2280,8 +2280,48 @@ test("publish job serializes across tags while top-level workflow concurrency re
 	assert.ok(publishJob, "Missing publish job");
 	assert.match(
 		publishJob,
-		/^ {4}concurrency:\n {6}group: \$\{\{ github\.workflow \}\}-publish\n {6}cancel-in-progress: false$/m,
-		"publish job must serialize across tags with cancel-in-progress: false",
+		/^ {4}concurrency:\n {6}group: \$\{\{ github\.workflow \}\}-publish\n {6}cancel-in-progress: false\n {6}queue: max$/m,
+		"publish job must serialize across tags with cancel-in-progress: false and queue: max",
+	);
+
+	const verifyIdx = publishJob.indexOf(
+		"      - name: verify sealed release before packaging\n",
+	);
+	const latestIdx = publishJob.indexOf(
+		"      - name: determine release latest flag\n",
+	);
+	const prepareIdx = publishJob.indexOf(
+		"      - name: prepare npm packages\n",
+	);
+	const publishPkgsIdx = publishJob.indexOf(
+		"      - name: publish packages with monochange\n",
+	);
+	const publishDraftIdx = publishJob.indexOf(
+		"      - name: publish draft release\n",
+	);
+	assert.ok(verifyIdx !== -1, "Missing verify sealed release before packaging");
+	assert.ok(latestIdx !== -1, "Missing determine release latest flag");
+	assert.ok(prepareIdx !== -1, "Missing prepare npm packages");
+	assert.ok(publishPkgsIdx !== -1, "Missing publish packages with monochange");
+	assert.ok(publishDraftIdx !== -1, "Missing publish draft release");
+	assert.ok(
+		verifyIdx < latestIdx &&
+			latestIdx < prepareIdx &&
+			prepareIdx < publishPkgsIdx &&
+			publishPkgsIdx < publishDraftIdx,
+		"determine release latest flag must run after verify sealed release before packaging and before packaging, registry publish, and draft promotion",
+	);
+
+	const latestStep = publishJob
+		.slice(latestIdx)
+		.split("\n      - name: ")[0];
+	assert.match(latestStep, /^ {8}id: release_latest$/m);
+
+	const publishDraftStep = publishJob.slice(publishDraftIdx);
+	assert.match(
+		publishDraftStep,
+		/LATEST_FLAG: \$\{\{ steps\.release_latest\.outputs\.flag \}\}/,
+		"publish draft release must receive LATEST_FLAG from steps.release_latest.outputs.flag",
 	);
 });
 
@@ -2418,8 +2458,8 @@ test("create release tags re-verifies live protected main supersession before pu
 	}
 });
 
-/** Run the actual `publish draft release` step from publish.yml with mocked GitHub API/CLI. */
-function runPublishDraftReleaseStep(options: {
+/** Run the actual `determine release latest flag` step from publish.yml with mocked GitHub API. */
+function runDetermineReleaseLatestFlagStep(options: {
 	releaseTag: string;
 	releasesPages?: unknown;
 	apiFailure?: boolean;
@@ -2428,41 +2468,32 @@ function runPublishDraftReleaseStep(options: {
 		new URL("../workflows/publish.yml", import.meta.url),
 		"utf8",
 	);
-	const section = source.split("      - name: publish draft release\n")[1];
-	assert.ok(section, "Missing workflow step: publish draft release");
+	const section = source
+		.split("      - name: determine release latest flag\n")[1]
+		?.split("\n      - name: ")[0];
+	assert.ok(section, "Missing workflow step: determine release latest flag");
 	const body = section.split("        run: |\n")[1]?.split(
 		/\n        [a-z-]+:/,
 	)[0];
-	assert.ok(body, "Missing shell script: publish draft release");
+	assert.ok(body, "Missing shell script: determine release latest flag");
 	const script = body.split("\n").map((line) => line.slice(10)).join("\n");
 
-	const root = mkdtempSync(join(tmpdir(), "pina-publish-draft-release-"));
+	const root = mkdtempSync(join(tmpdir(), "pina-determine-latest-flag-"));
 	const bin = join(root, "bin");
-	const assets = join(root, "sealed-release/assets");
-	const manifest = join(root, "sealed-release/manifest.sha256");
-	const tools = join(root, ".release-tools/scripts");
 	const ghLog = join(root, "gh-calls");
+	const outputFile = join(root, "output");
 	const releasesPagesFixture = join(root, "releases-pages.json");
 	mkdirSync(bin, { recursive: true });
-	mkdirSync(assets, { recursive: true });
-	mkdirSync(tools, { recursive: true });
-	writeFileSync(join(assets, "pina-linux-v1.tar.gz"), "built archive");
-	const digest = createManifest(assets, manifest);
-	copyFileSync(
-		new URL("../../scripts/release-assets.ts", import.meta.url),
-		join(tools, "release-assets.ts"),
-	);
 	writeFileSync(ghLog, "");
+	writeFileSync(outputFile, "");
 	writeFileSync(
 		releasesPagesFixture,
 		JSON.stringify(options.releasesPages ?? [[]]),
 	);
 
 	const mockGh = `#!${process.execPath}
-import { appendFileSync, cpSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
-const root = process.env.RUNNER_TEMP;
 appendFileSync(process.env.GH_LOG, JSON.stringify(args) + "\\n");
 if (args[0] === "api") {
   let endpoint = "";
@@ -2495,6 +2526,79 @@ if (args[0] === "api") {
   }
   throw new Error("Unexpected api endpoint: " + endpoint);
 }
+throw new Error("Unexpected gh command: " + args.join(" "));
+`;
+
+	try {
+		writeFileSync(join(bin, "gh"), mockGh, { mode: 0o755 });
+		const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+			cwd: root,
+			encoding: "utf8",
+			env: {
+				...process.env,
+				PATH: `${bin}:${process.env.PATH}`,
+				GITHUB_REPOSITORY: "pina-rs/pina",
+				GITHUB_OUTPUT: outputFile,
+				RELEASE_TAG: options.releaseTag,
+				RELEASES_PAGES_FIXTURE: releasesPagesFixture,
+				API_FAILURE: options.apiFailure ? "true" : "false",
+				GH_LOG: ghLog,
+			},
+		});
+		const ghCalls = readFileSync(ghLog, "utf8")
+			.split("\n")
+			.filter((line) => line.length > 0)
+			.map((line) => JSON.parse(line) as string[]);
+		return {
+			...result,
+			output: readFileSync(outputFile, "utf8"),
+			ghCalls,
+		};
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+/** Run the actual `publish draft release` step from publish.yml with mocked GitHub CLI. */
+function runPublishDraftReleaseStep(options: {
+	releaseTag: string;
+	latestFlag?: string;
+}) {
+	const source = readFileSync(
+		new URL("../workflows/publish.yml", import.meta.url),
+		"utf8",
+	);
+	const section = source.split("      - name: publish draft release\n")[1];
+	assert.ok(section, "Missing workflow step: publish draft release");
+	const body = section.split("        run: |\n")[1]?.split(
+		/\n        [a-z-]+:/,
+	)[0];
+	assert.ok(body, "Missing shell script: publish draft release");
+	const script = body.split("\n").map((line) => line.slice(10)).join("\n");
+
+	const root = mkdtempSync(join(tmpdir(), "pina-publish-draft-release-"));
+	const bin = join(root, "bin");
+	const assets = join(root, "sealed-release/assets");
+	const manifest = join(root, "sealed-release/manifest.sha256");
+	const tools = join(root, ".release-tools/scripts");
+	const ghLog = join(root, "gh-calls");
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(assets, { recursive: true });
+	mkdirSync(tools, { recursive: true });
+	writeFileSync(join(assets, "pina-linux-v1.tar.gz"), "built archive");
+	const digest = createManifest(assets, manifest);
+	copyFileSync(
+		new URL("../../scripts/release-assets.ts", import.meta.url),
+		join(tools, "release-assets.ts"),
+	);
+	writeFileSync(ghLog, "");
+
+	const mockGh = `#!${process.execPath}
+import { appendFileSync, cpSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const root = process.env.RUNNER_TEMP;
+appendFileSync(process.env.GH_LOG, JSON.stringify(args) + "\\n");
 if (args[0] === "release" && args[1] === "view") {
   process.exit(0);
 }
@@ -2521,20 +2625,24 @@ throw new Error("Unexpected gh command: " + args.join(" "));
 
 	try {
 		writeFileSync(join(bin, "gh"), mockGh, { mode: 0o755 });
+		const env: NodeJS.ProcessEnv = {
+			...process.env,
+			PATH: `${bin}:${process.env.PATH}`,
+			RUNNER_TEMP: root,
+			MANIFEST_SHA256: digest,
+			GITHUB_REPOSITORY: "pina-rs/pina",
+			RELEASE_TAG: options.releaseTag,
+			GH_LOG: ghLog,
+		};
+		if (options.latestFlag !== undefined) {
+			env.LATEST_FLAG = options.latestFlag;
+		} else {
+			delete env.LATEST_FLAG;
+		}
 		const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
 			cwd: root,
 			encoding: "utf8",
-			env: {
-				...process.env,
-				PATH: `${bin}:${process.env.PATH}`,
-				RUNNER_TEMP: root,
-				MANIFEST_SHA256: digest,
-				GITHUB_REPOSITORY: "pina-rs/pina",
-				RELEASE_TAG: options.releaseTag,
-				RELEASES_PAGES_FIXTURE: releasesPagesFixture,
-				API_FAILURE: options.apiFailure ? "true" : "false",
-				GH_LOG: ghLog,
-			},
+			env,
 		});
 		const ghCalls = readFileSync(ghLog, "utf8")
 			.split("\n")
@@ -2546,7 +2654,7 @@ throw new Error("Unexpected gh command: " + args.join(" "));
 	}
 }
 
-test("publish draft release guards --latest via paginated primary release lookup with BigInt SemVer 2.0.0", () => {
+test("determine release latest flag uses paginated primary release lookup with BigInt SemVer 2.0.0", () => {
 	const published = (tagName: string) => ({
 		draft: false,
 		prerelease: false,
@@ -2708,7 +2816,7 @@ test("publish draft release guards --latest via paginated primary release lookup
 	];
 
 	for (const tc of cases) {
-		const result = runPublishDraftReleaseStep({
+		const result = runDetermineReleaseLatestFlagStep({
 			releaseTag: tc.releaseTag,
 			releasesPages: tc.releasesPages,
 		});
@@ -2722,25 +2830,14 @@ test("publish draft release guards --latest via paginated primary release lookup
 			),
 			`expected paginated slurped releases lookup for ${tc.label}`,
 		);
-		const editCall = result.ghCalls.find((args) =>
-			args[0] === "release" && args[1] === "edit"
-		);
-		assert.deepEqual(
-			editCall,
-			[
-				"release",
-				"edit",
-				tc.releaseTag,
-				"--draft=false",
-				tc.expectedLatestFlag,
-				"--repo",
-				"pina-rs/pina",
-			],
-			`unexpected gh release edit args for ${tc.label}`,
+		assert.equal(
+			result.output,
+			`flag=${tc.expectedLatestFlag}\n`,
+			`unexpected GITHUB_OUTPUT for ${tc.label}`,
 		);
 	}
 
-	// Fail-closed error cases: must exit non-zero and never call `gh release edit`.
+	// Fail-closed error cases: must exit non-zero and emit no output.
 	const failureCases: Array<{
 		label: string;
 		releaseTag: string;
@@ -2815,18 +2912,64 @@ test("publish draft release guards --latest via paginated primary release lookup
 	];
 
 	for (const tc of failureCases) {
-		const result = runPublishDraftReleaseStep({
+		const result = runDetermineReleaseLatestFlagStep({
 			releaseTag: tc.releaseTag,
 			releasesPages: tc.releasesPages,
 			apiFailure: tc.apiFailure,
 		});
 		assert.notEqual(result.status, 0, `expected failure for ${tc.label}`);
 		assert.equal(
-			result.ghCalls.some((args) =>
-				args[0] === "release" && args[1] === "edit"
-			),
+			result.output,
+			"",
+			`must not write GITHUB_OUTPUT on failure (${tc.label})`,
+		);
+	}
+});
+
+test("publish draft release passes validated LATEST_FLAG to gh release edit and fails closed when missing or invalid", () => {
+	for (const latestFlag of ["--latest", "--latest=false"]) {
+		const result = runPublishDraftReleaseStep({
+			releaseTag: "v0.26.0",
+			latestFlag,
+		});
+		assert.equal(result.status, 0, `${latestFlag}: ${result.stderr}`);
+		const editCall = result.ghCalls.find((args) =>
+			args[0] === "release" && args[1] === "edit"
+		);
+		assert.deepEqual(editCall, [
+			"release",
+			"edit",
+			"v0.26.0",
+			"--draft=false",
+			latestFlag,
+			"--repo",
+			"pina-rs/pina",
+		]);
+		assert.equal(
+			result.ghCalls.some((args) => args[0] === "api"),
 			false,
-			`must not call gh release edit on failure (${tc.label})`,
+			"publish draft release should not make a post-publish gh api call",
+		);
+	}
+
+	const invalidFlags: Array<[string, string | undefined]> = [
+		["unset LATEST_FLAG", undefined],
+		["empty LATEST_FLAG", ""],
+		["unexpected boolean value", "--latest=true"],
+		["unrelated flag", "--prerelease"],
+		["extra injected argument", "--latest --prerelease"],
+	];
+
+	for (const [label, latestFlag] of invalidFlags) {
+		const result = runPublishDraftReleaseStep({
+			releaseTag: "v0.26.0",
+			latestFlag,
+		});
+		assert.notEqual(result.status, 0, `expected failure for ${label}`);
+		assert.equal(
+			result.ghCalls.length,
+			0,
+			`must fail closed before any gh release mutation (${label})`,
 		);
 	}
 });

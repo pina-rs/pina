@@ -171,13 +171,6 @@ const root = process.env.RUNNER_TEMP;
 const failure = process.env.GH_FAILURE;
 appendFileSync(process.env.GH_CALLS, args.join("\\t") + "\\n");
 if (args[0] === "attestation") process.exit(failure === "attestation" ? 1 : 0);
-if (args[0] === "api") {
-  if (args.includes("--paginate") && args.includes("--slurp") && args.some((arg) => arg.endsWith("/releases?per_page=100"))) {
-    console.log("[[]]");
-    process.exit(0);
-  }
-  process.exit(1);
-}
 if (args[1] === "view") process.exit(failure === "existing" ? 1 : 0);
 if (args[1] === "upload") {
   mkdirSync(join(root, "draft"));
@@ -214,7 +207,8 @@ if (args[1] === "download") {
 					GITHUB_REPOSITORY: "example/project",
 					GITHUB_SHA: "a".repeat(40),
 					WORKFLOW_SHA: "b".repeat(40),
-					RELEASE_TAG: "v1.0.0",
+					RELEASE_TAG: "v1",
+					LATEST_FLAG: "--latest",
 					GH_CALLS: calls,
 					GH_FAILURE: failure,
 				},
