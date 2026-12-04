@@ -48,6 +48,9 @@ Global flags:
 - `--compute-unit-limit <UNITS>`: request this compute unit limit instead of the one recorded for the instruction
 - `--tx-version <VERSION>`: transaction wire format — `v1` (default, 4,096 B, inline compute budget) or `legacy`
 
+Byte flags accept `@<path>` (raw file bytes up to 1 MiB), `base64:<...>`,
+`hex:<...>`, `0x<...>`, or base58.
+
 Commands default to SIMD-0385 Transaction v1 and request each measured
 instruction's recorded compute unit limit inline.
 
@@ -371,6 +374,9 @@ pub const DEFAULT_V1_COMPUTE_UNIT_LIMIT: u32 = 200_000;
 /// Default Transaction v1 loaded accounts data size limit (64 MiB).
 pub const DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT: u32 = 64 * 1024 * 1024;
 
+/// Maximum byte length allowed when loading a byte flag from `@<path>`.
+pub const MAX_BYTE_ARG_FILE_BYTES: u64 = 1024 * 1024;
+
 /// Wire version emitted by the generated CLI.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum TransactionVersion {
@@ -401,6 +407,9 @@ pub enum CliError {
 		flag: String,
 		source: bs58::decode::Error,
 	},
+
+	#[error("`{flag}` is not a valid byte payload: {message}")]
+	InvalidBytes { flag: String, message: String },
 
 	#[error("`{flag}` must hold exactly {expected} bytes, found {actual}")]
 	InvalidByteLength {
@@ -496,24 +505,16 @@ impl CliContext {
 			})
 	}
 
-	/// Decode a capacity-bounded byte flag from base58.
+	/// Decode a byte-vector flag from `@<path>`, `base64:<...>`, `hex:<...>`,
+	/// `0x<...>`, or base58.
 	pub fn byte_vec(flag: &str, value: &str) -> Result<Vec<u8>, CliError> {
-		bs58::decode(value)
-			.into_vec()
-			.map_err(|source| CliError::InvalidBase58 {
-				flag: flag.to_string(),
-				source,
-			})
+		decode_bytes_arg(flag, value)
 	}
 
-	/// Decode an exact-length byte flag from base58.
+	/// Decode an exact-length byte flag from `@<path>`, `base64:<...>`,
+	/// `hex:<...>`, `0x<...>`, or base58.
 	pub fn bytes<const N: usize>(flag: &str, value: &str) -> Result<[u8; N], CliError> {
-		let decoded = bs58::decode(value)
-			.into_vec()
-			.map_err(|source| CliError::InvalidBase58 {
-				flag: flag.to_string(),
-				source,
-			})?;
+		let decoded = decode_bytes_arg(flag, value)?;
 
 		decoded.try_into().map_err(|actual: Vec<u8>| {
 			CliError::InvalidByteLength {
@@ -1077,6 +1078,214 @@ fn load_keypair(path: &str) -> Result<Keypair, CliError> {
 		path: PathBuf::from(expanded),
 		message: error.to_string(),
 	})
+}
+
+/// Decode a CLI byte argument from `@<path>`, `base64:<...>`, `hex:<...>`,
+/// `0x<...>`, or base58.
+pub fn decode_bytes_arg(flag: &str, value: &str) -> Result<Vec<u8>, CliError> {
+	if let Some(raw_path) = value.strip_prefix('@') {
+		if raw_path.is_empty() {
+			return Err(CliError::InvalidBytes {
+				flag: flag.to_string(),
+				message: "file path after `@` cannot be empty".to_string(),
+			});
+		}
+		return read_bytes_file(flag, &expand_home(raw_path));
+	}
+	if let Some(encoded) = value.strip_prefix("base64:") {
+		return decode_base64(flag, encoded);
+	}
+	if let Some(encoded) = value
+		.strip_prefix("hex:")
+		.or_else(|| value.strip_prefix("0x"))
+	{
+		return decode_hex(flag, encoded);
+	}
+	bs58::decode(value)
+		.into_vec()
+		.map_err(|source| CliError::InvalidBase58 {
+			flag: flag.to_string(),
+			source,
+		})
+}
+
+fn read_bytes_file(flag: &str, path: &str) -> Result<Vec<u8>, CliError> {
+	use std::io::Read as _;
+
+	let file = std::fs::File::open(path).map_err(|error| CliError::InvalidBytes {
+		flag: flag.to_string(),
+		message: format!("could not open `{path}`: {error}"),
+	})?;
+	let mut bytes = Vec::new();
+	file.take(MAX_BYTE_ARG_FILE_BYTES + 1)
+		.read_to_end(&mut bytes)
+		.map_err(|error| CliError::InvalidBytes {
+			flag: flag.to_string(),
+			message: format!("could not read `{path}`: {error}"),
+		})?;
+	if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BYTE_ARG_FILE_BYTES {
+		return Err(CliError::InvalidBytes {
+			flag: flag.to_string(),
+			message: format!(
+				"file `{path}` exceeds the {MAX_BYTE_ARG_FILE_BYTES}-byte limit"
+			),
+		});
+	}
+	Ok(bytes)
+}
+
+fn decode_hex(flag: &str, value: &str) -> Result<Vec<u8>, CliError> {
+	let bytes = value.as_bytes();
+	if !bytes.len().is_multiple_of(2) {
+		return Err(CliError::InvalidBytes {
+			flag: flag.to_string(),
+			message: "hex input must have an even number of digits".to_string(),
+		});
+	}
+	let mut out = Vec::with_capacity(bytes.len() / 2);
+	let (pairs, _) = bytes.as_chunks::<2>();
+	for pair in pairs {
+		let hi = hex_nibble(pair[0]).ok_or_else(|| CliError::InvalidBytes {
+			flag: flag.to_string(),
+			message: "hex input contains a non-hexadecimal character".to_string(),
+		})?;
+		let lo = hex_nibble(pair[1]).ok_or_else(|| CliError::InvalidBytes {
+			flag: flag.to_string(),
+			message: "hex input contains a non-hexadecimal character".to_string(),
+		})?;
+		out.push((hi << 4) | lo);
+	}
+	Ok(out)
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+	match byte {
+		b'0'..=b'9' => Some(byte - b'0'),
+		b'a'..=b'f' => Some(byte - b'a' + 10),
+		b'A'..=b'F' => Some(byte - b'A' + 10),
+		_ => None,
+	}
+}
+
+fn decode_base64(flag: &str, value: &str) -> Result<Vec<u8>, CliError> {
+	let trimmed = value.trim();
+	if trimmed.is_empty() {
+		return Ok(Vec::new());
+	}
+	let bytes = trimmed.as_bytes();
+	if !bytes.len().is_multiple_of(4) {
+		return Err(CliError::InvalidBytes {
+			flag: flag.to_string(),
+			message: "base64 input length must be a multiple of 4".to_string(),
+		});
+	}
+	let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+	let (chunks, _) = bytes.as_chunks::<4>();
+	let chunk_count = chunks.len();
+	for (index, chunk) in chunks.iter().enumerate() {
+		let is_last = index + 1 == chunk_count;
+		let a = base64_sextet(chunk[0]).ok_or_else(|| invalid_base64(flag))?;
+		let b = base64_sextet(chunk[1]).ok_or_else(|| invalid_base64(flag))?;
+		match (chunk[2], chunk[3]) {
+			(b'=', b'=') if is_last => {
+				if (b & 0x0f) != 0 {
+					return Err(invalid_base64(flag));
+				}
+				out.push((a << 2) | (b >> 4));
+			}
+			(c_byte, b'=') if is_last => {
+				let c = base64_sextet(c_byte).ok_or_else(|| invalid_base64(flag))?;
+				if (c & 0x03) != 0 {
+					return Err(invalid_base64(flag));
+				}
+				out.push((a << 2) | (b >> 4));
+				out.push((b << 4) | (c >> 2));
+			}
+			(c_byte, d_byte) => {
+				let c = base64_sextet(c_byte).ok_or_else(|| invalid_base64(flag))?;
+				let d = base64_sextet(d_byte).ok_or_else(|| invalid_base64(flag))?;
+				out.push((a << 2) | (b >> 4));
+				out.push((b << 4) | (c >> 2));
+				out.push((c << 6) | d);
+			}
+		}
+	}
+	Ok(out)
+}
+
+const fn base64_sextet(byte: u8) -> Option<u8> {
+	match byte {
+		b'A'..=b'Z' => Some(byte - b'A'),
+		b'a'..=b'z' => Some(byte - b'a' + 26),
+		b'0'..=b'9' => Some(byte - b'0' + 52),
+		b'+' => Some(62),
+		b'/' => Some(63),
+		_ => None,
+	}
+}
+
+fn invalid_base64(flag: &str) -> CliError {
+	CliError::InvalidBytes {
+		flag: flag.to_string(),
+		message: "invalid standard base64 payload".to_string(),
+	}
+}
+
+#[cfg(test)]
+mod byte_arg_tests {
+	use super::CliContext;
+	use super::decode_bytes_arg;
+	use super::encode_base64;
+
+	#[test]
+	fn decodes_base58_hex_base64_and_file_payloads() {
+		let payload: Vec<u8> = (0u8..=255).cycle().take(2420).collect();
+
+		let b58 = bs58::encode(&payload).into_string();
+		assert_eq!(decode_bytes_arg("--sig", &b58).unwrap(), payload);
+
+		let hex_str: String = payload.iter().map(|b| format!("{b:02x}")).collect();
+		assert_eq!(decode_bytes_arg("--sig", &format!("hex:{hex_str}")).unwrap(), payload);
+		assert_eq!(decode_bytes_arg("--sig", &format!("0x{hex_str}")).unwrap(), payload);
+		assert_eq!(decode_bytes_arg("--sig", "hex:").unwrap(), Vec::<u8>::new());
+
+		let b64 = encode_base64(&payload);
+		assert_eq!(decode_bytes_arg("--sig", &format!("base64:{b64}")).unwrap(), payload);
+		assert_eq!(decode_bytes_arg("--sig", "base64:").unwrap(), Vec::<u8>::new());
+		assert_eq!(decode_bytes_arg("--sig", "base64:Zg==").unwrap(), b"f");
+		assert_eq!(decode_bytes_arg("--sig", "base64:Zm8=").unwrap(), b"fo");
+		assert_eq!(decode_bytes_arg("--sig", "base64:Zm9v").unwrap(), b"foo");
+
+		let path = std::env::temp_dir().join(format!(
+			"pina_cli_bytes_test_{}_{}.bin",
+			std::process::id(),
+			payload.len()
+		));
+		std::fs::write(&path, &payload).unwrap();
+		let from_file = decode_bytes_arg("--sig", &format!("@{}", path.display())).unwrap();
+		let _ = std::fs::remove_file(&path);
+		assert_eq!(from_file, payload);
+
+		assert_eq!(CliContext::bytes::<4>("--id", "0xdeadbeef").unwrap(), [0xde, 0xad, 0xbe, 0xef]);
+		assert!(CliContext::bytes::<4>("--id", "0xdead").is_err());
+	}
+
+	#[test]
+	fn rejects_malformed_byte_payloads() {
+		for bad in [
+			"@",
+			"@/nonexistent/pina/path/does_not_exist.bin",
+			"hex:abc",
+			"0xzz",
+			"base64:abc",
+			"base64:@@@@",
+			"base64:Zh==",
+			"base64:Zm9=",
+			"0OIl",
+		] {
+			assert!(decode_bytes_arg("--sig", bad).is_err(), "{bad} must fail");
+		}
+	}
 }
 
 fn expand_home(path: &str) -> String {

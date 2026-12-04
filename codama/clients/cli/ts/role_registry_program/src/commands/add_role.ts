@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { ADD_ROLE_COMPUTE_UNIT_LIMIT, getAddRoleInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,

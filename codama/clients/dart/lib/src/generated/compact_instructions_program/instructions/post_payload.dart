@@ -22,7 +22,7 @@ class PostPayloadInstructionData {
 
   final int discriminator;
   final BigInt expectedRevision;
-  final List<int> payload;
+  final Uint8List payload;
 }
 
 Encoder<PostPayloadInstructionData> getPostPayloadInstructionDataEncoder() {
@@ -31,11 +31,8 @@ Encoder<PostPayloadInstructionData> getPostPayloadInstructionDataEncoder() {
     ('expectedRevision', getU64Encoder()),
     (
       'payload',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(getU16Encoder()),
-        ),
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
         1024,
       ),
     ),
@@ -57,12 +54,11 @@ Decoder<PostPayloadInstructionData> getPostPayloadInstructionDataDecoder() {
     ('expectedRevision', getU64Decoder()),
     (
       'payload',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(getU16Decoder()),
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(getU16Decoder(), 1024),
         ),
-        getPinaPodBoundedCountDecoder(getU16Decoder(), 1024),
         1024,
       ),
     ),
@@ -86,7 +82,7 @@ Decoder<PostPayloadInstructionData> getPostPayloadInstructionDataDecoder() {
     return (
       PostPayloadInstructionData(
         expectedRevision: map['expectedRevision']! as BigInt,
-        payload: map['payload']! as List<int>,
+        payload: map['payload']! as Uint8List,
       ),
       newOffset,
     );
@@ -127,7 +123,7 @@ Instruction getPostPayloadInstruction({
   required Address board,
   required Address systemProgram,
   required BigInt expectedRevision,
-  required List<int> payload,
+  required Uint8List payload,
 }) {
   final instructionData = PostPayloadInstructionData(
     expectedRevision: expectedRevision,

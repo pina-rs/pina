@@ -212,6 +212,37 @@ Decoder<T> getPinaPodBoundedCountDecoder<T>(
   return value;
 });
 
+Encoder<Uint8List> getPinaPodBoundedBytesEncoder(
+  Encoder<Uint8List> encoder,
+  int capacity,
+) => transformEncoder<Uint8List, Uint8List>(encoder, (value) {
+  if (value.length > capacity) {
+    _pinaPodCapacityError('bytes', value.length, capacity);
+  }
+  return value;
+});
+
+Decoder<Uint8List> getPinaPodBoundedBytesDecoder(
+  Decoder<Uint8List> decoder,
+  int capacity,
+) => transformDecoder<Uint8List, Uint8List>(decoder, (value, _, _) {
+  if (value.length > capacity) {
+    _pinaPodCapacityError('bytes', value.length, capacity);
+  }
+  return value;
+});
+
+Encoder<num> getPinaPodBigIntSizePrefixEncoder(Encoder<BigInt> encoder) =>
+    transformEncoder<BigInt, num>(encoder, (size) => BigInt.from(size.toInt()));
+
+Decoder<int> getPinaPodBoundedBigIntSizePrefixDecoder(
+  Decoder<BigInt> decoder,
+  int capacity,
+) => transformDecoder<BigInt, int>(
+  getPinaPodBoundedCountDecoder(decoder, capacity),
+  (value, _, _) => value.toInt(),
+);
+
 Encoder<String> getPinaPodBoundedStringEncoder(
   Encoder<String> encoder,
   int capacity,
@@ -363,6 +394,15 @@ fn dart_fixed_layout(
 			Some(DartFixedLayout::String {
 				prefix_bytes,
 				capacity: total_size.checked_sub(prefix_bytes)?,
+			})
+		}
+		TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::Bytes(_)) => {
+			let prefix_bytes = number_node_size(prefix.prefix.get_nested_type_node())?;
+			Some(DartFixedLayout::Vec {
+				prefix_bytes,
+				capacity: total_size.checked_sub(prefix_bytes)?,
+				item_bytes: 1,
+				item: None,
 			})
 		}
 		TypeNode::Array(array) => {
@@ -655,6 +695,14 @@ fn harden_dart_codec_source(
 					"getPinaPodBoundedArrayDecoder",
 				)
 			}
+			CompactCapacityKind::Bytes => {
+				(
+					"addEncoderSizePrefix(",
+					"addDecoderSizePrefix(",
+					"getPinaPodBoundedBytesEncoder",
+					"getPinaPodBoundedBytesDecoder",
+				)
+			}
 			CompactCapacityKind::String => {
 				(
 					"addEncoderSizePrefix(",
@@ -811,6 +859,8 @@ fn harden_dart_collection_call(
 		} else {
 			call = harden_dart_prefix_decoder(&call, capacity);
 		}
+	} else if call_marker == "addEncoderSizePrefix(" {
+		call = harden_dart_size_prefix_encoder(&call);
 	}
 	let replacement = count_decoder.map_or_else(
 		|| format!("{wrapper}({call}, {capacity})"),
@@ -818,6 +868,32 @@ fn harden_dart_collection_call(
 	);
 	let mut output = source.to_owned();
 	output.replace_range(call_start..=call_end, &replacement);
+	output
+}
+
+fn harden_dart_size_prefix_encoder(call: &str) -> String {
+	let Some(open) = call.find('(') else {
+		return call.to_owned();
+	};
+	let Some(comma) = dart_top_level_comma(&call[open + 1..]).map(|comma| open + 1 + comma) else {
+		return call.to_owned();
+	};
+	let expression_start = comma
+		+ 1 + call[comma + 1..]
+		.len()
+		.saturating_sub(call[comma + 1..].trim_start().len());
+	let expression_end = call.len().saturating_sub(1);
+	let expression = &call[expression_start..expression_end];
+	let trimmed = expression.trim_start();
+	if trimmed.starts_with("transformEncoder(")
+		|| trimmed.starts_with("getPinaPodBigIntSizePrefixEncoder(")
+		|| (!expression.contains("getU64Encoder()") && !expression.contains("getU128Encoder()"))
+	{
+		return call.to_owned();
+	}
+	let replacement = format!("getPinaPodBigIntSizePrefixEncoder({expression})");
+	let mut output = call.to_owned();
+	output.replace_range(expression_start..expression_end, &replacement);
 	output
 }
 
@@ -924,13 +1000,19 @@ fn harden_dart_prefix_decoder(call: &str, capacity: usize) -> String {
 		.saturating_sub(call[comma + 1..].trim_start().len());
 	let expression_end = call.len().saturating_sub(1);
 	let expression = &call[expression_start..expression_end];
-	if expression
-		.trim_start()
-		.starts_with("getPinaPodBoundedCountDecoder(")
+	let trimmed = expression.trim_start();
+	if trimmed.starts_with("getPinaPodBoundedCountDecoder(")
+		|| trimmed.starts_with("getPinaPodBoundedBigIntSizePrefixDecoder(")
 	{
 		return call.to_owned();
 	}
-	let replacement = format!("getPinaPodBoundedCountDecoder({expression}, {capacity})");
+	let replacement = if !trimmed.starts_with("transformDecoder(")
+		&& (expression.contains("getU64Decoder()") || expression.contains("getU128Decoder()"))
+	{
+		format!("getPinaPodBoundedBigIntSizePrefixDecoder({expression}, {capacity})")
+	} else {
+		format!("getPinaPodBoundedCountDecoder({expression}, {capacity})")
+	};
 	let mut output = call.to_owned();
 	output.replace_range(expression_start..expression_end, &replacement);
 	output
@@ -1144,12 +1226,14 @@ fn is_dynamic_collection_value(value: &Value) -> bool {
 				== Some("prefixedCountNode")
 		}
 		Some("sizePrefixTypeNode") => {
-			object
-				.get("type")
-				.and_then(Value::as_object)
-				.and_then(|inner| inner.get("kind"))
-				.and_then(Value::as_str)
-				== Some("stringTypeNode")
+			matches!(
+				object
+					.get("type")
+					.and_then(Value::as_object)
+					.and_then(|inner| inner.get("kind"))
+					.and_then(Value::as_str),
+				Some("stringTypeNode" | "bytesTypeNode")
+			)
 		}
 		Some("preOffsetTypeNode" | "postOffsetTypeNode") => {
 			object.get("type").is_some_and(is_dynamic_collection_value)
@@ -1622,6 +1706,61 @@ final decoder = getStructDecoder([
 	}
 
 	#[test]
+	fn hardens_dart_bytes_with_u16_and_offset_u64_prefixes() {
+		let source = r#"// generated
+import 'package:solana_kit_codecs_core/solana_kit_codecs_core.dart';
+final encoder = getStructEncoder([
+  ('signature', addEncoderSizePrefix(getBytesEncoder(), getU16Encoder())),
+  ('markers', addEncoderSizePrefix(getBytesEncoder(), offsetEncoder(offsetEncoder(getU64Encoder(), OffsetConfig(preOffset: (scope) => 51)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))),
+]);
+final decoder = getStructDecoder([
+  ('signature', addDecoderSizePrefix(getBytesDecoder(), getU16Decoder())),
+  ('markers', addDecoderSizePrefix(getBytesDecoder(), offsetDecoder(offsetDecoder(getU64Decoder(), OffsetConfig(preOffset: (scope) => 51)), OffsetConfig(postOffset: (scope) => scope.preOffset + 0)))),
+]);
+"#;
+		let capacities = [
+			(
+				"signature".to_owned(),
+				CompactCapacity {
+					capacity: 2420,
+					kind: CompactCapacityKind::Bytes,
+					option_tag_offset: None,
+				},
+			),
+			(
+				"markers".to_owned(),
+				CompactCapacity {
+					capacity: 8,
+					kind: CompactCapacityKind::Bytes,
+					option_tag_offset: None,
+				},
+			),
+		];
+		let hardened = harden_dart_codec_source(source, &capacities, &[]);
+
+		assert!(hardened.contains(
+			"getPinaPodBoundedBytesEncoder(addEncoderSizePrefix(getBytesEncoder(), \
+			 getU16Encoder()), 2420)"
+		));
+		assert!(hardened.contains(
+			"getPinaPodBoundedBytesDecoder(addDecoderSizePrefix(getBytesDecoder(), \
+			 getPinaPodBoundedCountDecoder(getU16Decoder(), 2420)), 2420)"
+		));
+		assert!(hardened.contains(
+			"getPinaPodBoundedBytesEncoder(addEncoderSizePrefix(getBytesEncoder(), \
+			 getPinaPodBigIntSizePrefixEncoder(offsetEncoder("
+		));
+		assert!(hardened.contains(
+			"getPinaPodBoundedBytesDecoder(addDecoderSizePrefix(getBytesDecoder(), \
+			 getPinaPodBoundedBigIntSizePrefixDecoder(offsetDecoder("
+		));
+		assert_eq!(
+			harden_dart_codec_source(&hardened, &capacities, &[]),
+			hardened,
+		);
+	}
+
+	#[test]
 	fn restores_dart_dynamic_option_tags_to_the_shared_header() {
 		let source = r#"// generated
 import 'package:solana_kit_codecs_core/solana_kit_codecs_core.dart';
@@ -1786,7 +1925,7 @@ final decoder = getStructDecoder([
 	}
 
 	#[test]
-	fn size_prefixed_bytes_have_no_string_validation_layout() {
+	fn size_prefixed_bytes_use_vec_validation_layout_not_string() {
 		let program = ProgramNode::new("fixture", "11111111111111111111111111111111");
 		let bytes = SizePrefixTypeNode::<TypeNode>::new(
 			BytesTypeNode::new(),
@@ -1794,7 +1933,22 @@ final decoder = getStructDecoder([
 		);
 		let node = FixedSizeTypeNode::<TypeNode>::new(bytes, 5).into();
 
-		assert_eq!(dart_raw_layout(&node, &program), None);
+		assert_eq!(
+			dart_raw_layout(&node, &program),
+			Some(DartFixedLayout::Vec {
+				prefix_bytes: 1,
+				capacity: 4,
+				item_bytes: 1,
+				item: None,
+			})
+		);
+
+		let unsupported = SizePrefixTypeNode::<TypeNode>::new(
+			NumberTypeNode::le(NumberFormat::U32),
+			NumberTypeNode::le(NumberFormat::U8),
+		);
+		let unsupported_node = FixedSizeTypeNode::<TypeNode>::new(unsupported, 5).into();
+		assert_eq!(dart_raw_layout(&unsupported_node, &program), None);
 	}
 
 	#[test]

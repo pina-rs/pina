@@ -47,7 +47,7 @@ final class AuthorizeMlDsa44Command extends Command<void> {
       '--action-tag',
       results['action_tag']! as String,
     );
-    final signatureValue = base58Bytes(
+    final signatureValue = bytesArg(
       '--signature',
       results['signature']! as String,
     );

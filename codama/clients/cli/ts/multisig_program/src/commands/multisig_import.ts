@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getMultisigImportInstructionAsync } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -55,7 +54,7 @@ export const multisigImportCommand = registerGlobals(
 		const input = {
 			bump: smallInteger("--bump", options.bump),
 			legacyProgram: pubkey("--legacy-program", options.legacyProgram),
-			legacyDiscriminator: base58(
+			legacyDiscriminator: bytesArg(
 				"--legacy-discriminator",
 				options.legacyDiscriminator,
 			),

@@ -22,7 +22,7 @@ class FinalizeStagedKeyInstructionData {
 
   final int discriminator;
   final Uint8List identityHash;
-  final List<int> rawPublicKey;
+  final Uint8List rawPublicKey;
 }
 
 Encoder<FinalizeStagedKeyInstructionData>
@@ -35,11 +35,8 @@ getFinalizeStagedKeyInstructionDataEncoder() {
     ),
     (
       'rawPublicKey',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(getU16Encoder()),
-        ),
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
         1312,
       ),
     ),
@@ -62,12 +59,11 @@ getFinalizeStagedKeyInstructionDataDecoder() {
     ('identityHash', fixDecoderSize(getBytesDecoder(), 32)),
     (
       'rawPublicKey',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(getU16Decoder()),
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(getU16Decoder(), 1312),
         ),
-        getPinaPodBoundedCountDecoder(getU16Decoder(), 1312),
         1312,
       ),
     ),
@@ -94,7 +90,7 @@ getFinalizeStagedKeyInstructionDataDecoder() {
     return (
       FinalizeStagedKeyInstructionData(
         identityHash: map['identityHash']! as Uint8List,
-        rawPublicKey: map['rawPublicKey']! as List<int>,
+        rawPublicKey: map['rawPublicKey']! as Uint8List,
       ),
       newOffset,
     );
@@ -133,7 +129,7 @@ Instruction getFinalizeStagedKeyInstruction({
   required Address programAddress,
   required Address stagedKey,
   required Uint8List identityHash,
-  required List<int> rawPublicKey,
+  required Uint8List rawPublicKey,
 }) {
   final instructionData = FinalizeStagedKeyInstructionData(
     identityHash: identityHash,

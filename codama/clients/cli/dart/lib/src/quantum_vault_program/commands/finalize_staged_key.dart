@@ -40,11 +40,11 @@ final class FinalizeStagedKeyCommand extends Command<void> {
     final results = argResults!;
     final context = await createContext(globalResults!);
     final stagedKey = pubkey('--staged-key', results['staged_key']! as String);
-    final identityHashValue = base58Bytes(
+    final identityHashValue = bytesArg(
       '--identity-hash',
       results['identity_hash']! as String,
     );
-    final rawPublicKeyValue = base58Bytes(
+    final rawPublicKeyValue = bytesArg(
       '--raw-public-key',
       results['raw_public_key']! as String,
     );

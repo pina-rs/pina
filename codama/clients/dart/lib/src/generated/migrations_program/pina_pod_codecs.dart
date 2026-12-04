@@ -207,6 +207,37 @@ Decoder<T> getPinaPodBoundedCountDecoder<T>(Decoder<T> decoder, int capacity) =>
       return value;
     });
 
+Encoder<Uint8List> getPinaPodBoundedBytesEncoder(
+  Encoder<Uint8List> encoder,
+  int capacity,
+) => transformEncoder<Uint8List, Uint8List>(encoder, (value) {
+  if (value.length > capacity) {
+    _pinaPodCapacityError('bytes', value.length, capacity);
+  }
+  return value;
+});
+
+Decoder<Uint8List> getPinaPodBoundedBytesDecoder(
+  Decoder<Uint8List> decoder,
+  int capacity,
+) => transformDecoder<Uint8List, Uint8List>(decoder, (value, _, _) {
+  if (value.length > capacity) {
+    _pinaPodCapacityError('bytes', value.length, capacity);
+  }
+  return value;
+});
+
+Encoder<num> getPinaPodBigIntSizePrefixEncoder(Encoder<BigInt> encoder) =>
+    transformEncoder<BigInt, num>(encoder, (size) => BigInt.from(size.toInt()));
+
+Decoder<int> getPinaPodBoundedBigIntSizePrefixDecoder(
+  Decoder<BigInt> decoder,
+  int capacity,
+) => transformDecoder<BigInt, int>(
+  getPinaPodBoundedCountDecoder(decoder, capacity),
+  (value, _, _) => value.toInt(),
+);
+
 Encoder<String> getPinaPodBoundedStringEncoder(
   Encoder<String> encoder,
   int capacity,

@@ -8,9 +8,8 @@ import {
 	INITIALIZE_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -63,7 +62,7 @@ export const initializeCommand = registerGlobals(new Command("initialize"))
 			custodiansBump: smallInteger("--custodians-bump", options.custodiansBump),
 			requestersBump: smallInteger("--requesters-bump", options.requestersBump),
 			logBump: smallInteger("--log-bump", options.logBump),
-			custodians: base58("--custodians", options.custodians),
+			custodians: bytesArg("--custodians", options.custodians),
 			authority: context.payer,
 			poolConfig: options.poolConfig === undefined
 				? undefined

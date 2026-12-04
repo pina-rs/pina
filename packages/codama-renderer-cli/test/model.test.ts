@@ -149,20 +149,29 @@ describe("extractCliModel", () => {
 									offset: 0,
 									strategy: "relative",
 									type: {
-										kind: "arrayTypeNode",
-										count: {
-											kind: "prefixedCountNode",
-											prefix: {
-												kind: "numberTypeNode",
-												format: "u16",
-												endian: "le",
-											},
-										},
-										item: {
+										kind: "sizePrefixTypeNode",
+										prefix: {
 											kind: "numberTypeNode",
-											format: "u8",
+											format: "u16",
 											endian: "le",
 										},
+										type: { kind: "bytesTypeNode" },
+									},
+								},
+							},
+							{
+								name: "fixedPayload",
+								type: {
+									kind: "fixedSizeTypeNode",
+									size: 66,
+									type: {
+										kind: "sizePrefixTypeNode",
+										prefix: {
+											kind: "numberTypeNode",
+											format: "u16",
+											endian: "le",
+										},
+										type: { kind: "bytesTypeNode" },
 									},
 								},
 							},
@@ -176,6 +185,7 @@ describe("extractCliModel", () => {
 			.toEqual([
 				["memo", "fixedString"],
 				["signature", "byteVec"],
+				["fixed_payload", "byteVec"],
 			]);
 	});
 });

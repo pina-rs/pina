@@ -66,6 +66,131 @@ function authorityHost(authority: string): string {
 }
 `;
 
+/** Emitted verbatim as `src/bytes.ts`; imports only `node:fs` and `node:os`. */
+const BYTES_SOURCE = `${HEADER}
+import { closeSync, openSync, readSync } from "node:fs";
+import { homedir } from "node:os";
+
+/** Maximum byte length allowed when loading a byte flag from \`@<path>\`. */
+export const MAX_BYTE_ARG_FILE_BYTES = 1024 * 1024;
+
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const HEX_PATTERN = /^[0-9a-fA-F]*$/;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/**
+ * Decode a CLI byte argument from \`@<path>\` (raw file bytes up to 1 MiB),
+ * \`base64:<...>\`, \`hex:<...>\`, \`0x<...>\`, or base58.
+ */
+export function decodeBytesArg(flag: string, value: string): Uint8Array {
+	if (value.startsWith("@")) {
+		const rawPath = value.slice(1);
+		if (rawPath.length === 0) {
+			throw new Error(\`\${flag} file path after "@" cannot be empty\`);
+		}
+		return readBytesFile(flag, expandHome(rawPath));
+	}
+	if (value.startsWith("base64:")) {
+		return decodeBase64(flag, value.slice("base64:".length));
+	}
+	if (value.startsWith("hex:")) {
+		return decodeHex(flag, value.slice("hex:".length));
+	}
+	if (value.startsWith("0x")) {
+		return decodeHex(flag, value.slice(2));
+	}
+	return decodeBase58(flag, value);
+}
+
+/** Decode a base58-encoded byte slice. */
+export function decodeBase58(flag: string, value: string): Uint8Array {
+	let num = 0n;
+	for (const character of value) {
+		const digit = BASE58_ALPHABET.indexOf(character);
+		if (digit < 0) {
+			throw new Error(\`\${flag} must be valid base58\`);
+		}
+		num = num * 58n + BigInt(digit);
+	}
+	const bytes: number[] = [];
+	while (num > 0n) {
+		bytes.unshift(Number(num % 256n));
+		num /= 256n;
+	}
+	let leading = 0;
+	for (const character of value) {
+		if (character !== "1") break;
+		leading += 1;
+	}
+	return new Uint8Array([...new Array<number>(leading).fill(0), ...bytes]);
+}
+
+function expandHome(path: string): string {
+	return path.startsWith("~/") ? \`\${homedir()}/\${path.slice(2)}\` : path;
+}
+
+function readBytesFile(flag: string, path: string): Uint8Array {
+	let fd: number;
+	try {
+		fd = openSync(path, "r");
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		throw new Error(\`\${flag} could not open "\${path}": \${message}\`);
+	}
+	try {
+		const chunks: Uint8Array[] = [];
+		const buffer = new Uint8Array(Math.min(65536, MAX_BYTE_ARG_FILE_BYTES + 1));
+		let total = 0;
+		while (true) {
+			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+			if (bytesRead === 0) break;
+			total += bytesRead;
+			if (total > MAX_BYTE_ARG_FILE_BYTES) {
+				throw new Error(
+					\`\${flag} file "\${path}" exceeds the \${MAX_BYTE_ARG_FILE_BYTES}-byte limit\`,
+				);
+			}
+			chunks.push(buffer.slice(0, bytesRead));
+		}
+		const result = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			result.set(chunk, offset);
+			offset += chunk.length;
+		}
+		return result;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function decodeHex(flag: string, value: string): Uint8Array {
+	if (value.length % 2 !== 0 || !HEX_PATTERN.test(value)) {
+		throw new Error(\`\${flag} must be valid even-length hexadecimal\`);
+	}
+	const out = new Uint8Array(value.length / 2);
+	for (let index = 0; index < out.length; index += 1) {
+		out[index] = Number.parseInt(value.slice(index * 2, index * 2 + 2), 16);
+	}
+	return out;
+}
+
+function decodeBase64(flag: string, value: string): Uint8Array {
+	const trimmed = value.trim();
+	if (trimmed.length === 0) {
+		return new Uint8Array(0);
+	}
+	if (trimmed.length % 4 !== 0 || !BASE64_PATTERN.test(trimmed)) {
+		throw new Error(\`\${flag} must be valid standard base64\`);
+	}
+	const decoded = new Uint8Array(Buffer.from(trimmed, "base64"));
+	if (Buffer.from(decoded).toString("base64") !== trimmed) {
+		throw new Error(\`\${flag} must be canonical standard base64\`);
+	}
+	return decoded;
+}
+`;
+
 const CONTEXT = `${HEADER}
 import {
 	type Address,
@@ -90,6 +215,7 @@ import {
 import { Command } from "commander";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { decodeBase58, decodeBytesArg } from "./bytes";
 import { endpointIsSecure } from "./endpoint";
 
 const CLUSTERS: Record<string, string> = {
@@ -339,35 +465,19 @@ export function bigInteger(flag: string, value: string): bigint {
 	}
 }
 
-export function base58Vec(flag: string, value: string): number[] {
-	const fixed = base58(flag, value);
-	return Array.from(fixed);
+export function bytesArg(flag: string, value: string): Uint8Array {
+	try {
+		return decodeBytesArg(flag, value);
+	} catch (error) {
+		throw new CliError(error instanceof Error ? error.message : String(error));
+	}
 }
 
 export function base58(flag: string, value: string): Uint8Array {
 	try {
-		const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-		let num = 0n;
-		for (const character of value) {
-			const digit = ALPHABET.indexOf(character);
-			if (digit < 0) {
-				throw new Error("invalid character");
-			}
-			num = num * 58n + BigInt(digit);
-		}
-		const bytes: number[] = [];
-		while (num > 0n) {
-			bytes.unshift(Number(num % 256n));
-			num /= 256n;
-		}
-		let leading = 0;
-		for (const character of value) {
-			if (character !== "1") break;
-			leading += 1;
-		}
-		return new Uint8Array([...new Array<number>(leading).fill(0), ...bytes]);
-	} catch {
-		throw new CliError(\`\${flag} must be valid base58\`);
+		return decodeBase58(flag, value);
+	} catch (error) {
+		throw new CliError(error instanceof Error ? error.message : String(error));
 	}
 }
 
@@ -436,9 +546,8 @@ function argValueExpression(arg: InstructionModel["args"][number]): string {
 		case "pubkey":
 			return `pubkey(${flag}, options.${arg.camel})`;
 		case "fixedBytes":
-			return `base58(${flag}, options.${arg.camel})`;
 		case "byteVec":
-			return `base58Vec(${flag}, options.${arg.camel})`;
+			return `bytesArg(${flag}, options.${arg.camel})`;
 		default:
 			return `options.${arg.camel}`;
 	}
@@ -538,7 +647,7 @@ function renderCommand(instruction: InstructionModel): string {
 	return `${HEADER}
 import { Command } from "commander";
 import { ${clientImports} } from "../client";
-import { CliContext, base58, base58Vec, bigInteger, pubkey, registerGlobals, smallInteger } from "../context";
+import { CliContext, bigInteger, bytesArg, pubkey, registerGlobals, smallInteger } from "../context";
 
 export const ${instruction.camel}Command = registerGlobals(new Command("${instruction.snake}"))
 	.description(${commandDescription(instruction.docs, instruction.camel)})
@@ -714,6 +823,7 @@ export function renderTypeScript(
 		"src/client.ts",
 		`${HEADER}\nexport * from "${options.clientImportPath}";\n`,
 	);
+	files.set("src/bytes.ts", BYTES_SOURCE);
 	files.set("src/endpoint.ts", ENDPOINT_SOURCE);
 	files.set(
 		"src/context.ts",
@@ -803,6 +913,9 @@ Global flags:
 - \`--json\`: machine-readable output
 - \`--compute-unit-limit <UNITS>\`: request this compute unit limit instead of the one recorded for the instruction
 - \`--tx-version <VERSION>\`: transaction wire format — \`v1\` (default, 4,096 B, inline compute budget) or \`v0\`
+
+Byte flags accept \`@<path>\` (raw file bytes up to 1 MiB), \`base64:<...>\`,
+\`hex:<...>\`, \`0x<...>\`, or base58.
 
 Commands default to SIMD-0385 Transaction v1 and request each measured
 instruction's recorded compute unit limit inline.

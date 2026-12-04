@@ -2,6 +2,7 @@
 	"paths": [
 		"README.md",
 		"package.json",
+		"src/bytes.ts",
 		"src/client.ts",
 		"src/commands/create_pda.ts",
 		"src/commands/forward_rotate_with_pda.ts",

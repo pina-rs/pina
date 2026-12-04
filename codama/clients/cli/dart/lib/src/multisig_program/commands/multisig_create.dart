@@ -92,7 +92,7 @@ final class MultisigCreateCommand extends Command<void> {
     );
     final timelockValue = integer('--timelock', results['timelock']! as String);
     final ttlValue = integer('--ttl', results['ttl']! as String);
-    final memberPermissionsValue = base58Bytes(
+    final memberPermissionsValue = bytesArg(
       '--member-permissions',
       results['member_permissions']! as String,
     );

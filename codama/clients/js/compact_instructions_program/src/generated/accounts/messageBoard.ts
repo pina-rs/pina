@@ -27,8 +27,8 @@ import {
 	type GetAccountInfoApi,
 	getAddressDecoder,
 	getAddressEncoder,
-	getArrayDecoder,
-	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	type GetMultipleAccountsApi,
 	getStructDecoder,
 	getStructEncoder,
@@ -50,8 +50,8 @@ import {
 } from "@solana/kit";
 import { findMessageBoardPda, type MessageBoardSeeds } from "../pdas";
 import {
-	getPinaPodBoundedArrayDecoder,
-	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodBoundedStringDecoder,
 	getPinaPodBoundedStringEncoder,
@@ -85,7 +85,7 @@ export type MessageBoard = {
 	/** Latest UTF-8 memo stored in active bytes only. */
 	memo: string;
 	/** Latest binary payload stored in active bytes only. */
-	payload: Array<number>;
+	payload: ReadonlyUint8Array;
 };
 
 export type MessageBoardArgs = {
@@ -98,7 +98,7 @@ export type MessageBoardArgs = {
 	/** Latest UTF-8 memo stored in active bytes only. */
 	memo: string;
 	/** Latest binary payload stored in active bytes only. */
-	payload: Array<number>;
+	payload: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link MessageBoardArgs} account data. */
@@ -128,13 +128,14 @@ export function getMessageBoardEncoder(): Encoder<MessageBoardArgs> {
 			],
 			[
 				"payload",
-				getPinaPodBoundedArrayEncoder(
-					getArrayEncoder(getU8Encoder(), {
-						size: offsetEncoder(
+				getPinaPodBoundedBytesEncoder(
+					addEncoderSizePrefix(
+						getBytesEncoder(),
+						offsetEncoder(
 							offsetEncoder(getU16Encoder(), { preOffset: () => 44 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
-					}),
+					),
 					1024,
 				),
 			],
@@ -178,19 +179,16 @@ export function getMessageBoardDecoder(): Decoder<MessageBoard> {
 		],
 		[
 			"payload",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), {
-					size: offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 44 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(
+						offsetDecoder(
+							offsetDecoder(getU16Decoder(), { preOffset: () => 44 }),
+							{ postOffset: ({ preOffset }) => preOffset + 0 },
+						),
+						1024,
 					),
-				}),
-				getPinaPodBoundedCountDecoder(
-					offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 44 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
-					),
-					1024,
 				),
 				1024,
 			),

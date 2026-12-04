@@ -213,7 +213,7 @@ void main() {
 
     test('round trips compact headers and dynamic tails', () {
       final entries = [BigInt.from(5), BigInt.from(8), BigInt.from(13)];
-      final markers = [21, 34];
+      final markers = Uint8List.fromList([21, 34]);
       const title = 'piña';
       final encoded = getJournalEncoder().encode(
         Journal(
@@ -254,7 +254,7 @@ void main() {
     test('rejects compact capacities at encode and decode boundaries', () {
       Journal journal({
         List<BigInt> entries = const [],
-        List<int> markers = const [],
+        Uint8List? markers,
         String title = '',
         String? note,
       }) => Journal(
@@ -264,7 +264,7 @@ void main() {
         featuredEntry: null,
         title: title,
         entries: entries,
-        markers: markers,
+        markers: markers ?? Uint8List(0),
         note: note,
       );
 
@@ -275,7 +275,7 @@ void main() {
         throwsA(anything),
       );
       expect(
-        () => getJournalEncoder().encode(journal(markers: List.filled(9, 0))),
+        () => getJournalEncoder().encode(journal(markers: Uint8List(9))),
         throwsA(anything),
       );
       expect(

@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getAuthorizeMlDsa44Instruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -34,7 +33,7 @@ export const authorizeMlDsa44Command = registerGlobals(
 		const context = await CliContext.create(options);
 		const input = {
 			actionTag: bigInteger("--action-tag", options.actionTag),
-			signature: base58Vec("--signature", options.signature),
+			signature: bytesArg("--signature", options.signature),
 			vault: pubkey("--vault", options.vault),
 			stagedKey: pubkey("--staged-key", options.stagedKey),
 		};

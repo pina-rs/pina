@@ -395,19 +395,14 @@
 							"Compact 849-byte DKKW25 target-sum Winternitz signature."
 						],
 						"type": {
-							"kind": "arrayTypeNode",
-							"item": {
-								"kind": "numberTypeNode",
-								"format": "u8",
-								"endian": "le"
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
 							},
-							"count": {
-								"kind": "prefixedCountNode",
-								"prefix": {
-									"kind": "numberTypeNode",
-									"format": "u16",
-									"endian": "le"
-								}
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
 							}
 						}
 					}
@@ -494,19 +489,14 @@
 							"Compact 1,037-byte XMSS signature (carries its big-endian leaf index)."
 						],
 						"type": {
-							"kind": "arrayTypeNode",
-							"item": {
-								"kind": "numberTypeNode",
-								"format": "u8",
-								"endian": "le"
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
 							},
-							"count": {
-								"kind": "prefixedCountNode",
-								"prefix": {
-									"kind": "numberTypeNode",
-									"format": "u16",
-									"endian": "le"
-								}
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
 							}
 						}
 					}
@@ -760,19 +750,14 @@
 							"Raw 1,312-byte NIST FIPS 204 ML-DSA-44 public key."
 						],
 						"type": {
-							"kind": "arrayTypeNode",
-							"item": {
-								"kind": "numberTypeNode",
-								"format": "u8",
-								"endian": "le"
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
 							},
-							"count": {
-								"kind": "prefixedCountNode",
-								"prefix": {
-									"kind": "numberTypeNode",
-									"format": "u16",
-									"endian": "le"
-								}
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
 							}
 						}
 					}
@@ -853,19 +838,14 @@
 							"Compact 2,420-byte ML-DSA-44 signature."
 						],
 						"type": {
-							"kind": "arrayTypeNode",
-							"item": {
-								"kind": "numberTypeNode",
-								"format": "u8",
-								"endian": "le"
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
 							},
-							"count": {
-								"kind": "prefixedCountNode",
-								"prefix": {
-									"kind": "numberTypeNode",
-									"format": "u16",
-									"endian": "le"
-								}
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
 							}
 						}
 					}

@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getFinalizeStagedKeyInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -32,8 +31,8 @@ export const finalizeStagedKeyCommand = registerGlobals(
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
-			identityHash: base58("--identity-hash", options.identityHash),
-			rawPublicKey: base58Vec("--raw-public-key", options.rawPublicKey),
+			identityHash: bytesArg("--identity-hash", options.identityHash),
+			rawPublicKey: bytesArg("--raw-public-key", options.rawPublicKey),
 			stagedKey: pubkey("--staged-key", options.stagedKey),
 		};
 		const instruction = getFinalizeStagedKeyInstruction(

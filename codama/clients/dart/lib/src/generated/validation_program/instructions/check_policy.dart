@@ -23,7 +23,7 @@ class CheckPolicyInstructionData {
   final int discriminator;
   final BigInt amount;
   final String memo;
-  final List<int> approvals;
+  final Uint8List approvals;
 }
 
 Encoder<CheckPolicyInstructionData> getCheckPolicyInstructionDataEncoder() {
@@ -41,10 +41,7 @@ Encoder<CheckPolicyInstructionData> getCheckPolicyInstructionDataEncoder() {
     (
       'approvals',
       fixEncoderSize(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(getU16Encoder()),
-        ),
+        addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
         6,
         allowTruncation: false,
       ),
@@ -76,10 +73,7 @@ Decoder<CheckPolicyInstructionData> getCheckPolicyInstructionDataDecoder() {
     (
       'approvals',
       fixDecoderSize(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(getU16Decoder()),
-        ),
+        addDecoderSizePrefix(getBytesDecoder(), getU16Decoder()),
         6,
       ),
     ),
@@ -104,7 +98,7 @@ Decoder<CheckPolicyInstructionData> getCheckPolicyInstructionDataDecoder() {
       CheckPolicyInstructionData(
         amount: map['amount']! as BigInt,
         memo: map['memo']! as String,
-        approvals: map['approvals']! as List<int>,
+        approvals: map['approvals']! as Uint8List,
       ),
       newOffset,
     );
@@ -147,7 +141,7 @@ Instruction getCheckPolicyInstruction({
   required Address systemProgram,
   required BigInt amount,
   required String memo,
-  required List<int> approvals,
+  required Uint8List approvals,
 }) {
   final instructionData = CheckPolicyInstructionData(
     amount: amount,

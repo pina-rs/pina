@@ -87,11 +87,11 @@ final class DepositTokenCommand extends Command<void> {
       results['token_program']! as String,
     );
     final amountValue = bigInteger('--amount', results['amount']! as String);
-    final commitmentValue = base58Bytes(
+    final commitmentValue = bytesArg(
       '--commitment',
       results['commitment']! as String,
     );
-    final viewPubkeyValue = base58Bytes(
+    final viewPubkeyValue = bytesArg(
       '--view-pubkey',
       results['view_pubkey']! as String,
     );
@@ -99,11 +99,11 @@ final class DepositTokenCommand extends Command<void> {
       '--envelope-len',
       results['envelope_len']! as String,
     );
-    final envelopeValue = base58Bytes(
+    final envelopeValue = bytesArg(
       '--envelope',
       results['envelope']! as String,
     );
-    final sharesValue = base58Bytes('--shares', results['shares']! as String);
+    final sharesValue = bytesArg('--shares', results['shares']! as String);
     final instruction = getDepositTokenInstruction(
       programAddress: context.programAddress,
       depositor: depositor,

@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getAuthorizeWinternitzInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -37,8 +36,8 @@ export const authorizeWinternitzCommand = registerGlobals(
 		const context = await CliContext.create(options);
 		const input = {
 			actionTag: bigInteger("--action-tag", options.actionTag),
-			publicKey: base58("--public-key", options.publicKey),
-			signature: base58Vec("--signature", options.signature),
+			publicKey: bytesArg("--public-key", options.publicKey),
+			signature: bytesArg("--signature", options.signature),
 			vault: pubkey("--vault", options.vault),
 		};
 		const instruction = getAuthorizeWinternitzInstruction(

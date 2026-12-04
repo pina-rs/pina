@@ -44,8 +44,8 @@ class Multisig {
   final BigInt transactionIndex;
   final BigInt staleTransactionIndex;
   final int memberGeneration;
-  final List<int> memberRoster;
-  final List<int> memberPermissions;
+  final Uint8List memberRoster;
+  final Uint8List memberPermissions;
   final List<int> memberGenerations;
 
   @override
@@ -110,17 +110,15 @@ Encoder<Multisig> getMultisigEncoder() {
     (
       'memberRoster',
       offsetEncoder(
-        getPinaPodBoundedArrayEncoder(
-          getArrayEncoder(
-            transformEncoder(getU8Encoder(), (int value) => value),
-            size: PrefixedArraySize(
+        getPinaPodBoundedBytesEncoder(
+          addEncoderSizePrefix(
+            getBytesEncoder(),
+            offsetEncoder(
               offsetEncoder(
-                offsetEncoder(
-                  getU16Encoder(),
-                  OffsetConfig(preOffset: (scope) => 129),
-                ),
-                OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+                getU16Encoder(),
+                OffsetConfig(preOffset: (scope) => 129),
               ),
+              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
           ),
           512,
@@ -130,17 +128,15 @@ Encoder<Multisig> getMultisigEncoder() {
     ),
     (
       'memberPermissions',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(
+          getBytesEncoder(),
+          offsetEncoder(
             offsetEncoder(
-              offsetEncoder(
-                getU8Encoder(),
-                OffsetConfig(preOffset: (scope) => 131),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+              getU8Encoder(),
+              OffsetConfig(preOffset: (scope) => 131),
             ),
+            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
           ),
         ),
         16,
@@ -205,10 +201,10 @@ Decoder<Multisig> getMultisigDecoder() {
     (
       'memberRoster',
       offsetDecoder(
-        getPinaPodBoundedArrayDecoder(
-          getArrayDecoder(
-            getU8Decoder(),
-            size: PrefixedArraySize(
+        getPinaPodBoundedBytesDecoder(
+          addDecoderSizePrefix(
+            getBytesDecoder(),
+            getPinaPodBoundedCountDecoder(
               offsetDecoder(
                 offsetDecoder(
                   getU16Decoder(),
@@ -216,17 +212,8 @@ Decoder<Multisig> getMultisigDecoder() {
                 ),
                 OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
               ),
+              512,
             ),
-          ),
-          getPinaPodBoundedCountDecoder(
-            offsetDecoder(
-              offsetDecoder(
-                getU16Decoder(),
-                OffsetConfig(preOffset: (scope) => 129),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-            512,
           ),
           512,
         ),
@@ -235,10 +222,10 @@ Decoder<Multisig> getMultisigDecoder() {
     ),
     (
       'memberPermissions',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(
             offsetDecoder(
               offsetDecoder(
                 getU8Decoder(),
@@ -246,17 +233,8 @@ Decoder<Multisig> getMultisigDecoder() {
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
+            16,
           ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU8Decoder(),
-              OffsetConfig(preOffset: (scope) => 131),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          16,
         ),
         16,
       ),
@@ -323,8 +301,8 @@ Decoder<Multisig> getMultisigDecoder() {
         transactionIndex: map['transactionIndex']! as BigInt,
         staleTransactionIndex: map['staleTransactionIndex']! as BigInt,
         memberGeneration: map['memberGeneration']! as int,
-        memberRoster: map['memberRoster']! as List<int>,
-        memberPermissions: map['memberPermissions']! as List<int>,
+        memberRoster: map['memberRoster']! as Uint8List,
+        memberPermissions: map['memberPermissions']! as Uint8List,
         memberGenerations: map['memberGenerations']! as List<int>,
       ),
       newOffset,

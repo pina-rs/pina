@@ -8,9 +8,8 @@ import {
 	getConfigAuthorityExecuteInstruction,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -37,7 +36,7 @@ export const configAuthorityExecuteCommand = registerGlobals(
 		const context = await CliContext.create(options);
 		const input = {
 			actionsLen: smallInteger("--actions-len", options.actionsLen),
-			actions: base58("--actions", options.actions),
+			actions: bytesArg("--actions", options.actions),
 			multisig: pubkey("--multisig", options.multisig),
 			authority: context.payer,
 			rentPayer: context.payer,

@@ -46,7 +46,7 @@ final class SetCustodiansCommand extends Command<void> {
         : (await findCustodianRegistryPda(
             programAddress: context.programAddress,
           )).$1;
-    final custodiansValue = base58Bytes(
+    final custodiansValue = bytesArg(
       '--custodians',
       results['custodians']! as String,
     );

@@ -44,13 +44,13 @@ final class VerifyPolicyCommand extends Command<void> {
       '--verifying-key-account',
       results['verifying_key_account']! as String,
     );
-    final policyHashValue = base58Bytes(
+    final policyHashValue = bytesArg(
       '--policy-hash',
       results['policy_hash']! as String,
     );
-    final proofAValue = base58Bytes('--proof-a', results['proof_a']! as String);
-    final proofBValue = base58Bytes('--proof-b', results['proof_b']! as String);
-    final proofCValue = base58Bytes('--proof-c', results['proof_c']! as String);
+    final proofAValue = bytesArg('--proof-a', results['proof_a']! as String);
+    final proofBValue = bytesArg('--proof-b', results['proof_b']! as String);
+    final proofCValue = bytesArg('--proof-c', results['proof_c']! as String);
     final instruction = getVerifyPolicyInstruction(
       programAddress: context.programAddress,
       verifyingKeyAccount: verifyingKeyAccount,

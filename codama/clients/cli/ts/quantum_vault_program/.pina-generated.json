@@ -2,6 +2,7 @@
 	"paths": [
 		"README.md",
 		"package.json",
+		"src/bytes.ts",
 		"src/client.ts",
 		"src/commands/authorize_ml_dsa44.ts",
 		"src/commands/authorize_winternitz.ts",

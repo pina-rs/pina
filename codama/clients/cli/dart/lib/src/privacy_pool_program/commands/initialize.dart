@@ -126,7 +126,7 @@ final class InitializeCommand extends Command<void> {
       results['requesters_bump']! as String,
     );
     final logBumpValue = integer('--log-bump', results['log_bump']! as String);
-    final custodiansValue = base58Bytes(
+    final custodiansValue = bytesArg(
       '--custodians',
       results['custodians']! as String,
     );

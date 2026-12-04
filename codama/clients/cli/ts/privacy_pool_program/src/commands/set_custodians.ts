@@ -8,9 +8,8 @@ import {
 	SET_CUSTODIANS_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -33,7 +32,7 @@ export const setCustodiansCommand = registerGlobals(
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
-			custodians: base58("--custodians", options.custodians),
+			custodians: bytesArg("--custodians", options.custodians),
 			authority: context.payer,
 			poolConfig: options.poolConfig === undefined
 				? undefined

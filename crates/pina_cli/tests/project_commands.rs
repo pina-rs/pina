@@ -2179,8 +2179,10 @@ fn generate_cli_dart_refuses_untracked_shared_files_before_publishing() {
 
 	for (file_index, (path, empty_directory)) in [
 		("bin/custom_program.dart", true),
+		("lib/src/byte_args.dart", false),
 		("lib/src/endpoint_guard.dart", false),
 		("lib/src/compute_budget.dart", false),
+		("test/byte_args_test.dart", false),
 		("test/endpoint_guard_test.dart", false),
 		("test/compute_budget_test.dart", false),
 	]

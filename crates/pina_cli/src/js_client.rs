@@ -41,6 +41,7 @@ import {
 	type Encoder,
 	type FixedSizeDecoder,
 	type FixedSizeEncoder,
+	type ReadonlyUint8Array,
 	addDecoderSizePrefix,
 	createDecoder,
 	fixDecoderSize,
@@ -117,6 +118,36 @@ export function getPinaPodBoundedCountDecoder<TDecoded extends Integer>(
 		if (BigInt(value) > BigInt(capacity)) {
 			throw new RangeError(
 				`PinaPod collection count ${value} exceeds its capacity ${capacity}`,
+			);
+		}
+		return value;
+	});
+}
+
+/** Enforces a byte vector's capacity before its encoder runs. */
+export function getPinaPodBoundedBytesEncoder(
+	encoder: Encoder<ReadonlyUint8Array>,
+	capacity: number,
+): Encoder<ReadonlyUint8Array> {
+	return transformEncoder(encoder, (value) => {
+		if (value.length > capacity) {
+			throw new RangeError(
+				`PinaPod bytes value has ${value.length} bytes but its capacity is ${capacity}`,
+			);
+		}
+		return value;
+	});
+}
+
+/** Defensively rechecks a decoded byte vector's capacity. */
+export function getPinaPodBoundedBytesDecoder(
+	decoder: Decoder<ReadonlyUint8Array>,
+	capacity: number,
+): Decoder<ReadonlyUint8Array> {
+	return transformDecoder(decoder, (value) => {
+		if (value.length > capacity) {
+			throw new RangeError(
+				`PinaPod bytes value has ${value.length} bytes but its capacity is ${capacity}`,
 			);
 		}
 		return value;
@@ -477,6 +508,24 @@ fn harden_codec_source_with_capacities(
 					true,
 				);
 			}
+			CompactCapacityKind::Bytes => {
+				hardened = harden_bounded_collection_call(
+					&hardened,
+					field,
+					"addEncoderSizePrefix(",
+					"getPinaPodBoundedBytesEncoder",
+					metadata.capacity,
+					false,
+				);
+				hardened = harden_bounded_collection_call(
+					&hardened,
+					field,
+					"addDecoderSizePrefix(",
+					"getPinaPodBoundedBytesDecoder",
+					metadata.capacity,
+					true,
+				);
+			}
 			CompactCapacityKind::String => {
 				hardened = harden_bounded_collection_call(
 					&hardened,
@@ -579,6 +628,14 @@ fn harden_codec_source_with_capacities(
 		(
 			"getPinaPodBoundedArrayEncoder",
 			"getPinaPodBoundedArrayEncoder(",
+		),
+		(
+			"getPinaPodBoundedBytesDecoder",
+			"getPinaPodBoundedBytesDecoder(",
+		),
+		(
+			"getPinaPodBoundedBytesEncoder",
+			"getPinaPodBoundedBytesEncoder(",
 		),
 		(
 			"getPinaPodBoundedStringDecoder",
@@ -1460,6 +1517,45 @@ const decoder = getStructDecoder([
 	}
 
 	#[test]
+	fn enforces_compact_bytes_capacity_and_prefix_before_decoding() {
+		let source = r#"/** generated */
+import { addDecoderSizePrefix, addEncoderSizePrefix, getBytesDecoder, getBytesEncoder, getStructDecoder, getStructEncoder, getU16Decoder, getU16Encoder } from "@solana/kit";
+const encoder = getStructEncoder([
+	["signature", addEncoderSizePrefix(getBytesEncoder(), getU16Encoder())],
+]);
+const decoder = getStructDecoder([
+	["signature", addDecoderSizePrefix(getBytesDecoder(), getU16Decoder())],
+]);
+"#;
+		let capacities = [(
+			"signature".to_owned(),
+			CompactCapacity {
+				capacity: 2420,
+				kind: CompactCapacityKind::Bytes,
+				option_tag_offset: None,
+			},
+		)];
+		let hardened = harden_codec_source_with_capacities(source, &capacities);
+
+		assert!(hardened.contains(
+			"getPinaPodBoundedBytesEncoder(addEncoderSizePrefix(getBytesEncoder(), \
+			 getU16Encoder()), 2420)"
+		));
+		assert!(hardened.contains(
+			"getPinaPodBoundedBytesDecoder(addDecoderSizePrefix(getBytesDecoder(), \
+			 getPinaPodBoundedCountDecoder(getU16Decoder(), 2420)), 2420)"
+		));
+		assert!(hardened.contains(
+			"getPinaPodBoundedBytesDecoder, getPinaPodBoundedBytesEncoder, \
+			 getPinaPodBoundedCountDecoder"
+		));
+		assert_eq!(
+			harden_codec_source_with_capacities(&hardened, &capacities),
+			hardened,
+		);
+	}
+
+	#[test]
 	fn hardens_every_capacity_in_the_checked_in_compact_fixture() {
 		let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
 		let idl =
@@ -1482,8 +1578,10 @@ const decoder = getStructDecoder([
 
 		assert_eq!(capacities.len(), 4);
 		for (expected, count) in [
-			("getPinaPodBoundedArrayEncoder(", 2),
-			("getPinaPodBoundedArrayDecoder(", 2),
+			("getPinaPodBoundedArrayEncoder(", 1),
+			("getPinaPodBoundedArrayDecoder(", 1),
+			("getPinaPodBoundedBytesEncoder(", 1),
+			("getPinaPodBoundedBytesDecoder(", 1),
 			("getPinaPodBoundedStringEncoder(", 2),
 			("getPinaPodBoundedStringDecoder(", 2),
 			("getPinaPodBoundedCountDecoder(", 4),
@@ -1613,11 +1711,19 @@ const decoder = getStructDecoder([
 		let hardened = std::fs::read_to_string(output).expect("hardened fixture should read");
 		assert_eq!(
 			hardened.matches("getPinaPodBoundedArrayEncoder(").count(),
-			2
+			1
 		);
 		assert_eq!(
 			hardened.matches("getPinaPodBoundedArrayDecoder(").count(),
-			2
+			1
+		);
+		assert_eq!(
+			hardened.matches("getPinaPodBoundedBytesEncoder(").count(),
+			1
+		);
+		assert_eq!(
+			hardened.matches("getPinaPodBoundedBytesDecoder(").count(),
+			1
 		);
 		assert_eq!(
 			hardened.matches("getPinaPodBoundedStringEncoder(").count(),

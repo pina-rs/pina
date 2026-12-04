@@ -8,6 +8,8 @@
 
 import {
 	type AccountMeta,
+	addDecoderSizePrefix,
+	addEncoderSizePrefix,
 	type Address,
 	type Codec,
 	combineCodec,
@@ -15,8 +17,6 @@ import {
 	type Encoder,
 	fixDecoderSize,
 	fixEncoderSize,
-	getArrayDecoder,
-	getArrayEncoder,
 	getBytesDecoder,
 	getBytesEncoder,
 	getStructDecoder,
@@ -43,8 +43,8 @@ import {
 } from "@solana/program-client-core";
 import {
 	fixPinaPodEncoderSize,
-	getPinaPodBoundedArrayDecoder,
-	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodDiscriminatorDecoder,
 } from "../pinaPodCodecs";
@@ -76,14 +76,14 @@ export type FinalizeStagedKeyInstructionData = {
 	/** 32-byte `hash_identity(MlDsa44, raw_public_key)` commitment. */
 	identityHash: ReadonlyUint8Array;
 	/** Raw 1,312-byte NIST FIPS 204 ML-DSA-44 public key. */
-	rawPublicKey: Array<number>;
+	rawPublicKey: ReadonlyUint8Array;
 };
 
 export type FinalizeStagedKeyInstructionDataArgs = {
 	/** 32-byte `hash_identity(MlDsa44, raw_public_key)` commitment. */
 	identityHash: ReadonlyUint8Array;
 	/** Raw 1,312-byte NIST FIPS 204 ML-DSA-44 public key. */
-	rawPublicKey: Array<number>;
+	rawPublicKey: ReadonlyUint8Array;
 };
 
 export function getFinalizeStagedKeyInstructionDataEncoder(): Encoder<
@@ -95,8 +95,8 @@ export function getFinalizeStagedKeyInstructionDataEncoder(): Encoder<
 			fixPinaPodEncoderSize(getBytesEncoder(), 32),
 		], [
 			"rawPublicKey",
-			getPinaPodBoundedArrayEncoder(
-				getArrayEncoder(getU8Encoder(), { size: getU16Encoder() }),
+			getPinaPodBoundedBytesEncoder(
+				addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
 				1312,
 			),
 		]]),
@@ -118,9 +118,11 @@ export function getFinalizeStagedKeyInstructionDataDecoder(): Decoder<
 		["identityHash", fixDecoderSize(getBytesDecoder(), 32)],
 		[
 			"rawPublicKey",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), { size: getU16Decoder() }),
-				getPinaPodBoundedCountDecoder(getU16Decoder(), 1312),
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(getU16Decoder(), 1312),
+				),
 				1312,
 			),
 		],

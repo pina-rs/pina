@@ -36,7 +36,7 @@ final class UpdateDigestCommand extends Command<void> {
             seeds: TodoSeeds(owner: owner),
             programAddress: context.programAddress,
           )).$1;
-    final digestValue = base58Bytes('--digest', results['digest']! as String);
+    final digestValue = bytesArg('--digest', results['digest']! as String);
     final instruction = getUpdateDigestInstruction(
       programAddress: context.programAddress,
       owner: owner,

@@ -56,7 +56,7 @@ final class InitializeVaultCommand extends Command<void> {
     final vault = pubkey('--vault', results['vault']! as String);
     final bumpValue = integer('--bump', results['bump']! as String);
     final schemeValue = integer('--scheme', results['scheme']! as String);
-    final identityHashValue = base58Bytes(
+    final identityHashValue = bytesArg(
       '--identity-hash',
       results['identity_hash']! as String,
     );

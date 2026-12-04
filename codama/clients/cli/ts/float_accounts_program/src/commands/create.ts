@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { CREATE_COMPUTE_UNIT_LIMIT, getCreateInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,

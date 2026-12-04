@@ -8,9 +8,8 @@ import {
 	VERIFY_POLICY_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -36,10 +35,10 @@ export const verifyPolicyCommand = registerGlobals(new Command("verify_policy"))
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
-			policyHash: base58("--policy-hash", options.policyHash),
-			proofA: base58("--proof-a", options.proofA),
-			proofB: base58("--proof-b", options.proofB),
-			proofC: base58("--proof-c", options.proofC),
+			policyHash: bytesArg("--policy-hash", options.policyHash),
+			proofA: bytesArg("--proof-a", options.proofA),
+			proofB: bytesArg("--proof-b", options.proofB),
+			proofC: bytesArg("--proof-c", options.proofC),
 			verifyingKeyAccount: pubkey(
 				"--verifying-key-account",
 				options.verifyingKeyAccount,

@@ -72,21 +72,20 @@ impl<'argument> AuthorizeMlDsa44Ix<'argument> {
 		}
 		data[offset..offset + 8].copy_from_slice(&self.action_tag.to_le_bytes());
 		offset += 8;
-		if (&self.signature).len() > 65535 {
+		let bytes: &[u8] = &(&self.signature)[..];
+		if bytes.len() > 65535 {
 			return Err(ProgramError::InvalidInstructionData);
 		}
 		if offset + 2 > data.len() {
 			return Err(ProgramError::InvalidInstructionData);
 		}
-		data[offset..offset + 2].copy_from_slice(&((&self.signature).len() as u16).to_le_bytes());
+		data[offset..offset + 2].copy_from_slice(&(bytes.len() as u16).to_le_bytes());
 		offset += 2;
-		for item in (&self.signature).iter() {
-			if offset + 1 > data.len() {
-				return Err(ProgramError::InvalidInstructionData);
-			}
-			data[offset..offset + 1].copy_from_slice(&(*item).to_le_bytes());
-			offset += 1;
+		if offset + bytes.len() > data.len() {
+			return Err(ProgramError::InvalidInstructionData);
 		}
+		data[offset..offset + bytes.len()].copy_from_slice(bytes);
+		offset += bytes.len();
 
 		Ok(offset)
 	}

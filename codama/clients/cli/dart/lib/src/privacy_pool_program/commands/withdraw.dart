@@ -131,15 +131,15 @@ final class WithdrawCommand extends Command<void> {
       '--nullifier1-bump',
       results['nullifier1_bump']! as String,
     );
-    final nullifier0Value = base58Bytes(
+    final nullifier0Value = bytesArg(
       '--nullifier0',
       results['nullifier0']! as String,
     );
-    final nullifier1Value = base58Bytes(
+    final nullifier1Value = bytesArg(
       '--nullifier1',
       results['nullifier1']! as String,
     );
-    final rootValue = base58Bytes('--root', results['root']! as String);
+    final rootValue = bytesArg('--root', results['root']! as String);
     final publicOutValue = bigInteger(
       '--public-out',
       results['public_out']! as String,
@@ -148,11 +148,11 @@ final class WithdrawCommand extends Command<void> {
       '--relayer-fee',
       results['relayer_fee']! as String,
     );
-    final changeCommitmentValue = base58Bytes(
+    final changeCommitmentValue = bytesArg(
       '--change-commitment',
       results['change_commitment']! as String,
     );
-    final changeViewPubkeyValue = base58Bytes(
+    final changeViewPubkeyValue = bytesArg(
       '--change-view-pubkey',
       results['change_view_pubkey']! as String,
     );
@@ -160,14 +160,14 @@ final class WithdrawCommand extends Command<void> {
       '--envelope-len',
       results['envelope_len']! as String,
     );
-    final envelopeValue = base58Bytes(
+    final envelopeValue = bytesArg(
       '--envelope',
       results['envelope']! as String,
     );
-    final sharesValue = base58Bytes('--shares', results['shares']! as String);
-    final proofAValue = base58Bytes('--proof-a', results['proof_a']! as String);
-    final proofBValue = base58Bytes('--proof-b', results['proof_b']! as String);
-    final proofCValue = base58Bytes('--proof-c', results['proof_c']! as String);
+    final sharesValue = bytesArg('--shares', results['shares']! as String);
+    final proofAValue = bytesArg('--proof-a', results['proof_a']! as String);
+    final proofBValue = bytesArg('--proof-b', results['proof_b']! as String);
+    final proofCValue = bytesArg('--proof-c', results['proof_c']! as String);
     final instruction = getWithdrawInstruction(
       programAddress: context.programAddress,
       payer: payer,

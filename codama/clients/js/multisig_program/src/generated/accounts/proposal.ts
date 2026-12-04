@@ -8,6 +8,8 @@
 
 import {
 	type Account,
+	addDecoderSizePrefix,
+	addEncoderSizePrefix,
 	type Address,
 	assertAccountExists,
 	assertAccountsExist,
@@ -25,8 +27,8 @@ import {
 	type GetAccountInfoApi,
 	getAddressDecoder,
 	getAddressEncoder,
-	getArrayDecoder,
-	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	getI64Decoder,
 	getI64Encoder,
 	type GetMultipleAccountsApi,
@@ -50,8 +52,8 @@ import {
 } from "@solana/kit";
 import { findProposalPda, type ProposalSeeds } from "../pdas";
 import {
-	getPinaPodBoundedArrayDecoder,
-	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodDiscriminatorDecoder,
 	getPinaPodMigrationVersionDecoder,
@@ -110,11 +112,11 @@ export type Proposal = {
 	 */
 	approvalEpoch: number;
 	/** Ephemeral signer bumps, one per ephemeral PDA, for vault proposals. */
-	ephemeralBumps: Array<number>;
+	ephemeralBumps: ReadonlyUint8Array;
 	/** Encoded vault message ([`MAX_MESSAGE_BYTES`] cap). */
-	message: Array<number>;
+	message: ReadonlyUint8Array;
 	/** Encoded config action stream ([`MAX_ACTIONS_BYTES`] cap). */
-	actions: Array<number>;
+	actions: ReadonlyUint8Array;
 };
 
 export type ProposalArgs = {
@@ -149,11 +151,11 @@ export type ProposalArgs = {
 	 */
 	approvalEpoch: number;
 	/** Ephemeral signer bumps, one per ephemeral PDA, for vault proposals. */
-	ephemeralBumps: Array<number>;
+	ephemeralBumps: ReadonlyUint8Array;
 	/** Encoded vault message ([`MAX_MESSAGE_BYTES`] cap). */
-	message: Array<number>;
+	message: ReadonlyUint8Array;
 	/** Encoded config action stream ([`MAX_ACTIONS_BYTES`] cap). */
-	actions: Array<number>;
+	actions: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link ProposalArgs} account data. */
@@ -178,13 +180,14 @@ export function getProposalEncoder(): Encoder<ProposalArgs> {
 			[
 				"ephemeralBumps",
 				offsetEncoder(
-					getPinaPodBoundedArrayEncoder(
-						getArrayEncoder(getU8Encoder(), {
-							size: offsetEncoder(
+					getPinaPodBoundedBytesEncoder(
+						addEncoderSizePrefix(
+							getBytesEncoder(),
+							offsetEncoder(
 								offsetEncoder(getU8Encoder(), { preOffset: () => 107 }),
 								{ postOffset: ({ preOffset }) => preOffset + 0 },
 							),
-						}),
+						),
 						4,
 					),
 					{ preOffset: ({ preOffset }) => preOffset + 5 },
@@ -192,25 +195,27 @@ export function getProposalEncoder(): Encoder<ProposalArgs> {
 			],
 			[
 				"message",
-				getPinaPodBoundedArrayEncoder(
-					getArrayEncoder(getU8Encoder(), {
-						size: offsetEncoder(
+				getPinaPodBoundedBytesEncoder(
+					addEncoderSizePrefix(
+						getBytesEncoder(),
+						offsetEncoder(
 							offsetEncoder(getU16Encoder(), { preOffset: () => 108 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
-					}),
+					),
 					640,
 				),
 			],
 			[
 				"actions",
-				getPinaPodBoundedArrayEncoder(
-					getArrayEncoder(getU8Encoder(), {
-						size: offsetEncoder(
+				getPinaPodBoundedBytesEncoder(
+					addEncoderSizePrefix(
+						getBytesEncoder(),
+						offsetEncoder(
 							offsetEncoder(getU16Encoder(), { preOffset: () => 110 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
-					}),
+					),
 					128,
 				),
 			],
@@ -243,19 +248,16 @@ export function getProposalDecoder(): Decoder<Proposal> {
 		[
 			"ephemeralBumps",
 			offsetDecoder(
-				getPinaPodBoundedArrayDecoder(
-					getArrayDecoder(getU8Decoder(), {
-						size: offsetDecoder(
-							offsetDecoder(getU8Decoder(), { preOffset: () => 107 }),
-							{ postOffset: ({ preOffset }) => preOffset + 0 },
+				getPinaPodBoundedBytesDecoder(
+					addDecoderSizePrefix(
+						getBytesDecoder(),
+						getPinaPodBoundedCountDecoder(
+							offsetDecoder(
+								offsetDecoder(getU8Decoder(), { preOffset: () => 107 }),
+								{ postOffset: ({ preOffset }) => preOffset + 0 },
+							),
+							4,
 						),
-					}),
-					getPinaPodBoundedCountDecoder(
-						offsetDecoder(
-							offsetDecoder(getU8Decoder(), { preOffset: () => 107 }),
-							{ postOffset: ({ preOffset }) => preOffset + 0 },
-						),
-						4,
 					),
 					4,
 				),
@@ -264,38 +266,32 @@ export function getProposalDecoder(): Decoder<Proposal> {
 		],
 		[
 			"message",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), {
-					size: offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 108 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(
+						offsetDecoder(
+							offsetDecoder(getU16Decoder(), { preOffset: () => 108 }),
+							{ postOffset: ({ preOffset }) => preOffset + 0 },
+						),
+						640,
 					),
-				}),
-				getPinaPodBoundedCountDecoder(
-					offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 108 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
-					),
-					640,
 				),
 				640,
 			),
 		],
 		[
 			"actions",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), {
-					size: offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 110 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(
+						offsetDecoder(
+							offsetDecoder(getU16Decoder(), { preOffset: () => 110 }),
+							{ postOffset: ({ preOffset }) => preOffset + 0 },
+						),
+						128,
 					),
-				}),
-				getPinaPodBoundedCountDecoder(
-					offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 110 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
-					),
-					128,
 				),
 				128,
 			),

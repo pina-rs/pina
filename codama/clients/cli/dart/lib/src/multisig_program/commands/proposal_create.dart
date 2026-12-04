@@ -82,7 +82,7 @@ final class ProposalCreateCommand extends Command<void> {
       '--ephemeral-signers',
       results['ephemeral_signers']! as String,
     );
-    final ephemeralBumpsValue = base58Bytes(
+    final ephemeralBumpsValue = bytesArg(
       '--ephemeral-bumps',
       results['ephemeral_bumps']! as String,
     );
@@ -90,18 +90,12 @@ final class ProposalCreateCommand extends Command<void> {
       '--message-len',
       results['message_len']! as String,
     );
-    final messageValue = base58Bytes(
-      '--message',
-      results['message']! as String,
-    );
+    final messageValue = bytesArg('--message', results['message']! as String);
     final actionsLenValue = integer(
       '--actions-len',
       results['actions_len']! as String,
     );
-    final actionsValue = base58Bytes(
-      '--actions',
-      results['actions']! as String,
-    );
+    final actionsValue = bytesArg('--actions', results['actions']! as String);
     final instruction = getProposalCreateInstruction(
       programAddress: context.programAddress,
       multisig: multisig,

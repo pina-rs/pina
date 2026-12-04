@@ -8,9 +8,8 @@ import {
 	RENAME_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -32,7 +31,7 @@ export const renameCommand = registerGlobals(new Command("rename"))
 		const context = await CliContext.create(options);
 		const input = {
 			titleLen: smallInteger("--title-len", options.titleLen),
-			title: base58("--title", options.title),
+			title: bytesArg("--title", options.title),
 			authority: context.payer,
 			journal: options.journal === undefined
 				? undefined

@@ -24,7 +24,7 @@ class AuthorizeWinternitzInstructionData {
   final int discriminator;
   final BigInt actionTag;
   final Uint8List publicKey;
-  final List<int> signature;
+  final Uint8List signature;
 }
 
 Encoder<AuthorizeWinternitzInstructionData>
@@ -38,11 +38,8 @@ getAuthorizeWinternitzInstructionDataEncoder() {
     ),
     (
       'signature',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(getU16Encoder()),
-        ),
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
         849,
       ),
     ),
@@ -67,12 +64,11 @@ getAuthorizeWinternitzInstructionDataDecoder() {
     ('publicKey', fixDecoderSize(getBytesDecoder(), 41)),
     (
       'signature',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(getU16Decoder()),
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(getU16Decoder(), 849),
         ),
-        getPinaPodBoundedCountDecoder(getU16Decoder(), 849),
         849,
       ),
     ),
@@ -100,7 +96,7 @@ getAuthorizeWinternitzInstructionDataDecoder() {
       AuthorizeWinternitzInstructionData(
         actionTag: map['actionTag']! as BigInt,
         publicKey: map['publicKey']! as Uint8List,
-        signature: map['signature']! as List<int>,
+        signature: map['signature']! as Uint8List,
       ),
       newOffset,
     );
@@ -140,7 +136,7 @@ Instruction getAuthorizeWinternitzInstruction({
   required Address vault,
   required BigInt actionTag,
   required Uint8List publicKey,
-  required List<int> signature,
+  required Uint8List signature,
 }) {
   final instructionData = AuthorizeWinternitzInstructionData(
     actionTag: actionTag,

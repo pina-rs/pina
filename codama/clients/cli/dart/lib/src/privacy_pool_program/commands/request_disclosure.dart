@@ -90,11 +90,11 @@ final class RequestDisclosureCommand extends Command<void> {
     final bumpValue = integer('--bump', results['bump']! as String);
     final nonceValue = bigInteger('--nonce', results['nonce']! as String);
     final tierValue = integer('--tier', results['tier']! as String);
-    final commitmentValue = base58Bytes(
+    final commitmentValue = bytesArg(
       '--commitment',
       results['commitment']! as String,
     );
-    final viewPubkeyValue = base58Bytes(
+    final viewPubkeyValue = bytesArg(
       '--view-pubkey',
       results['view_pubkey']! as String,
     );
@@ -102,7 +102,7 @@ final class RequestDisclosureCommand extends Command<void> {
       '--leaf-index',
       results['leaf_index']! as String,
     );
-    final pathElementsValue = base58Bytes(
+    final pathElementsValue = bytesArg(
       '--path-elements',
       results['path_elements']! as String,
     );
@@ -110,8 +110,8 @@ final class RequestDisclosureCommand extends Command<void> {
       '--notice-len',
       results['notice_len']! as String,
     );
-    final noticeValue = base58Bytes('--notice', results['notice']! as String);
-    final legalBasisHashValue = base58Bytes(
+    final noticeValue = bytesArg('--notice', results['notice']! as String);
+    final legalBasisHashValue = bytesArg(
       '--legal-basis-hash',
       results['legal_basis_hash']! as String,
     );

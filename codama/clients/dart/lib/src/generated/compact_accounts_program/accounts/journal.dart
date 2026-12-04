@@ -36,7 +36,7 @@ class Journal {
   final BigInt? featuredEntry;
   final String title;
   final List<BigInt> entries;
-  final List<int> markers;
+  final Uint8List markers;
   final String? note;
 
   @override
@@ -127,10 +127,10 @@ Encoder<Journal> getJournalEncoder() {
     ),
     (
       'markers',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(
+          getBytesEncoder(),
+          getPinaPodBigIntSizePrefixEncoder(
             offsetEncoder(
               offsetEncoder(
                 getU64Encoder(),
@@ -244,10 +244,10 @@ Decoder<Journal> getJournalDecoder() {
     ),
     (
       'markers',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedBigIntSizePrefixDecoder(
             offsetDecoder(
               offsetDecoder(
                 getU64Decoder(),
@@ -255,17 +255,8 @@ Decoder<Journal> getJournalDecoder() {
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
+            8,
           ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU64Decoder(),
-              OffsetConfig(preOffset: (scope) => 51),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          8,
         ),
         8,
       ),
@@ -316,7 +307,7 @@ Decoder<Journal> getJournalDecoder() {
         featuredEntry: map['featuredEntry'] as BigInt?,
         title: map['title']! as String,
         entries: map['entries']! as List<BigInt>,
-        markers: map['markers']! as List<int>,
+        markers: map['markers']! as Uint8List,
         note: map['note'] as String?,
       ),
       newOffset,

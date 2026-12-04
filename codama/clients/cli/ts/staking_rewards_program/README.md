@@ -20,4 +20,6 @@ Global flags:
 - `--compute-unit-limit <UNITS>`: request this compute unit limit instead of the one recorded for the instruction
 - `--tx-version <VERSION>`: transaction wire format — `v1` (default, 4,096 B, inline compute budget) or `v0`
 
+Byte flags accept `@<path>` (raw file bytes up to 1 MiB), `base64:<...>`, `hex:<...>`, `0x<...>`, or base58.
+
 Commands default to SIMD-0385 Transaction v1 and request each measured instruction's recorded compute unit limit inline.

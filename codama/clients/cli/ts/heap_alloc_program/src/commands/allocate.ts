@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { ALLOCATE_COMPUTE_UNIT_LIMIT, getAllocateInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,

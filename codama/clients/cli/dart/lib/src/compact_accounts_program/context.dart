@@ -17,6 +17,7 @@ import 'package:solana_kit_rpc_types/solana_kit_rpc_types.dart'
     hide TransactionVersion;
 import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
 
+import '../byte_args.dart';
 import '../compute_budget.dart';
 import '../endpoint_guard.dart';
 
@@ -213,23 +214,20 @@ BigInt bigInteger(String flag, String value) {
   }
 }
 
+Uint8List bytesArg(String flag, String value) {
+  try {
+    return parseBytesArg(flag, value);
+  } on FormatException catch (error) {
+    throw CliError(error.message);
+  }
+}
+
 Uint8List base58Bytes(String flag, String value) {
-  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-  var num = BigInt.zero;
-  for (final character in value.split('')) {
-    final digit = alphabet.indexOf(character);
-    if (digit < 0) {
-      throw CliError('${flag} must be valid base58');
-    }
-    num = num * BigInt.from(58) + BigInt.from(digit);
+  try {
+    return parseBase58Bytes(flag, value);
+  } on FormatException catch (error) {
+    throw CliError(error.message);
   }
-  final bytes = <int>[];
-  while (num > BigInt.zero) {
-    bytes.insert(0, (num % BigInt.from(256)).toInt());
-    num ~/= BigInt.from(256);
-  }
-  final leading = value.split('').takeWhile((c) => c == '1').length;
-  return Uint8List.fromList([...List<int>.filled(leading, 0), ...bytes]);
 }
 
 String resolveEndpoint(String value) {

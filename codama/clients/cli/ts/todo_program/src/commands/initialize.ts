@@ -8,9 +8,8 @@ import {
 	INITIALIZE_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -26,7 +25,7 @@ export const initializeCommand = registerGlobals(new Command("initialize"))
 		const context = await CliContext.create(options);
 		const input = {
 			bump: smallInteger("--bump", options.bump),
-			digest: base58("--digest", options.digest),
+			digest: bytesArg("--digest", options.digest),
 			owner: context.payer,
 			todo: options.todo === undefined
 				? undefined

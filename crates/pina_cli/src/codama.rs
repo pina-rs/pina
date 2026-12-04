@@ -646,7 +646,7 @@ function publishDartCli() {
 	// and shared helpers before changing any generated output.
 	const filePaths = [
 		...names.map((name) => join("bin", `${name}.dart`)),
-		...["endpoint_guard", "compute_budget"].flatMap((shared) => [
+		...["byte_args", "endpoint_guard", "compute_budget"].flatMap((shared) => [
 			join("lib", "src", `${shared}.dart`),
 			join("test", `${shared}_test.dart`),
 		]),
