@@ -556,3 +556,361 @@ fn preceding_instruction_program_id_and_stack_height_checks() {
 		Err(ProgramError::UnsupportedSysvar)
 	);
 }
+
+#[test]
+fn with_instruction_at_and_preceding_helpers() {
+	use pina::introspection::get_instruction_program_id;
+	use pina::introspection::get_preceding_instruction_program_id;
+	use pina::introspection::with_instruction_at;
+	use pina::introspection::with_preceding_instruction;
+
+	let sysvar_data = build_sysvar_data(
+		&[
+			FakeInstruction {
+				program_id: PROGRAM_A,
+				accounts: vec![(PROGRAM_C, true, false)],
+				data: vec![0xaa, 0xbb, 0xcc],
+			},
+			FakeInstruction::with_data(PROGRAM_B, &[1, 2, 3, 4]),
+		],
+		1,
+	);
+	let builder = AccountBuilder::sysvar(sysvar_data);
+	let mut input = unsafe { create_sysvar_input(&builder, &[]) };
+	let mut accounts = [UNINIT];
+	let account = unsafe { deserialize_input(&mut input, &mut accounts) };
+
+	assert_eq!(get_instruction_program_id(account, 0), Ok(PROGRAM_A));
+	assert_eq!(get_instruction_program_id(account, 1), Ok(PROGRAM_B));
+	assert_eq!(
+		get_instruction_program_id(account, 2),
+		Err(ProgramError::InvalidInstructionData)
+	);
+	assert_eq!(get_preceding_instruction_program_id(account), Ok(PROGRAM_A));
+
+	let (acct_count, first_signer, data_copy) = with_instruction_at(account, 0, |ix| {
+		let meta = ix.get_instruction_account_at(0)?;
+		Ok((
+			ix.num_account_metas(),
+			meta.is_signer(),
+			ix.get_instruction_data().to_vec(),
+		))
+	})
+	.expect("instruction 0 should load");
+	assert_eq!(acct_count, 1);
+	assert!(first_signer);
+	assert_eq!(data_copy, vec![0xaa, 0xbb, 0xcc]);
+
+	let propagated: Result<(), ProgramError> =
+		with_instruction_at(account, 1, |_| Err(ProgramError::Custom(99)));
+	assert_eq!(propagated, Err(ProgramError::Custom(99)));
+
+	let preceding_data = with_preceding_instruction(account, |ix| {
+		assert_eq!(ix.get_program_id(), &PROGRAM_A);
+		Ok(ix.get_instruction_data().to_vec())
+	})
+	.expect("preceding instruction should load");
+	assert_eq!(preceding_data, vec![0xaa, 0xbb, 0xcc]);
+
+	// Index 0 has no preceding instruction.
+	let sysvar_zero = build_sysvar_data(&[FakeInstruction::simple(PROGRAM_A)], 0);
+	let builder_zero = AccountBuilder::sysvar(sysvar_zero);
+	let mut input_zero = unsafe { create_sysvar_input(&builder_zero, &[]) };
+	let mut accounts_zero = [UNINIT];
+	let account_zero = unsafe { deserialize_input(&mut input_zero, &mut accounts_zero) };
+	assert_eq!(
+		get_preceding_instruction_program_id(account_zero),
+		Err(ProgramError::InvalidInstructionData)
+	);
+
+	// Out-of-bounds preceding index (current_index = 5 with only 1 instruction).
+	let sysvar_oob = build_sysvar_data(&[FakeInstruction::simple(PROGRAM_A)], 5);
+	let builder_oob = AccountBuilder::sysvar(sysvar_oob);
+	let mut input_oob = unsafe { create_sysvar_input(&builder_oob, &[]) };
+	let mut accounts_oob = [UNINIT];
+	let account_oob = unsafe { deserialize_input(&mut input_oob, &mut accounts_oob) };
+	assert_eq!(
+		with_preceding_instruction(account_oob, |_| Ok(())),
+		Err(ProgramError::InvalidInstructionData)
+	);
+
+	// Non-sysvar account rejected.
+	let bad_builder = AccountBuilder {
+		address: PROGRAM_A,
+		owner: SYSVAR_OWNER,
+		lamports: 1,
+		data: vec![0u8; 4],
+	};
+	let mut bad_input = unsafe { create_sysvar_input(&bad_builder, &[]) };
+	let mut bad_accounts = [UNINIT];
+	let bad_account = unsafe { deserialize_input(&mut bad_input, &mut bad_accounts) };
+	assert_eq!(
+		get_instruction_program_id(bad_account, 0),
+		Err(ProgramError::UnsupportedSysvar)
+	);
+	assert_eq!(
+		get_preceding_instruction_program_id(bad_account),
+		Err(ProgramError::UnsupportedSysvar)
+	);
+}
+
+#[test]
+fn hash_bytes_excluding_matches_sha256_and_checks_bounds() {
+	use pina::introspection::hash_bytes_excluding;
+
+	// Standard NIST SHA-256 test vectors.
+	let sha256_empty: [u8; 32] = [
+		0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9,
+		0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52,
+		0xb8, 0x55,
+	];
+	let sha256_abc: [u8; 32] = [
+		0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,
+		0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00,
+		0x15, 0xad,
+	];
+
+	// Excluding the entire buffer yields SHA-256("").
+	assert_eq!(hash_bytes_excluding(b"abc", 0, 3), Ok(sha256_empty));
+	// Excluding 0 bytes yields SHA-256(bytes) at any valid offset.
+	assert_eq!(hash_bytes_excluding(b"abc", 0, 0), Ok(sha256_abc));
+	assert_eq!(hash_bytes_excluding(b"abc", 1, 0), Ok(sha256_abc));
+	assert_eq!(hash_bytes_excluding(b"abc", 3, 0), Ok(sha256_abc));
+	// Excluding a middle signature placeholder from "a<SIG>bc" yields SHA-256("abc").
+	assert_eq!(hash_bytes_excluding(b"aXXXXbc", 1, 4), Ok(sha256_abc));
+	assert_eq!(hash_bytes_excluding(b"aYYYYbc", 1, 4), Ok(sha256_abc));
+	assert_ne!(hash_bytes_excluding(b"aXXXXbd", 1, 4), Ok(sha256_abc));
+
+	// Out-of-bounds and overflow spans are rejected.
+	assert_eq!(
+		hash_bytes_excluding(b"abc", usize::MAX, 1),
+		Err(ProgramError::InvalidInstructionData)
+	);
+	assert_eq!(
+		hash_bytes_excluding(b"abc", 4, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+	assert_eq!(
+		hash_bytes_excluding(b"abc", 2, 2),
+		Err(ProgramError::InvalidInstructionData)
+	);
+}
+
+#[test]
+fn hash_instructions_sysvar_excluding_binds_transaction_and_omits_signature() {
+	use pina::introspection::hash_bytes_excluding;
+	use pina::introspection::hash_instructions_sysvar_excluding;
+	use pina::introspection::hash_instructions_sysvar_excluding_current_ix_data;
+	use pina::introspection::hash_instructions_sysvar_excluding_ix_data;
+
+	let mut ix1_data_sig_a = vec![0x01, 0x02, 0x03, 0x04];
+	ix1_data_sig_a.extend_from_slice(&[0x11; 32]); // embedded signature at offset 4..36
+	ix1_data_sig_a.extend_from_slice(&[0xfe, 0xed]);
+
+	let mut ix1_data_sig_b = vec![0x01, 0x02, 0x03, 0x04];
+	ix1_data_sig_b.extend_from_slice(&[0x99; 32]); // different signature bytes at offset 4..36
+	ix1_data_sig_b.extend_from_slice(&[0xfe, 0xed]);
+
+	let mut ix1_data_tampered = ix1_data_sig_a.clone();
+	ix1_data_tampered[0] ^= 0xff; // non-signature prefix mutated
+
+	let sysvar_a = build_sysvar_data(
+		&[
+			FakeInstruction {
+				program_id: PROGRAM_A,
+				accounts: vec![(PROGRAM_C, true, true)],
+				data: vec![0xde, 0xad, 0xbe, 0xef],
+			},
+			FakeInstruction {
+				program_id: PROGRAM_B,
+				accounts: vec![(PROGRAM_A, false, true), (PROGRAM_C, true, false)],
+				data: ix1_data_sig_a,
+			},
+		],
+		1,
+	);
+	let sysvar_b = build_sysvar_data(
+		&[
+			FakeInstruction {
+				program_id: PROGRAM_A,
+				accounts: vec![(PROGRAM_C, true, true)],
+				data: vec![0xde, 0xad, 0xbe, 0xef],
+			},
+			FakeInstruction {
+				program_id: PROGRAM_B,
+				accounts: vec![(PROGRAM_A, false, true), (PROGRAM_C, true, false)],
+				data: ix1_data_sig_b,
+			},
+		],
+		1,
+	);
+	let sysvar_tampered = build_sysvar_data(
+		&[
+			FakeInstruction {
+				program_id: PROGRAM_A,
+				accounts: vec![(PROGRAM_C, true, true)],
+				data: vec![0xde, 0xad, 0xbe, 0xef],
+			},
+			FakeInstruction {
+				program_id: PROGRAM_B,
+				accounts: vec![(PROGRAM_A, false, true), (PROGRAM_C, true, false)],
+				data: ix1_data_tampered,
+			},
+		],
+		1,
+	);
+
+	let builder_a = AccountBuilder::sysvar(sysvar_a.clone());
+	let mut input_a = unsafe { create_sysvar_input(&builder_a, &[]) };
+	let mut accounts_a = [UNINIT];
+	let account_a = unsafe { deserialize_input(&mut input_a, &mut accounts_a) };
+
+	let builder_b = AccountBuilder::sysvar(sysvar_b);
+	let mut input_b = unsafe { create_sysvar_input(&builder_b, &[]) };
+	let mut accounts_b = [UNINIT];
+	let account_b = unsafe { deserialize_input(&mut input_b, &mut accounts_b) };
+
+	let builder_t = AccountBuilder::sysvar(sysvar_tampered);
+	let mut input_t = unsafe { create_sysvar_input(&builder_t, &[]) };
+	let mut accounts_t = [UNINIT];
+	let account_t = unsafe { deserialize_input(&mut input_t, &mut accounts_t) };
+
+	// Raw sysvar exclusion matches hash_bytes_excluding directly.
+	assert_eq!(
+		hash_instructions_sysvar_excluding(account_a, 2, 4),
+		hash_bytes_excluding(&sysvar_a, 2, 4)
+	);
+
+	// Current-ix exclusion matches explicit ix-index exclusion and is invariant to
+	// the excluded signature bytes while sensitive to non-signature bytes.
+	let digest_a = hash_instructions_sysvar_excluding_current_ix_data(account_a, 4, 32)
+		.expect("current ix exclusion should succeed");
+	let digest_a_indexed = hash_instructions_sysvar_excluding_ix_data(account_a, 1, 4, 32)
+		.expect("indexed ix exclusion should succeed");
+	let digest_b = hash_instructions_sysvar_excluding_current_ix_data(account_b, 4, 32)
+		.expect("signature mutation should produce same digest");
+	let digest_t = hash_instructions_sysvar_excluding_current_ix_data(account_t, 4, 32)
+		.expect("tampered payload should still hash");
+
+	assert_eq!(digest_a, digest_a_indexed);
+	assert_eq!(digest_a, digest_b);
+	assert_ne!(digest_a, digest_t);
+
+	// Out-of-bounds index, overflow, and overlong data range are rejected.
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(account_a, 2, 0, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(account_a, 1, usize::MAX, 1),
+		Err(ProgramError::InvalidInstructionData)
+	);
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(account_a, 1, 4, 35),
+		Err(ProgramError::InvalidInstructionData)
+	);
+	assert_eq!(
+		hash_instructions_sysvar_excluding(account_a, sysvar_a.len(), 1),
+		Err(ProgramError::InvalidInstructionData)
+	);
+}
+
+#[test]
+fn hash_instructions_sysvar_excluding_rejects_wrong_sysvar_and_malformed_layouts() {
+	use pina::introspection::hash_instructions_sysvar_excluding;
+	use pina::introspection::hash_instructions_sysvar_excluding_current_ix_data;
+	use pina::introspection::hash_instructions_sysvar_excluding_ix_data;
+
+	// Non-sysvar address rejected across all three helpers.
+	let wrong_builder = AccountBuilder {
+		address: PROGRAM_A,
+		owner: SYSVAR_OWNER,
+		lamports: 1,
+		data: build_sysvar_data(&[FakeInstruction::simple(PROGRAM_A)], 0),
+	};
+	let mut wrong_input = unsafe { create_sysvar_input(&wrong_builder, &[]) };
+	let mut wrong_accounts = [UNINIT];
+	let wrong_account = unsafe { deserialize_input(&mut wrong_input, &mut wrong_accounts) };
+	assert_eq!(
+		hash_instructions_sysvar_excluding(wrong_account, 0, 0),
+		Err(ProgramError::UnsupportedSysvar)
+	);
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(wrong_account, 0, 0, 0),
+		Err(ProgramError::UnsupportedSysvar)
+	);
+	assert_eq!(
+		hash_instructions_sysvar_excluding_current_ix_data(wrong_account, 0, 0),
+		Err(ProgramError::UnsupportedSysvar)
+	);
+
+	// 1-byte buffer: too short for num_instructions and trailing current_index.
+	let short_builder = AccountBuilder::sysvar(vec![0u8]);
+	let mut short_input = unsafe { create_sysvar_input(&short_builder, &[]) };
+	let mut short_accounts = [UNINIT];
+	let short_account = unsafe { deserialize_input(&mut short_input, &mut short_accounts) };
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(short_account, 0, 0, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+	assert_eq!(
+		hash_instructions_sysvar_excluding_current_ix_data(short_account, 0, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+
+	// Truncated offset table: claims 1 instruction but stops after the count.
+	let trunc_table_builder = AccountBuilder::sysvar(1u16.to_le_bytes().to_vec());
+	let mut trunc_table_input = unsafe { create_sysvar_input(&trunc_table_builder, &[]) };
+	let mut trunc_table_accounts = [UNINIT];
+	let trunc_table_account =
+		unsafe { deserialize_input(&mut trunc_table_input, &mut trunc_table_accounts) };
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(trunc_table_account, 0, 0, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+
+	// Offset points past the end of the sysvar buffer.
+	let mut bad_offset = Vec::new();
+	bad_offset.extend_from_slice(&1u16.to_le_bytes()); // num_instructions = 1
+	bad_offset.extend_from_slice(&500u16.to_le_bytes()); // out-of-range offset
+	bad_offset.extend_from_slice(&0u16.to_le_bytes()); // current_index = 0
+	let bad_offset_builder = AccountBuilder::sysvar(bad_offset);
+	let mut bad_offset_input = unsafe { create_sysvar_input(&bad_offset_builder, &[]) };
+	let mut bad_offset_accounts = [UNINIT];
+	let bad_offset_account =
+		unsafe { deserialize_input(&mut bad_offset_input, &mut bad_offset_accounts) };
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(bad_offset_account, 0, 0, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+
+	// Instruction header truncated before data_len.
+	let mut trunc_ix = Vec::new();
+	trunc_ix.extend_from_slice(&1u16.to_le_bytes()); // num_instructions = 1
+	trunc_ix.extend_from_slice(&4u16.to_le_bytes()); // ix 0 starts at 4
+	trunc_ix.extend_from_slice(&0u16.to_le_bytes()); // num_accounts = 0
+	trunc_ix.extend_from_slice(&[0u8; 10]); // truncated program_id (missing 22 bytes + data_len)
+	let trunc_ix_builder = AccountBuilder::sysvar(trunc_ix);
+	let mut trunc_ix_input = unsafe { create_sysvar_input(&trunc_ix_builder, &[]) };
+	let mut trunc_ix_accounts = [UNINIT];
+	let trunc_ix_account =
+		unsafe { deserialize_input(&mut trunc_ix_input, &mut trunc_ix_accounts) };
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(trunc_ix_account, 0, 0, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+
+	// Declared data_len overflows into / past the trailing 2-byte current_index.
+	let mut overlong_data = build_sysvar_data(&[FakeInstruction::with_data(PROGRAM_A, &[1, 2])], 0);
+	// Data length field sits at: 2 (num_ix) + 2 (offset[0]) + 2 (num_accts) + 32 (program_id) = 38.
+	overlong_data[38..40].copy_from_slice(&4u16.to_le_bytes());
+	let overlong_builder = AccountBuilder::sysvar(overlong_data);
+	let mut overlong_input = unsafe { create_sysvar_input(&overlong_builder, &[]) };
+	let mut overlong_accounts = [UNINIT];
+	let overlong_account =
+		unsafe { deserialize_input(&mut overlong_input, &mut overlong_accounts) };
+	assert_eq!(
+		hash_instructions_sysvar_excluding_ix_data(overlong_account, 0, 0, 0),
+		Err(ProgramError::InvalidInstructionData)
+	);
+}
