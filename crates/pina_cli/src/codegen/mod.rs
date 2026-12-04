@@ -43,6 +43,7 @@ use pina_abi::MigrationVersionType;
 
 use crate::compact_capacity::COMPACT_CAPACITY_MARKER_PREFIX;
 use crate::compact_capacity::compact_capacity_marker_name;
+use crate::compact_capacity::compact_instruction_capacity_marker_name;
 use crate::error::IdlError;
 use crate::ir::AccountIr;
 use crate::ir::DefaultValueIr;
@@ -136,6 +137,18 @@ pub(crate) fn try_ir_to_root_node_with_migrations(
 			&ir.pinapod_enums,
 			migration,
 		)?);
+
+		if instruction.is_compact() {
+			for argument in &instruction.arguments {
+				if let Ok(Some(schema)) = compact_tail_schema(&argument.rust_type) {
+					program = program.add_defined_type(build_compact_instruction_capacity_marker(
+						&instruction.name,
+						&argument.name,
+						schema.capacity(),
+					));
+				}
+			}
+		}
 	}
 
 	for event in &ir.events {
@@ -206,6 +219,17 @@ fn current_migration(
 fn build_compact_capacity_marker(account: &str, field: &str, capacity: usize) -> DefinedTypeNode {
 	DefinedTypeNode::new(
 		compact_capacity_marker_name(account, field),
+		FixedSizeTypeNode::<codama_nodes::TypeNode>::new(BytesTypeNode::new(), capacity),
+	)
+}
+
+fn build_compact_instruction_capacity_marker(
+	instruction: &str,
+	field: &str,
+	capacity: usize,
+) -> DefinedTypeNode {
+	DefinedTypeNode::new(
+		compact_instruction_capacity_marker_name(instruction, field),
 		FixedSizeTypeNode::<codama_nodes::TypeNode>::new(BytesTypeNode::new(), capacity),
 	)
 }
@@ -412,12 +436,119 @@ fn build_instruction_node(
 	if let Some(migration) = migration {
 		arguments.push(build_instruction_migration_argument(migration));
 	}
-	for argument in &instruction.arguments {
-		let r#type = map_type(
-			&argument.rust_type,
-			format!("instruction `{}.{}`", instruction.name, argument.name),
-			pinapod_enums,
-		)?;
+	let compact_schemas = if instruction.is_compact() {
+		Some(
+			instruction
+				.arguments
+				.iter()
+				.map(|argument| {
+					compact_tail_schema(&argument.rust_type).map_err(|reason| {
+						IdlError::UnsupportedType {
+							ty: argument.rust_type.clone(),
+							context: format!(
+								"instruction `{}.{}`",
+								instruction.name, argument.name
+							),
+							reason,
+						}
+					})
+				})
+				.collect::<Result<Vec<_>, _>>()?,
+		)
+	} else {
+		None
+	};
+	let first_tail = compact_schemas
+		.as_ref()
+		.and_then(|schemas| schemas.iter().position(Option::is_some));
+	if instruction.is_compact() && first_tail.is_none() {
+		return Err(IdlError::UnsupportedType {
+			ty: instruction.name.clone(),
+			context: format!("instruction `{}`", instruction.name),
+			reason: "compact instructions require at least one dynamic compact field".to_string(),
+		});
+	}
+	let mut header_offset = instruction.discriminator.repr_size
+		+ migration.map_or(0, |migration| migration.version_type.bytes());
+	let tail_prefix_sizes = first_tail
+		.map(|start| {
+			compact_schemas
+				.as_ref()
+				.expect("compact schemas exist when a tail was found")[start..]
+				.iter()
+				.enumerate()
+				.map(|(tail_index, schema)| {
+					schema
+						.as_ref()
+						.map(CompactTailSchema::header_size)
+						.ok_or_else(|| {
+							let argument = &instruction.arguments[start + tail_index];
+							IdlError::UnsupportedType {
+								ty: argument.rust_type.clone(),
+								context: format!(
+									"instruction `{}.{}`",
+									instruction.name, argument.name
+								),
+								reason: "inline fields cannot follow a compact tail".to_string(),
+							}
+						})
+				})
+				.collect::<Result<Vec<_>, _>>()
+		})
+		.transpose()?;
+	let total_prefix_size = tail_prefix_sizes
+		.as_ref()
+		.map_or(0, |sizes| sizes.iter().sum());
+	let uses_shared_header_offsets = tail_prefix_sizes
+		.as_ref()
+		.is_some_and(|sizes| sizes.len() > 1);
+	let mut prefix_offset = 0;
+
+	for (index, argument) in instruction.arguments.iter().enumerate() {
+		let context = format!("instruction `{}.{}`", instruction.name, argument.name);
+		let r#type = if let Some(start) = first_tail.filter(|start| index >= *start) {
+			if index == start {
+				prefix_offset = header_offset;
+			}
+			let tail_index = index - start;
+			let skip = if tail_index == 0 {
+				total_prefix_size
+			} else {
+				0
+			};
+			if uses_shared_header_offsets {
+				try_rust_type_to_codama_compact_tail_at(
+					&argument.rust_type,
+					&context,
+					pinapod_enums,
+					Some(prefix_offset),
+					skip,
+				)?
+			} else {
+				try_rust_type_to_codama_compact_tail(&argument.rust_type, &context, pinapod_enums)?
+			}
+		} else {
+			let mapped = map_type(&argument.rust_type, context.clone(), pinapod_enums)?;
+			if instruction.is_compact() {
+				header_offset = header_offset
+					.checked_add(type_node_size(&mapped).ok_or_else(|| {
+						IdlError::UnsupportedType {
+							ty: argument.rust_type.clone(),
+							context,
+							reason: "compact inline fields must have a fixed byte size".to_string(),
+						}
+					})?)
+					.ok_or_else(|| IdlError::Other("compact header size overflowed".to_string()))?;
+			}
+			mapped
+		};
+		if uses_shared_header_offsets
+			&& let Some(sizes) = &tail_prefix_sizes
+			&& let Some(start) = first_tail
+			&& index >= start
+		{
+			prefix_offset += sizes[index - start];
+		}
 		let mut node = InstructionArgumentNode::new(argument.name.as_str(), r#type);
 		if !argument.docs.is_empty() {
 			node.docs = argument.docs.clone().into();
@@ -914,6 +1045,153 @@ mod tests {
 			None,
 		)
 		.expect_err("every compact tail element needs a known size");
+		assert!(invalid_tail.to_string().contains("element size"));
+	}
+
+	#[test]
+	fn compact_instruction_codegen_lowers_tails_and_rejects_malformed_ir() {
+		let source = r#"
+			declare_id!("11111111111111111111111111111111");
+
+			#[discriminator(crate = ::pina)]
+			pub enum IxKind {
+				PostMemo = 1,
+				SubmitBundle = 2,
+			}
+
+			/// Post a compact memo.
+			#[instruction(discriminator = IxKind::PostMemo, compact)]
+			pub struct PostMemoIx {
+				pub nonce: u64,
+				pub memo: String<64>,
+			}
+
+			#[instruction(discriminator = IxKind::SubmitBundle, compact)]
+			pub struct SubmitBundleIx {
+				pub scheme: u8,
+				pub title: String<32>,
+				pub signature: Vec<u8, 1280>,
+			}
+		"#;
+		let file = syn::parse_file(source).unwrap_or_else(|e| panic!("parse failed: {e}"));
+		let ir = crate::parse::assemble_program_ir(&file, "compact_ix")
+			.unwrap_or_else(|e| panic!("IR failed: {e}"));
+		assert!(ir.instructions[0].is_compact());
+		assert_eq!(
+			ir.instructions[0].visible_docs(),
+			vec!["Post a compact memo."]
+		);
+		assert!(ir.instructions[1].is_compact());
+
+		let root = try_ir_to_root_node(&ir).unwrap_or_else(|e| panic!("codegen failed: {e}"));
+		let capacities = crate::compact_capacity::CompactCapacityIndex::read(&root.program)
+			.unwrap_or_else(|e| panic!("compact capacity read failed: {e}"));
+		let ix_caps = capacities.instruction_capacities();
+		assert_eq!(
+			ix_caps
+				.get(&("postMemo".to_owned(), "memo".to_owned()))
+				.map(|c| c.capacity),
+			Some(64)
+		);
+		assert_eq!(
+			ix_caps
+				.get(&("submitBundle".to_owned(), "title".to_owned()))
+				.map(|c| c.capacity),
+			Some(32)
+		);
+		assert_eq!(
+			ix_caps
+				.get(&("submitBundle".to_owned(), "signature".to_owned()))
+				.map(|c| c.capacity),
+			Some(1280)
+		);
+		// Multi-tail compact instructions lower through shared-header PreOffset/PostOffset wrappers
+		// with exact header offsets (discriminator=1 + scheme=1 => offset 2, total prefix = 1 + 2 = 3).
+		let title_json = serde_json::to_value(&root.program.instructions[1].arguments[2].r#type)
+			.unwrap_or_else(|e| panic!("serialize title: {e}"));
+		assert_eq!(title_json["kind"], "preOffsetTypeNode");
+		assert_eq!(
+			title_json["offset"], 3,
+			"first tail skips total_prefix_size"
+		);
+		assert_eq!(title_json["type"]["prefix"]["type"]["offset"], 2);
+
+		let sig_json = serde_json::to_value(&root.program.instructions[1].arguments[3].r#type)
+			.unwrap_or_else(|e| panic!("serialize signature: {e}"));
+		assert_eq!(sig_json["kind"], "arrayTypeNode");
+		assert_eq!(
+			sig_json["count"]["prefix"]["type"]["offset"], 3,
+			"second tail reads prefix at offset 2 + 1 = 3"
+		);
+
+		let compact_ix = |arguments: Vec<FieldIr>| {
+			InstructionIr {
+				name: "bad".to_owned(),
+				rust_name: "BadIx".to_owned(),
+				accounts: vec![],
+				arguments,
+				discriminator: DiscriminatorIr {
+					value: 9,
+					repr_size: 1,
+				},
+				docs: vec![crate::ir::COMPACT_ACCOUNT_DOC_MARKER.to_owned()],
+			}
+		};
+		let field = |name: &str, rust_type: &str| {
+			FieldIr {
+				name: name.to_owned(),
+				rust_type: rust_type.to_owned(),
+				docs: vec![],
+			}
+		};
+
+		let malformed_tail =
+			build_instruction_node(&compact_ix(vec![field("memo", "String")]), &[], &[], None)
+				.expect_err("malformed compact tail must fail");
+		assert!(malformed_tail.to_string().contains("String"));
+
+		let missing_tail = build_instruction_node(&compact_ix(vec![]), &[], &[], None)
+			.expect_err("compact instruction without a tail must fail");
+		assert!(missing_tail.to_string().contains("at least one dynamic"));
+
+		let inline_after_tail = build_instruction_node(
+			&compact_ix(vec![field("memo", "String<16>"), field("nonce", "u64")]),
+			&[],
+			&[],
+			None,
+		)
+		.expect_err("inline field after compact tail must fail");
+		assert!(
+			inline_after_tail
+				.to_string()
+				.contains("cannot follow a compact tail")
+		);
+
+		let enums = [PinaPodEnumIr {
+			name: "Status".to_owned(),
+			repr_size: 1,
+			variants: vec![],
+			docs: vec![],
+		}];
+		let unresolved_inline = build_instruction_node(
+			&compact_ix(vec![field("status", "Status"), field("memo", "String<16>")]),
+			&[],
+			&enums,
+			None,
+		)
+		.expect_err("unresolved compact inline size must fail");
+		assert!(unresolved_inline.to_string().contains("fixed byte size"));
+
+		let invalid_tail = build_instruction_node(
+			&compact_ix(vec![
+				field("memo", "String<16>"),
+				field("unknown", "Vec<Unknown, 8>"),
+			]),
+			&[],
+			&[],
+			None,
+		)
+		.expect_err("unknown compact tail element must fail");
 		assert!(invalid_tail.to_string().contains("element size"));
 	}
 

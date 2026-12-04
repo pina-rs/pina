@@ -46,11 +46,15 @@ pub(crate) fn expand(
 	// Extract configuration
 	let struct_name = item_struct.ident.clone();
 	let zc_name = format_ident!("{}Zc", struct_name);
+	let header_name = format_ident!("{}Header", struct_name);
+	let ref_name = format_ident!("{}Ref", struct_name);
+	let patch_name = format_ident!("{}Patch", struct_name);
 
 	let InstructionArgs {
 		crate_path,
 		discriminator,
 		variant,
+		compact,
 		migrations,
 		validate,
 	} = args;
@@ -63,10 +67,15 @@ pub(crate) fn expand(
 			Ok(v) => v,
 			Err(e) => return e.to_compile_error(),
 		};
+	let compact = compact.is_present();
 	let migration = match crate::migration::expansion(
 		&item_struct,
 		pina_abi::ContractKind::Instruction,
-		pina_abi::LayoutKind::Fixed,
+		if compact {
+			pina_abi::LayoutKind::Compact
+		} else {
+			pina_abi::LayoutKind::Fixed
+		},
 		migrations.map(crate::args::MigrationsArg::is_enabled),
 	) {
 		Ok(value) => value,
@@ -75,15 +84,36 @@ pub(crate) fn expand(
 	let migration_bytes = migration
 		.as_ref()
 		.map_or(0, MigrationExpansion::version_bytes);
-	let schema_proofs = match schema::validate_fixed_schema(
-		&item_struct,
-		&crate_path,
-		&discriminator,
-		&zc_name,
-		migration_bytes,
-	) {
-		Ok(proofs) => proofs,
-		Err(error) => return error.to_compile_error(),
+	#[cfg(not(feature = "compact"))]
+	if compact {
+		return syn::Error::new_spanned(
+			&item_struct.ident,
+			"compact instruction support requires enabling the `compact` feature",
+		)
+		.to_compile_error();
+	}
+	let (schema_proofs, compact_schema) = if compact {
+		match schema::validate_compact_schema(
+			&item_struct,
+			&crate_path,
+			&discriminator,
+			&header_name,
+			migration_bytes,
+		) {
+			Ok(schema) => (schema.proofs.clone(), Some(schema)),
+			Err(error) => return error.to_compile_error(),
+		}
+	} else {
+		match schema::validate_fixed_schema(
+			&item_struct,
+			&crate_path,
+			&discriminator,
+			&zc_name,
+			migration_bytes,
+		) {
+			Ok(proofs) => (proofs, None),
+			Err(error) => return error.to_compile_error(),
+		}
 	};
 
 	let derives = [syn::parse_quote!(#crate_path::pinapod::PinaPod)];
@@ -94,6 +124,11 @@ pub(crate) fn expand(
 	item_struct
 		.attrs
 		.push(syn::parse_quote!(#[pinapod(crate = #crate_path::pinapod, no_inherent)]));
+	if compact {
+		item_struct
+			.attrs
+			.push(syn::parse_quote!(#[pinapod(compact)]));
+	}
 
 	// Add discriminator field
 	let Fields::Named(named_fields) = &mut item_struct.fields else {
@@ -101,31 +136,68 @@ pub(crate) fn expand(
 			.to_compile_error();
 	};
 
-	let discriminator_field = syn::parse_quote! {
-		#[pinapod(skip_accessor)]
-		discriminator: [u8; #discriminator::BYTES]
+	let discriminator_field = if compact {
+		syn::parse_quote! {
+			#[pinapod(skip_accessor, skip_patch)]
+			discriminator: [u8; #discriminator::BYTES]
+		}
+	} else {
+		syn::parse_quote! {
+			#[pinapod(skip_accessor)]
+			discriminator: [u8; #discriminator::BYTES]
+		}
 	};
 	named_fields.named.insert(0, discriminator_field);
 	if let Some(migration) = &migration {
 		named_fields.named.insert(1, migration.field(false));
 	}
 
-	let view_helpers = generate_view_helpers(
-		&crate_path,
-		&quote!(#crate_path::ProgramError::InvalidInstructionData),
-		false,
-		migration.as_ref(),
-	);
+	let error = quote!(#crate_path::ProgramError::InvalidInstructionData);
+	let view_helpers = if let Some(schema) = &compact_schema {
+		generate_compact_instruction_helpers(&crate_path, &error, &ref_name, &patch_name, schema)
+	} else {
+		generate_view_helpers(&crate_path, &error, false, migration.as_ref())
+	};
 	#[cfg(feature = "validation")]
 	let value_validation_impl = validation::generate_value_validation(
 		&crate_path,
-		ValueTarget::Fixed(&zc_name),
+		compact_schema.as_ref().map_or_else(
+			|| ValueTarget::Fixed(&zc_name),
+			|schema| {
+				ValueTarget::Compact {
+					target: &ref_name,
+					tails: &schema.tails,
+				}
+			},
+		),
 		&schema_validations.fields,
 		validate.as_ref(),
 		&quote!(#crate_path::ProgramError::InvalidInstructionData),
 	);
 	#[cfg(not(feature = "validation"))]
 	let value_validation_impl = quote! {};
+
+	let compact_instruction_impl = compact.then(|| {
+		quote! {
+			impl #crate_path::PinaCompactInstruction for #struct_name {
+				type Ref<'data> = #ref_name<'data>;
+				type Patch<'patch> = #patch_name<'patch>;
+
+				fn try_from_bytes(
+					data: &[u8],
+				) -> Result<Self::Ref<'_>, #crate_path::ProgramError> {
+					Self::try_from_bytes(data)
+				}
+
+				fn initialize(
+					data: &mut [u8],
+					patch: &Self::Patch<'_>,
+				) -> Result<usize, #crate_path::ProgramError> {
+					Self::initialize(data, patch)
+				}
+			}
+		}
+	});
 
 	let migration_impl = migration.as_ref().map(|migration| {
 		migration.implementation(&crate_path, &struct_name, &discriminator, &variant)
@@ -150,6 +222,7 @@ pub(crate) fn expand(
 			const VALUE: Self::Type = #discriminator::#variant;
 		}
 
+		#compact_instruction_impl
 		#migration_impl
 		#instruction_migration_impl
 
@@ -161,5 +234,231 @@ pub(crate) fn expand(
 		#capacity_proofs
 		#schema_proofs
 		#implementations
+	}
+}
+
+fn generate_compact_instruction_helpers(
+	crate_path: &syn::Path,
+	error: &proc_macro2::TokenStream,
+	ref_name: &syn::Ident,
+	patch_name: &syn::Ident,
+	schema: &schema::CompactSchema,
+) -> proc_macro2::TokenStream {
+	#[cfg(feature = "validation")]
+	let read_value = quote! {
+		let value = #ref_name::new(data).map_err(|_| #error)?;
+		if value.encoded_len() != data.len() {
+			return Err(#error);
+		}
+		<#ref_name<'_> as #crate_path::PinaValidate>::validate(&value)?;
+
+		Ok(value)
+	};
+	#[cfg(not(feature = "validation"))]
+	let read_value = quote! {
+		let value = #ref_name::new(data).map_err(|_| #error)?;
+		if value.encoded_len() != data.len() {
+			return Err(#error);
+		}
+
+		Ok(value)
+	};
+	#[cfg(feature = "validation")]
+	let validate_initialized = quote! {
+		let value = #ref_name::new(&data[..encoded_len]).map_err(|_| #error)?;
+		if let Err(error) = <#ref_name<'_> as #crate_path::PinaValidate>::validate(&value) {
+			data.fill(0);
+			return Err(error);
+		}
+	};
+	#[cfg(not(feature = "validation"))]
+	let validate_initialized = quote! {};
+	let capacity_constants = schema.tails.iter().map(|tail| {
+		let name = format_ident!("{}_CAPACITY", tail.name.to_string().to_uppercase());
+		let field_name = tail.name.to_string();
+		let capacity = &tail.capacity;
+		let documentation = format!("Maximum element count for the `{field_name}` compact tail.");
+
+		quote! {
+			#[doc = #documentation]
+			pub const #name: usize = #capacity;
+		}
+	});
+	let projected_bytes = if schema.tails.iter().any(|tail| tail.optional) {
+		quote!()
+	} else {
+		let count_arguments: Vec<_> = schema
+			.tails
+			.iter()
+			.map(|tail| format_ident!("{}_count", tail.name))
+			.collect();
+		let capacity_checks = schema
+			.tails
+			.iter()
+			.zip(&count_arguments)
+			.map(|(tail, count)| {
+				let capacity = format_ident!("{}_CAPACITY", tail.name.to_string().to_uppercase());
+
+				quote! {
+					if #count > Self::#capacity {
+						return Err(#error);
+					}
+				}
+			});
+		let size_additions = schema
+			.tails
+			.iter()
+			.zip(&count_arguments)
+			.map(|(tail, count)| {
+				let pod = &tail.pod;
+
+				quote! {
+					let tail_size = #count
+						.checked_mul(::core::mem::size_of::<#pod>())
+						.ok_or(#error)?;
+					let size = size.checked_add(tail_size).ok_or(#error)?;
+				}
+			});
+
+		quote! {
+			/// Calculate the exact encoded size for the requested compact tail counts.
+			///
+			/// Count arguments follow the compact tails' declaration order.
+			///
+			/// # Errors
+			///
+			/// Returns `InvalidInstructionData` when any count exceeds its declared capacity or
+			/// the byte-size calculation overflows.
+			pub fn projected_bytes(
+				#(#count_arguments: usize),*
+			) -> Result<usize, #crate_path::ProgramError> {
+				#(#capacity_checks)*
+
+				let size = Self::HEADER_SIZE;
+				#(#size_additions)*
+
+				Ok(size)
+			}
+		}
+	};
+
+	quote! {
+		/// The fixed header size, including the discriminator and tail length prefixes.
+		pub const HEADER_SIZE: usize = <Self as #crate_path::PinaPodCompact>::HEADER_SIZE;
+
+		/// The minimum encoded size permitted by this compact instruction schema.
+		pub const MIN_SIZE: usize = <Self as #crate_path::PinaPodCompact>::MIN_SIZE;
+
+		/// The maximum encoded size permitted by this compact instruction schema.
+		pub const MAX_SIZE: usize = <Self as #crate_path::PinaPodCompact>::MAX_SIZE;
+
+		/// Byte granularity of valid compact instruction payloads.
+		pub const TAIL_ALIGNMENT: usize = <Self as #crate_path::PinaPodCompact>::TAIL_ALIGNMENT;
+
+		#(#capacity_constants)*
+		#projected_bytes
+
+		/// Validate and borrow a compact instruction view.
+		pub fn try_from_bytes(data: &[u8]) -> Result<#ref_name<'_>, #crate_path::ProgramError> {
+			<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
+				.map_err(|_| #error)?;
+
+			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+				return Err(#error);
+			}
+
+			#read_value
+		}
+
+		/// Initialize compact instruction bytes from one complete patch.
+		pub fn initialize(
+			data: &mut [u8],
+			patch: &#patch_name<'_>,
+		) -> Result<usize, #crate_path::ProgramError> {
+			data.fill(0);
+			Self::__initialize_zeroed(data, patch)
+		}
+
+		#[doc(hidden)]
+		pub fn __initialize_zeroed(
+			data: &mut [u8],
+			patch: &#patch_name<'_>,
+		) -> Result<usize, #crate_path::ProgramError> {
+			let encoded_len = patch.initialize_zeroed(data).map_err(|_| #error)?;
+			<Self as #crate_path::HasDiscriminator>::write_discriminator(data);
+			#validate_initialized
+
+			Ok(encoded_len)
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use quote::quote;
+
+	#[cfg(not(feature = "compact"))]
+	#[test]
+	fn compact_instructions_require_the_feature() {
+		let expanded = super::expand(
+			quote!(discriminator = InstructionType::Verify, compact),
+			quote! {
+				struct Verify {
+					signature: pina::Vec<u8, 64>,
+				}
+			},
+		)
+		.to_string();
+
+		assert!(
+			expanded
+				.contains("compact instruction support requires enabling the `compact` feature")
+		);
+	}
+
+	#[cfg(feature = "compact")]
+	#[test]
+	fn compact_instructions_expand_required_optional_and_invalid_schemas() {
+		let required = super::expand(
+			quote!(discriminator = InstructionType::PostMemo, compact),
+			quote! {
+				struct PostMemo {
+					nonce: u64,
+					memo: pina::String<64>,
+				}
+			},
+		)
+		.to_string();
+		assert!(required.contains("PinaCompactInstruction"));
+		assert!(required.contains("fn projected_bytes"));
+		assert!(required.contains("MEMO_CAPACITY"));
+		assert!(required.contains("skip_patch"));
+		assert!(required.contains("pinapod (compact)"));
+
+		let optional = super::expand(
+			quote!(discriminator = InstructionType::UpdateBio, compact),
+			quote! {
+				struct UpdateBio {
+					bio: Option<pina::String<64>>,
+				}
+			},
+		)
+		.to_string();
+		assert!(optional.contains("PinaCompactInstruction"));
+		assert!(
+			!optional.contains("fn projected_bytes"),
+			"optional compact tails omit projected_bytes"
+		);
+
+		let missing_tail = super::expand(
+			quote!(discriminator = InstructionType::Empty, compact),
+			quote! {
+				struct Empty {
+					nonce: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(missing_tail.contains("compile_error"));
 	}
 }

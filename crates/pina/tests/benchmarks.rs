@@ -90,6 +90,16 @@ pub struct TestState {
 	pub authority: Address,
 }
 
+/// Compact instruction fixture for decode benchmarking.
+#[cfg(feature = "compact")]
+#[pina::instruction(crate = ::pina, discriminator = BenchInstruction::Update, compact)]
+pub struct BenchCompactIx {
+	/// Monotonic sequence number.
+	pub nonce: u64,
+	/// Variable-length signature or payload tail.
+	pub payload: pina::Vec<u8, 1280>,
+}
+
 // ---------------------------------------------------------------------------
 // Discriminator matching benchmarks
 // ---------------------------------------------------------------------------
@@ -721,6 +731,22 @@ fn benchmark_fixed_account_initialize_vs_initialize_zeroed() {
 fn benchmark_minimum_balance_const() {
 	bench("minimum_balance_const (128 bytes)", || {
 		let _ = black_box(pina::minimum_balance_const(black_box(128)));
+	});
+}
+
+#[cfg(feature = "compact")]
+#[test]
+fn benchmark_compact_instruction_decode() {
+	let sig = [0x5Au8; 666];
+	let patch = BenchCompactIxPatch::new().nonce(42).replace_payload(&sig);
+	let mut wire = [0u8; BenchCompactIx::MAX_SIZE];
+	let written = BenchCompactIx::initialize(&mut wire, &patch)
+		.unwrap_or_else(|error| panic!("initialize compact bench ix: {error:?}"));
+
+	bench("compact instruction try_from_bytes (666 B tail)", || {
+		let view = BenchCompactIx::try_from_bytes(black_box(&wire[..written]))
+			.unwrap_or_else(|error| panic!("decode compact bench ix: {error:?}"));
+		let _ = black_box(view.payload().len());
 	});
 }
 

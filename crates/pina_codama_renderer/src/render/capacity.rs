@@ -25,7 +25,14 @@ pub(crate) const COMPACT_CAPACITY_MARKER_PREFIX: &str = "pinaPodV1CompactCapacit
 #[derive(Debug, Default)]
 pub(crate) struct CompactCapacityIndex {
 	capacities: BTreeMap<(String, String), usize>,
+	instruction_capacities: BTreeMap<(String, String), usize>,
 	marker_names: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CompactTargetKind {
+	Account,
+	Instruction,
 }
 
 impl CompactCapacityIndex {
@@ -41,7 +48,34 @@ impl CompactCapacityIndex {
 				let account_name = account.name.as_ref().to_owned();
 				let field_name = field.name.as_ref().to_owned();
 				let marker_name = compact_capacity_marker_name(&account_name, &field_name);
-				let previous = expected.insert(marker_name.clone(), (account_name, field_name));
+				let previous = expected.insert(
+					marker_name.clone(),
+					(CompactTargetKind::Account, account_name, field_name),
+				);
+
+				if previous.is_some() {
+					return Err(metadata_error(
+						&marker_name,
+						"two compact fields resolve to the same reserved marker name".to_string(),
+					));
+				}
+			}
+		}
+
+		for instruction in &program.instructions {
+			for argument in &instruction.arguments {
+				if !is_compact_tail(&argument.r#type) {
+					continue;
+				}
+
+				let instruction_name = instruction.name.as_ref().to_owned();
+				let field_name = argument.name.as_ref().to_owned();
+				let marker_name =
+					compact_instruction_capacity_marker_name(&instruction_name, &field_name);
+				let previous = expected.insert(
+					marker_name.clone(),
+					(CompactTargetKind::Instruction, instruction_name, field_name),
+				);
 
 				if previous.is_some() {
 					return Err(metadata_error(
@@ -53,6 +87,7 @@ impl CompactCapacityIndex {
 		}
 
 		let mut capacities = BTreeMap::new();
+		let mut instruction_capacities = BTreeMap::new();
 		let mut marker_names = BTreeSet::new();
 
 		for marker in program
@@ -61,10 +96,10 @@ impl CompactCapacityIndex {
 			.filter(|node| is_compact_capacity_marker(node.name.as_ref()))
 		{
 			let marker_name = marker.name.as_ref().to_owned();
-			let Some((account_name, field_name)) = expected.remove(&marker_name) else {
+			let Some((target_kind, owner_name, field_name)) = expected.remove(&marker_name) else {
 				return Err(metadata_error(
 					&marker_name,
-					"marker does not resolve to one compact account field".to_string(),
+					"marker does not resolve to one compact field".to_string(),
 				));
 			};
 
@@ -95,18 +130,26 @@ impl CompactCapacityIndex {
 				));
 			}
 
-			capacities.insert((account_name, field_name), fixed.size);
+			match target_kind {
+				CompactTargetKind::Account => {
+					capacities.insert((owner_name, field_name), fixed.size);
+				}
+				CompactTargetKind::Instruction => {
+					instruction_capacities.insert((owner_name, field_name), fixed.size);
+				}
+			}
 		}
 
 		if let Some((marker_name, _)) = expected.into_iter().next() {
 			return Err(metadata_error(
 				&marker_name,
-				"compact account field is missing its capacity marker".to_string(),
+				"compact field is missing its capacity marker".to_string(),
 			));
 		}
 
 		Ok(Self {
 			capacities,
+			instruction_capacities,
 			marker_names,
 		})
 	}
@@ -123,6 +166,18 @@ impl CompactCapacityIndex {
 			})
 	}
 
+	pub(crate) fn instruction_capacity(&self, instruction: &str, field: &str) -> Result<usize> {
+		self.instruction_capacities
+			.get(&(instruction.to_owned(), field.to_owned()))
+			.copied()
+			.ok_or_else(|| {
+				metadata_error(
+					&compact_instruction_capacity_marker_name(instruction, field),
+					"compact instruction field is missing its capacity marker".to_string(),
+				)
+			})
+	}
+
 	pub(crate) fn is_marker(&self, name: &str) -> bool {
 		self.marker_names.contains(name)
 	}
@@ -133,6 +188,17 @@ pub(crate) fn compact_capacity_marker_name(account: &str, field: &str) -> String
 		"{COMPACT_CAPACITY_MARKER_PREFIX}_a{}_{}_f{}_{}",
 		account.len(),
 		account,
+		field.len(),
+		field,
+	);
+	CamelCaseString::new(source).as_ref().to_owned()
+}
+
+pub(crate) fn compact_instruction_capacity_marker_name(instruction: &str, field: &str) -> String {
+	let source = format!(
+		"{COMPACT_CAPACITY_MARKER_PREFIX}_i{}_{}_f{}_{}",
+		instruction.len(),
+		instruction,
 		field.len(),
 		field,
 	);

@@ -24,7 +24,14 @@ pub(crate) const COMPACT_CAPACITY_MARKER_PREFIX: &str = "pinaPodV1CompactCapacit
 #[derive(Debug, Default)]
 pub(crate) struct CompactCapacityIndex {
 	capacities: BTreeMap<(String, String), CompactCapacity>,
+	instruction_capacities: BTreeMap<(String, String), CompactCapacity>,
 	marker_names: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CompactTargetKind {
+	Account,
+	Instruction,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,7 +62,43 @@ impl CompactCapacityIndex {
 				let marker_name = compact_capacity_marker_name(&account_name, &field_name);
 				let previous = expected.insert(
 					marker_name.clone(),
-					(account_name, field_name, kind, option_tag_offset),
+					(
+						CompactTargetKind::Account,
+						account_name,
+						field_name,
+						kind,
+						option_tag_offset,
+					),
+				);
+
+				if previous.is_some() {
+					return Err(format!(
+						"capacity marker `{marker_name}` resolves to more than one compact field"
+					));
+				}
+			}
+		}
+
+		for instruction in &program.instructions {
+			for argument in &instruction.arguments {
+				let Some((kind, option_tag_offset)) = compact_tail_metadata(&argument.r#type)?
+				else {
+					continue;
+				};
+
+				let instruction_name = instruction.name.as_ref().to_owned();
+				let field_name = argument.name.as_ref().to_owned();
+				let marker_name =
+					compact_instruction_capacity_marker_name(&instruction_name, &field_name);
+				let previous = expected.insert(
+					marker_name.clone(),
+					(
+						CompactTargetKind::Instruction,
+						instruction_name,
+						field_name,
+						kind,
+						option_tag_offset,
+					),
 				);
 
 				if previous.is_some() {
@@ -67,6 +110,7 @@ impl CompactCapacityIndex {
 		}
 
 		let mut capacities = BTreeMap::new();
+		let mut instruction_capacities = BTreeMap::new();
 		let mut marker_names = BTreeSet::new();
 
 		for marker in program
@@ -75,11 +119,11 @@ impl CompactCapacityIndex {
 			.filter(|node| is_compact_capacity_marker(node.name.as_ref()))
 		{
 			let marker_name = marker.name.as_ref().to_owned();
-			let Some((account_name, field_name, kind, option_tag_offset)) =
+			let Some((target_kind, owner_name, field_name, kind, option_tag_offset)) =
 				expected.remove(&marker_name)
 			else {
 				return Err(format!(
-					"capacity marker `{marker_name}` does not resolve to one compact account field"
+					"capacity marker `{marker_name}` does not resolve to one compact field"
 				));
 			};
 
@@ -104,14 +148,19 @@ impl CompactCapacityIndex {
 				));
 			}
 
-			capacities.insert(
-				(account_name, field_name),
-				CompactCapacity {
-					capacity: fixed.size,
-					kind,
-					option_tag_offset,
-				},
-			);
+			let entry = CompactCapacity {
+				capacity: fixed.size,
+				kind,
+				option_tag_offset,
+			};
+			match target_kind {
+				CompactTargetKind::Account => {
+					capacities.insert((owner_name, field_name), entry);
+				}
+				CompactTargetKind::Instruction => {
+					instruction_capacities.insert((owner_name, field_name), entry);
+				}
+			}
 		}
 
 		if let Some((marker_name, _)) = expected.into_iter().next() {
@@ -122,12 +171,17 @@ impl CompactCapacityIndex {
 
 		Ok(Self {
 			capacities,
+			instruction_capacities,
 			marker_names,
 		})
 	}
 
 	pub(crate) fn capacities(&self) -> &BTreeMap<(String, String), CompactCapacity> {
 		&self.capacities
+	}
+
+	pub(crate) fn instruction_capacities(&self) -> &BTreeMap<(String, String), CompactCapacity> {
+		&self.instruction_capacities
 	}
 
 	pub(crate) fn marker_names(&self) -> &BTreeSet<String> {
@@ -142,6 +196,19 @@ pub(crate) fn compact_capacity_marker_name(account: &str, field: &str) -> String
 		"{COMPACT_CAPACITY_MARKER_PREFIX}_a{}_{}_f{}_{}",
 		account.len(),
 		account.as_ref(),
+		field.len(),
+		field.as_ref(),
+	);
+	CamelCaseString::new(source).as_ref().to_owned()
+}
+
+pub(crate) fn compact_instruction_capacity_marker_name(instruction: &str, field: &str) -> String {
+	let instruction = CamelCaseString::new(instruction);
+	let field = CamelCaseString::new(field);
+	let source = format!(
+		"{COMPACT_CAPACITY_MARKER_PREFIX}_i{}_{}_f{}_{}",
+		instruction.len(),
+		instruction.as_ref(),
 		field.len(),
 		field.as_ref(),
 	);
@@ -209,5 +276,65 @@ fn compact_option_tag_offset(
 					.to_owned(),
 			)
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use codama_nodes::BytesTypeNode;
+	use codama_nodes::DefinedTypeNode;
+	use codama_nodes::FixedSizeTypeNode;
+	use codama_nodes::InstructionArgumentNode;
+	use codama_nodes::InstructionNode;
+	use codama_nodes::NumberFormat;
+	use codama_nodes::NumberTypeNode;
+	use codama_nodes::ProgramNode;
+	use codama_nodes::SizePrefixTypeNode;
+	use codama_nodes::StringTypeNode;
+
+	use super::*;
+
+	#[test]
+	fn reads_compact_instruction_capacities_and_rejects_duplicates_and_missing_markers() {
+		let memo_ty =
+			SizePrefixTypeNode::new(StringTypeNode::utf8(), NumberTypeNode::le(NumberFormat::U8));
+		let marker_name = compact_instruction_capacity_marker_name("postMemo", "memo");
+		let mut program = ProgramNode::new("demo", "11111111111111111111111111111111");
+		program.instructions.push(InstructionNode {
+			name: "postMemo".into(),
+			arguments: vec![InstructionArgumentNode::new("memo", memo_ty.clone())],
+			..InstructionNode::default()
+		});
+
+		let missing = CompactCapacityIndex::read(&program)
+			.expect_err("missing compact instruction capacity marker must fail");
+		assert!(missing.contains("missing capacity marker"));
+
+		program.defined_types.push(DefinedTypeNode::new(
+			marker_name.as_str(),
+			FixedSizeTypeNode::new(BytesTypeNode::new(), 64),
+		));
+		let index = CompactCapacityIndex::read(&program)
+			.unwrap_or_else(|e| panic!("valid compact instruction marker: {e}"));
+		assert!(index.capacities().is_empty());
+		assert_eq!(
+			index
+				.instruction_capacities()
+				.get(&("postMemo".to_owned(), "memo".to_owned())),
+			Some(&CompactCapacity {
+				capacity: 64,
+				kind: CompactCapacityKind::String,
+				option_tag_offset: None,
+			})
+		);
+		assert!(index.marker_names().contains(&marker_name));
+
+		// Duplicate compact instruction field resolves to the same marker name.
+		program.instructions[0]
+			.arguments
+			.push(InstructionArgumentNode::new("memo", memo_ty));
+		let duplicate = CompactCapacityIndex::read(&program)
+			.expect_err("duplicate compact instruction marker must fail");
+		assert!(duplicate.contains("more than one compact field"));
 	}
 }

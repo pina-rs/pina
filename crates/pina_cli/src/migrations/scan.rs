@@ -173,8 +173,12 @@ pub(super) fn scan_current_contracts(
 				}
 			})
 			.collect();
-		let schema = DataSchema::try_new(LayoutKind::Fixed, fields)
-			.map_err(MigrationError::InvalidHistory)?;
+		let layout = if instruction.is_compact() {
+			LayoutKind::Compact
+		} else {
+			LayoutKind::Fixed
+		};
+		let schema = DataSchema::try_new(layout, fields).map_err(MigrationError::InvalidHistory)?;
 		insert_current(
 			&mut contracts,
 			CurrentContract {
