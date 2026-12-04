@@ -46,6 +46,22 @@ pub const LINT_REFERENCE: &[LintExplanation] = &[
 		           the check without ending the borrow, so the runtime failure returns.",
 	},
 	LintExplanation {
+		name: "deny_closing_stateful_pq_account",
+		default_level: "deny",
+		contract: "In any program that uses stateful post-quantum signatures (Winternitz or XMSS), \
+		           guard every account-closing instruction handler with \
+		           `pina::quantum::assert_stateful_account_non_closable(...)` before calling \
+		           `close_account_zeroed()`, `close_with_recipient()`, or `close()`.",
+		rationale: "Stateful hash-based signature schemes rely on a strictly monotonic on-chain \
+		            leaf counter. If the state PDA holding that counter can be closed and \
+		            recreated, the counter resets to zero and previously issued signatures can be \
+		            replayed, or leaf reuse can expose private key material.",
+		blessing: "Call `assert_stateful_account_non_closable(scheme.is_stateful())?` before \
+		           closing so stateful vaults unconditionally refuse rent reclamation. Only scope \
+		           `#[allow]` on handlers that exclusively close stateless auxiliary accounts \
+		           (such as temporary staged-key buffers).",
+	},
+	LintExplanation {
 		name: "deny_colliding_account_discriminators",
 		default_level: "deny",
 		contract: "Every account type's `HasDiscriminator::VALUE` carries a numeric value no \
@@ -391,6 +407,20 @@ pub const LINT_REFERENCE: &[LintExplanation] = &[
 		           verification. Only scope `#[allow]` when checking curve membership for an \
 		           explicit PDA-derivation invariant (for example rejecting an attacker-chosen \
 		           on-curve address where an off-curve PDA is required).",
+	},
+	LintExplanation {
+		name: "warn_unversioned_ec_signature_verify",
+		default_level: "warn",
+		contract: "Gate elliptic-curve signature verification (`ed25519_program`, \
+		           `secp256k1_program`, `secp256r1_program`, `secp256k1_recover`, or \
+		           `ed25519_verify`) behind an explicit signature-scheme or version dispatch.",
+		rationale: "Hardcoding elliptic-curve verification without a scheme tag couples protocol \
+		            authorization to Ed25519 / Secp256k1 / Secp256r1 and forces breaking account \
+		            or instruction redesigns during post-quantum migration.",
+		blessing: "Dispatch on a persisted or instruction-carried scheme tag (such as \
+		           `pina::quantum::SignatureScheme`) so post-quantum verifiers can be enabled \
+		           additively. Only scope `#[allow]` for fixed-format external bridges that \
+		           cannot carry a scheme version byte.",
 	},
 ];
 

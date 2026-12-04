@@ -103,6 +103,8 @@ Deny-level security lints should not be disabled at crate scope; see the [suppre
 | `require_stack_height_for_sysvar_auth`                  | warn  | Sysvar introspection pairs with stack-height check  |
 | `warn_large_zc_stack_copy`                              | warn  | Large POD/PQ buffers stay off the 4 KiB SBF stack   |
 | `warn_on_curve_signer_assumption`                       | warn  | Authorities do not require Ed25519 curve membership |
+| `deny_closing_stateful_pq_account`                      | deny  | Stateful PQ accounts refuse rent-reclaim closure    |
+| `warn_unversioned_ec_signature_verify`                  | warn  | EC precompile checks dispatch on a scheme/version   |
 
 ## Security and correctness reference
 

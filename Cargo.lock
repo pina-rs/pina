@@ -5327,6 +5327,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "security_13_quantum_key_exposure_secure"
+version = "0.0.0"
+dependencies = [
+ "pina",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

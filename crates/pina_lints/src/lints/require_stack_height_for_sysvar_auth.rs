@@ -14,10 +14,15 @@ crate::declare_late_lint! {
 	/// Warns when an on-chain instruction handler uses Instructions-sysvar
 	/// introspection (`assert_current_instruction_program_id`,
 	/// `assert_preceding_instruction_program_id`, `has_instruction_before`,
-	/// `has_instruction_after`, or `Instructions::try_from`) without also
-	/// verifying the runtime call-stack height (`assert_top_level_instruction`,
-	/// `is_top_level_instruction`, `get_stack_height`, or
-	/// `sol_get_stack_height`).
+	/// `has_instruction_after`, `with_instruction_at`,
+	/// `with_preceding_instruction`, `get_instruction_program_id`,
+	/// `get_preceding_instruction_program_id`,
+	/// `hash_instructions_sysvar_excluding`,
+	/// `hash_instructions_sysvar_excluding_ix_data`,
+	/// `hash_instructions_sysvar_excluding_current_ix_data`, or
+	/// `Instructions::try_from`) without also verifying the runtime call-stack
+	/// height (`assert_top_level_instruction`, `is_top_level_instruction`,
+	/// `get_stack_height`, or `sol_get_stack_height`).
 	///
 	/// ### Why is this bad?
 	///
@@ -51,8 +56,15 @@ const TARGET_NEEDLES: &[&str] = &[
 const SYSVAR_INTROSPECTION_CALLS: &[&str] = &[
 	"assert_current_instruction_program_id",
 	"assert_preceding_instruction_program_id",
+	"get_instruction_program_id",
+	"get_preceding_instruction_program_id",
 	"has_instruction_before",
 	"has_instruction_after",
+	"hash_instructions_sysvar_excluding",
+	"hash_instructions_sysvar_excluding_ix_data",
+	"hash_instructions_sysvar_excluding_current_ix_data",
+	"with_instruction_at",
+	"with_preceding_instruction",
 	"Instructions::try_from",
 ];
 

@@ -1,0 +1,18 @@
+error: closing an account in a program with stateful post-quantum signatures without `assert_stateful_account_non_closable` permits leaf-counter reset and replay
+  --> $DIR/unguarded_close.rs:26:2
+   |
+LL |     vault.close_account_zeroed();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `pina::quantum::assert_stateful_account_non_closable(scheme.is_stateful())?` before closing, or scope `#[allow(pina::deny_closing_stateful_pq_account)]` when closing a stateless auxiliary account
+   = note: `#[deny(deny_closing_stateful_pq_account)]` on by default
+
+error: closing an account in a program with stateful post-quantum signatures without `assert_stateful_account_non_closable` permits leaf-counter reset and replay
+  --> $DIR/unguarded_close.rs:30:2
+   |
+LL |     vault.close_with_recipient();
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `pina::quantum::assert_stateful_account_non_closable(scheme.is_stateful())?` before closing, or scope `#[allow(pina::deny_closing_stateful_pq_account)]` when closing a stateless auxiliary account
+
+error: aborting due to 2 previous errors

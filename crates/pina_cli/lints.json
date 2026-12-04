@@ -2,6 +2,7 @@
 	"schemaVersion": 3,
 	"lints": [
 		{ "name": "deny_account_borrows_across_cpi", "level": "deny" },
+		{ "name": "deny_closing_stateful_pq_account", "level": "deny" },
 		{
 			"name": "deny_colliding_account_discriminators",
 			"level": "deny"
@@ -49,6 +50,7 @@
 		{ "name": "require_writable_before_account_resize", "level": "deny" },
 		{ "name": "require_zeroed_before_close", "level": "deny" },
 		{ "name": "warn_large_zc_stack_copy", "level": "warn" },
-		{ "name": "warn_on_curve_signer_assumption", "level": "warn" }
+		{ "name": "warn_on_curve_signer_assumption", "level": "warn" },
+		{ "name": "warn_unversioned_ec_signature_verify", "level": "warn" }
 	]
 }

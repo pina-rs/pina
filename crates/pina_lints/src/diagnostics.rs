@@ -8,11 +8,14 @@
 //! diagnostic it builds.
 
 extern crate rustc_errors;
+extern crate rustc_hir;
 extern crate rustc_lint;
 extern crate rustc_span;
 
 use rustc_errors::Diag;
 use rustc_errors::DiagDecorator;
+use rustc_hir::HirId;
+use rustc_lint::LateContext;
 use rustc_lint::Lint;
 use rustc_lint::LintContext;
 use rustc_span::Span;
@@ -21,4 +24,18 @@ use rustc_span::Span;
 /// and the message.
 pub fn emit<C: LintContext>(cx: &C, lint: &'static Lint, decorate: impl FnOnce(&mut Diag<'_, ()>)) {
 	cx.opt_span_lint(lint, None::<Span>, DiagDecorator(decorate));
+}
+
+/// Emit `lint` at a specific HIR node so function-level `#[allow(...)]`
+/// attributes are honored even when diagnostics are deferred until
+/// `check_crate_post`.
+pub fn emit_at_node(
+	cx: &LateContext<'_>,
+	lint: &'static Lint,
+	hir_id: HirId,
+	span: Span,
+	decorate: impl FnOnce(&mut Diag<'_, ()>),
+) {
+	cx.tcx
+		.emit_node_span_lint(lint, hir_id, span, DiagDecorator(decorate));
 }

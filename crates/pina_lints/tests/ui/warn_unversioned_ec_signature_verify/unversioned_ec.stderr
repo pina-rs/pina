@@ -1,0 +1,29 @@
+warning: hardcoded elliptic-curve signature verification without scheme or version dispatch makes post-quantum migration breaking
+  --> $DIR/unversioned_ec.rs:23:2
+   |
+LL |     assert_preceding_instruction_program_id(&ED25519_PROGRAM_ID)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: dispatch through a versioned scheme tag (such as `pina::quantum::SignatureScheme`) so post-quantum verifiers can be added without breaking account layouts
+   = note: `#[warn(warn_unversioned_ec_signature_verify)]` on by default
+
+warning: hardcoded elliptic-curve signature verification without scheme or version dispatch makes post-quantum migration breaking
+  --> $DIR/unversioned_ec.rs:27:2
+   |
+LL |     secp256k1_recover(hash, 0, sig)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: dispatch through a versioned scheme tag (such as `pina::quantum::SignatureScheme`) so post-quantum verifiers can be added without breaking account layouts
+
+warning: hardcoded elliptic-curve signature precompile check without scheme or version dispatch makes post-quantum migration breaking
+  --> $DIR/unversioned_ec.rs:30:65
+   |
+LL |   fn process_direct_ed25519_compare(program_id: &Address) -> bool {
+   |  _________________________________________________________________^
+LL | |     program_id.0 == ED25519_PROGRAM_ID.0
+LL | | }
+   | |_^
+   |
+   = help: dispatch through a versioned scheme tag (such as `pina::quantum::SignatureScheme`) so post-quantum verifiers can be added without breaking account layouts
+
+warning: 3 warnings emitted
