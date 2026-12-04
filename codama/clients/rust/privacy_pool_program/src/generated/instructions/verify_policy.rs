@@ -11,7 +11,7 @@
 pub const VERIFY_POLICY_DISCRIMINATOR: u8 = 17u8;
 /// Compute units `VerifyPolicy` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const VERIFY_POLICY_MEASURED_COMPUTE_UNITS: u32 = 80105;
+pub const VERIFY_POLICY_MEASURED_COMPUTE_UNITS: u32 = 80107;
 /// Compute unit limit to request for a transaction carrying `VerifyPolicy`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to

@@ -11,6 +11,7 @@ const [soPath, programId, payer] = process.argv.slice(2);
 const surfnet = Surfnet.startWithConfig({
 	offline: true,
 	blockProductionMode: "clock",
+	enableFeatures: ["ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK"],
 });
 
 // The native instance shuts down when V8 collects this handle. Nothing after

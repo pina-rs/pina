@@ -28,7 +28,6 @@ mod surfnet;
 mod wire;
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::io;
 use std::io::Write;
@@ -369,7 +368,12 @@ pub fn rehearse_candidate(
 }
 
 /// The Surfpool executable, once it is proven new enough.
-fn surfpool_executable() -> Result<OsString, RehearseError> {
+struct SurfpoolBinary {
+	path: OsString,
+	tpu_quic_port_ephemeral: bool,
+}
+
+fn surfpool_executable() -> Result<SurfpoolBinary, RehearseError> {
 	let surfpool = crate::tools::resolve_surfpool_with_warning()?;
 	let (version, _) = crate::workflow::surfpool_version(&surfpool)?;
 
@@ -379,7 +383,10 @@ fn surfpool_executable() -> Result<OsString, RehearseError> {
 		});
 	}
 
-	Ok(surfpool)
+	Ok(SurfpoolBinary {
+		path: surfpool,
+		tpu_quic_port_ephemeral: crate::workflow::meets_minimum(&version, (1, 8, 0)),
+	})
 }
 
 /// Fetch the traffic, fork the cluster, and replay it against both binaries.
@@ -387,7 +394,7 @@ fn run(
 	endpoint: &Endpoint,
 	selection: &Selection,
 	target: &Target,
-	surfpool: &OsStr,
+	surfpool: &SurfpoolBinary,
 	progress: &mut dyn Write,
 ) -> Result<RehearsalReport, RehearseError> {
 	let remote = JsonRpc::new(&endpoint.url, REMOTE_TIMEOUT, false);
@@ -397,9 +404,10 @@ fn run(
 	let ports = SurfnetPorts::allocate().map_err(RehearseError::WorkDirectory)?;
 	let _ = writeln!(progress, "Starting a Surfpool fork of {}", endpoint.label);
 	let surfnet = Surfnet::start(&SurfnetLaunch {
-		executable: surfpool,
+		executable: &surfpool.path,
 		fork_url: &endpoint.url,
 		ports,
+		tpu_quic_port_ephemeral: surfpool.tpu_quic_port_ephemeral,
 		directory: directory.path(),
 		ready_timeout: READY_TIMEOUT,
 		request_timeout: LOCAL_TIMEOUT,

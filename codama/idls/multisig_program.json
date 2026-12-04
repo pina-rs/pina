@@ -1206,7 +1206,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 2900,
-							"measured": 2155
+							"measured": 2144
 						}
 					}
 				]
@@ -1323,7 +1323,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 1000,
-							"measured": 519
+							"measured": 517
 						}
 					}
 				]
@@ -1532,7 +1532,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 3800,
-							"measured": 2908
+							"measured": 2865
 						}
 					}
 				]
@@ -1954,8 +1954,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 7500,
-							"measured": 5984
+							"limit": 7400,
+							"measured": 5908
 						}
 					}
 				]
@@ -2033,7 +2033,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 2900,
-							"measured": 2128
+							"measured": 2115
 						}
 					}
 				]
@@ -2111,7 +2111,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 2900,
-							"measured": 2152
+							"measured": 2141
 						}
 					}
 				]
@@ -2188,8 +2188,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 3000,
-							"measured": 2175
+							"limit": 2900,
+							"measured": 2164
 						}
 					}
 				]
@@ -2267,7 +2267,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 2900,
-							"measured": 2152
+							"measured": 2141
 						}
 					}
 				]
@@ -2345,7 +2345,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 2900,
-							"measured": 2105
+							"measured": 2092
 						}
 					}
 				]
@@ -2434,7 +2434,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 6300,
-							"measured": 4997
+							"measured": 4964
 						}
 					}
 				]
@@ -2553,8 +2553,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 9700,
-							"measured": 7751
+							"limit": 9600,
+							"measured": 7711
 						}
 					}
 				]
@@ -2687,7 +2687,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 3100,
-							"measured": 2317
+							"measured": 2289
 						}
 					}
 				]
@@ -2843,8 +2843,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 5200,
-							"measured": 4050
+							"limit": 5100,
+							"measured": 4000
 						}
 					}
 				]
@@ -2926,8 +2926,8 @@
 						"kind": "pluginNode",
 						"name": "pinaComputeUnits",
 						"payload": {
-							"limit": 2200,
-							"measured": 1501
+							"limit": 2100,
+							"measured": 1489
 						}
 					}
 				]
@@ -3046,7 +3046,7 @@
 						"name": "pinaComputeUnits",
 						"payload": {
 							"limit": 98600,
-							"measured": 81872
+							"measured": 81861
 						}
 					}
 				]

@@ -1,0 +1,76 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - verify
+    - program
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Verify a deployed program or buffer and emit a Multidimensional Trust Verdict.
+
+Independently evaluates six security dimensions (bytecode, upgrade authority, on-chain/external provenance, decoupled toolchain pins, build-time attack surface, and hermetic reproducibility), emits Pina-free reproduction steps (`requiresPina: false`), and optionally writes an SLSA v1.0 Verification Summary Attestation (`--emit-vsa`).
+
+Usage: pina verify program [OPTIONS] [PROGRAM_ID]
+
+Arguments:
+  [PROGRAM_ID]
+          Deployed program address. Conflicts with --buffer
+
+Options:
+      --buffer <ADDRESS>
+          Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with `PROGRAM_ID`
+
+      --cluster <CLUSTER>
+          Target Solana cluster alias or credential-free RPC URL. Defaults to `mainnet`
+          
+          [default: mainnet]
+
+      --mode <MODE>
+          Verification mode: `auto`, `rebuild`, `attestation`, or `inspect`
+          
+          [default: auto]
+
+      --witness <PUBKEY>
+          Third-party witness authority whose non-canonical PMP PDA should be checked (repeatable)
+
+      --attestation <FILE>
+          External `build-record` v2 (in-toto v1) or v1 JSON attestation file
+
+      --toolchain-catalog <FILE>
+          Optional Day-0 `toolchain-catalog` JSON file for custom toolchain recognition
+
+      --container-runtime <COMMAND>
+          Explicit container runtime binary (`docker` or `podman`) for hermetic rebuilds
+
+      --local-builder
+          Synthesize and build the deterministic builder image locally instead of pulling
+
+      --emit-vsa <FILE>
+          Emit an SLSA v1.0 Verification Summary Attestation (in-toto v1 JSON) to FILE
+
+      --sign-vsa <KEYPAIR>
+          Sign the emitted VSA inside a DSSE Ed25519 envelope using KEYPAIR
+
+      --json
+          Emit the strict `SemVer` Multidimensional Trust Verdict JSON (`verdict.v1.schema.json`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  pina verify program <PROGRAM_ID>
+  pina verify program <PROGRAM_ID> --cluster devnet --mode inspect --json
+  pina verify program --buffer <BUFFER_ADDRESS> --attestation ./record.json --json
+  pina verify program <PROGRAM_ID> --witness <AUTHORITY> --emit-vsa ./verdict.vsa.json
+
+Output and exit codes:
+  Exit 0: verified, partially_verified, or inspect mode without mismatch.
+  Exit 2: bytecode mismatch (rebuilt or attested hash differs from on-chain).
+  Exit 3: unverified (no matching provenance in non-inspect modes).
+  Exit 1: operational, RPC, validation, or forced-rebuild error.
+
+----- stderr -----

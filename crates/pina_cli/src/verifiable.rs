@@ -294,6 +294,12 @@ impl VerifiedBuildRecord {
 	pub fn v2(&self) -> Option<&crate::verify_builder::VerifiedBuildRecordV2> {
 		self.v2.as_deref()
 	}
+
+	/// `solana-verify` CLI version recorded in legacy v1 build manifests.
+	#[must_use]
+	pub(crate) fn solana_verify_version(&self) -> &str {
+		&self.manifest.solana_verify_version
+	}
 }
 
 struct CommandOutput {

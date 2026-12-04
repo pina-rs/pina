@@ -16,33 +16,33 @@ import { PRIVACY_POOL_PROGRAM_PROGRAM_ADDRESS } from "./programs";
  * Compute units `initialize` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const INITIALIZE_MEASURED_COMPUTE_UNITS = 12860;
+export const INITIALIZE_MEASURED_COMPUTE_UNITS = 12812;
 
 /**
  * Compute unit limit to request for a transaction carrying `initialize`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const INITIALIZE_COMPUTE_UNIT_LIMIT = 15800;
+export const INITIALIZE_COMPUTE_UNIT_LIMIT = 15700;
 
 /**
  * Compute units `setVerificationKey` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const SET_VERIFICATION_KEY_MEASURED_COMPUTE_UNITS = 4419;
+export const SET_VERIFICATION_KEY_MEASURED_COMPUTE_UNITS = 4412;
 
 /**
  * Compute unit limit to request for a transaction carrying `setVerificationKey`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const SET_VERIFICATION_KEY_COMPUTE_UNIT_LIMIT = 5700;
+export const SET_VERIFICATION_KEY_COMPUTE_UNIT_LIMIT = 5600;
 
 /**
  * Compute units `setCustodians` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const SET_CUSTODIANS_MEASURED_COMPUTE_UNITS = 185;
+export const SET_CUSTODIANS_MEASURED_COMPUTE_UNITS = 178;
 
 /**
  * Compute unit limit to request for a transaction carrying `setCustodians`: the
@@ -55,7 +55,7 @@ export const SET_CUSTODIANS_COMPUTE_UNIT_LIMIT = 600;
  * Compute units `registerRequester` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const REGISTER_REQUESTER_MEASURED_COMPUTE_UNITS = 196;
+export const REGISTER_REQUESTER_MEASURED_COMPUTE_UNITS = 189;
 
 /**
  * Compute unit limit to request for a transaction carrying `registerRequester`: the
@@ -68,7 +68,7 @@ export const REGISTER_REQUESTER_COMPUTE_UNIT_LIMIT = 600;
  * Compute units `deposit` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const DEPOSIT_MEASURED_COMPUTE_UNITS = 19040;
+export const DEPOSIT_MEASURED_COMPUTE_UNITS = 19005;
 
 /**
  * Compute unit limit to request for a transaction carrying `deposit`: the
@@ -81,20 +81,20 @@ export const DEPOSIT_COMPUTE_UNIT_LIMIT = 23200;
  * Compute units `withdraw` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const WITHDRAW_MEASURED_COMPUTE_UNITS = 105944;
+export const WITHDRAW_MEASURED_COMPUTE_UNITS = 105889;
 
 /**
  * Compute unit limit to request for a transaction carrying `withdraw`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const WITHDRAW_COMPUTE_UNIT_LIMIT = 127500;
+export const WITHDRAW_COMPUTE_UNIT_LIMIT = 127400;
 
 /**
  * Compute units `transfer` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const TRANSFER_MEASURED_COMPUTE_UNITS = 121814;
+export const TRANSFER_MEASURED_COMPUTE_UNITS = 121770;
 
 /**
  * Compute unit limit to request for a transaction carrying `transfer`: the
@@ -107,7 +107,7 @@ export const TRANSFER_COMPUTE_UNIT_LIMIT = 146500;
  * Compute units `requestDisclosure` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const REQUEST_DISCLOSURE_MEASURED_COMPUTE_UNITS = 17646;
+export const REQUEST_DISCLOSURE_MEASURED_COMPUTE_UNITS = 17613;
 
 /**
  * Compute unit limit to request for a transaction carrying `requestDisclosure`: the
@@ -120,7 +120,7 @@ export const REQUEST_DISCLOSURE_COMPUTE_UNIT_LIMIT = 21500;
  * Compute units `grantDisclosure` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const GRANT_DISCLOSURE_MEASURED_COMPUTE_UNITS = 122;
+export const GRANT_DISCLOSURE_MEASURED_COMPUTE_UNITS = 120;
 
 /**
  * Compute unit limit to request for a transaction carrying `grantDisclosure`: the
@@ -133,7 +133,7 @@ export const GRANT_DISCLOSURE_COMPUTE_UNIT_LIMIT = 500;
  * Compute units `challengeDisclosure` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const CHALLENGE_DISCLOSURE_MEASURED_COMPUTE_UNITS = 154;
+export const CHALLENGE_DISCLOSURE_MEASURED_COMPUTE_UNITS = 146;
 
 /**
  * Compute unit limit to request for a transaction carrying `challengeDisclosure`: the
@@ -146,7 +146,7 @@ export const CHALLENGE_DISCLOSURE_COMPUTE_UNIT_LIMIT = 500;
  * Compute units `resolveChallenge` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const RESOLVE_CHALLENGE_MEASURED_COMPUTE_UNITS = 145;
+export const RESOLVE_CHALLENGE_MEASURED_COMPUTE_UNITS = 138;
 
 /**
  * Compute unit limit to request for a transaction carrying `resolveChallenge`: the
@@ -159,7 +159,7 @@ export const RESOLVE_CHALLENGE_COMPUTE_UNIT_LIMIT = 500;
  * Compute units `approveDisclosure` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const APPROVE_DISCLOSURE_MEASURED_COMPUTE_UNITS = 561;
+export const APPROVE_DISCLOSURE_MEASURED_COMPUTE_UNITS = 529;
 
 /**
  * Compute unit limit to request for a transaction carrying `approveDisclosure`: the
@@ -172,7 +172,7 @@ export const APPROVE_DISCLOSURE_COMPUTE_UNIT_LIMIT = 1000;
  * Compute units `cancelDisclosure` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const CANCEL_DISCLOSURE_MEASURED_COMPUTE_UNITS = 95;
+export const CANCEL_DISCLOSURE_MEASURED_COMPUTE_UNITS = 94;
 
 /**
  * Compute unit limit to request for a transaction carrying `cancelDisclosure`: the
@@ -185,20 +185,20 @@ export const CANCEL_DISCLOSURE_COMPUTE_UNIT_LIMIT = 500;
  * Compute units `registerAsset` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const REGISTER_ASSET_MEASURED_COMPUTE_UNITS = 2349;
+export const REGISTER_ASSET_MEASURED_COMPUTE_UNITS = 2328;
 
 /**
  * Compute unit limit to request for a transaction carrying `registerAsset`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const REGISTER_ASSET_COMPUTE_UNIT_LIMIT = 3200;
+export const REGISTER_ASSET_COMPUTE_UNIT_LIMIT = 3100;
 
 /**
  * Compute units `depositToken` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const DEPOSIT_TOKEN_MEASURED_COMPUTE_UNITS = 20635;
+export const DEPOSIT_TOKEN_MEASURED_COMPUTE_UNITS = 20586;
 
 /**
  * Compute unit limit to request for a transaction carrying `depositToken`: the
@@ -211,14 +211,14 @@ export const DEPOSIT_TOKEN_COMPUTE_UNIT_LIMIT = 25100;
  * Compute units `withdrawToken` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const WITHDRAW_TOKEN_MEASURED_COMPUTE_UNITS = 92561;
+export const WITHDRAW_TOKEN_MEASURED_COMPUTE_UNITS = 92485;
 
 /**
  * Compute unit limit to request for a transaction carrying `withdrawToken`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const WITHDRAW_TOKEN_COMPUTE_UNIT_LIMIT = 111400;
+export const WITHDRAW_TOKEN_COMPUTE_UNIT_LIMIT = 111300;
 
 /**
  * Compute units `setPolicy` consumed in its most expensive recorded Surfpool
@@ -237,7 +237,7 @@ export const SET_POLICY_COMPUTE_UNIT_LIMIT = 500;
  * Compute units `verifyPolicy` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const VERIFY_POLICY_MEASURED_COMPUTE_UNITS = 80105;
+export const VERIFY_POLICY_MEASURED_COMPUTE_UNITS = 80107;
 
 /**
  * Compute unit limit to request for a transaction carrying `verifyPolicy`: the
@@ -250,14 +250,14 @@ export const VERIFY_POLICY_COMPUTE_UNIT_LIMIT = 96500;
  * Compute units `approveDisclosureSigned` consumed in its most expensive recorded Surfpool
  * simulation.
  */
-export const APPROVE_DISCLOSURE_SIGNED_MEASURED_COMPUTE_UNITS = 11183;
+export const APPROVE_DISCLOSURE_SIGNED_MEASURED_COMPUTE_UNITS = 11149;
 
 /**
  * Compute unit limit to request for a transaction carrying `approveDisclosureSigned`: the
  * measurement plus the project's margin and the cost of the compute budget
  * instructions.
  */
-export const APPROVE_DISCLOSURE_SIGNED_COMPUTE_UNIT_LIMIT = 13800;
+export const APPROVE_DISCLOSURE_SIGNED_COMPUTE_UNIT_LIMIT = 13700;
 
 /** The most compute units a transaction may request. */
 const MAX_COMPUTE_UNIT_LIMIT = 1400000;

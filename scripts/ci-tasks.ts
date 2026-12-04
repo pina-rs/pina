@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import {
 	accessSync,
 	constants as fsConstants,
+	copyFileSync,
+	cpSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -16,6 +18,7 @@ import {
 	rmSync,
 	symlinkSync,
 	unlinkSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import {
@@ -140,12 +143,14 @@ const RELEASE_SBF_OUT_DIR = "target/deploy";
 /**
  * `@blueshift-gg/quasar-svm` 0.1.12 is the newest published package. Its
  * native loader (0.1.5) rejects SBPF v3 ELFs with
- * `FailedToParse("invalid file header")`, and `QuasarSvmConfig` only toggles
- * bundled SPL programs. These are the programs `codama/tests/quasar-svm`
- * loads from disk. Program-e2e rebuilds them with `--arch v0` into a
- * separate directory. Release builds and the other e2e suites keep the v3
- * artifacts in `target/deploy`. Explicit `v0` is required: cargo-build-sbf
- * 4.4 and newer default to v3 when `--arch` is omitted.
+ * `FailedToParse("invalid file header")`, does not append the SIMD-0449
+ * trailing account-pointer table, and `QuasarSvmConfig` only toggles bundled
+ * SPL programs. These are the programs `codama/tests/quasar-svm` loads from
+ * disk. Program-e2e rebuilds isolated compatibility copies with `--arch v0`
+ * and `*_legacy!` entrypoints into a separate directory. Release builds and
+ * the other e2e suites keep the v3 SIMD-0449 artifacts in `target/deploy`.
+ * Explicit `v0` is required: cargo-build-sbf 4.4 and newer default to v3 when
+ * `--arch` is omitted.
  */
 const QUASAR_SVM_SBF_ARCH = "v0";
 export const QUASAR_SVM_SBF_OUT_DIR = "target/deploy-quasar-svm";
@@ -155,6 +160,25 @@ const QUASAR_SVM_SBF_MANIFESTS = [
 	"examples/staking_rewards_program/Cargo.toml",
 	"examples/vesting_program/Cargo.toml",
 ] as const;
+
+export function rewriteEntrypointToLegacy(source: string): string {
+	let replacements = 0;
+	const rewritten = source.replace(
+		/^([ \t]*)(dispatch_entrypoint|nostd_entrypoint_alloc|nostd_entrypoint)!\(/gmu,
+		(_match, indent: string, macroName: string) => {
+			replacements += 1;
+			return `${indent}${macroName}_legacy!(`;
+		},
+	);
+
+	if (replacements === 0) {
+		throw new Error(
+			"expected a default Pina entrypoint macro invocation to rewrite for legacy QuasarSVM compatibility",
+		);
+	}
+
+	return rewritten;
+}
 
 export function programE2eCargoBuildSbfArgs(input: {
 	toolsFlag: string;
@@ -1078,6 +1102,299 @@ function assertQuasarSvmProgram(manifest: string): void {
 	assertBuiltProgram(manifest);
 }
 
+function buildSimd0449SbfPrograms(
+	env: NodeJS.ProcessEnv,
+	toolsVersion: string,
+	outDir: string,
+	linuxBuildSbf: string | undefined,
+): void {
+	const counterDir = join(REPO_ROOT, "examples/counter_program");
+	const counterSource = readFileSync(join(counterDir, "src/lib.rs"), "utf8");
+	const originalMacro = "dispatch_entrypoint!(CounterInstruction);";
+	if (!counterSource.includes(originalMacro)) {
+		throw new Error(
+			`examples/counter_program/src/lib.rs no longer contains ${originalMacro}`,
+		);
+	}
+
+	const pinaPath = join(REPO_ROOT, "crates/pina").replaceAll("\\", "/");
+	const targetDir = join(REPO_ROOT, "target/sbf-simd0449");
+	const tempRoot = mkdtempSync(join(tmpdir(), "pina-simd0449-"));
+	mkdirSync(outDir, { recursive: true });
+
+	const variants: ReadonlyArray<{
+		name: string;
+		features: readonly string[];
+		source: string;
+		copyCounterAssets: boolean;
+	}> = [
+		{
+			name: "counter_dispatch_direct",
+			features: ["account-resize", "logs", "derive"],
+			source: counterSource,
+			copyCounterAssets: true,
+		},
+		{
+			name: "counter_nostd_direct",
+			features: ["account-resize", "logs", "derive"],
+			source: counterSource.replace(
+				originalMacro,
+				"nostd_entrypoint!(CounterInstruction::process_instruction);",
+			),
+			copyCounterAssets: true,
+		},
+		{
+			name: "counter_nostd_alloc_direct",
+			features: ["account-resize", "alloc", "logs", "derive"],
+			source: counterSource.replace(
+				originalMacro,
+				"nostd_entrypoint_alloc!(CounterInstruction::process_instruction);",
+			),
+			copyCounterAssets: true,
+		},
+		{
+			name: "counter_dispatch_legacy",
+			features: ["account-resize", "logs", "derive"],
+			source: counterSource.replace(
+				originalMacro,
+				"dispatch_entrypoint_legacy!(CounterInstruction);",
+			),
+			copyCounterAssets: true,
+		},
+		{
+			name: "counter_nostd_legacy",
+			features: ["account-resize", "logs", "derive"],
+			source: counterSource.replace(
+				originalMacro,
+				"nostd_entrypoint_legacy!(CounterInstruction::process_instruction);",
+			),
+			copyCounterAssets: true,
+		},
+		{
+			name: "counter_nostd_alloc_legacy",
+			features: ["account-resize", "alloc", "logs", "derive"],
+			source: counterSource.replace(
+				originalMacro,
+				"nostd_entrypoint_alloc_legacy!(CounterInstruction::process_instruction);",
+			),
+			copyCounterAssets: true,
+		},
+		{
+			name: "simd0449_aliasing_direct",
+			features: ["account-resize", "logs", "derive"],
+			source: `#![allow(missing_docs)]
+#![allow(clippy::inline_always)]
+#![no_std]
+
+use pina::*;
+
+declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+
+#[discriminator(entrypoint)]
+pub enum AliasInstruction {
+	TouchThree = 0,
+}
+
+#[derive(Accounts, Debug)]
+pub struct TouchThreeAccounts<'a> {
+	pub authority: &'a AccountView,
+	pub a: &'a mut AccountView,
+	pub b: &'a mut AccountView,
+	pub c: &'a mut AccountView,
+}
+
+impl<'a> ProcessAccountInfos<'a> for TouchThreeAccounts<'a> {
+	fn process(self, _data: &[u8]) -> ProgramResult {
+		let _ = (self.authority, self.a, self.b, self.c);
+		Ok(())
+	}
+}
+
+#[cfg(feature = "bpf-entrypoint")]
+pub mod entrypoint {
+	use super::*;
+
+	dispatch_entrypoint!(AliasInstruction);
+}
+`,
+			copyCounterAssets: false,
+		},
+	];
+
+	const sbfExecutable = linuxBuildSbf ??
+		findExecutable("cargo-build-sbf", env) ??
+		"cargo-build-sbf";
+
+	try {
+		for (const variant of variants) {
+			const pkgDir = join(tempRoot, variant.name);
+			mkdirSync(join(pkgDir, "src"), { recursive: true });
+			writeFileSync(join(pkgDir, "src/lib.rs"), variant.source);
+			copyFileSync(join(REPO_ROOT, "Cargo.lock"), join(pkgDir, "Cargo.lock"));
+
+			if (variant.copyCounterAssets) {
+				mkdirSync(join(pkgDir, "migrations"), { recursive: true });
+				copyFileSync(join(counterDir, "build.rs"), join(pkgDir, "build.rs"));
+				copyFileSync(
+					join(counterDir, "migrations/manifest.json"),
+					join(pkgDir, "migrations/manifest.json"),
+				);
+				copyFileSync(
+					join(counterDir, "migrations/publications.json"),
+					join(pkgDir, "migrations/publications.json"),
+				);
+			}
+
+			const featureList = variant.features
+				.map((feature) => `"${feature}"`)
+				.join(", ");
+			writeFileSync(
+				join(pkgDir, "Cargo.toml"),
+				`[package]
+name = "${variant.name}"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+bpf-entrypoint = []
+
+[dependencies]
+pina = { path = "${pinaPath}", features = [${featureList}] }
+
+[workspace]
+`,
+			);
+
+			const buildArgs = [
+				...(linuxBuildSbf !== undefined ? ["--skip-tools-install"] : []),
+				"--tools-version",
+				toolsVersion,
+				"--arch",
+				"v3",
+				"--manifest-path",
+				join(pkgDir, "Cargo.toml"),
+				"--sbf-out-dir",
+				outDir,
+				"--features",
+				"bpf-entrypoint",
+			];
+
+			run(sbfExecutable, buildArgs, {
+				env: { ...env, CARGO_TARGET_DIR: targetDir },
+			});
+			assertSbpfV3(join(outDir, `${variant.name}.so`));
+		}
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+}
+
+function extractPinaFeatures(manifestPath: string): string {
+	const manifest = readFileSync(manifestPath, "utf8");
+	const match = manifest.match(
+		/\[dependencies\][\s\S]*?^pina\s*=\s*\{[^}]*features\s*=\s*(\[[^\]]*\])/mu,
+	);
+	if (match?.[1] === undefined) {
+		throw new Error(
+			`could not extract pina dependency features from ${manifestPath}`,
+		);
+	}
+	return match[1];
+}
+
+function buildQuasarSvmLegacySbfPrograms(
+	env: NodeJS.ProcessEnv,
+	toolsVersion: string,
+	outDir: string,
+	linuxBuildSbf: string | undefined,
+): void {
+	const pinaPath = join(REPO_ROOT, "crates/pina").replaceAll("\\", "/");
+	const targetDir = join(REPO_ROOT, "target/sbf-quasar-svm");
+	const tempRoot = mkdtempSync(join(tmpdir(), "pina-quasar-svm-"));
+	mkdirSync(outDir, { recursive: true });
+
+	const sbfExecutable = linuxBuildSbf ??
+		findExecutable("cargo-build-sbf", env) ??
+		"cargo-build-sbf";
+
+	try {
+		for (const target of quasarSvmSbfTargets()) {
+			const manifestPath = join(REPO_ROOT, target.manifest);
+			const exampleDir = dirname(manifestPath);
+			const packageName = parseManifestPackageName(
+				readFileSync(manifestPath, "utf8"),
+			);
+			if (packageName === null) {
+				throw new Error(`missing package name in ${target.manifest}`);
+			}
+
+			const pkgDir = join(tempRoot, packageName);
+			mkdirSync(join(pkgDir, "src"), { recursive: true });
+
+			const originalSource = readFileSync(
+				join(exampleDir, "src/lib.rs"),
+				"utf8",
+			);
+			writeFileSync(
+				join(pkgDir, "src/lib.rs"),
+				rewriteEntrypointToLegacy(originalSource),
+			);
+			copyFileSync(join(REPO_ROOT, "Cargo.lock"), join(pkgDir, "Cargo.lock"));
+
+			const buildScript = join(exampleDir, "build.rs");
+			if (existsSync(buildScript)) {
+				copyFileSync(buildScript, join(pkgDir, "build.rs"));
+			}
+			const migrationsDir = join(exampleDir, "migrations");
+			if (existsSync(migrationsDir)) {
+				cpSync(migrationsDir, join(pkgDir, "migrations"), { recursive: true });
+			}
+
+			const features = extractPinaFeatures(manifestPath);
+			writeFileSync(
+				join(pkgDir, "Cargo.toml"),
+				`[package]
+name = "${packageName}"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+bpf-entrypoint = []
+
+[dependencies]
+pina = { path = "${pinaPath}", features = ${features} }
+
+[workspace]
+`,
+			);
+
+			const buildArgs = programE2eCargoBuildSbfArgs({
+				toolsFlag: "--skip-tools-install",
+				toolsVersion,
+				arch: QUASAR_SVM_SBF_ARCH,
+				manifest: join(pkgDir, "Cargo.toml"),
+				outDir,
+				features: target.features,
+			});
+
+			run(sbfExecutable, buildArgs, {
+				env: { ...env, CARGO_TARGET_DIR: targetDir },
+			});
+			assertQuasarSvmProgram(target.manifest);
+		}
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+}
+
 function buildProgramE2eSbfTargets(
 	env: NodeJS.ProcessEnv,
 	targets: ReadonlyArray<(typeof PROGRAM_E2E_SBF_TARGETS)[number]>,
@@ -1160,6 +1477,7 @@ function taskTestProgramE2e(): void {
 	]);
 
 	const env = ensureHomeOutsideRepo(process.env);
+	const toolsVersion = env.SBF_TOOLS_VERSION ?? SBF_TOOLS_VERSION_DEFAULT;
 
 	buildProgramE2eSbfTargets(
 		env,
@@ -1168,6 +1486,12 @@ function taskTestProgramE2e(): void {
 		RELEASE_SBF_OUT_DIR,
 		assertBuiltProgram,
 	);
+
+	const linuxBuildSbf = process.platform === "linux"
+		? resolveLinuxCargoBuildSbf(env, toolsVersion).executable
+		: undefined;
+	const simd0449OutDir = join(REPO_ROOT, "target/deploy/simd-0449");
+	buildSimd0449SbfPrograms(env, toolsVersion, simd0449OutDir, linuxBuildSbf);
 
 	run(
 		"cargo",
@@ -1238,6 +1562,22 @@ function taskTestProgramE2e(): void {
 		{ env: sbfEnv },
 	);
 
+	run(
+		"cargo",
+		[
+			"test",
+			"--locked",
+			"-p",
+			"counter_program",
+			"--test",
+			"simd_0449",
+			"--",
+			"--include-ignored",
+			"--nocapture",
+		],
+		{ env: { ...env, SBF_OUT_DIR: simd0449OutDir } },
+	);
+
 	const litesvmDir = join(REPO_ROOT, "codama/tests/litesvm");
 	run("pnpm", ["--dir", litesvmDir, "install", "--frozen-lockfile"], { env });
 	run(
@@ -1252,12 +1592,11 @@ function taskTestProgramE2e(): void {
 	);
 
 	const quasarOutDir = join(REPO_ROOT, QUASAR_SVM_SBF_OUT_DIR);
-	buildProgramE2eSbfTargets(
+	buildQuasarSvmLegacySbfPrograms(
 		env,
-		quasarSvmSbfTargets(),
-		QUASAR_SVM_SBF_ARCH,
+		toolsVersion,
 		quasarOutDir,
-		assertQuasarSvmProgram,
+		linuxBuildSbf,
 	);
 
 	const quasarSvmDir = join(REPO_ROOT, "codama/tests/quasar-svm");

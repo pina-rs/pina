@@ -106,6 +106,8 @@ impl RemoteCluster {
 			.args([
 				"start",
 				"--offline",
+				"--feature",
+				"ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK",
 				"--no-tui",
 				"--no-studio",
 				"--no-deploy",

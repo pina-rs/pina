@@ -100,7 +100,11 @@ async function createSubmitter(surfnet: Surfnet): Promise<{
 async function withSurfnet(
 	operation: (surfnet: Surfnet) => Promise<void>,
 ): Promise<void> {
-	const surfnet = Surfnet.start();
+	const surfnet = Surfnet.startWithConfig({
+		offline: true,
+		blockProductionMode: "transaction",
+		enableFeatures: ["ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK"],
+	});
 
 	try {
 		surfnet.deploy({

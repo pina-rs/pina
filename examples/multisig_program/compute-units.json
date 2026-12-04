@@ -1,66 +1,66 @@
 {
 	"schemaVersion": 1,
 	"measurement": "surfpool-simulation-max",
-	"artifactSha256": "185fa8c0737abe9b6fdaf93bfb59d862306a11ec1dda7854b0cf0e9455f88ae2",
+	"artifactSha256": "27d306a5a01bf1a4d820bf2fb92f02b42a1f6af689cffb830da434254f55062c",
 	"instructions": {
 		"configAuthorityExecute": {
-			"computeUnits": 2317,
+			"computeUnits": 2289,
 			"samples": 2
 		},
 		"configExecute": {
-			"computeUnits": 7751,
+			"computeUnits": 7711,
 			"samples": 9
 		},
 		"configInitialize": {
-			"computeUnits": 2155,
+			"computeUnits": 2144,
 			"samples": 2
 		},
 		"configUpdate": {
-			"computeUnits": 519,
+			"computeUnits": 517,
 			"samples": 2
 		},
 		"multisigCreate": {
-			"computeUnits": 2908,
+			"computeUnits": 2865,
 			"samples": 14
 		},
 		"proposalActivate": {
-			"computeUnits": 2128,
+			"computeUnits": 2115,
 			"samples": 18
 		},
 		"proposalApprove": {
-			"computeUnits": 2152,
+			"computeUnits": 2141,
 			"samples": 29
 		},
 		"proposalApproveSigned": {
-			"computeUnits": 81872,
+			"computeUnits": 81861,
 			"samples": 3
 		},
 		"proposalCancel": {
-			"computeUnits": 2105,
+			"computeUnits": 2092,
 			"samples": 1
 		},
 		"proposalClose": {
-			"computeUnits": 1501,
+			"computeUnits": 1489,
 			"samples": 2
 		},
 		"proposalCreate": {
-			"computeUnits": 5984,
+			"computeUnits": 5908,
 			"samples": 21
 		},
 		"proposalReject": {
-			"computeUnits": 2175,
+			"computeUnits": 2164,
 			"samples": 3
 		},
 		"proposalRevoke": {
-			"computeUnits": 2152,
+			"computeUnits": 2141,
 			"samples": 1
 		},
 		"spendingLimitUse": {
-			"computeUnits": 4050,
+			"computeUnits": 4000,
 			"samples": 4
 		},
 		"vaultExecute": {
-			"computeUnits": 4997,
+			"computeUnits": 4964,
 			"samples": 3
 		}
 	}

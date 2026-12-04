@@ -11,7 +11,7 @@
 pub const MULTISIG_CREATE_DISCRIMINATOR: u8 = 2u8;
 /// Compute units `MultisigCreate` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const MULTISIG_CREATE_MEASURED_COMPUTE_UNITS: u32 = 2908;
+pub const MULTISIG_CREATE_MEASURED_COMPUTE_UNITS: u32 = 2865;
 /// Compute unit limit to request for a transaction carrying `MultisigCreate`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to

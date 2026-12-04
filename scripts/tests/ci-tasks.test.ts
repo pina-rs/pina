@@ -14,6 +14,7 @@ import {
 	QUASAR_SVM_SBF_OUT_DIR,
 	quasarSvmSbfTargets,
 	REPO_ROOT,
+	rewriteEntrypointToLegacy,
 } from "../ci-tasks.ts";
 
 test("parseManifestPackageName extracts package names from Cargo manifests", () => {
@@ -134,6 +135,29 @@ test("quasar-svm program-e2e builds stay on SBPF v0 and out of target/deploy", (
 	assert.notEqual(
 		quasar[quasar.indexOf("--sbf-out-dir") + 1],
 		release[release.indexOf("--sbf-out-dir") + 1],
+	);
+});
+
+test("rewriteEntrypointToLegacy rewrites default macro calls and ignores comments", () => {
+	assert.equal(
+		rewriteEntrypointToLegacy(
+			"// `nostd_entrypoint!()` in a comment\n\tdispatch_entrypoint!(EscrowInstruction);\n",
+		),
+		"// `nostd_entrypoint!()` in a comment\n\tdispatch_entrypoint_legacy!(EscrowInstruction);\n",
+	);
+	assert.equal(
+		rewriteEntrypointToLegacy("    nostd_entrypoint!(process_instruction);\n"),
+		"    nostd_entrypoint_legacy!(process_instruction);\n",
+	);
+	assert.equal(
+		rewriteEntrypointToLegacy(
+			"\tnostd_entrypoint_alloc!(process_instruction);\n",
+		),
+		"\tnostd_entrypoint_alloc_legacy!(process_instruction);\n",
+	);
+	assert.throws(
+		() => rewriteEntrypointToLegacy("// no entrypoint macro here\n"),
+		/legacy QuasarSVM compatibility/u,
 	);
 });
 

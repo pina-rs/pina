@@ -19,17 +19,19 @@ Commands:
   check
           Compare a local SBF executable with a deployed program or buffer
   record
-          Build from an immutable repository revision and record verification metadata
+          Anchor a verified build record on-chain (or export an unsigned transaction)
   submit
-          Submit an existing on-chain verification record to the mainnet remote verifier
+          Submit an existing on-chain verification PDA to a remote verification API
   status
-          Read the mainnet remote-verifier status for a program
+          Read the remote-verifier status for a program
   schema
           Print or list versioned JSON Schemas (Draft 2020-12) for verification documents
   audit-build
           Audit the compile-time attack surface of a program without executing any code
   toolchains
           List pinned `anza-xyz/platform-tools` archives and Agave toolchain mappings
+  program
+          Verify a deployed program or buffer and emit a Multidimensional Trust Verdict
   help
           Print this message or the help of the given subcommand(s)
 

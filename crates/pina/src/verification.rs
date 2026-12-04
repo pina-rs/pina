@@ -426,3 +426,180 @@ fn quick_cpi_handle_conversion_preserves_order_and_privileges() {
 	assert!(!accounts[2].is_writable);
 	assert!(!accounts[2].is_signer);
 }
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn quick_has_no_duplicates_ascending_implies_pairwise_distinct() {
+	let mut pool = [
+		StoredAccount::new(Address::new_from_array([1; 32])),
+		StoredAccount::new(Address::new_from_array([2; 32])),
+		StoredAccount::new(Address::new_from_array([3; 32])),
+		StoredAccount::new(Address::new_from_array([4; 32])),
+	];
+	for account in &mut pool {
+		account.header.is_writable = u8::from(kani::any::<bool>());
+	}
+	let views_pool = [
+		pool[0].view(),
+		pool[1].view(),
+		pool[2].view(),
+		pool[3].view(),
+	];
+
+	let len: usize = kani::any();
+	kani::assume(len <= 4);
+	let mut selected = [views_pool[0]; 4];
+	let mut i = 0;
+	while i < len {
+		let pick: usize = kani::any();
+		kani::assume(pick < 4);
+		selected[i] = views_pool[pick];
+		i += 1;
+	}
+
+	let slice = &selected[..len];
+	let dup_flags = crate::entry::scan_direct_dup_flags(slice);
+	if (dup_flags & crate::entry::DUP_ANY_MASK) == 0 {
+		assert!(crate::entry::has_no_duplicates_ascending(slice));
+		let mut a = 0;
+		while a < len {
+			let mut b = a + 1;
+			while b < len {
+				assert!(slice[a] != slice[b]);
+				b += 1;
+			}
+			a += 1;
+		}
+	}
+	if (dup_flags & crate::entry::DUP_WRITABLE_MASK) == 0 {
+		let mut a = 0;
+		while a < len {
+			let mut b = a + 1;
+			while b < len {
+				if slice[a].is_writable() && slice[b].is_writable() {
+					assert!(slice[a] != slice[b]);
+				}
+				b += 1;
+			}
+			a += 1;
+		}
+	}
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn quick_direct_mut_precheck_k1_k2_matches_pairwise_validator() {
+	let mut pool = [
+		StoredAccount::new(Address::new_from_array([1; 32])),
+		StoredAccount::new(Address::new_from_array([2; 32])),
+		StoredAccount::new(Address::new_from_array([3; 32])),
+	];
+	for account in &mut pool {
+		account.header.is_writable = u8::from(kani::any::<bool>());
+	}
+	let views_pool = [pool[0].view(), pool[1].view(), pool[2].view()];
+	let mut table = [views_pool[0]; 3];
+	for slot in &mut table {
+		let pick: usize = kani::any();
+		kani::assume(pick < 3);
+		*slot = views_pool[pick];
+	}
+
+	if kani::any::<bool>() {
+		// K = 1 (`MUT_MASK = 0b010`)
+		let expected = crate::entry::direct_validate_mut_aliasing_64_status(&table, 0b010);
+		let actual = crate::entry::validate_exact_direct_inline::<0b010>(&table);
+		assert_eq!(actual, expected);
+	} else {
+		// K = 2 (`MUT_MASK = 0b101`)
+		let expected = crate::entry::direct_validate_mut_aliasing_64_status(&table, 0b101);
+		let actual = crate::entry::validate_exact_direct_inline::<0b101>(&table);
+		assert_eq!(actual, expected);
+	}
+}
+
+#[kani::proof]
+#[kani::unwind(5)]
+fn quick_direct_mut_precheck_k3_matches_pairwise_validator() {
+	let mut pool = [
+		StoredAccount::new(Address::new_from_array([1; 32])),
+		StoredAccount::new(Address::new_from_array([2; 32])),
+		StoredAccount::new(Address::new_from_array([3; 32])),
+	];
+	for account in &mut pool {
+		account.header.is_writable = u8::from(kani::any::<bool>());
+	}
+	let views_pool = [pool[0].view(), pool[1].view(), pool[2].view()];
+	let mut table = [views_pool[0]; 3];
+	for slot in &mut table {
+		let pick: usize = kani::any();
+		kani::assume(pick < 3);
+		*slot = views_pool[pick];
+	}
+
+	let expected = crate::entry::direct_validate_mut_aliasing_64_status(&table, 0b111);
+	let actual = crate::entry::validate_exact_direct_inline::<0b111>(&table);
+	assert_eq!(actual, expected);
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn quick_direct_mut_precheck_k4_matches_pairwise_validator() {
+	let mut pool = [
+		StoredAccount::new(Address::new_from_array([1; 32])),
+		StoredAccount::new(Address::new_from_array([2; 32])),
+		StoredAccount::new(Address::new_from_array([3; 32])),
+		StoredAccount::new(Address::new_from_array([4; 32])),
+	];
+	for account in &mut pool {
+		account.header.is_writable = u8::from(kani::any::<bool>());
+	}
+	let views_pool = [
+		pool[0].view(),
+		pool[1].view(),
+		pool[2].view(),
+		pool[3].view(),
+	];
+	let mut table = [views_pool[0]; 4];
+	for slot in &mut table {
+		let pick: usize = kani::any();
+		kani::assume(pick < 4);
+		*slot = views_pool[pick];
+	}
+
+	let expected = crate::entry::direct_validate_mut_aliasing_64_status(&table, 0b1111);
+	let actual = crate::entry::validate_exact_direct_inline::<0b1111>(&table);
+	assert_eq!(actual, expected);
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+fn quick_direct_mut_precheck_k5_shared_matches_pairwise_validator() {
+	let mut pool = [
+		StoredAccount::new(Address::new_from_array([1; 32])),
+		StoredAccount::new(Address::new_from_array([2; 32])),
+		StoredAccount::new(Address::new_from_array([3; 32])),
+		StoredAccount::new(Address::new_from_array([4; 32])),
+		StoredAccount::new(Address::new_from_array([5; 32])),
+	];
+	for account in &mut pool {
+		account.header.is_writable = u8::from(kani::any::<bool>());
+	}
+	let views_pool = [
+		pool[0].view(),
+		pool[1].view(),
+		pool[2].view(),
+		pool[3].view(),
+		pool[4].view(),
+	];
+	let mut table = [views_pool[0]; 5];
+	for slot in &mut table {
+		let pick: usize = kani::any();
+		kani::assume(pick < 5);
+		*slot = views_pool[pick];
+	}
+
+	let expected = crate::entry::direct_validate_mut_aliasing_64_status(&table, 0b1_1111);
+	let actual = crate::entry::precheck_direct_mut_64_shared(&mut table, 0b1_1111);
+	assert_eq!(actual, expected);
+}

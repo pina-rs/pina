@@ -11,7 +11,7 @@
 pub const DEPOSIT_TOKEN_DISCRIMINATOR: u8 = 14u8;
 /// Compute units `DepositToken` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const DEPOSIT_TOKEN_MEASURED_COMPUTE_UNITS: u32 = 20635;
+pub const DEPOSIT_TOKEN_MEASURED_COMPUTE_UNITS: u32 = 20586;
 /// Compute unit limit to request for a transaction carrying `DepositToken`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to

@@ -226,16 +226,57 @@ The first two routes' walks are inlined; `escrow_program` and `staking_rewards_p
 
 A large router can still come out larger, because every route parses its own fixed-length struct where the old router's identical parsing code merged. `multisig_program`, with twenty routes, measured 1,448 bytes larger, so it keeps `nostd_entrypoint!`. Measure both entrypoints on a program with many routes before switching.
 
-## Bound the entrypoint account array
+## Direct account pointers (SIMD-0449)
 
-`nostd_entrypoint!` accepts a second argument: the size of the account array the entrypoint deserializes into (the default is `pinocchio::MAX_TX_ACCOUNTS`, 255). Pinocchio's deserializer walks accounts five at a time and then copies the remaining one to four through an unrolled match. With five or fewer slots, the five-account loop can never run, so it disappears from the program. With more slots the loop stays, and a bounded array adds a second loop that skips accounts past the array, so the program grows instead.
+[SIMD-0449](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0449-direct-account-pointers-in-program-input.md) (feature gate `ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) appends an 8-byte-aligned array of account pointers after the 32-byte program ID in the entrypoint input buffer. All three default Pina entrypoint macros slice that pointer table directly instead of walking serialized account records into a stack array:
+
+```rust,ignore
+dispatch_entrypoint!(CounterInstruction);
+// or, without a generated router:
+nostd_entrypoint!(process_instruction);
+nostd_entrypoint_alloc!(process_instruction);
+```
+
+Programs that must deploy to pre-SIMD-0449 runtimes can opt into the legacy record-walking fallbacks:
+
+```rust,ignore
+dispatch_entrypoint_legacy!(CounterInstruction);
+nostd_entrypoint_legacy!(process_instruction);
+nostd_entrypoint_alloc_legacy!(process_instruction);
+```
+
+Because there is no entrypoint account array on the default SIMD-0449 path, `nostd_entrypoint!` and `nostd_entrypoint_alloc!` need no `MAX_ACCOUNTS` capacity argument (a two-argument form is still accepted for source compatibility and ignored) and free up to 2,040 bytes of entrypoint stack frame (`255 × 8` bytes). On programs without the `account-resize` feature, the entrypoint touches zero per-account metadata before dispatching. With `account-resize` enabled, it still copies each account's initial data length into `RuntimeAccount::padding` so `AccountView::resize` can track growth.
+
+Measured on SBPF v3 with fat LTO (Mollusk 0.16.4 for fixtures, Surfpool 1.8.0 for workspace examples):
+
+| Program                       | `account-resize` | Legacy entrypoint | Default SIMD-0449 | Δ size | Runtime CU delta |
+| ----------------------------- | ---------------- | ----------------: | ----------------: | -----: | ---------------: |
+| hello fixture (`dispatch`)    | off              |             1,560 |               912 |   −648 |                0 |
+| counter fixture (`dispatch`)  | off              |             5,384 |             4,256 | −1,128 |        −4 to −12 |
+| vault fixture (`dispatch`)    | off              |             9,360 |             7,864 | −1,496 |        −3 to −12 |
+| treasury fixture (`dispatch`) | off              |            23,400 |            22,312 | −1,088 |        0 to −106 |
+| `hello_solana_program`        | on               |             2,416 |               936 | −1,480 |              −10 |
+| `counter_program`             | on               |             7,704 |             7,488 |   −216 |         −2 to −6 |
+| `migrations_program`          | on               |            34,440 |            33,768 |   −672 |       −15 to −44 |
+| `escrow_program`              | on               |            34,688 |            34,672 |    −16 |       −16 to −29 |
+| `staking_rewards_program`     | on               |            45,056 |            45,056 |      0 |       −12 to −36 |
+| `privacy_pool_program`        | on               |           104,376 |           101,888 | −2,488 |        −2 to −29 |
+| `multisig_program`            | on               |           140,056 |           137,688 | −2,368 |       −11 to −68 |
+
+Single-account `dispatch_entrypoint!` routes read the lone account directly at `r1 + 8` without computing the trailing pointer-table offset, zero-account routes skip pointer resolution completely, and exact routes with up to four accounts fuse `RuntimeAccount::padding` initialization with writability and pointer-monotonicity checks so small routes stay fast while larger routers share a single out-of-line validator. Programs that enable `account-resize` without resizing any account (like `escrow_program`) still pay the `padding` initialization loop; disabling `account-resize` removes it completely.
+
+> **Runtime requirement:** Default `nostd_entrypoint!`, `nostd_entrypoint_alloc!`, and `dispatch_entrypoint!` require both SIMD-0321 and SIMD-0449 (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`). SIMD-0449 is active on mainnet-beta (since epoch 1102), devnet (epoch 1099), testnet (epoch 981), and Mollusk 0.16.4+. Surfpool 1.8.0 offline mode disables SIMD-0449 by default and requires `--feature ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK` (`pina_test` and `pina dev` pass it automatically); running a default SIMD-0449 binary on a runtime without SIMD-0449 faults reading past the program ID. Use `*_legacy!` when targeting older runtimes.
+
+## Bound the legacy entrypoint account array
+
+`nostd_entrypoint_legacy!` (and `nostd_entrypoint_alloc_legacy!`) accepts a second argument: the size of the account array the legacy record-walking entrypoint deserializes into (the default is `pinocchio::MAX_TX_ACCOUNTS`, 255). (The default SIMD-0449 `nostd_entrypoint!` allocates no stack array, so this trade-off applies only to the legacy fallback.) Pinocchio's legacy deserializer walks accounts five at a time and then copies the remaining one to four through an unrolled match. With five or fewer slots, the five-account loop can never run, so it disappears from the program. With more slots the loop stays, and a bounded array adds a second loop that skips accounts past the array, so the program grows instead.
 
 The loader does not reject accounts beyond the array; it skips them. An array sized to exactly the widest instruction therefore hides an extra trailing account from `finish_exact`, and an over-supplied instruction that pina would otherwise reject with `TooManyAccountKeys` runs instead. The safe bound is one slot larger: the spare slot keeps the first extra account visible, so every instruction whose accounts struct ends with `finish_exact` still rejects it, however many extras follow.
 
-`#[discriminator(entrypoint)]` computes that bound as `ENTRYPOINT_ACCOUNT_CAPACITY`: one more than the most accounts any route accepts, which is each accounts struct's `ACCOUNT_LIMIT` and the reserved `Migrate` route's slot count. A route that accepts any number of accounts makes it the full 255: a struct with a `#[pina(remaining)]` slice, directly or through a nested account group, and a hand-written parser that declares no limit. The declared `ACCOUNT_BOUND`, which counts a trailing slice as one slot, is not a limit, so the capacity never uses it. Pass the capacity as the second argument when it is five or less:
+`#[discriminator(entrypoint)]` computes that bound as `ENTRYPOINT_ACCOUNT_CAPACITY`: one more than the most accounts any route accepts, which is each accounts struct's `ACCOUNT_LIMIT` and the reserved `Migrate` route's slot count. A route that accepts any number of accounts makes it the full 255: a struct with a `#[pina(remaining)]` slice, directly or through a nested account group, and a hand-written parser that declares no limit. The declared `ACCOUNT_BOUND`, which counts a trailing slice as one slot, is not a limit, so the capacity never uses it. Pass the capacity as the second argument when using `nostd_entrypoint_legacy!` and the capacity is five or less:
 
 ```rust,ignore
-nostd_entrypoint!(
+nostd_entrypoint_legacy!(
 	CounterInstruction::process_instruction,
 	CounterInstruction::ENTRYPOINT_ACCOUNT_CAPACITY
 );

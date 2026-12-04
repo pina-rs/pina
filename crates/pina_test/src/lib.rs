@@ -2186,7 +2186,10 @@ mod tests {
 			airdrop_lamports: crate::surfnet::TEST_PAYER_AIRDROP_LAMPORTS,
 			genesis_hash: Some(genesis),
 			tpu_quic_port_ephemeral: true,
-			features: &[SIMD_0512_SHA512_SYSCALL_FEATURE],
+			features: &[
+				crate::surfnet::SIMD_0449_FEATURE_ID,
+				SIMD_0512_SHA512_SYSCALL_FEATURE,
+			],
 			directory,
 			ready_timeout: std::time::Duration::from_secs(5),
 		};
@@ -2228,6 +2231,8 @@ mod tests {
 				"--genesis-hash",
 				&genesis.to_string(),
 				"--feature",
+				crate::surfnet::SIMD_0449_FEATURE_ID,
+				"--feature",
 				SIMD_0512_SHA512_SYSCALL_FEATURE,
 				"--log-path",
 				&directory.join("logs").to_string_lossy(),
@@ -2262,7 +2267,7 @@ mod tests {
 			crate::surfnet::SurfpoolCapabilities::default()
 		);
 		assert_eq!(
-			crate::surfnet::parse_capabilities("usage: surfpool start", ""),
+			crate::surfnet::parse_capabilities("usage: surfpool start --features-all", ""),
 			crate::surfnet::SurfpoolCapabilities::default()
 		);
 

@@ -109,6 +109,9 @@ pub(crate) struct SurfnetLaunch<'a> {
 	pub(crate) executable: &'a OsStr,
 	pub(crate) fork_url: &'a str,
 	pub(crate) ports: SurfnetPorts,
+	/// Pass `--tpu-quic-port 0` on Surfpool 1.8+ so concurrent Surfpool
+	/// instances never collide on UDP port 8004.
+	pub(crate) tpu_quic_port_ephemeral: bool,
 	/// Private scratch directory: Surfpool's working directory and log home.
 	pub(crate) directory: &'a Path,
 	pub(crate) ready_timeout: Duration,
@@ -246,6 +249,10 @@ fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 		"manual",
 		"--airdrop-amount",
 		"0",
+		"--feature",
+		crate::workflow::SIMD_0449_FEATURE_ID,
+		"--feature",
+		crate::workflow::SIMD_0512_FEATURE_ID,
 	]
 	.into_iter()
 	.map(OsString::from)
@@ -260,8 +267,11 @@ fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 		arguments.push(OsString::from(port.to_string()));
 	}
 
-	arguments.push(OsString::from("--tpu-quic-port"));
-	arguments.push(OsString::from("0"));
+	if launch.tpu_quic_port_ephemeral {
+		arguments.push(OsString::from("--tpu-quic-port"));
+		arguments.push(OsString::from("0"));
+	}
+
 	arguments.push(OsString::from("--log-path"));
 	arguments.push(launch.directory.join("logs").into_os_string());
 	arguments

@@ -10,9 +10,9 @@ info:
 success: true
 exit_code: 0
 ----- stdout -----
-Build from an immutable repository revision and record verification metadata.
+Anchor a verified build record on-chain (or export an unsigned transaction).
 
-This writes on-chain state after the official repository build matches the deployed executable. The authority signs and pays transaction fees because solana-verify 0.5.2 does not support a separate payer.
+By default, Pina verifies that the build record's executable hash matches the deployed program over JSON-RPC and writes a compact, zlib-compressed `pina-verify` witness to Solana's Program Metadata Program without requiring `solana-verify` or Node.js. Supports separate `--payer`, `--priority-fee`, third-party `--non-canonical` witnesses, legacy `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass `--solana-verify` on `pina verify` to use the legacy `solana-verify 0.5.2` repository-rebuild flow instead.
 
 Usage: pina verify record [OPTIONS] --program-id <ADDRESS> --cluster <CLUSTER> --build-record <FILE>
 
@@ -27,7 +27,21 @@ Options:
           Content-addressed record produced by `pina build --verify`
 
       --authority <KEYPAIR>
-          Upgrade-authority keypair. It also pays fees with solana-verify 0.5.2
+          Authority keypair (upgrade authority for canonical records, or auditor key for --non-canonical)
+
+      --payer <KEYPAIR>
+          Optional separate fee-payer keypair (native PMP mode only; defaults to --authority)
+
+      --priority-fee <MICRO_LAMPORTS>
+          Priority fee in microlamports per compute unit (native mode only)
+          
+          [default: 0]
+
+      --non-canonical
+          Write a third-party non-canonical Program Metadata witness PDA (`[program, authority, seed]`)
+
+      --compat <BACKEND>
+          On-chain anchor protocol: `pmp` (default) or `otter-verify` (legacy compatibility)
 
       --export [<AUTHORITY>]
           Export without submitting. Optionally provide a public authority address
@@ -44,6 +58,9 @@ Options:
       --acknowledge-mainnet
           Acknowledge submission to mainnet or an unknown remote endpoint
 
+      --json
+          Emit the anchoring outcome as structured JSON (native mode only)
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -54,19 +71,23 @@ Examples:
 
   pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
-    --authority ./upgrade-authority.json --yes --acknowledge-mainnet
+    --authority ./upgrade-authority.json --payer ./fee-payer.json \
+    --priority-fee 10000 --yes --acknowledge-mainnet
 
   pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --export <MULTISIG_ADDRESS> --output ./verification.tx \
     --export-encoding base64
 
+  pina verify record --program-id <ADDRESS> --cluster devnet \
+    --build-record ./target/pina/verifiable/my_program-<HASH>.json \
+    --authority ./auditor.json --non-canonical --yes
+
 Safety:
   The build record binds the validated artifact hash to its public repository,
-  full revision, build paths, library, and Cargo features. Interactive recording
+  full revision, toolchain pins, and Cargo inputs. Interactive recording
   requires typing `record`; automation requires --yes. Submissions to mainnet and
   unknown remote RPC origins additionally require --acknowledge-mainnet. Export
-  never submits or rebuilds the repository; remote verification begins only after
-  the exported transaction is submitted. Export does not require that acknowledgement.
+  never submits a transaction and does not require that acknowledgement.
 
 ----- stderr -----

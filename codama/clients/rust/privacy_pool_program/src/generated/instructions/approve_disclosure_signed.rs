@@ -16,12 +16,12 @@
 pub const APPROVE_DISCLOSURE_SIGNED_DISCRIMINATOR: u8 = 18u8;
 /// Compute units `ApproveDisclosureSigned` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const APPROVE_DISCLOSURE_SIGNED_MEASURED_COMPUTE_UNITS: u32 = 11183;
+pub const APPROVE_DISCLOSURE_SIGNED_MEASURED_COMPUTE_UNITS: u32 = 11149;
 /// Compute unit limit to request for a transaction carrying `ApproveDisclosureSigned`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to
 /// `set_compute_unit_limit_instruction`.
-pub const APPROVE_DISCLOSURE_SIGNED_COMPUTE_UNIT_LIMIT: u32 = 13800;
+pub const APPROVE_DISCLOSURE_SIGNED_COMPUTE_UNIT_LIMIT: u32 = 13700;
 
 /// Accounts.
 #[derive(Clone, Debug)]

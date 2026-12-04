@@ -40,13 +40,21 @@ use tempfile::TempDir;
 /// The pinned Surfpool CLI release version supported by `pina_test`.
 pub const SURFPOOL_VERSION: &str = "1.8.0";
 
+/// Feature gate ID for SIMD-0449 (direct account pointers in program input).
+///
+/// Surfpool's offline mode leaves this feature disabled by default through
+/// v1.8.0, so `pina_test` activates it via `--feature` whenever the Surfpool
+/// CLI supports that flag.
+pub(crate) const SIMD_0449_FEATURE_ID: &str = "ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK";
+
 /// Feature-gate address for SIMD-0512 (`sol_sha512` syscall), active on Solana
 /// mainnet since epoch 1103 and enabled explicitly on offline Surfpool
 /// instances when `--feature` is available.
 pub const SIMD_0512_SHA512_SYSCALL_FEATURE: &str = "s512oDwgx8hjMnaQjXfqqrZroVj4HvC6TkN3iSSWXCh";
 
 /// Default SVM feature gates activated on every offline Surfpool instance.
-const DEFAULT_SURFPOOL_FEATURES: &[&str] = &[SIMD_0512_SHA512_SYSCALL_FEATURE];
+const DEFAULT_SURFPOOL_FEATURES: &[&str] =
+	&[SIMD_0449_FEATURE_ID, SIMD_0512_SHA512_SYSCALL_FEATURE];
 
 /// Environment variable overriding the Surfpool CLI executable path.
 pub const PINA_SURFPOOL_ENV: &str = "PINA_SURFPOOL";
@@ -745,8 +753,9 @@ fn has_cli_flag(text: &str, flag: &str) -> bool {
 /// - `--studio-port`: allocated even with `--no-studio` because Surfpool 1.6+
 ///   still binds the studio listener.
 /// - `--db :memory:`: avoids writing persistent SQLite files to disk.
-/// - `--feature`: activates required mainnet feature gates (such as SIMD-0512
-///   `sol_sha512`) not yet included in `LiteSVM`'s baked-in feature set.
+/// - `--feature`: activates required mainnet feature gates (such as SIMD-0449
+///   direct account pointers and SIMD-0512 `sol_sha512`) not yet included in
+///   `LiteSVM`'s baked-in feature set.
 pub(crate) fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 	let mut arguments: Vec<OsString> = [
 		"start",

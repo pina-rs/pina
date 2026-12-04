@@ -11,12 +11,12 @@
 pub const PROPOSAL_CLOSE_DISCRIMINATOR: u8 = 14u8;
 /// Compute units `ProposalClose` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const PROPOSAL_CLOSE_MEASURED_COMPUTE_UNITS: u32 = 1501;
+pub const PROPOSAL_CLOSE_MEASURED_COMPUTE_UNITS: u32 = 1489;
 /// Compute unit limit to request for a transaction carrying `ProposalClose`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to
 /// `set_compute_unit_limit_instruction`.
-pub const PROPOSAL_CLOSE_COMPUTE_UNIT_LIMIT: u32 = 2200;
+pub const PROPOSAL_CLOSE_COMPUTE_UNIT_LIMIT: u32 = 2100;
 
 /// Accounts.
 #[derive(Clone, Debug)]

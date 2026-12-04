@@ -832,3 +832,842 @@ fn verify_toolchains_renders_text_json_and_validates_custom_catalog() {
 	assert_eq!(bad_out.status.code(), Some(1));
 	assert!(String::from_utf8_lossy(&bad_out.stderr).contains("Error"));
 }
+
+#[test]
+fn native_record_submit_and_status_cli_work_without_solana_verify() {
+	use std::io::BufRead as _;
+	use std::io::BufReader;
+	use std::io::Read as _;
+	use std::net::TcpListener;
+	use std::thread;
+
+	fn spawn_mock(responses: Vec<(u16, String)>) -> (String, thread::JoinHandle<()>) {
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		listener.set_nonblocking(true).unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let handle = thread::spawn(move || {
+			for (status, body) in responses {
+				let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+				let mut stream = loop {
+					match listener.accept() {
+						Ok((stream, _)) => {
+							stream.set_nonblocking(false).unwrap();
+							break stream;
+						}
+						Err(err) => {
+							assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+							assert!(
+								std::time::Instant::now() < deadline,
+								"mock HTTP server timed out waiting for request"
+							);
+							thread::sleep(std::time::Duration::from_millis(5));
+						}
+					}
+				};
+				let mut reader = BufReader::new(stream.try_clone().unwrap());
+				let mut line = String::new();
+				reader.read_line(&mut line).unwrap();
+				let mut cl = 0_usize;
+				loop {
+					line.clear();
+					reader.read_line(&mut line).unwrap();
+					if line == "\r\n" || line.is_empty() {
+						break;
+					}
+					if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+						cl = rest.trim().parse().unwrap_or(0);
+					}
+				}
+				if cl > 0 {
+					let mut req = vec![0_u8; cl];
+					reader.read_exact(&mut req).unwrap();
+				}
+				let reason = if status < 300 { "OK" } else { "Error" };
+				let reply = format!(
+					"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				stream.write_all(reply.as_bytes()).unwrap();
+				stream.flush().unwrap();
+			}
+		});
+		(format!("http://127.0.0.1:{port}"), handle)
+	}
+
+	let temp = TempDir::new().unwrap();
+	let mut elf = vec![0_u8; 96];
+	elf[0..4].copy_from_slice(b"\x7fELF");
+	elf[4] = 2;
+	elf[5] = 1;
+	elf[18..20].copy_from_slice(&263_u16.to_le_bytes());
+	elf[48..52].copy_from_slice(&3_u32.to_le_bytes());
+	elf[64] = 0x77;
+	let hash = Sha256::digest(&elf[..65])
+		.iter()
+		.map(|b| format!("{b:02x}"))
+		.collect::<String>();
+
+	let record_path = temp.path().join(format!("fixture-{hash}.json"));
+	fs::write(record_path.with_extension("so"), &elf).unwrap();
+	let record_json = serde_json::json!({
+		"schemaVersion": 1,
+		"packageName": "fixture",
+		"libraryName": "fixture",
+		"executableHash": hash,
+		"solanaVerifyVersion": "0.5.2",
+		"build": {
+			"mountPath": ".",
+			"workspacePath": ".",
+			"programPath": "programs/fixture",
+			"libraryName": "fixture",
+			"features": ["bpf-entrypoint"],
+			"defaultFeatures": true,
+			"cargoLockSha256": "a".repeat(64)
+		},
+		"source": {
+			"repository": "https://github.com/pina-rs/pina",
+			"revision": "0123456789abcdef0123456789abcdef01234567",
+			"dirty": false
+		},
+		"diagnostics": []
+	});
+	fs::write(&record_path, serde_json::to_vec(&record_json).unwrap()).unwrap();
+
+	let sk = SigningKey::from_bytes(&[9_u8; 32]);
+	let pk = sk.verifying_key().to_bytes();
+	let kp_path = temp.path().join("auth.json");
+	fs::write(
+		&kp_path,
+		serde_json::to_vec(&[sk.to_bytes().as_slice(), pk.as_slice()].concat()).unwrap(),
+	)
+	.unwrap();
+	fs::set_permissions(&kp_path, fs::Permissions::from_mode(0o600)).unwrap();
+	let auth_str = bs58::encode(&pk).into_string();
+
+	let prog_id = bs58::encode([7_u8; 32]).into_string();
+	let pd_bytes = [2_u32.to_le_bytes().as_slice(), &[8_u8; 32]].concat();
+	let mut pd_data = Vec::new();
+	pd_data.extend_from_slice(&3_u32.to_le_bytes());
+	pd_data.extend_from_slice(&123_u64.to_le_bytes());
+	pd_data.push(1);
+	pd_data.extend_from_slice(&pk);
+	pd_data.extend_from_slice(&elf);
+	let prog_rpc = serde_json::json!({
+		"jsonrpc": "2.0", "id": 1,
+		"result": { "context": { "slot": 1 }, "value": {
+			"lamports": 1, "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+			"executable": true, "rentEpoch": 0,
+			"data": [base64::engine::general_purpose::STANDARD.encode(&pd_bytes), "base64"]
+		}}
+	})
+	.to_string();
+	let pd_rpc = serde_json::json!({
+		"jsonrpc": "2.0", "id": 2,
+		"result": { "context": { "slot": 1 }, "value": {
+			"lamports": 1, "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+			"executable": false, "rentEpoch": 0,
+			"data": [base64::engine::general_purpose::STANDARD.encode(&pd_data), "base64"]
+		}}
+	})
+	.to_string();
+	let null_rpc =
+		serde_json::json!({ "jsonrpc": "2.0", "id": 3, "result": { "context": { "slot": 1 }, "value": null } })
+			.to_string();
+	let rent_rpc =
+		serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": 2_000_000_u64 }).to_string();
+	let bh_rpc = serde_json::json!({
+		"jsonrpc": "2.0", "id": 5,
+		"result": { "context": { "slot": 1 }, "value": { "blockhash": bs58::encode([5_u8; 32]).into_string(), "lastValidBlockHeight": 10 } }
+	})
+	.to_string();
+
+	// 1. Native PMP --export --json + text mode with --export-encoding base58.
+	let tx_out_1 = temp.path().join("tx1.b64");
+	let tx_out_2 = temp.path().join("tx2.b58");
+	let (rpc_url, handle) = spawn_mock(vec![
+		(200, prog_rpc.clone()),
+		(200, pd_rpc.clone()),
+		(200, null_rpc.clone()),
+		(200, rent_rpc.clone()),
+		(200, bh_rpc.clone()),
+		(200, prog_rpc),
+		(200, pd_rpc),
+		(200, null_rpc),
+		(200, rent_rpc),
+		(200, bh_rpc),
+	]);
+	let exp_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			&rpc_url,
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--export",
+			&auth_str,
+			"--output",
+			tx_out_1.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(
+		exp_json.status.code(),
+		Some(0),
+		"stderr: {}",
+		String::from_utf8_lossy(&exp_json.stderr)
+	);
+	let parsed: serde_json::Value = serde_json::from_slice(&exp_json.stdout).unwrap();
+	assert_eq!(parsed["backend"], "pmp");
+	assert_eq!(parsed["canonical"], true);
+	assert!(tx_out_1.is_file());
+
+	let exp_text = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			&rpc_url,
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--compat",
+			"pmp",
+			"--non-canonical",
+			"--export",
+			"--output",
+			tx_out_2.to_str().unwrap(),
+			"--export-encoding",
+			"base58",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(exp_text.status.code(), Some(0));
+	assert!(
+		String::from_utf8_lossy(&exp_text.stdout).contains("Exported verification transaction")
+	);
+	handle.join().unwrap();
+
+	// 2. Native record errors: bad cluster, bad compat, non-interactive missing --yes.
+	let bad_compat = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			"devnet",
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--compat",
+			"invalid",
+			"--yes",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(bad_compat.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&bad_compat.stderr).contains("unsupported anchor backend"));
+
+	let bad_cluster = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			"ftp://bad",
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--yes",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(bad_cluster.status.code(), Some(1));
+
+	let no_yes = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			"devnet",
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+		])
+		.stdin(Stdio::null())
+		.output()
+		.unwrap();
+	assert_eq!(no_yes.status.code(), Some(1));
+	assert!(String::from_utf8_lossy(&no_yes.stderr).contains("requires confirmation"));
+
+	// 3. Native submit & status HTTP (text, JSON, and error paths).
+	let (api_url, api_handle) = spawn_mock(vec![
+		(200, r#"{"request_id":"req-1"}"#.to_owned()),
+		(200, r#"{"request_id":"req-2"}"#.to_owned()),
+		(500, r#"{"error":"submit failed"}"#.to_owned()),
+		(200, r#"{"is_verified":true,"message":"ok"}"#.to_owned()),
+		(
+			200,
+			r#"{"is_verified":false,"message":"pending"}"#.to_owned(),
+		),
+		(500, r#"{"error":"status failed"}"#.to_owned()),
+	]);
+	let sub_text = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"submit",
+			"--program-id",
+			&prog_id,
+			"--uploader",
+			&auth_str,
+			"--remote-url",
+			&api_url,
+		])
+		.output()
+		.unwrap();
+	assert_eq!(sub_text.status.code(), Some(0));
+	assert!(String::from_utf8_lossy(&sub_text.stdout).contains("req-1"));
+
+	let sub_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"submit",
+			"--program-id",
+			&prog_id,
+			"--uploader",
+			&auth_str,
+			"--remote-url",
+			&api_url,
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(sub_json.status.code(), Some(0));
+	let sub_val: serde_json::Value = serde_json::from_slice(&sub_json.stdout).unwrap();
+	assert_eq!(sub_val["body"]["request_id"], "req-2");
+
+	let sub_err = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"submit",
+			"--program-id",
+			&prog_id,
+			"--uploader",
+			&auth_str,
+			"--remote-url",
+			&api_url,
+		])
+		.output()
+		.unwrap();
+	assert_eq!(sub_err.status.code(), Some(1));
+
+	let sub_bad_cluster = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"submit",
+			"--program-id",
+			&prog_id,
+			"--uploader",
+			&auth_str,
+			"--cluster",
+			"ftp://bad",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(sub_bad_cluster.status.code(), Some(1));
+
+	let st_text = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"status",
+			"--program-id",
+			&prog_id,
+			"--remote-url",
+			&api_url,
+		])
+		.output()
+		.unwrap();
+	assert_eq!(st_text.status.code(), Some(0));
+	assert!(String::from_utf8_lossy(&st_text.stdout).contains("VERIFIED"));
+
+	let st_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"status",
+			"--program-id",
+			&prog_id,
+			"--remote-url",
+			&api_url,
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(st_json.status.code(), Some(0));
+	let st_val: serde_json::Value = serde_json::from_slice(&st_json.stdout).unwrap();
+	assert_eq!(st_val["isVerified"], false);
+
+	let st_err = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"status",
+			"--program-id",
+			&prog_id,
+			"--remote-url",
+			&api_url,
+		])
+		.output()
+		.unwrap();
+	assert_eq!(st_err.status.code(), Some(1));
+
+	let st_bad_cluster = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"status",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			"ftp://bad",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(st_bad_cluster.status.code(), Some(1));
+
+	let native_rec_err = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			"not-a-valid-program-id",
+			"--cluster",
+			"localnet",
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--yes",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(native_rec_err.status.code(), Some(1));
+
+	// Valid plan that fails during `execute_native_record` (unreachable loopback RPC).
+	let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+	let closed_port = closed_listener.local_addr().unwrap().port();
+	drop(closed_listener);
+	let native_exec_err = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			&format!("http://127.0.0.1:{closed_port}"),
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--yes",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(native_exec_err.status.code(), Some(1));
+
+	let legacy_record_native_flag = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			"solana-verify-definitely-missing-binary",
+			"record",
+			"--program-id",
+			&prog_id,
+			"--cluster",
+			"devnet",
+			"--build-record",
+			record_path.to_str().unwrap(),
+			"--authority",
+			kp_path.to_str().unwrap(),
+			"--non-canonical",
+			"--yes",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_record_native_flag.status.code(), Some(1));
+	assert!(
+		String::from_utf8_lossy(&legacy_record_native_flag.stderr)
+			.contains("require Pina's native verifier")
+	);
+
+	let legacy_submit_devnet = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			"solana-verify-definitely-missing-binary",
+			"submit",
+			"--program-id",
+			&prog_id,
+			"--uploader",
+			&prog_id,
+			"--cluster",
+			"devnet",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_submit_devnet.status.code(), Some(1));
+	assert!(
+		String::from_utf8_lossy(&legacy_submit_devnet.stderr)
+			.contains("require Pina's native verifier")
+	);
+
+	let legacy_status_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			"solana-verify-definitely-missing-binary",
+			"status",
+			"--program-id",
+			&prog_id,
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_status_json.status.code(), Some(1));
+	assert!(
+		String::from_utf8_lossy(&legacy_status_json.stderr)
+			.contains("require Pina's native verifier")
+	);
+
+	let legacy_submit_err = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			"solana-verify-definitely-missing-binary",
+			"submit",
+			"--program-id",
+			&prog_id,
+			"--uploader",
+			&prog_id,
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_submit_err.status.code(), Some(1));
+
+	api_handle.join().unwrap();
+}
+
+#[test]
+fn verify_program_cli_emits_verdict_vsa_and_documented_exit_codes() {
+	use std::io::BufRead as _;
+	use std::io::BufReader;
+	use std::io::Read as _;
+	use std::net::TcpListener;
+	use std::thread;
+
+	fn spawn_rpc(responses: Vec<String>) -> (String, thread::JoinHandle<()>) {
+		let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+		listener.set_nonblocking(true).unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let handle = thread::spawn(move || {
+			for body in responses {
+				let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+				let mut stream = loop {
+					match listener.accept() {
+						Ok((stream, _)) => {
+							stream.set_nonblocking(false).unwrap();
+							break stream;
+						}
+						Err(err) => {
+							assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+							assert!(
+								std::time::Instant::now() < deadline,
+								"mock RPC timed out waiting for request"
+							);
+							thread::sleep(std::time::Duration::from_millis(5));
+						}
+					}
+				};
+				let mut reader = BufReader::new(stream.try_clone().unwrap());
+				let mut line = String::new();
+				reader.read_line(&mut line).unwrap();
+				let mut cl = 0_usize;
+				loop {
+					line.clear();
+					reader.read_line(&mut line).unwrap();
+					if line == "\r\n" || line.is_empty() {
+						break;
+					}
+					if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+						cl = rest.trim().parse().unwrap_or(0);
+					}
+				}
+				if cl > 0 {
+					let mut req = vec![0_u8; cl];
+					reader.read_exact(&mut req).unwrap();
+				}
+				let reply = format!(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				stream.write_all(reply.as_bytes()).unwrap();
+				stream.flush().unwrap();
+			}
+		});
+		(format!("http://127.0.0.1:{port}"), handle)
+	}
+
+	let temp = TempDir::new().unwrap();
+	let mut elf = vec![0_u8; 96];
+	elf[0..4].copy_from_slice(b"\x7fELF");
+	elf[4] = 2;
+	elf[5] = 1;
+	elf[18..20].copy_from_slice(&263_u16.to_le_bytes());
+	elf[48..52].copy_from_slice(&3_u32.to_le_bytes());
+	elf[64] = 0x51;
+	let hash = Sha256::digest(&elf[..65])
+		.iter()
+		.map(|b| format!("{b:02x}"))
+		.collect::<String>();
+
+	let prog_id = bs58::encode([15_u8; 32]).into_string();
+	let buf_id = bs58::encode([16_u8; 32]).into_string();
+
+	let v2_prog_rpc = serde_json::json!({
+		"jsonrpc": "2.0", "id": 1,
+		"result": { "context": { "slot": 1 }, "value": {
+			"lamports": 1, "owner": "BPFLoader2111111111111111111111111111111111",
+			"executable": true, "rentEpoch": 0,
+			"data": [base64::engine::general_purpose::STANDARD.encode(&elf), "base64"]
+		}}
+	})
+	.to_string();
+	let mut buf_data = vec![0_u8; 37 + elf.len()];
+	buf_data[0..4].copy_from_slice(&1_u32.to_le_bytes()); // UpgradeableLoaderState::Buffer
+	buf_data[4] = 0; // immutable buffer (no authority)
+	buf_data[37..].copy_from_slice(&elf);
+	let buf_rpc = serde_json::json!({
+		"jsonrpc": "2.0", "id": 1,
+		"result": { "context": { "slot": 1 }, "value": {
+			"lamports": 1, "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+			"executable": false, "rentEpoch": 0,
+			"data": [base64::engine::general_purpose::STANDARD.encode(&buf_data), "base64"]
+		}}
+	})
+	.to_string();
+	let null_rpc = serde_json::json!({
+		"jsonrpc": "2.0", "id": 2,
+		"result": { "context": { "slot": 1 }, "value": null }
+	})
+	.to_string();
+
+	let make_att = |name: &str, attested_hash: &str| {
+		let path = temp.path().join(name);
+		let doc = serde_json::json!({
+			"$schema": "https://pina.rs/schemas/verify/v2/build-record.schema.json",
+			"schemaVersion": "2.0.0",
+			"_type": "https://in-toto.io/Statement/v1",
+			"subject": [{ "name": "demo.so", "digest": { "sha256": attested_hash } }],
+			"predicateType": "https://pina.rs/provenance/solana-sbf/v1",
+			"predicate": {
+				"buildType": "https://pina.rs/build-types/solana-sbf/v1",
+				"builderId": "https://pina.rs/builders/pina-cli@0.25.1",
+				"builderImage": "ghcr.io/pina-rs/sbf-builder:v1.58-cbf4.6.0",
+				"containerRuntime": "docker",
+				"platform": "linux/amd64",
+				"network": "none",
+				"readOnlyRootfs": true,
+				"capDropAll": true,
+				"noNewPrivileges": true,
+				"sourceDateEpoch": "0"
+			},
+			"packageName": "demo",
+			"libraryName": "demo",
+			"executableHash": attested_hash,
+			"build": {
+				"mountPath": ".",
+				"workspacePath": ".",
+				"programPath": ".",
+				"libraryName": "demo",
+				"features": ["bpf-entrypoint"],
+				"defaultFeatures": true,
+				"cargoLockSha256": "a".repeat(64)
+			},
+			"source": {
+				"repository": "https://github.com/pina-rs/pina",
+				"revision": "0123456789abcdef0123456789abcdef01234567",
+				"sourceTreeSha256": "b".repeat(64),
+				"dirty": false
+			},
+			"toolchain": {
+				"driver": "cargo-build-sbf",
+				"driverVersion": "4.6.0",
+				"agaveVersion": "4.4.2",
+				"platformToolsVersion": "v1.58",
+				"platformToolsSha256": null,
+				"sbpfArch": "v3",
+				"rustVersion": "1.95.0",
+				"builderImage": "ghcr.io/pina-rs/sbf-builder:v1.58-cbf4.6.0"
+			},
+			"buildTimeAudit": null,
+			"reproduce": null,
+			"diagnostics": []
+		});
+		fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+		path
+	};
+	let matching_att = make_att("match.json", &hash);
+	let mismatch_att = make_att("mismatch.json", &"f".repeat(64));
+
+	let sk = SigningKey::from_bytes(&[12_u8; 32]);
+	let pk = sk.verifying_key().to_bytes();
+	let kp_path = temp.path().join("vsa-signer.json");
+	let kp_bytes = [sk.to_bytes().as_slice(), pk.as_slice()].concat();
+	fs::write(&kp_path, serde_json::to_vec(&kp_bytes).unwrap()).unwrap();
+	fs::set_permissions(&kp_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+	let (rpc_url, handle) = spawn_rpc(vec![
+		// 1. JSON attestation match -> exit 0
+		v2_prog_rpc.clone(),
+		null_rpc.clone(),
+		// 2. Text inspect mode -> exit 0
+		v2_prog_rpc.clone(),
+		null_rpc.clone(),
+		// 3. Buffer target unverified -> exit 3
+		buf_rpc,
+		null_rpc.clone(),
+		// 4. Attestation mismatch + signed VSA -> exit 2
+		v2_prog_rpc,
+		null_rpc,
+	]);
+
+	// 1. JSON mode, matching attestation -> exit 0
+	let out_json = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"program",
+			&prog_id,
+			"--cluster",
+			&rpc_url,
+			"--mode",
+			"attestation",
+			"--attestation",
+			matching_att.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(
+		out_json.status.code(),
+		Some(0),
+		"stderr: {}",
+		String::from_utf8_lossy(&out_json.stderr)
+	);
+	let verdict_val: serde_json::Value = serde_json::from_slice(&out_json.stdout).unwrap();
+	assert_eq!(verdict_val["schemaVersion"], "1.0.0");
+	assert_eq!(verdict_val["overall"], "partially_verified");
+	assert_eq!(
+		verdict_val["independentReproduction"]["requiresPina"],
+		false
+	);
+
+	// 2. Text mode, inspect -> exit 0
+	let out_text = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"program",
+			&prog_id,
+			"--cluster",
+			&rpc_url,
+			"--mode",
+			"inspect",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(out_text.status.code(), Some(0));
+	assert!(String::from_utf8_lossy(&out_text.stdout).contains("Trust Verdict: UNVERIFIED"));
+
+	// 3. Buffer target with no provenance -> exit 3
+	let out_buf = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"program",
+			"--buffer",
+			&buf_id,
+			"--cluster",
+			&rpc_url,
+			"--mode",
+			"attestation",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(out_buf.status.code(), Some(3));
+	assert!(String::from_utf8_lossy(&out_buf.stdout).contains("Buffer"));
+
+	// 4. Mismatching attestation + DSSE-signed VSA -> exit 2
+	let vsa_path = temp.path().join("signed.vsa.json");
+	let out_mismatch = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"program",
+			&prog_id,
+			"--cluster",
+			&rpc_url,
+			"--mode",
+			"attestation",
+			"--attestation",
+			mismatch_att.to_str().unwrap(),
+			"--emit-vsa",
+			vsa_path.to_str().unwrap(),
+			"--sign-vsa",
+			kp_path.to_str().unwrap(),
+			"--json",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(out_mismatch.status.code(), Some(2));
+	let vsa_val: serde_json::Value =
+		serde_json::from_str(&fs::read_to_string(&vsa_path).unwrap()).unwrap();
+	assert_eq!(vsa_val["payloadType"], "application/vnd.in-toto+json");
+
+	// 5. Invalid mode & invalid cluster & invalid program address -> exit 1
+	for args in [
+		vec![
+			"verify",
+			"program",
+			&prog_id,
+			"--cluster",
+			"mainnet",
+			"--mode",
+			"bogus",
+		],
+		vec!["verify", "program", &prog_id, "--cluster", "ftp://bad"],
+		vec![
+			"verify",
+			"program",
+			"bad-address",
+			"--cluster",
+			"mainnet",
+			"--mode",
+			"inspect",
+		],
+	] {
+		let err_out = Command::new(env!("CARGO_BIN_EXE_pina"))
+			.args(args)
+			.output()
+			.unwrap();
+		assert_eq!(err_out.status.code(), Some(1));
+	}
+
+	handle.join().unwrap();
+}

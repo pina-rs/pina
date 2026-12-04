@@ -17,6 +17,7 @@ fn launch<'a>(
 			ws: 2,
 			studio: 3,
 		},
+		tpu_quic_port_ephemeral: false,
 		directory,
 		ready_timeout,
 		request_timeout: Duration::from_secs(1),
@@ -57,6 +58,47 @@ fn builds_a_quiet_isolated_fork_command() {
 			"manual",
 			"--airdrop-amount",
 			"0",
+			"--feature",
+			crate::workflow::SIMD_0449_FEATURE_ID,
+			"--feature",
+			crate::workflow::SIMD_0512_FEATURE_ID,
+			"--port",
+			"1",
+			"--ws-port",
+			"2",
+			"--studio-port",
+			"3",
+			"--log-path",
+			&Path::new("scratch").join("logs").to_string_lossy(),
+		]
+	);
+
+	let mut ephemeral_launch = launch(OsStr::new("surfpool"), directory, Duration::ZERO);
+	ephemeral_launch.tpu_quic_port_ephemeral = true;
+	let ephemeral_arguments = super::arguments(&ephemeral_launch)
+		.into_iter()
+		.map(|argument| argument.to_string_lossy().into_owned())
+		.collect::<Vec<_>>();
+	assert_eq!(
+		ephemeral_arguments,
+		[
+			"start",
+			"--rpc-url",
+			"https://api.devnet.solana.com",
+			"--host",
+			"127.0.0.1",
+			"--no-tui",
+			"--no-studio",
+			"--no-deploy",
+			"--skip-blockhash-check",
+			"--block-production-mode",
+			"manual",
+			"--airdrop-amount",
+			"0",
+			"--feature",
+			crate::workflow::SIMD_0449_FEATURE_ID,
+			"--feature",
+			crate::workflow::SIMD_0512_FEATURE_ID,
 			"--port",
 			"1",
 			"--ws-port",

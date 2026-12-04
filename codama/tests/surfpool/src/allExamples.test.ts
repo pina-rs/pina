@@ -1057,7 +1057,11 @@ async function runAnchorReallocGuards(
 async function runExample(descriptor: ExampleDescriptor): Promise<void> {
 	const surfnet = Surfnet.startWithConfig({
 		offline: true,
-		enableFeatures: [SIMD_0512_SHA512_SYSCALL_FEATURE],
+		blockProductionMode: "transaction",
+		enableFeatures: [
+			"ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK",
+			SIMD_0512_SHA512_SYSCALL_FEATURE,
+		],
 	});
 	try {
 		surfnet.deploy({

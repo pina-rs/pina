@@ -11,7 +11,7 @@
 pub const CONFIG_AUTHORITY_EXECUTE_DISCRIMINATOR: u8 = 12u8;
 /// Compute units `ConfigAuthorityExecute` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const CONFIG_AUTHORITY_EXECUTE_MEASURED_COMPUTE_UNITS: u32 = 2317;
+pub const CONFIG_AUTHORITY_EXECUTE_MEASURED_COMPUTE_UNITS: u32 = 2289;
 /// Compute unit limit to request for a transaction carrying `ConfigAuthorityExecute`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to

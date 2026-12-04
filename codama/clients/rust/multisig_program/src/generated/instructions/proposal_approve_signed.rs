@@ -17,7 +17,7 @@
 pub const PROPOSAL_APPROVE_SIGNED_DISCRIMINATOR: u8 = 15u8;
 /// Compute units `ProposalApproveSigned` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const PROPOSAL_APPROVE_SIGNED_MEASURED_COMPUTE_UNITS: u32 = 81872;
+pub const PROPOSAL_APPROVE_SIGNED_MEASURED_COMPUTE_UNITS: u32 = 81861;
 /// Compute unit limit to request for a transaction carrying `ProposalApproveSigned`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to

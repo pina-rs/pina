@@ -1,58 +1,58 @@
 {
 	"schemaVersion": 1,
 	"measurement": "surfpool-simulation-max",
-	"artifactSha256": "9eb76e05a51f8f5745d9bd16992d21ec363ade0f7e8432de67e8924608786cde",
+	"artifactSha256": "15583df6981e9ccc0cdd4f9a4a620914faaf2588184c29247c2f6bcf009a1265",
 	"instructions": {
 		"approveDisclosure": {
-			"computeUnits": 561,
+			"computeUnits": 529,
 			"samples": 2
 		},
 		"approveDisclosureSigned": {
-			"computeUnits": 11183,
+			"computeUnits": 11149,
 			"samples": 3
 		},
 		"cancelDisclosure": {
-			"computeUnits": 95,
+			"computeUnits": 94,
 			"samples": 1
 		},
 		"challengeDisclosure": {
-			"computeUnits": 154,
+			"computeUnits": 146,
 			"samples": 1
 		},
 		"deposit": {
-			"computeUnits": 19040,
+			"computeUnits": 19005,
 			"samples": 3
 		},
 		"depositToken": {
-			"computeUnits": 20635,
+			"computeUnits": 20586,
 			"samples": 1
 		},
 		"grantDisclosure": {
-			"computeUnits": 122,
+			"computeUnits": 120,
 			"samples": 2
 		},
 		"initialize": {
-			"computeUnits": 12860,
+			"computeUnits": 12812,
 			"samples": 3
 		},
 		"registerAsset": {
-			"computeUnits": 2349,
+			"computeUnits": 2328,
 			"samples": 1
 		},
 		"registerRequester": {
-			"computeUnits": 196,
+			"computeUnits": 189,
 			"samples": 1
 		},
 		"requestDisclosure": {
-			"computeUnits": 17646,
+			"computeUnits": 17613,
 			"samples": 4
 		},
 		"resolveChallenge": {
-			"computeUnits": 145,
+			"computeUnits": 138,
 			"samples": 1
 		},
 		"setCustodians": {
-			"computeUnits": 185,
+			"computeUnits": 178,
 			"samples": 1
 		},
 		"setPolicy": {
@@ -60,23 +60,23 @@
 			"samples": 1
 		},
 		"setVerificationKey": {
-			"computeUnits": 4419,
+			"computeUnits": 4412,
 			"samples": 6
 		},
 		"transfer": {
-			"computeUnits": 121814,
+			"computeUnits": 121770,
 			"samples": 1
 		},
 		"verifyPolicy": {
-			"computeUnits": 80105,
+			"computeUnits": 80107,
 			"samples": 1
 		},
 		"withdraw": {
-			"computeUnits": 105944,
+			"computeUnits": 105889,
 			"samples": 1
 		},
 		"withdrawToken": {
-			"computeUnits": 92561,
+			"computeUnits": 92485,
 			"samples": 1
 		}
 	}
