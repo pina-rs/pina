@@ -1070,8 +1070,9 @@ fn build_container_compile_args(spec: &ContainerCompileSpec<'_>) -> Vec<OsString
 	args.push(OsString::from("/bin/sh"));
 	args.push(OsString::from("-ec"));
 	args.push(OsString::from(
-		"mkdir -p /tmp/home /tmp/cargo && cp /vendor-config/config.toml /tmp/cargo/config.toml && \
-		 exec \"$@\"",
+		"mkdir -p /tmp/home/.cache /tmp/cargo && { [ ! -d /opt/solana/platform-tools ] || ln -sfn \
+		 /opt/solana/platform-tools /tmp/home/.cache/solana; } && cp /vendor-config/config.toml \
+		 /tmp/cargo/config.toml && exec \"$@\"",
 	));
 	args.push(OsString::from("--"));
 
@@ -1213,8 +1214,10 @@ pub fn build_reproduce_instructions(
 			 CARGO_INCREMENTAL=0 -e TZ=UTC -e LC_ALL=C -e RUSTFLAGS=\"{REMAP_RUSTFLAGS}\" -v \
 			 \"$PWD/src:/work:ro\" -v \"$PWD/vendor:/vendor:ro\" -v \
 			 \"$PWD/vendor-config.toml:/vendor-config/config.toml:ro\" -v \
-			 \"$PWD/out:/target:rw\" -w /work/{} {image_ref} /bin/sh -ec 'mkdir -p /tmp/home \
-			 /tmp/cargo && cp /vendor-config/config.toml /tmp/cargo/config.toml && exec {compile_cmd}'",
+			 \"$PWD/out:/target:rw\" -w /work/{} {image_ref} /bin/sh -ec 'mkdir -p /tmp/home/.cache \
+			 /tmp/cargo && {{ [ ! -d /opt/solana/platform-tools ] || ln -sfn \
+			 /opt/solana/platform-tools /tmp/home/.cache/solana; }} && cp /vendor-config/config.toml \
+			 /tmp/cargo/config.toml && exec {compile_cmd}'",
 			build.workspace_path
 		),
 		format!("sha256sum out/deploy/{}.so", build.library_name),

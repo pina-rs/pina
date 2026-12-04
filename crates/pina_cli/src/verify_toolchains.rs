@@ -41,7 +41,7 @@ pub const DEFAULT_DRIVER_VERSION: &str = "4.6.0";
 /// Default SBPF architecture version emitted by Pina verified builds.
 pub const DEFAULT_SBPF_ARCH: &str = "v3";
 /// Default Rust Docker builder stage used to compile `cargo-build-sbf`.
-const DEFAULT_BUILDER_RUST_IMAGE: &str = "rust:1.95-slim-bookworm";
+const DEFAULT_BUILDER_RUST_IMAGE: &str = "rust:1.100-slim-bookworm";
 /// Default minimal Debian runtime image for hermetic SBF compilation.
 const DEFAULT_RUNTIME_BASE_IMAGE: &str = "debian:bookworm-slim";
 /// Maximum catalog file size accepted by `--toolchain-catalog` (1 MiB).
