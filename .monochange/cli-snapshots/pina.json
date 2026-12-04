@@ -4669,6 +4669,214 @@
 							}
 						}
 					]
+				},
+				{
+					"path": [
+						"verify",
+						"program"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Verify a deployed program or buffer and emit a Multidimensional Trust Verdict",
+					"description": "Verify a deployed program or buffer and emit a Multidimensional Trust Verdict.\n\nIndependently evaluates six security dimensions (bytecode, upgrade authority, on-chain/external provenance, decoupled toolchain pins, build-time attack surface, and hermetic reproducibility), emits Pina-free reproduction steps (`requiresPina: false`), and optionally writes an SLSA v1.0 Verification Summary Attestation (`--emit-vsa`).",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--buffer"
+							],
+							"canonical_name": "--buffer",
+							"hidden": false,
+							"global": false,
+							"summary": "Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with `PROGRAM_ID`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--cluster"
+							],
+							"canonical_name": "--cluster",
+							"hidden": false,
+							"global": false,
+							"summary": "Target Solana cluster alias or credential-free RPC URL. Defaults to `mainnet`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "mainnet"
+							}
+						},
+						{
+							"names": [
+								"--mode"
+							],
+							"canonical_name": "--mode",
+							"hidden": false,
+							"global": false,
+							"summary": "Verification mode: `auto`, `rebuild`, `attestation`, or `inspect`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "auto"
+							}
+						},
+						{
+							"names": [
+								"--witness"
+							],
+							"canonical_name": "--witness",
+							"hidden": false,
+							"global": false,
+							"summary": "Third-party witness authority whose non-canonical PMP PDA should be checked (repeatable)",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--attestation"
+							],
+							"canonical_name": "--attestation",
+							"hidden": false,
+							"global": false,
+							"summary": "External `build-record` v2 (in-toto v1) or v1 JSON attestation file",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--toolchain-catalog"
+							],
+							"canonical_name": "--toolchain-catalog",
+							"hidden": false,
+							"global": false,
+							"summary": "Optional Day-0 `toolchain-catalog` JSON file for custom toolchain recognition",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--container-runtime"
+							],
+							"canonical_name": "--container-runtime",
+							"hidden": false,
+							"global": false,
+							"summary": "Explicit container runtime binary (`docker` or `podman`) for hermetic rebuilds",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--local-builder"
+							],
+							"canonical_name": "--local-builder",
+							"hidden": false,
+							"global": false,
+							"summary": "Synthesize and build the deterministic builder image locally instead of pulling",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--emit-vsa"
+							],
+							"canonical_name": "--emit-vsa",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit an SLSA v1.0 Verification Summary Attestation (in-toto v1 JSON) to FILE",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--sign-vsa"
+							],
+							"canonical_name": "--sign-vsa",
+							"hidden": false,
+							"global": false,
+							"summary": "Sign the emitted VSA inside a DSSE Ed25519 envelope using KEYPAIR",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the strict `SemVer` Multidimensional Trust Verdict JSON (`verdict.v1.schema.json`)",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					],
+					"positionals": [
+						{
+							"name": "program_id",
+							"hidden": false,
+							"summary": "Deployed program address. Conflicts with --buffer",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						}
+					]
 				}
 			]
 		},
