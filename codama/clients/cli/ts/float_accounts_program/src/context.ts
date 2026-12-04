@@ -16,9 +16,9 @@ import {
 	type KeyPairSigner,
 	pipe,
 	setTransactionMessageComputeUnitLimit,
+	setTransactionMessageConfig,
 	setTransactionMessageFeePayerSigner,
 	setTransactionMessageLifetimeUsingBlockhash,
-	setTransactionMessageLoadedAccountsDataSizeLimit,
 	signAndSendTransactionMessageWithSigners,
 	signTransactionMessageWithSigners,
 } from "@solana/kit";
@@ -36,6 +36,8 @@ const CLUSTERS: Record<string, string> = {
 	"localnet": "http://localhost:8899",
 };
 
+export type CliTransactionVersion = 1 | 0;
+
 export interface GlobalOptions {
 	url?: string;
 	keypair?: string;
@@ -43,16 +45,17 @@ export interface GlobalOptions {
 	simulate?: boolean;
 	json?: boolean;
 	computeUnitLimit?: string;
+	txVersion?: string;
 }
 
 /** The most compute units a transaction may request. */
 export const MAX_COMPUTE_UNIT_LIMIT = 1_400_000;
 
-/** Default compute unit limit matching the runtime's legacy single-instruction default. */
-export const DEFAULT_COMPUTE_UNIT_LIMIT = 200_000;
+/** Default Transaction v1 compute unit limit when no measurement is recorded. */
+export const DEFAULT_V1_COMPUTE_UNIT_LIMIT = 200_000;
 
-/** Default loaded accounts data size limit (64 MiB) required inline on v1 transactions. */
-export const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 64 * 1024 * 1024;
+/** Default Transaction v1 loaded accounts data size limit (64 MiB). */
+export const DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 67_108_864;
 
 /** Registers the shared global options on one commander command. */
 export function registerGlobals(command: Command): Command {
@@ -71,6 +74,10 @@ export function registerGlobals(command: Command): Command {
 		.option(
 			"--compute-unit-limit <units>",
 			"Compute unit limit to request instead of the one recorded for the instruction.",
+		)
+		.option(
+			"--tx-version <version>",
+			"Transaction wire version: v1 (default, 4,096 B, inline budget) or v0.",
 		);
 }
 
@@ -84,6 +91,8 @@ export class CliContext {
 	readonly json: boolean;
 	/** `--compute-unit-limit`, which replaces every instruction's recorded limit. */
 	readonly computeUnitLimit: number | undefined;
+	/** `--tx-version`: Transaction v1 (default) or v0. */
+	readonly txVersion: CliTransactionVersion;
 	private readonly cluster: string;
 
 	private constructor(
@@ -93,6 +102,7 @@ export class CliContext {
 		simulate: boolean,
 		json: boolean,
 		computeUnitLimit: number | undefined,
+		txVersion: CliTransactionVersion,
 		cluster: string,
 	) {
 		this.rpc = rpc;
@@ -101,6 +111,7 @@ export class CliContext {
 		this.simulate = simulate;
 		this.json = json;
 		this.computeUnitLimit = computeUnitLimit;
+		this.txVersion = txVersion;
 		this.cluster = cluster;
 	}
 
@@ -117,6 +128,7 @@ export class CliContext {
 			? pubkey("--program-id", options.programId)
 			: ("Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS" as Address);
 		const computeUnitLimit = parseComputeUnitLimit(options.computeUnitLimit);
+		const txVersion = parseTransactionVersion(options.txVersion);
 		return new CliContext(
 			rpc,
 			payer,
@@ -124,6 +136,7 @@ export class CliContext {
 			options.simulate ?? false,
 			options.json ?? false,
 			computeUnitLimit,
+			txVersion,
 			clusterOf(endpoint),
 		);
 	}
@@ -132,12 +145,13 @@ export class CliContext {
 	 * Send or simulate one instruction, printing the result.
 	 *
 	 * `recordedLimit` is the compute unit limit the IDL records for the
-	 * instruction. `--compute-unit-limit` replaces it; with neither, the
-	 * v1 transaction carries the default 200,000 CU inline budget.
+	 * instruction. `--compute-unit-limit` replaces it; on Transaction v1
+	 * (default), unset limits fall back to `DEFAULT_V1_COMPUTE_UNIT_LIMIT`
+	 * and `DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT` so the runtime never
+	 * receives zero limits.
 	 */
 	async send(instruction: Instruction, recordedLimit?: number): Promise<void> {
-		const computeUnitLimit = this.computeUnitLimit ?? recordedLimit ??
-			DEFAULT_COMPUTE_UNIT_LIMIT;
+		const computeUnitLimit = this.computeUnitLimit ?? recordedLimit;
 		const { value: latestBlockhash } = await this.rpc
 			.getLatestBlockhash()
 			.send();
@@ -146,6 +160,7 @@ export class CliContext {
 			latestBlockhash,
 			instruction,
 			computeUnitLimit,
+			this.txVersion,
 		);
 
 		if (this.simulate) {
@@ -166,7 +181,13 @@ export class CliContext {
 				? null
 				: Number(result.unitsConsumed);
 			if (this.json) {
-				console.log(JSON.stringify({ logs, unitsConsumed, computeUnitLimit }));
+				console.log(
+					JSON.stringify({
+						logs,
+						unitsConsumed,
+						computeUnitLimit: computeUnitLimit ?? null,
+					}),
+				);
 			} else {
 				for (const log of logs) {
 					console.log(log);
@@ -200,32 +221,55 @@ export class CliContext {
 }
 
 /**
- * The v1 transaction message a command sends: inline compute unit and loaded
- * account data size limits with zero ComputeBudget instruction overhead, then
- * the command's instruction.
+ * The transaction message a command sends.
+ *
+ * Defaults to SIMD-0385 Transaction v1 (4,096-byte envelope with inline
+ * compute-unit and loaded-accounts-data-size limits). Pass `txVersion = 0`
+ * for legacy v0 with a `SetComputeUnitLimit` instruction.
  */
 export function buildTransactionMessage(
 	payer: KeyPairSigner,
 	latestBlockhash: BlockhashLifetimeConstraint,
 	instruction: Instruction,
 	computeUnitLimit: number | undefined,
+	txVersion: CliTransactionVersion = 1,
 ) {
+	if (txVersion === 0) {
+		return pipe(
+			createTransactionMessage({ version: 0 }),
+			(m) => setTransactionMessageFeePayerSigner(payer, m),
+			(m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+			(m) => setTransactionMessageComputeUnitLimit(computeUnitLimit, m),
+			(m) => appendTransactionMessageInstructions([instruction], m),
+		);
+	}
+
 	return pipe(
 		createTransactionMessage({ version: 1 }),
 		(m) => setTransactionMessageFeePayerSigner(payer, m),
 		(m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
 		(m) =>
-			setTransactionMessageComputeUnitLimit(
-				computeUnitLimit ?? DEFAULT_COMPUTE_UNIT_LIMIT,
-				m,
-			),
-		(m) =>
-			setTransactionMessageLoadedAccountsDataSizeLimit(
-				DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-				m,
-			),
+			setTransactionMessageConfig({
+				computeUnitLimit: computeUnitLimit ?? DEFAULT_V1_COMPUTE_UNIT_LIMIT,
+				loadedAccountsDataSizeLimit: DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+			}, m),
 		(m) => appendTransactionMessageInstructions([instruction], m),
 	);
+}
+
+/**
+ * Parse `--tx-version`: `v1` (default) or `v0`.
+ */
+export function parseTransactionVersion(
+	value: string | undefined,
+): CliTransactionVersion {
+	if (value === undefined || value === "v1" || value === "1") {
+		return 1;
+	}
+	if (value === "v0" || value === "0") {
+		return 0;
+	}
+	throw new CliError(`--tx-version must be "v1" or "v0", got "${value}"`);
 }
 
 /**

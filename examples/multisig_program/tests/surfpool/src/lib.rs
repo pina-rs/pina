@@ -3948,7 +3948,7 @@ fn sixteen_member_signed_approval_exceeds_legacy_packet_and_signer_cap() {
 		// Batch the 16-member multisig creation, proposal creation, and
 		// activation into a single atomic Transaction V1.
 		program
-			.send_instructions(
+			.send_instructions_v1(
 				&[
 					Instruction::new_with_bytes(
 						pid,
@@ -3985,6 +3985,7 @@ fn sixteen_member_signed_approval_exceeds_legacy_packet_and_signer_cap() {
 					),
 				],
 				&[&create, &relayer, &roster[0]],
+				pina_test::default_budget().with_compute_unit_limit(600_000),
 			)
 			.unwrap_or_else(|error| panic!("setup 16-of-16 proposal in V1 batch: {error:?}"));
 
@@ -4016,7 +4017,11 @@ fn sixteen_member_signed_approval_exceeds_legacy_packet_and_signer_cap() {
 			],
 		);
 		let cu = program
-			.simulate_compute_units(&[batch_ix.clone()], &[])
+			.simulate_compute_units_with_format(
+				&[batch_ix.clone()],
+				&[],
+				&pina_test::TransactionFormat::V1(pina_test::default_budget()),
+			)
 			.unwrap_or_else(|error| panic!("simulate 16-sig batch approval: {error:?}"));
 		// 16 Ed25519 verifications via SIMD-0512 sol_sha512 + sol_curve_multiscalar_mul
 		// should stay well below 100k CU (~3.8k-5k CU per signature).
@@ -4036,6 +4041,179 @@ fn sixteen_member_signed_approval_exceeds_legacy_packet_and_signer_cap() {
 			.unwrap_or_else(|error| panic!("decode proposal: {error:?}"));
 		assert_eq!(proposal_state.status, STATUS_APPROVED);
 		assert_eq!(proposal_state.approved_mask.get(), 0xFFFF);
+
+		program
+			.stop()
+			.unwrap_or_else(|error| panic!("stop program test: {error:?}"));
+	});
+}
+
+#[test]
+#[ignore = "run with pina test"]
+fn transaction_v1_atomic_proposal_and_pda_vault_execute() {
+	pina_test::run(async {
+		let pid = program_id();
+		let mut program = ProgramTest::start(pid)
+			.await
+			.unwrap_or_else(|error| panic!("start program test: {error:?}"));
+
+		assert!(
+			matches!(
+				program.transaction_format(),
+				pina_test::TransactionFormat::V1(_)
+			),
+			"ProgramTest must default to Transaction v1"
+		);
+
+		let authority = config_authority();
+		program
+			.fund(&authority.pubkey(), FUND)
+			.unwrap_or_else(|error| panic!("fund authority: {error:?}"));
+		install_program_config(&program, &authority.pubkey());
+
+		let create = create_key();
+		program
+			.fund(&create.pubkey(), FUND)
+			.unwrap_or_else(|error| panic!("fund create key: {error:?}"));
+		let members = sorted_members();
+		for member in &members {
+			program
+				.fund(member, FUND)
+				.unwrap_or_else(|error| panic!("fund member: {error:?}"));
+		}
+		let funder = Keypair::new_from_array([0xF1; 32]);
+		program
+			.fund(&funder.pubkey(), FUND)
+			.unwrap_or_else(|error| panic!("fund funder: {error:?}"));
+
+		let (multisig_key, multisig_bump) = multisig_pda(&create.pubkey());
+		let (config_key, _) = program_config_pda();
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&audit_create_multisig_ix(multisig_bump, members.len(), 2, 0, 0, None),
+					vec![
+						AccountMeta::new_readonly(config_key, false),
+						AccountMeta::new_readonly(create.pubkey(), true),
+						AccountMeta::new(multisig_key, false),
+						AccountMeta::new(funder.pubkey(), true),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(pid, false),
+						AccountMeta::new_readonly(members[0], false),
+						AccountMeta::new_readonly(members[1], false),
+						AccountMeta::new_readonly(members[2], false),
+					],
+				),
+				&[&create, &funder],
+			)
+			.unwrap_or_else(|error| panic!("create multisig: {error:?}"));
+
+		// Confirm the multisig vault authority is an off-curve PDA (not an Ed25519 EOA).
+		let (vault_key, _) = vault_pda(&multisig_key, 0);
+		assert!(
+			!vault_key.is_on_curve(),
+			"multisig vault authority must be an off-curve PDA"
+		);
+		program
+			.fund(&vault_key, VAULT_FUND)
+			.unwrap_or_else(|error| panic!("fund vault: {error:?}"));
+
+		let payee = destination();
+		let message = encode_message_fixture(
+			&[vault_key, payee, system()],
+			&[(2, &[0, 1], &system_transfer_data(TRANSFER))],
+		);
+		let (proposal_key, proposal_bump) = proposal_pda(&multisig_key, 1);
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&proposal_create_ix(&multisig_key, proposal_bump, KIND_VAULT, &message, &[]),
+					vec![
+						AccountMeta::new(multisig_key, false),
+						AccountMeta::new(proposal_key, false),
+						AccountMeta::new_readonly(member_a().pubkey(), true),
+						AccountMeta::new(member_a().pubkey(), true),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&member_a()],
+			)
+			.unwrap_or_else(|error| panic!("create vault proposal: {error:?}"));
+
+		// Atomically activate, gather 2-of-3 approvals, and execute via the
+		// off-curve vault PDA in a single SIMD-0385 Transaction v1 envelope
+		// using inline compute budget configuration (no ComputeBudget ix).
+		let a = member_a();
+		let b = member_b();
+		let c = member_c();
+		let budget = pina_test::default_budget().with_compute_unit_limit(400_000);
+		let signature = program
+			.send_instructions_v1(
+				&[
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalActivate as u8),
+						vec![
+							AccountMeta::new_readonly(multisig_key, false),
+							AccountMeta::new(proposal_key, false),
+							AccountMeta::new_readonly(a.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalApprove as u8),
+						vec![
+							AccountMeta::new_readonly(multisig_key, false),
+							AccountMeta::new(proposal_key, false),
+							AccountMeta::new_readonly(a.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalApprove as u8),
+						vec![
+							AccountMeta::new_readonly(multisig_key, false),
+							AccountMeta::new(proposal_key, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::VaultExecute as u8),
+						vec![
+							AccountMeta::new_readonly(multisig_key, false),
+							AccountMeta::new(proposal_key, false),
+							AccountMeta::new_readonly(c.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+							AccountMeta::new(vault_key, false),
+							AccountMeta::new(payee, false),
+							AccountMeta::new_readonly(system(), false),
+						],
+					),
+				],
+				&[&a, &b, &c],
+				budget,
+			)
+			.unwrap_or_else(|error| panic!("atomic v1 multisig execute: {error:?}"));
+		assert_ne!(signature, pina_test::Signature::default());
+
+		let payee_account = program
+			.account(&payee)
+			.unwrap_or_else(|error| panic!("payee funded: {error:?}"));
+		assert_eq!(payee_account.lamports, TRANSFER);
+
+		let proposal_account = program
+			.account(&proposal_key)
+			.unwrap_or_else(|error| panic!("proposal exists: {error:?}"));
+		let state = Proposal::try_from_bytes(&proposal_account.data)
+			.unwrap_or_else(|error| panic!("decode proposal: {error:?}"));
+		assert_eq!(state.status, STATUS_EXECUTED);
 
 		program
 			.stop()

@@ -192,6 +192,7 @@ pub(crate) fn render_instruction_page(
 				.to_string(),
 		);
 		lines.push("\t#[inline(always)]".to_string());
+		lines.push("\t#[allow(clippy::needless_borrow)]".to_string());
 		lines.push(
 			"\tpub fn encode_into(&self, buffer: &mut [u8]) -> Result<usize, ProgramError> {"
 				.to_string(),

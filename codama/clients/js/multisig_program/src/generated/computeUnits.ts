@@ -210,6 +210,12 @@ export const PROPOSAL_APPROVE_SIGNED_COMPUTE_UNIT_LIMIT = 98600;
 /** The most compute units a transaction may request. */
 const MAX_COMPUTE_UNIT_LIMIT = 1400000;
 
+/** Default Transaction v1 compute unit limit when no measurement is recorded. */
+export const DEFAULT_V1_COMPUTE_UNIT_LIMIT = 200_000;
+
+/** Default Transaction v1 loaded accounts data size limit (64 MiB). */
+export const DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 67_108_864;
+
 /** Each measured instruction's discriminator and its recorded limit. */
 const COMPUTE_UNIT_LIMITS: ReadonlyArray<
 	readonly [ReadonlyUint8Array, number]
@@ -245,8 +251,8 @@ const COMPUTE_UNIT_LIMITS: ReadonlyArray<
  *
  * @example
  * ```ts
- * const limit = getMultisigProgramComputeUnitLimit(instructions);
- * const message = setTransactionMessageComputeUnitLimit(limit, base);
+ * const v1Config = getMultisigProgramV1TransactionConfig(instructions);
+ * const message = setTransactionMessageConfig(v1Config, createTransactionMessage({ version: 1 }));
  * ```
  */
 export function getMultisigProgramComputeUnitLimit(
@@ -279,4 +285,42 @@ export function getMultisigProgramComputeUnitLimit(
 	}
 
 	return counted ? Math.min(total, MAX_COMPUTE_UNIT_LIMIT) : undefined;
+}
+
+/**
+ * Build a SIMD-0385 Transaction v1 resource configuration for `instructions`,
+ * ready to pass to `@solana/kit`'s `setTransactionMessageConfig`.
+ *
+ * Uses the recorded compute unit limit when every instruction for this program
+ * has a measurement, falling back to `DEFAULT_V1_COMPUTE_UNIT_LIMIT`, and
+ * sets `loadedAccountsDataSizeLimit` to `DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT`
+ * (64 MiB) so v1 transactions never default to zero.
+ */
+export function getMultisigProgramV1TransactionConfig(
+	instructions: ReadonlyArray<Pick<Instruction, "data" | "programAddress">>,
+	config: {
+		programAddress?: Address;
+		loadedAccountsDataSizeLimit?: number;
+		heapSize?: number;
+		priorityFeeLamports?: bigint;
+	} = {},
+): {
+	computeUnitLimit: number;
+	loadedAccountsDataSizeLimit: number;
+	heapSize?: number;
+	priorityFeeLamports?: bigint;
+} {
+	const computeUnitLimit =
+		getMultisigProgramComputeUnitLimit(instructions, config) ??
+			DEFAULT_V1_COMPUTE_UNIT_LIMIT;
+
+	return {
+		computeUnitLimit,
+		loadedAccountsDataSizeLimit: config.loadedAccountsDataSizeLimit ??
+			DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+		...(config.heapSize === undefined ? {} : { heapSize: config.heapSize }),
+		...(config.priorityFeeLamports === undefined
+			? {}
+			: { priorityFeeLamports: config.priorityFeeLamports }),
+	};
 }

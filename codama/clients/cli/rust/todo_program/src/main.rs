@@ -70,6 +70,15 @@ struct Cli {
 	)]
 	compute_unit_limit: Option<u32>,
 
+	/// Transaction wire format: `v1` (default, 4,096 B, inline budget) or `legacy`.
+	#[arg(
+		long,
+		global = true,
+		value_enum,
+		default_value_t = context::TransactionVersion::V1
+	)]
+	tx_version: context::TransactionVersion,
+
 	#[command(subcommand)]
 	command: Command,
 }
@@ -106,6 +115,7 @@ fn run(cli: Cli) -> Result<(), context::CliError> {
 		cli.simulate,
 		cli.json,
 		cli.compute_unit_limit,
+		cli.tx_version,
 	)?;
 
 	match cli.command {

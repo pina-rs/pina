@@ -1,0 +1,14 @@
+{
+	"paths": [
+		"Cargo.toml",
+		"src/generated/accounts/message_board.rs",
+		"src/generated/accounts/mod.rs",
+		"src/generated/instructions/initialize.rs",
+		"src/generated/instructions/mod.rs",
+		"src/generated/instructions/post_memo.rs",
+		"src/generated/instructions/post_payload.rs",
+		"src/generated/mod.rs",
+		"src/generated/programs.rs",
+		"src/lib.rs"
+	]
+}

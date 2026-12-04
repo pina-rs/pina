@@ -13,25 +13,19 @@
 //! transaction sending, and account fetching.
 
 use std::path::PathBuf;
-use std::time::Duration;
-use std::time::Instant;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use solana_message::VersionedMessage;
-use solana_message::v1;
-use solana_message::v1::TransactionConfig;
 use solana_rpc_client::api::client_error::Error as ClientError;
 use solana_rpc_client::api::request::RpcRequest;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_sdk::instruction::Instruction;
+use solana_sdk::message::v1;
 use solana_sdk::pubkey::ParsePubkeyError;
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::Keypair;
 use solana_sdk::signature::Signature;
 use solana_sdk::signature::Signer;
 use solana_sdk::signature::read_keypair_file;
-use solana_sdk::transaction::VersionedTransaction;
+use solana_sdk::transaction::Transaction;
 use thiserror::Error;
 
 const MAINNET_ENDPOINT: &str = "https://api.mainnet-beta.solana.com";
@@ -39,19 +33,28 @@ const DEVNET_ENDPOINT: &str = "https://api.devnet.solana.com";
 const TESTNET_ENDPOINT: &str = "https://api.testnet.solana.com";
 const LOCALNET_ENDPOINT: &str = "http://localhost:8899";
 
-/// Default compute unit limit applied to v1 transactions when no explicit or
-/// recorded limit is requested, matching the runtime's legacy default.
-pub const DEFAULT_COMPUTE_UNIT_LIMIT: u32 = 200_000;
+/// The Compute Budget program, which sets a legacy transaction's compute unit limit.
+const COMPUTE_BUDGET_PROGRAM_ID: Pubkey =
+	Pubkey::from_str_const("ComputeBudget111111111111111111111111111111");
 
-/// Default loaded accounts data size limit (64 MiB) required inline on v1
-/// transactions.
-pub const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT: u32 = 64 * 1024 * 1024;
+/// `SetComputeUnitLimit`'s instruction tag in the Compute Budget program.
+const SET_COMPUTE_UNIT_LIMIT_TAG: u8 = 2;
 
-/// Maximum time to wait for a submitted v1 transaction signature to confirm.
-const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default Transaction v1 compute unit limit matching the runtime default.
+pub const DEFAULT_V1_COMPUTE_UNIT_LIMIT: u32 = 200_000;
 
-/// Delay between `getSignatureStatuses` polls while confirming a v1 transaction.
-const CONFIRM_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Default Transaction v1 loaded accounts data size limit (64 MiB).
+pub const DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT: u32 = 64 * 1024 * 1024;
+
+/// Wire version emitted by the generated CLI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum TransactionVersion {
+	/// SIMD-0385 Transaction v1 (4,096-byte envelope, inline compute budget).
+	#[default]
+	V1,
+	/// Legacy transaction envelope (1,232-byte limit, `ComputeBudget` instruction).
+	Legacy,
+}
 
 /// Errors surfaced by every generated command. Programs without
 /// accounts or byte flags never construct some variants; the blanket
@@ -94,6 +97,9 @@ pub enum CliError {
 	#[error("RPC request failed: {0}")]
 	Rpc(#[from] ClientError),
 
+	#[error("could not compile transaction message: {0}")]
+	MessageCompile(String),
+
 	#[error("the transaction failed: {0}")]
 	TransactionFailed(String),
 
@@ -125,6 +131,8 @@ pub struct CliContext {
 	pub json: bool,
 	/// `--compute-unit-limit`, which replaces every instruction's recorded limit.
 	pub compute_unit_limit: Option<u32>,
+	/// `--tx-version`: Transaction v1 (default) or legacy.
+	pub tx_version: TransactionVersion,
 	cluster: &'static str,
 }
 
@@ -137,6 +145,7 @@ impl CliContext {
 		simulate: bool,
 		json: bool,
 		compute_unit_limit: Option<u32>,
+		tx_version: TransactionVersion,
 	) -> Result<Self, CliError> {
 		let (endpoint, cluster) = resolve_endpoint(url)?;
 		let payer = load_keypair(keypair)?;
@@ -148,6 +157,7 @@ impl CliContext {
 			simulate,
 			json,
 			compute_unit_limit,
+			tx_version,
 			cluster,
 		})
 	}
@@ -196,11 +206,12 @@ impl CliContext {
 		})
 	}
 
-	/// Send or simulate one instruction as a v1 transaction, printing the result.
+	/// Send or simulate one instruction, printing the result.
 	///
 	/// `recorded_limit` is the compute unit limit the IDL records for the
-	/// instruction. `--compute-unit-limit` replaces it; with neither, the
-	/// v1 transaction carries the default 200,000 CU inline budget.
+	/// instruction. `--compute-unit-limit` replaces it; on Transaction v1
+	/// (default), unset limits fall back to [`DEFAULT_V1_COMPUTE_UNIT_LIMIT`]
+	/// and [`DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT`].
 	pub fn send(
 		&self,
 		instruction: Instruction,
@@ -211,31 +222,69 @@ impl CliContext {
 		let compute_unit_limit =
 			requested_compute_unit_limit(self.compute_unit_limit, recorded_limit);
 		let blockhash = self.rpc.get_latest_blockhash()?;
-		let config = transaction_config(compute_unit_limit);
-		let message = v1::Message::try_compile_with_config(
-			&self.payer.pubkey(),
-			&[instruction],
-			blockhash,
-			config,
-		)
-		.map_err(|error| CliError::TransactionFailed(error.to_string()))?;
-		let signers: [&dyn Signer; 1] = [&self.payer];
-		let transaction = VersionedTransaction::try_new(VersionedMessage::V1(message), &signers)
-			.map_err(|error| CliError::TransactionFailed(error.to_string()))?;
-		let encoded = BASE64_STANDARD.encode(v1_wire_bytes(&transaction)?);
 
-		if self.simulate {
-			return self.simulate(&encoded, config.compute_unit_limit);
-		}
+		let signature = match self.tx_version {
+			TransactionVersion::V1 => {
+				let message = v1::Message::try_compile_with_config(
+					&self.payer.pubkey(),
+					&[instruction],
+					blockhash,
+					v1_transaction_config(compute_unit_limit),
+				)
+				.map_err(|error| CliError::MessageCompile(error.to_string()))?;
+				let wire = sign_v1_transaction(&message, &self.payer)?;
+				let encoded = encode_base64(&wire);
 
-		let signature: String = self.rpc.send(
-			RpcRequest::SendTransaction,
-			serde_json::json!([encoded, { "encoding": "base64" }]),
-		)?;
-		let parsed: Signature = signature
-			.parse()
-			.map_err(|error| CliError::TransactionFailed(format!("invalid signature: {error}")))?;
-		confirm_signature(&self.rpc, &parsed)?;
+				if self.simulate {
+					return self.simulate_v1(&encoded, compute_unit_limit);
+				}
+
+				let signature: String = self.rpc.send(
+					RpcRequest::SendTransaction,
+					serde_json::json!([encoded, { "encoding": "base64" }]),
+				)?;
+				let parsed: Signature = signature.parse().map_err(|error| {
+					CliError::TransactionFailed(format!("invalid signature `{signature}`: {error}"))
+				})?;
+				let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+				loop {
+					match self
+						.rpc
+						.get_signature_status_with_commitment(&parsed, self.rpc.commitment())?
+					{
+						Some(Ok(())) => break,
+						Some(Err(tx_error)) => {
+							return Err(CliError::TransactionFailed(tx_error.to_string()));
+						}
+						None if std::time::Instant::now() < deadline => {
+							std::thread::sleep(std::time::Duration::from_millis(50));
+						}
+						None => {
+							return Err(CliError::TransactionFailed(
+								"the transaction was not confirmed".to_string(),
+							));
+						}
+					}
+				}
+				signature
+			}
+			TransactionVersion::Legacy => {
+				let transaction = Transaction::new_signed_with_payer(
+					&transaction_instructions(instruction, compute_unit_limit),
+					Some(&self.payer.pubkey()),
+					&[&self.payer],
+					blockhash,
+				);
+
+				if self.simulate {
+					return self.simulate(&transaction, compute_unit_limit);
+				}
+
+				self.rpc
+					.send_and_confirm_transaction(&transaction)?
+					.to_string()
+			}
+		};
 
 		if self.json {
 			println!("{{\"signature\":\"{signature}\"}}");
@@ -251,19 +300,16 @@ impl CliContext {
 		Ok(())
 	}
 
-	fn simulate(
+	fn simulate_v1(
 		&self,
-		encoded_transaction: &str,
+		encoded_tx: &str,
 		compute_unit_limit: Option<u32>,
 	) -> Result<(), CliError> {
 		let response: serde_json::Value = self.rpc.send(
 			RpcRequest::SimulateTransaction,
-			serde_json::json!([
-				encoded_transaction,
-				{ "encoding": "base64", "sigVerify": false },
-			]),
+			serde_json::json!([encoded_tx, { "encoding": "base64", "sigVerify": false }]),
 		)?;
-		let logs: Option<Vec<String>> = response
+		let logs = response
 			.pointer("/value/logs")
 			.and_then(serde_json::Value::as_array)
 			.map(|entries| {
@@ -271,15 +317,41 @@ impl CliContext {
 					.iter()
 					.filter_map(serde_json::Value::as_str)
 					.map(str::to_owned)
-					.collect()
+					.collect::<Vec<_>>()
 			});
 		let consumed = response
 			.pointer("/value/unitsConsumed")
 			.and_then(serde_json::Value::as_u64);
 		let failure = response
 			.pointer("/value/err")
-			.filter(|error| !error.is_null());
+			.filter(|error| !error.is_null())
+			.map(ToString::to_string);
 
+		self.print_simulation_outcome(logs, consumed, failure, compute_unit_limit)
+	}
+
+	fn simulate(
+		&self,
+		transaction: &Transaction,
+		compute_unit_limit: Option<u32>,
+	) -> Result<(), CliError> {
+		let simulation = self.rpc.simulate_transaction(transaction)?.value;
+		let failure = simulation.err.map(|error| error.to_string());
+		self.print_simulation_outcome(
+			simulation.logs,
+			simulation.units_consumed,
+			failure,
+			compute_unit_limit,
+		)
+	}
+
+	fn print_simulation_outcome(
+		&self,
+		logs: Option<Vec<String>>,
+		consumed: Option<u64>,
+		failure: Option<String>,
+		compute_unit_limit: Option<u32>,
+	) -> Result<(), CliError> {
 		if self.json {
 			println!(
 				"{}",
@@ -319,43 +391,6 @@ impl CliContext {
 	}
 }
 
-/// Encode a signed v1 transaction to its SIMD-0385 wire bytes (message followed
-/// by the fixed-length trailing signatures array).
-fn v1_wire_bytes(transaction: &VersionedTransaction) -> Result<Vec<u8>, CliError> {
-	let VersionedMessage::V1(message) = &transaction.message else {
-		return Err(CliError::TransactionFailed(
-			"expected a v1 transaction message".to_string(),
-		));
-	};
-
-	let mut wire = VersionedMessage::V1(message.clone()).serialize();
-	for signature in &transaction.signatures {
-		wire.extend_from_slice(signature.as_ref());
-	}
-
-	Ok(wire)
-}
-
-/// Poll until `signature` confirms or reports an on-chain execution error.
-fn confirm_signature(rpc: &RpcClient, signature: &Signature) -> Result<(), CliError> {
-	let deadline = Instant::now() + CONFIRM_TIMEOUT;
-
-	loop {
-		match rpc.get_signature_status(signature)? {
-			Some(Ok(())) => return Ok(()),
-			Some(Err(error)) => return Err(CliError::TransactionFailed(error.to_string())),
-			None => {
-				if Instant::now() >= deadline {
-					return Err(CliError::TransactionFailed(
-						"transaction confirmation timed out".to_string(),
-					));
-				}
-				std::thread::sleep(CONFIRM_POLL_INTERVAL);
-			}
-		}
-	}
-}
-
 /// The limit a command's transaction requests: `--compute-unit-limit` when
 /// given, otherwise the instruction's recorded limit, otherwise none.
 #[must_use]
@@ -366,19 +401,132 @@ pub fn requested_compute_unit_limit(
 	override_limit.or(recorded_limit)
 }
 
-/// Inline v1 transaction config carrying the requested (or default) compute
-/// unit limit and the 64 MiB loaded accounts data size limit with zero
-/// ComputeBudget instruction overhead.
+/// Inline Transaction v1 resource configuration. Always sets both
+/// `compute_unit_limit` and `loaded_accounts_data_size_limit` because unset
+/// v1 fields default to zero at runtime.
 #[must_use]
-pub const fn transaction_config(compute_unit_limit: Option<u32>) -> TransactionConfig {
-	let units = match compute_unit_limit {
-		Some(limit) => limit,
-		None => DEFAULT_COMPUTE_UNIT_LIMIT,
-	};
+pub fn v1_transaction_config(compute_unit_limit: Option<u32>) -> v1::TransactionConfig {
+	v1::TransactionConfig::empty()
+		.with_compute_unit_limit(compute_unit_limit.unwrap_or(DEFAULT_V1_COMPUTE_UNIT_LIMIT))
+		.with_loaded_accounts_data_size_limit(DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT)
+}
 
-	TransactionConfig::empty()
-		.with_compute_unit_limit(units)
-		.with_loaded_accounts_data_size_limit(DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT)
+/// Serialize a SIMD-0385 Transaction v1 message into its canonical signed bytes
+/// (including the leading `0x81` version prefix).
+pub fn encode_v1_message(message: &v1::Message) -> Result<Vec<u8>, CliError> {
+	let num_instructions = u8::try_from(message.instructions.len()).map_err(|_| {
+		CliError::MessageCompile("too many instructions for v1 message".to_string())
+	})?;
+	let num_addresses = u8::try_from(message.account_keys.len())
+		.map_err(|_| CliError::MessageCompile("too many accounts for v1 message".to_string()))?;
+	let mask = v1::TransactionConfigMask::from(&message.config);
+
+	let mut out = Vec::with_capacity(
+		42 + message.account_keys.len() * 32
+			+ mask.size_of_config()
+			+ message.instructions.len() * 4,
+	);
+	out.push(v1::V1_PREFIX);
+	out.push(message.header.num_required_signatures);
+	out.push(message.header.num_readonly_signed_accounts);
+	out.push(message.header.num_readonly_unsigned_accounts);
+	out.extend_from_slice(&mask.0.to_le_bytes());
+	out.extend_from_slice(message.lifetime_specifier.as_ref());
+	out.push(num_instructions);
+	out.push(num_addresses);
+	for key in &message.account_keys {
+		out.extend_from_slice(key.as_ref());
+	}
+	if let Some(priority_fee) = message.config.priority_fee {
+		out.extend_from_slice(&priority_fee.to_le_bytes());
+	}
+	if let Some(compute_unit_limit) = message.config.compute_unit_limit {
+		out.extend_from_slice(&compute_unit_limit.to_le_bytes());
+	}
+	if let Some(loaded_accounts) = message.config.loaded_accounts_data_size_limit {
+		out.extend_from_slice(&loaded_accounts.to_le_bytes());
+	}
+	if let Some(heap_size) = message.config.heap_size {
+		out.extend_from_slice(&heap_size.to_le_bytes());
+	}
+	for instruction in &message.instructions {
+		let num_accounts = u8::try_from(instruction.accounts.len()).map_err(|_| {
+			CliError::MessageCompile("too many instruction accounts for v1 message".to_string())
+		})?;
+		let data_len = u16::try_from(instruction.data.len()).map_err(|_| {
+			CliError::MessageCompile("instruction data exceeds v1 u16 length".to_string())
+		})?;
+		out.push(instruction.program_id_index);
+		out.push(num_accounts);
+		out.extend_from_slice(&data_len.to_le_bytes());
+	}
+	for instruction in &message.instructions {
+		out.extend_from_slice(&instruction.accounts);
+		out.extend_from_slice(&instruction.data);
+	}
+	Ok(out)
+}
+
+/// Sign and wire-encode a single-signer SIMD-0385 Transaction v1 (`[message][signature]`).
+pub fn sign_v1_transaction(message: &v1::Message, payer: &Keypair) -> Result<Vec<u8>, CliError> {
+	let mut wire = encode_v1_message(message)?;
+	let signature = payer.sign_message(&wire);
+	wire.extend_from_slice(signature.as_ref());
+	Ok(wire)
+}
+
+/// Standard RFC 4648 base64 encoder with `=` padding.
+#[must_use]
+pub fn encode_base64(input: &[u8]) -> String {
+	const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	let mut output = String::with_capacity(input.len().div_ceil(3) * 4);
+	let (chunks, rem) = input.as_chunks::<3>();
+	for chunk in chunks {
+		let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+		output.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+		output.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+		output.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+		output.push(TABLE[(n & 0x3f) as usize] as char);
+	}
+	if rem.len() == 1 {
+		let n = u32::from(rem[0]) << 16;
+		output.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+		output.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+		output.push('=');
+		output.push('=');
+	} else if rem.len() == 2 {
+		let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
+		output.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+		output.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+		output.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+		output.push('=');
+	}
+	output
+}
+
+/// The instructions a legacy command's transaction carries: one
+/// `SetComputeUnitLimit` first when a limit is requested, then the command's
+/// instruction.
+#[must_use]
+pub fn transaction_instructions(
+	instruction: Instruction,
+	compute_unit_limit: Option<u32>,
+) -> Vec<Instruction> {
+	let mut instructions = Vec::with_capacity(2);
+
+	if let Some(units) = compute_unit_limit {
+		let mut data = Vec::with_capacity(5);
+		data.push(SET_COMPUTE_UNIT_LIMIT_TAG);
+		data.extend_from_slice(&units.to_le_bytes());
+		instructions.push(Instruction {
+			program_id: COMPUTE_BUDGET_PROGRAM_ID,
+			accounts: Vec::new(),
+			data,
+		});
+	}
+
+	instructions.push(instruction);
+	instructions
 }
 
 /// How much of the requested budget a simulation consumed.
@@ -396,30 +544,88 @@ pub fn consumption_summary(consumed: u64, compute_unit_limit: Option<u32>) -> St
 
 #[cfg(test)]
 mod compute_unit_limit_tests {
-	use super::DEFAULT_COMPUTE_UNIT_LIMIT;
-	use super::DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT;
+	use solana_sdk::hash::Hash;
+	use solana_sdk::instruction::AccountMeta;
+	use solana_sdk::instruction::Instruction;
+	use solana_sdk::message::v1;
+	use solana_sdk::pubkey::Pubkey;
+	use solana_sdk::signature::Keypair;
+	use solana_sdk::signature::Signer;
+
+	use super::COMPUTE_BUDGET_PROGRAM_ID;
+	use super::DEFAULT_V1_COMPUTE_UNIT_LIMIT;
+	use super::DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT;
 	use super::consumption_summary;
+	use super::encode_base64;
+	use super::encode_v1_message;
 	use super::requested_compute_unit_limit;
-	use super::transaction_config;
+	use super::sign_v1_transaction;
+	use super::transaction_instructions;
+	use super::v1_transaction_config;
+
+	fn program_instruction() -> Instruction {
+		Instruction {
+			program_id: Pubkey::new_from_array([7; 32]),
+			accounts: vec![AccountMeta::new(Pubkey::new_from_array([8; 32]), true)],
+			data: vec![1],
+		}
+	}
 
 	#[test]
-	fn sets_inline_v1_compute_unit_limit_and_loaded_accounts_limit() {
-		let explicit = transaction_config(Some(800));
-		assert_eq!(explicit.compute_unit_limit, Some(800));
+	fn prepends_exactly_one_limit_instruction() {
+		let instructions = transaction_instructions(program_instruction(), Some(800));
+
+		assert_eq!(instructions.len(), 2);
+		assert_eq!(instructions[0].program_id, COMPUTE_BUDGET_PROGRAM_ID);
+		assert!(instructions[0].accounts.is_empty());
+		assert_eq!(instructions[0].data, [2, 0x20, 0x03, 0, 0]);
+		assert_eq!(instructions[1], program_instruction());
+	}
+
+	#[test]
+	fn sends_the_instruction_alone_without_a_limit() {
 		assert_eq!(
-			explicit.loaded_accounts_data_size_limit,
-			Some(DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT)
+			transaction_instructions(program_instruction(), None),
+			[program_instruction()]
+		);
+	}
+
+	#[test]
+	fn builds_v1_config_with_safe_defaults_and_encodes_v1_wire() {
+		let default_cfg = v1_transaction_config(None);
+		assert_eq!(
+			default_cfg.compute_unit_limit,
+			Some(DEFAULT_V1_COMPUTE_UNIT_LIMIT)
+		);
+		assert_eq!(
+			default_cfg.loaded_accounts_data_size_limit,
+			Some(DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT)
 		);
 
-		let defaulted = transaction_config(None);
-		assert_eq!(
-			defaulted.compute_unit_limit,
-			Some(DEFAULT_COMPUTE_UNIT_LIMIT)
-		);
-		assert_eq!(
-			defaulted.loaded_accounts_data_size_limit,
-			Some(DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT)
-		);
+		let custom_cfg = v1_transaction_config(Some(800));
+		assert_eq!(custom_cfg.compute_unit_limit, Some(800));
+
+		let payer = Keypair::new_from_array([9; 32]);
+		let instruction = Instruction {
+			program_id: Pubkey::new_from_array([7; 32]),
+			accounts: vec![AccountMeta::new(payer.pubkey(), true)],
+			data: vec![1, 2, 3],
+		};
+		let message = v1::Message::try_compile_with_config(
+			&payer.pubkey(),
+			&[instruction],
+			Hash::new_from_array([5; 32]),
+			custom_cfg,
+		)
+		.unwrap();
+		let message_bytes = encode_v1_message(&message).unwrap();
+		assert_eq!(message_bytes[0], v1::V1_PREFIX);
+		let signed = sign_v1_transaction(&message, &payer).unwrap();
+		assert_eq!(signed.len(), message_bytes.len() + 64);
+		assert_eq!(encode_base64(b""), "");
+		assert_eq!(encode_base64(b"f"), "Zg==");
+		assert_eq!(encode_base64(b"fo"), "Zm8=");
+		assert_eq!(encode_base64(b"foo"), "Zm9v");
 	}
 
 	#[test]

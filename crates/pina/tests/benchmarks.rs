@@ -90,6 +90,16 @@ pub struct TestState {
 	pub authority: Address,
 }
 
+/// Compact instruction fixture for decode benchmarking.
+#[cfg(feature = "compact")]
+#[pina::instruction(crate = ::pina, discriminator = BenchInstruction::Update, compact)]
+pub struct BenchCompactIx {
+	/// Monotonic sequence number.
+	pub nonce: u64,
+	/// Variable-length signature or payload tail.
+	pub payload: pina::Vec<u8, 1280>,
+}
+
 // ---------------------------------------------------------------------------
 // Discriminator matching benchmarks
 // ---------------------------------------------------------------------------
@@ -777,6 +787,39 @@ fn benchmark_ed25519_verify_slices() {
 	eprintln!(
 		"[BENCH] ed25519::verify_slices (2 slices, 88 bytes): total={elapsed:?}, avg={avg_ns}ns ({VERIFY_ITERATIONS} iterations)"
 	);
+}
+
+#[cfg(feature = "compact")]
+#[test]
+fn benchmark_compact_instruction_decode() {
+	let sig = [0x5Au8; 666];
+	let patch = BenchCompactIxPatch::new().nonce(42).replace_payload(&sig);
+	let mut wire = [0u8; BenchCompactIx::MAX_SIZE];
+	let written = BenchCompactIx::initialize(&mut wire, &patch)
+		.unwrap_or_else(|error| panic!("initialize compact bench ix: {error:?}"));
+
+	bench("compact instruction try_from_bytes (666 B tail)", || {
+		let view = BenchCompactIx::try_from_bytes(black_box(&wire[..written]))
+			.unwrap_or_else(|error| panic!("decode compact bench ix: {error:?}"));
+		let _ = black_box(view.payload().len());
+	});
+}
+
+#[cfg(feature = "quantum")]
+#[test]
+fn benchmark_quantum_primitives() {
+	let key = [0xABu8; 897];
+	bench("quantum::hash_identity (897 B Falcon-512 pk)", || {
+		let _ = black_box(pina::quantum::hash_identity(
+			pina::quantum::SignatureScheme::Falcon512,
+			black_box(&key),
+		));
+	});
+
+	let mut state = [0u64; pina::quantum::KECCAK_P1600_LANES];
+	bench("quantum::keccak_f1600 (24 rounds)", || {
+		pina::quantum::keccak_f1600(black_box(&mut state));
+	});
 }
 
 // ---------------------------------------------------------------------------

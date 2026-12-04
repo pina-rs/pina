@@ -13,7 +13,7 @@ Deploy a compiled Pina program through the Solana CLI.
 
 Resolves the program artifact from a Cargo program crate or an explicit --program path, validates every keypair, prints the complete plan, and invokes `solana program deploy`. A cluster or RPC URL is always required. Remote writes require confirmation or --yes; mainnet also requires --allow-mainnet. Custom remote URLs require the same acknowledgement because their cluster identity cannot be proven. A loopback endpoint, localnet included, is asked for its genesis hash and is local only when it identifies as a local validator or Surfpool.
 
-Usage: pina deploy [OPTIONS] --upgrade-authority <KEYPAIR> --payer <KEYPAIR> --cluster <CLUSTER|URL>
+Usage: pina deploy [OPTIONS] --upgrade-authority <KEYPAIR|PUBKEY> --payer <KEYPAIR> --cluster <CLUSTER|URL>
 
 Options:
   -p, --project <DIR>
@@ -31,8 +31,11 @@ Options:
       --upgrade-only
           Upgrade the program already deployed at the declared program ID without reading a program keypair
 
-      --upgrade-authority <KEYPAIR>
-          Keypair authorized to upgrade the deployed program
+      --upgrade-authority <KEYPAIR|PUBKEY>
+          Keypair file or base58 public key (such as an off-curve PDA multisig or governance authority) authorized to upgrade the deployed program
+
+      --buffer-only
+          Stage the compiled artifact in a program buffer (`solana program write-buffer`) instead of calling `solana program deploy`. Use this when the upgrade authority is an off-curve PDA multisig or governance vault
 
       --payer <KEYPAIR>
           Keypair that pays the deployment transaction fees

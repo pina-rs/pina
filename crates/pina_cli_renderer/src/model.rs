@@ -93,6 +93,9 @@ pub struct InstructionModel {
 	/// The client's compute unit limit constant, e.g.
 	/// `INITIALIZE_COMPUTE_UNIT_LIMIT`, when the IDL records a measurement.
 	pub compute_unit_limit: Option<String>,
+	/// Compact instructions build data via `<Pascal>InstructionPatch` instead of
+	/// mutating a fixed `<Pascal>InstructionWireZc` struct in place.
+	pub compact: bool,
 }
 
 impl InstructionModel {
@@ -338,6 +341,11 @@ fn instruction_model(
 		.any(|plugin| plugin.name.as_ref() == COMPUTE_UNITS_PLUGIN)
 		.then(|| format!("{}_COMPUTE_UNIT_LIMIT", snake.to_uppercase()));
 
+	let compact = instruction
+		.arguments
+		.iter()
+		.any(|argument| is_compact_tail_type(&argument.r#type));
+
 	Ok(InstructionModel {
 		data_ident: format!("{pascal}InstructionData"),
 		accounts_struct: pascal.clone(),
@@ -347,7 +355,18 @@ fn instruction_model(
 		args,
 		accounts,
 		compute_unit_limit,
+		compact,
 	})
+}
+
+fn is_compact_tail_type(type_node: &TypeNode) -> bool {
+	match type_node {
+		TypeNode::PreOffset(offset) => is_compact_tail_type(&offset.r#type),
+		TypeNode::PostOffset(offset) => is_compact_tail_type(&offset.r#type),
+		TypeNode::SizePrefix(prefix) => matches!(prefix.r#type.as_ref(), TypeNode::String(_)),
+		TypeNode::Array(array) => matches!(array.count.as_ref(), CountNode::Prefixed(_)),
+		_ => false,
+	}
 }
 
 fn argument_model(argument: &InstructionArgumentNode, context: &str) -> Result<ArgModel> {
@@ -368,6 +387,8 @@ fn argument_model(argument: &InstructionArgumentNode, context: &str) -> Result<A
 
 fn arg_kind(type_node: &TypeNode, context: &str) -> Result<ArgKind> {
 	match type_node {
+		TypeNode::PreOffset(offset) => arg_kind(&offset.r#type, context),
+		TypeNode::PostOffset(offset) => arg_kind(&offset.r#type, context),
 		TypeNode::Number(number) => {
 			little_endian(number, context).and_then(|()| {
 				number_kind(number.format)
@@ -377,6 +398,8 @@ fn arg_kind(type_node: &TypeNode, context: &str) -> Result<ArgKind> {
 		}
 		TypeNode::Boolean(_) => Ok(ArgKind::Bool),
 		TypeNode::PublicKey(_) => Ok(ArgKind::Pubkey),
+		TypeNode::SizePrefix(prefix) => size_prefix_arg_kind(prefix, 0, context),
+		TypeNode::Array(array) => array_arg_kind(array, 0, type_node, context),
 		TypeNode::FixedSize(fixed_size) => {
 			match fixed_size.r#type.as_ref() {
 				TypeNode::Bytes(_) => {
@@ -384,57 +407,11 @@ fn arg_kind(type_node: &TypeNode, context: &str) -> Result<ArgKind> {
 						size: fixed_size.size,
 					})
 				}
-				TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. }) => {
-					match r#type.as_ref() {
-						TypeNode::String(StringTypeNode { .. }) => {
-							Ok(ArgKind::FixedString {
-								capacity: fixed_size.size,
-							})
-						}
-						other => {
-							Err(unsupported(
-								other,
-								context,
-								"only UTF-8 size-prefixed strings",
-							))
-						}
-					}
+				TypeNode::SizePrefix(prefix) => {
+					size_prefix_arg_kind(prefix, fixed_size.size, context)
 				}
 				TypeNode::Array(array) => {
-					let TypeNode::Number(NumberTypeNode { format, endian, .. }) =
-						array.item.as_ref()
-					else {
-						return Err(unsupported(
-							array.item.as_ref(),
-							context,
-							"only number items",
-						));
-					};
-					if !matches!(format, NumberFormat::U8) {
-						return Err(unsupported(array.item.as_ref(), context, "only u8 items"));
-					}
-					little_endian_endian(*endian, context)?;
-					match array.count.as_ref() {
-						CountNode::Fixed(count) => {
-							Ok(ArgKind::FixedBytes {
-								size: usize::try_from(count.value).map_err(|_| {
-									unsupported(
-										type_node,
-										context,
-										"an item count that fits in usize",
-									)
-								})?,
-							})
-						}
-						CountNode::Prefixed(_) => {
-							Ok(ArgKind::ByteVec {
-								capacity: fixed_size.size,
-							})
-						}
-						CountNode::Remainder(_) => {
-							Err(unsupported(type_node, context, "a bounded item count"))
-						}
-					}
+					array_arg_kind(array, fixed_size.size, type_node, context)
 				}
 				other => {
 					Err(unsupported(
@@ -452,6 +429,51 @@ fn arg_kind(type_node: &TypeNode, context: &str) -> Result<ArgKind> {
 				"numbers, booleans, pubkeys, fixed bytes, or fixed strings",
 			))
 		}
+	}
+}
+
+fn size_prefix_arg_kind(
+	prefix: &SizePrefixTypeNode<TypeNode>,
+	capacity: usize,
+	context: &str,
+) -> Result<ArgKind> {
+	match prefix.r#type.as_ref() {
+		TypeNode::String(StringTypeNode { .. }) => Ok(ArgKind::FixedString { capacity }),
+		other => {
+			Err(unsupported(
+				other,
+				context,
+				"only UTF-8 size-prefixed strings",
+			))
+		}
+	}
+}
+
+fn array_arg_kind(
+	array: &codama_nodes::ArrayTypeNode,
+	capacity: usize,
+	type_node: &TypeNode,
+	context: &str,
+) -> Result<ArgKind> {
+	let TypeNode::Number(NumberTypeNode { format, endian, .. }) = array.item.as_ref() else {
+		return Err(unsupported(
+			array.item.as_ref(),
+			context,
+			"only number items",
+		));
+	};
+	if !matches!(format, NumberFormat::U8) {
+		return Err(unsupported(array.item.as_ref(), context, "only u8 items"));
+	}
+	little_endian_endian(*endian, context)?;
+	match array.count.as_ref() {
+		CountNode::Fixed(count) => {
+			#[allow(clippy::cast_possible_truncation)]
+			let size = count.value as usize;
+			Ok(ArgKind::FixedBytes { size })
+		}
+		CountNode::Prefixed(_) => Ok(ArgKind::ByteVec { capacity }),
+		CountNode::Remainder(_) => Err(unsupported(type_node, context, "a bounded item count")),
 	}
 }
 

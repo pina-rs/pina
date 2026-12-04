@@ -33,6 +33,14 @@ UpdateResizableAccount {
 .invoke::<Journal>()?;
 ```
 
+Compact instructions (`#[instruction(..., compact)]`, requiring the `compact` feature) use the same fixed-header + dynamic-tail wire format for instruction payloads so variable-length memos or post-quantum signatures transmit only their active bytes with exact wire-length validation (`try_from_bytes`) and zero trailing padding.
+
+### Post-quantum readiness (`pina::quantum` & stack-height introspection)
+
+- Pair Instructions-sysvar authorization checks (`assert_current_instruction_program_id`, `assert_preceding_instruction_program_id`) with `pina::introspection::assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level precompile or companion verifier instructions.
+- Avoid assuming every `is_signer` account is an Ed25519 on-curve keypair (`is_on_curve`); PDA authorities and future post-quantum account-abstraction wallets sign off-curve.
+- Enable the opt-in `quantum` feature (plus `quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, or `quantum-mldsa` as needed) for domain-separated identity commitments (`SignatureScheme`, `hash_identity`, `assert_identity_commitment`, `domain_digest`), `> 10 KiB` staged prepared-key accounts (`CreateStagedProgramAccount`, `GrowStagedProgramAccount`, `aligned_subslice_mut`, `assert_staged_ready`), and stateful OTS/XMSS replay guards (`assert_monotonic_leaf`, `assert_stateful_account_non_closable`).
+
 ## Account validation
 
 ### Declarative validation

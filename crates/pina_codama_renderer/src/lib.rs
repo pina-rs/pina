@@ -112,11 +112,12 @@ pub fn render_root_node(root: &RootNode, crate_dir: &Path, config: &RenderConfig
 	let mut tracked = std::collections::BTreeSet::new();
 
 	if config.scaffold {
-		let uses_compact_accounts = root.program.accounts.iter().any(is_compact_account);
+		let uses_compact = root.program.accounts.iter().any(is_compact_account)
+			|| root.program.instructions.iter().any(is_compact_instruction);
 		tracked.extend(ensure_crate_scaffold(
 			crate_dir,
 			root.program.name.as_ref(),
-			uses_compact_accounts,
+			uses_compact,
 		)?);
 
 		// A scaffold file an earlier render created stays tracked when this
@@ -445,8 +446,12 @@ fn render_program_to_files(root: &RootNode) -> Result<BTreeMap<PathBuf, String>>
 
 		for instruction in &program.instructions {
 			let filename = format!("instructions/{}.rs", snake(instruction.name.as_ref()));
-			let instruction_content =
-				render_instruction_page(instruction, program, &primary_program_const)?;
+			let instruction_content = render_instruction_page(
+				instruction,
+				program,
+				&primary_program_const,
+				&compact_capacities,
+			)?;
 
 			files.insert(PathBuf::from(filename), page(&instruction_content));
 		}

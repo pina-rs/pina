@@ -94,7 +94,11 @@ fn the_generated_limit_covers_increment_and_the_measurement_is_exact() {
 		// `pina test --record-compute-units` measures it.
 		let measured = u32::try_from(
 			program
-				.simulate_compute_units(&[increment(authority)], &[])
+				.simulate_compute_units_with_format(
+					&[increment(authority)],
+					&[],
+					&pina_test::TransactionFormat::V1(pina_test::default_budget()),
+				)
 				.unwrap_or_else(|error| panic!("measure Increment: {error}")),
 		)
 		.unwrap_or_else(|error| panic!("a measurement fits u32: {error}"));

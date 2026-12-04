@@ -53,7 +53,7 @@ The payer signs and submits by default; `send_with_signers` adds program-specifi
 
 `ProgramTest` and `OfflineSurfnet` default to `TransactionFormat::V1` (SIMD-0385) and enable SIMD-0512 (`sol_sha512`, exported as `SIMD_0512_SHA512_SYSCALL_FEATURE`) on Surfpool 1.8.0+ so programs can submit 4,096-byte transactions with zero-overhead inline compute budgets and invoke `pina::sha512` / `pina::ed25519` out of the box.
 
-`send_transaction`, `send_with_signers_and_format`, `send_instructions_with_format`, `simulate_transaction_logs`, `simulate_compute_units_with_format`, and `sign_transaction` accept an explicit `TransactionFormat` when a test wants a custom V1 budget or legacy compatibility:
+`send_transaction`, `send_instructions_v1`, `send_instructions_with_format`, `simulate_transaction_logs`, `simulate_compute_units_with_format`, and `sign_transaction` accept an explicit `TransactionFormat` or `TransactionConfig` when a test wants a custom V1 budget or legacy compatibility:
 
 ```rust,ignore
 use pina_test::{TransactionFormat, default_budget};
@@ -73,18 +73,17 @@ V1 submissions poll confirmation before the call returns and preserve structured
 To check a compute unit limit against the deployed program, measure a transaction and send it with an inline V1 config (0 CU overhead) or legacy compute budget instructions:
 
 ```rust,ignore
-let measured = program.simulate_compute_units(&[increment.clone()], &[])?;
-
-let mut config = default_budget();
-config.compute_unit_limit = Some(u32::try_from(measured)?);
-program.send_instructions_with_format(
-	&[increment],
+let measured = program.simulate_compute_units_with_format(
+	&[increment.clone()],
 	&[],
-	&TransactionFormat::V1(config),
+	&TransactionFormat::V1(default_budget()),
 )?;
+
+let config = default_budget().with_compute_unit_limit(u32::try_from(measured)?);
+program.send_instructions_v1(&[increment], &[], config)?;
 ```
 
-`simulate_compute_units` returns exactly what the transaction consumed, which is the smallest V1 inline limit it succeeds with. `send_instructions` submits several instructions in one Transaction V1 and records nothing, because its consumption is not one instruction's. On legacy transactions (`TransactionFormat::Legacy`), each `SetComputeUnitLimit` or `SetComputeUnitPrice` instruction consumes 150 compute units itself.
+`simulate_compute_units_with_format` returns exactly what the transaction consumed, which is the smallest V1 inline limit it succeeds with. `send_instructions_v1` submits several instructions in one Transaction V1 with an inline budget and records nothing, because its consumption is not one instruction's. `send_instructions` keeps legacy multi-instruction submission where each `SetComputeUnitLimit` or `SetComputeUnitPrice` instruction consumes 150 compute units itself.
 
 ## Test historical compatibility
 

@@ -1,0 +1,18 @@
+warning: by-value stack binding of `[u8; 897]` allocates 897 bytes on the 4,096-byte SBF stack frame
+  --> $DIR/large_stack_copy.rs:10:2
+   |
+LL |     let big_buf = [0u8; 897];
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: borrow zero-copy from account or instruction data (for example `as_account`, `AlignedAccountSlice`, or `&[u8]`) instead of copying onto the stack
+   = note: `#[warn(warn_large_zc_stack_copy)]` on by default
+
+warning: by-value stack binding of `BigPreparedKeyZc` allocates 1024 bytes on the 4,096-byte SBF stack frame
+  --> $DIR/large_stack_copy.rs:11:2
+   |
+LL |     let big_zc = BigPreparedKeyZc { bytes: [0u8; 1024] };
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: borrow zero-copy from account or instruction data (for example `as_account`, `AlignedAccountSlice`, or `&[u8]`) instead of copying onto the stack
+
+warning: 2 warnings emitted

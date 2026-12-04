@@ -1,0 +1,19 @@
+{
+	"paths": [
+		"Cargo.toml",
+		"src/generated/accounts/mod.rs",
+		"src/generated/accounts/vault.rs",
+		"src/generated/instructions/authorize_ml_dsa44.rs",
+		"src/generated/instructions/authorize_winternitz.rs",
+		"src/generated/instructions/authorize_xmss.rs",
+		"src/generated/instructions/close_vault.rs",
+		"src/generated/instructions/finalize_staged_key.rs",
+		"src/generated/instructions/grow_staged_key.rs",
+		"src/generated/instructions/init_staged_key.rs",
+		"src/generated/instructions/initialize_vault.rs",
+		"src/generated/instructions/mod.rs",
+		"src/generated/mod.rs",
+		"src/generated/programs.rs",
+		"src/lib.rs"
+	]
+}

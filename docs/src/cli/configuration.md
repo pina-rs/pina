@@ -35,6 +35,14 @@ manual = []
 [compute_units]
 margin_percent = 20
 
+# Optional decoupled SBF verified-build toolchain pins for `pina build --verify`.
+[verify]
+agave = "4.4.2"
+driver = "cargo-build-sbf"
+driver_version = "4.6.0"
+platform_tools = "v1.58"
+sbpf_arch = "v3"
+
 # Optional target-specific overrides. Any of output, mode, and scaffold may be set.
 [clients.cpi]
 output = "onchain/cpi"
@@ -130,6 +138,23 @@ These settings turn the measurements `pina test --record-compute-units` writes t
 | `compute_units.margin_percent` | no       | `20`    | Percentage added to each measurement before it is rounded up to a hundred and the compute budget instructions' 300 units are added. Raise it when real inputs cost more than the recorded test fixtures. `margin-percent` is accepted as an alias. |
 
 The margin applies at generation time, so changing it and running `pina generate` updates every limit without recording again.
+
+## `[verify]` fields
+
+These settings pin the decoupled SBF toolchain used by `pina build --verify` without waiting for a new Pina release or an external `solana-verify` image map. Every field is optional; omitted fields fall back to `[workspace.metadata.solana]`, `[workspace.metadata.cli]`, and Pina's built-in SBF toolchain catalog (inspect with `pina verify toolchains`). Both `snake_case` and `kebab-case` aliases are accepted.
+
+| Field                          | Required | Default                 | Meaning                                                                                                                                                   |
+| ------------------------------ | -------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify.agave`                 | no       | latest catalog entry    | Target Agave release version (for example `"4.4.2"`).                                                                                                     |
+| `verify.driver`                | no       | `"cargo-build-sbf"`     | SBF compilation driver: `"cargo-build-sbf"` or `"sbpf-linker"`.                                                                                           |
+| `verify.driver_version`        | no       | matched from catalog    | Exact driver crate version (for example `"4.6.0"`). Alias: `driver-version`.                                                                              |
+| `verify.platform_tools`        | no       | matched from catalog    | Exact `anza-xyz/platform-tools` release tag (for example `"v1.58"`). Alias: `platform-tools`.                                                             |
+| `verify.platform_tools_sha256` | no       | matched from catalog    | Explicit 64-hex SHA-256 digest for a Day-0 `platform-tools-linux-x86_64.tar.bz2` archive not yet in the built-in catalog. Alias: `platform-tools-sha256`. |
+| `verify.sbpf_arch`             | no       | `"v3"`                  | Target SBPF ISA version: `"v0"`, `"v1"`, `"v2"`, `"v3"`, or `"v4"`. Alias: `sbpf-arch`.                                                                   |
+| `verify.rust_version`          | no       | matched from catalog    | Rust compiler version pinned for `sbpf-linker` or audit metadata. Alias: `rust-version`.                                                                  |
+| `verify.builder_image`         | no       | catalog `ghcr.io` image | Optional prebuilt OCI builder image reference (preferably digest-pinned with `@sha256:...`). Alias: `builder-image`.                                      |
+
+Command-line overrides on `pina build --verify` (`--platform-tools`, `--agave`, `--sbpf-arch`, `--toolchain-catalog`, `--container-runtime`, `--local-builder`) override `[verify]` for a single invocation. See [`pina build`](./build.md#deterministic-verified-build-artifacts) and [`pina verify`](./verify.md) for the complete verification workflow.
 
 ## Generation modes
 

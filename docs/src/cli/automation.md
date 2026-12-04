@@ -178,13 +178,13 @@ jq -e '.rehearsal.schemaVersion == 1 and .rehearsal.summary.total > .rehearsal.s
 - Use repeated `--example` flags instead of assuming comma-separated parsing.
 - Inspect `pina docs` before requesting a topic.
 - Never use the input `.so` path as the profile output path.
-- Treat exit code `2` from `verify check` or `verify record` as a verified hash mismatch, not an operational failure.
+- Treat exit code `2` from `verify check`, `verify record`, or `verify program` as a verified hash mismatch, not an operational failure. Treat exit code `3` from `verify program` as `unverified` (no matching provenance found).
 - Treat exit code `2` from `rehearse` as a completed rehearsal that found behaviour changes; read `transactions[].status` from the JSON report. Exit code `3` means no transaction could be compared, so nothing was verified; it is never a pass. Exit code `1` is an operational failure with empty stdout. Never pass `--allow-changes` until every `state_changed` and `outcome_changed` transaction has been reviewed.
 - `pina rehearse` sends each RPC request once and stops on the first failure. Do not loop it against a rate-limited public endpoint; use a dedicated endpoint or a smaller `--limit`.
 - Run `pina build --verify` first and pass its printed content-addressed JSON path to `pina verify record --build-record`.
 - Never infer a repository, revision, cluster, authority, or uploader. The build record binds source provenance; every network target and signing identity remains explicit.
 - Use `--yes` only for a reviewed record plan. Mainnet submissions additionally require `--acknowledge-mainnet`; transaction export requires neither flag.
-- Never put secrets in a custom RPC URL. Pina passes the RPC origin to `solana-verify` as argv.
+- Never put secrets in a custom RPC or remote-verifier URL. Native verification rejects user info, queries, fragments, and paths; when opting into `--solana-verify`, Pina must pass the RPC origin as argv.
 - Treat `pina explain` candidates by their `confidence`: only `confirmed` is proven by the transaction, `checked_against_current_state` reads state that may have changed after the transaction, and `possible` needs runtime values. Exit code `0` means an explanation was produced, including for a transaction that succeeded.
 - `pina explain` queries localnet unless `--network` or `--rpc-url` names another endpoint, and never retries a request.
 - Use `pina test --unit` when only native Rust or Mollusk tests are required.

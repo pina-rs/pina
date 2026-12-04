@@ -1376,7 +1376,7 @@ fn signed_batch_custodian_disclosure_approval_in_v1_transaction() {
 		})
 		.unwrap();
 		s.program
-			.send_instructions(
+			.send_instructions_v1(
 				&[
 					Instruction::new_with_bytes(
 						pid,
@@ -1401,6 +1401,7 @@ fn signed_batch_custodian_disclosure_approval_in_v1_transaction() {
 					),
 				],
 				&[&req, &viewer],
+				pina_test::default_budget().with_compute_unit_limit(400_000),
 			)
 			.unwrap();
 

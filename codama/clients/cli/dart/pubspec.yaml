@@ -8,6 +8,7 @@ environment:
 executables:
   account-realloc-program: account_realloc_program
   compact-accounts-program: compact_accounts_program
+  compact-instructions-program: compact_instructions_program
   counter-program: counter_program
   custom-errors-program: custom_errors_program
   declare-id-program: declare_id_program
@@ -22,6 +23,7 @@ executables:
   pina-bpf-program: pina_bpf_program
   profile-program: profile_program
   prop-amm-program: prop_amm_program
+  quantum-vault-program: quantum_vault_program
   role-registry-program: role_registry_program
   staking-rewards-program: staking_rewards_program
   system-accounts-program: system_accounts_program

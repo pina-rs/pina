@@ -49,10 +49,13 @@ A `deny` lint is a security property: the build fails, and there is no supported
 | [require_post_cpi_balance_reload](#require_post_cpi_balance_reload)                                             | `deny`  |
 | [require_program_check_before_cpi](#require_program_check_before_cpi)                                           | `deny`  |
 | [require_reason_for_duplicate_remaining_accounts](#require_reason_for_duplicate_remaining_accounts)             | `deny`  |
+| [require_stack_height_for_sysvar_auth](#require_stack_height_for_sysvar_auth)                                   | `warn`  |
 | [require_sysvar_assert_before_sysvar_use](#require_sysvar_assert_before_sysvar_use)                             | `deny`  |
 | [require_type_assert_before_zero_copy_cast](#require_type_assert_before_zero_copy_cast)                         | `deny`  |
 | [require_writable_before_account_resize](#require_writable_before_account_resize)                               | `deny`  |
 | [require_zeroed_before_close](#require_zeroed_before_close)                                                     | `deny`  |
+| [warn_large_zc_stack_copy](#warn_large_zc_stack_copy)                                                           | `warn`  |
+| [warn_on_curve_signer_assumption](#warn_on_curve_signer_assumption)                                             | `warn`  |
 
 ## deny_account_borrows_across_cpi
 
@@ -234,6 +237,16 @@ Default level: `deny`
 
 **Blessing an exception.** Write the doc comment. This lint _is_ the blessing mechanism: it asks for an explanation rather than forbidding the pattern, so an `#[allow]` would remove the only recorded justification.
 
+## require_stack_height_for_sysvar_auth
+
+Default level: `warn`
+
+**Contract.** Call `pina::introspection::assert_top_level_instruction()` (or check `get_stack_height()`) in any instruction handler that inspects the Instructions sysvar.
+
+**Why this matters.** The Instructions sysvar only lists top-level transaction instructions and does not carry CPI call-stack depth. Without checking `sol_get_stack_height`, a nested or self-CPI frame observes its parent's transaction instructions and can spoof companion precompile or post-quantum verifier authorization.
+
+**Blessing an exception.** Call `pina::introspection::assert_top_level_instruction()?` before trusting Instructions-sysvar entries. If a handler legitimately executes inside CPI and reads the sysvar only for non-authorization telemetry, scope `#[allow]` to that handler and document why CPI callers are safe.
+
 ## require_sysvar_assert_before_sysvar_use
 
 Default level: `deny`
@@ -273,3 +286,23 @@ Default level: `deny`
 **Why this matters.** A closed account's lamports are gone but its data survives until the account is reused. A later instruction that reads before writing sees the previous contents, so stale data can be reinterpreted as valid state.
 
 **Blessing an exception.** Zero the account before closing. Prefer Pina's `close_account_zeroed()`, which zeroes and closes as one operation and cannot be reordered. There is no sound reason to close a Pina account without zeroing it.
+
+## warn_large_zc_stack_copy
+
+Default level: `warn`
+
+**Contract.** Avoid by-value stack bindings of byte arrays or `*Zc` structs larger than 768 bytes inside on-chain instruction handlers.
+
+**Why this matters.** Solana's SBF per-frame stack limit is 4,096 bytes. Post-quantum public keys, signatures, and prepared keys range from 897 to 20,544 bytes, so copying them onto the stack risks silent SBF stack overflow and unnecessary CU overhead.
+
+**Blessing an exception.** Borrow account and instruction bytes in place via `as_account()`, `as_account_mut()`, or `pina::quantum::aligned_subslice`. If a bounded scratch buffer is verified under SBF stack profiling, scope `#[allow]` to the binding and note its measured stack frame size.
+
+## warn_on_curve_signer_assumption
+
+Default level: `warn`
+
+**Contract.** Do not use `is_on_curve()` or `bytes_are_curve_point()` to gate signers or authorities in instruction handlers.
+
+**Why this matters.** Requiring an authority address to lie on the Ed25519 curve locks out off-curve PDA smart accounts, multisig vaults, and post-quantum smart wallets, and couples authorization logic to elliptic-curve cryptography.
+
+**Blessing an exception.** Verify authority via `assert_signer()` or explicit post-quantum signature verification. Only scope `#[allow]` when checking curve membership for an explicit PDA-derivation invariant (for example rejecting an attacker-chosen on-curve address where an off-curve PDA is required).

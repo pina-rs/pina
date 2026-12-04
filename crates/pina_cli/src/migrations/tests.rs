@@ -5653,3 +5653,26 @@ fn manifest_version_type_reports_absent_invalid_and_configured_widths() {
 		assert_eq!(manifest_version_type(temp.path()), Some(version_type));
 	}
 }
+
+#[test]
+fn scan_current_contracts_distinguishes_compact_and_fixed_instructions() {
+	let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let project = Project::discover(&workspace.join("examples/compact_instructions_program"))
+		.expect("compact_instructions_program should discover");
+	let program = scan_current_contracts(&project, &pina_abi::MigrationAuto::all())
+		.expect("compact_instructions_program should scan");
+
+	let fixed_ix = program
+		.contracts
+		.iter()
+		.find(|contract| contract.rust_name == "InitializeIx")
+		.expect("InitializeIx should be scanned");
+	assert_eq!(fixed_ix.schema.layout, LayoutKind::Fixed);
+
+	let compact_ix = program
+		.contracts
+		.iter()
+		.find(|contract| contract.rust_name == "PostMemoIx")
+		.expect("PostMemoIx should be scanned");
+	assert_eq!(compact_ix.schema.layout, LayoutKind::Compact);
+}

@@ -1,0 +1,19 @@
+{
+	"paths": [
+		".pina-generated",
+		"Cargo.toml",
+		"README.md",
+		"src/commands/authorize_ml_dsa44.rs",
+		"src/commands/authorize_winternitz.rs",
+		"src/commands/authorize_xmss.rs",
+		"src/commands/close_vault.rs",
+		"src/commands/finalize_staged_key.rs",
+		"src/commands/grow_staged_key.rs",
+		"src/commands/init_staged_key.rs",
+		"src/commands/initialize_vault.rs",
+		"src/commands/mod.rs",
+		"src/context.rs",
+		"src/fetch.rs",
+		"src/main.rs"
+	]
+}

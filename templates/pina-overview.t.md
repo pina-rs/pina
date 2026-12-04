@@ -15,13 +15,18 @@
 | `create-account-allow-prefund` | No | Uses a smaller creation sequence requiring SIMD-0312 |
 | `sha512`         | No      | Enables native SHA-512 hashing via `pina::sha512` (SIMD-0512) |
 | `ed25519`        | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` |
+| `quantum` | No | Enables `pina::quantum` post-quantum identity, staging, and Keccak-p1600 primitives |
+| `quantum-winternitz` | No | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`) |
+| `quantum-xmss` | No | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`) |
+| `quantum-falcon` | No | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`) |
+| `quantum-mldsa` | No | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`) |
 
 <!-- {/pinaFeatureFlags} -->
 
 <!-- {@pinaFeatureSelectionTips} -->
 
 - `derive` is the normal choice for program crates; disable it only when you want the low-level runtime traits without the proc macros.
-- `compact` enables `#[account(compact)]`, `PinaCompactAccount`, generated patch types, checked compact loaders, and `pina::String` and `pina::Vec`. It also enables `derive`.
+- `compact` enables `#[account(compact)]`, `#[instruction(..., compact)]`, `PinaCompactAccount`, `PinaCompactInstruction`, generated patch types, checked compact loaders, and `pina::String` and `pina::Vec`. It also enables `derive`.
 - `floats` enables IEEE-754 `f32` and `f64` schema fields, stored as their bit pattern through the `pina::PodF32` and `pina::PodF64` pods from `pinapod`. It also enables `derive`.
 - `fixed` enables fixed-point `FixedI*<Frac>` and `FixedU*<Frac>` schema fields from the pinned `fixed` crate, which Pina re-exports as `pina::fixed`. It also enables `derive`.
 - `validation` enables `PinaValidate` and `#[pina(validate(...))]` rules on accounts, instructions, events, and derived account lists. It also enables `derive`.
@@ -33,6 +38,7 @@
 - `create-account-allow-prefund` enables one-CPI PDA creation for empty and pre-funded targets. Enable it only on clusters with SIMD-0312 activated. It reduces deployed size at a small initialization CU cost; default builds retain the legacy creation sequence. Explicit `invoke_fresh_with` methods always use `CreateAccount` and reject pre-funded targets.
 - `sha512` enables `pina::sha512` (`hash`, `hashv`), backed by Solana's native `sol_sha512` syscall (SIMD-0512) on SBF with zero extra SBF dependencies and `sha2` on host targets.
 - `ed25519` enables `pina::ed25519` (`verify`, `verify_slices`, `is_valid`, `is_valid_slices`) for strict, allocation-free in-program Ed25519 verification via `sol_sha512` + `sol_curve_multiscalar_mul` (~3.8–4.6k CU per signature) without relying on the Ed25519 precompile or `Instructions` sysvar introspection. It implies `sha512`.
+- `quantum` is strictly opt-in so non-quantum programs pay zero binary size or compute cost. Enable only the verifier sub-features (`quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, `quantum-mldsa`) your program verifies on-chain; pair with `account-resize` when staging `> 10 KiB` prepared verifying keys via `CreateStagedProgramAccount` and `GrowStagedProgramAccount`.
 
 <!-- {/pinaFeatureSelectionTips} -->
 

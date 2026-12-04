@@ -56,6 +56,19 @@ sha512 = ["dep:sha2"]
 # Allocation-free strict in-program Ed25519 signature verification via
 # SIMD-0512 (`sol_sha512`) and `sol_curve_multiscalar_mul` on SBF.
 ed25519 = ["sha512", "dep:curve25519-dalek"]
+# Opt-in post-quantum primitives: crypto-agile `PqVerifier` traits, hashed PQ
+# identity commitments, aligned account-slice views, staged >10 KiB account
+# lifecycle helpers, stateful key-reuse guards, and Keccak-f[1600].
+# Zero overhead when disabled.
+quantum = []
+# Winternitz OTS (DKKW25 target-sum) verifier adapter on top of `quantum`.
+quantum-winternitz = ["quantum", "dep:solana-winternitz"]
+# 256-leaf XMSS stateful hash-based verifier adapter on top of `quantum`.
+quantum-xmss = ["quantum", "dep:solana-xmss"]
+# Pure-Rust Falcon-512 verifier adapter on top of `quantum`.
+quantum-falcon = ["quantum", "dep:solana-falcon512"]
+# Pure-Rust FIPS 204 ML-DSA-44 verifier adapter on top of `quantum`.
+quantum-mldsa = ["quantum", "dep:solana-ml-dsa"]
 
 [dependencies]
 pina_macros = { workspace = true, optional = true }
@@ -67,7 +80,11 @@ pinocchio-system = { workspace = true, default-features = true }
 pinocchio-token = { workspace = true, optional = true, default-features = true }
 pinocchio-token-2022 = { workspace = true, optional = true, default-features = true }
 solana-address = { workspace = true, default-features = true }
+solana-falcon512 = { workspace = true, optional = true }
+solana-ml-dsa = { workspace = true, optional = true }
 solana-program-log = { workspace = true, optional = true, features = ["macro"], default-features = true }
+solana-winternitz = { workspace = true, optional = true }
+solana-xmss = { workspace = true, optional = true }
 
 # The creation builders hash PDA inputs of varying length with `hashv`. On the
 # SBF target it calls the `sol_sha256` syscall; elsewhere it needs `sha2`.
@@ -83,6 +100,8 @@ solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 [dev-dependencies]
 ed25519-dalek = { workspace = true }
 proptest = { workspace = true, default-features = true }
+solana-winternitz = { workspace = true, features = ["sign"] }
+solana-xmss = { workspace = true, features = ["sign"] }
 trybuild = { workspace = true, default-features = true }
 
 [lints]

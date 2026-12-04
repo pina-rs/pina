@@ -52,6 +52,15 @@ pub const CU_PER_SYSCALL: u64 = 100;
 /// it's an internal function call.
 pub const BPF_CALL_IMM: u8 = 0x85;
 
+/// Base CU cost of `sol_sha256` and `sol_keccak256` per syscall invocation.
+pub const CU_SOL_HASH_BASE: u64 = 85;
+
+/// Base CU cost of `sol_keccak_p1600` (SIMD-0579) for a 12-round permutation.
+pub const CU_SOL_KECCAK_P1600_12_ROUNDS: u64 = 70;
+
+/// Base CU cost of `sol_keccak_p1600` (SIMD-0579) for a 24-round permutation.
+pub const CU_SOL_KECCAK_P1600_24_ROUNDS: u64 = 130;
+
 /// Estimate the CU cost of a single SBF instruction from its 8-byte encoding.
 ///
 /// Returns [`CU_PER_SYSCALL`] for syscall instructions (opcode `0x85` with
@@ -67,6 +76,18 @@ pub fn estimate_instruction_cu(instruction_bytes: &[u8; 8]) -> u64 {
 	}
 
 	CU_PER_INSTRUCTION
+}
+
+/// Return the known runtime base CU cost for a named Solana syscall.
+///
+/// Syscalls without a specialized model fall back to [`CU_PER_SYSCALL`].
+#[must_use]
+pub fn known_syscall_base_cu(syscall_name: &str) -> u64 {
+	match syscall_name {
+		"sol_sha256" | "sol_keccak256" | "sol_blake3" => CU_SOL_HASH_BASE,
+		"sol_keccak_p1600" => CU_SOL_KECCAK_P1600_24_ROUNDS,
+		_ => CU_PER_SYSCALL,
+	}
 }
 
 /// Per-function CU profile.
@@ -149,5 +170,18 @@ mod tests {
 		// JEQ imm: opcode 0x15
 		let branch = [0x15, 0x00, 0x02, 0x00, 0x05, 0x00, 0x00, 0x00];
 		assert_eq!(estimate_instruction_cu(&branch), CU_PER_INSTRUCTION);
+	}
+
+	#[test]
+	fn known_syscall_base_cu_models_hash_and_keccak_p1600_syscalls() {
+		assert_eq!(known_syscall_base_cu("sol_sha256"), CU_SOL_HASH_BASE);
+		assert_eq!(known_syscall_base_cu("sol_keccak256"), CU_SOL_HASH_BASE);
+		assert_eq!(known_syscall_base_cu("sol_blake3"), CU_SOL_HASH_BASE);
+		assert_eq!(
+			known_syscall_base_cu("sol_keccak_p1600"),
+			CU_SOL_KECCAK_P1600_24_ROUNDS
+		);
+		assert_eq!(known_syscall_base_cu("sol_log_"), CU_PER_SYSCALL);
+		assert_eq!(CU_SOL_KECCAK_P1600_12_ROUNDS, 70);
 	}
 }

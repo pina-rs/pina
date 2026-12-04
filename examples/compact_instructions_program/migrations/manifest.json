@@ -1,0 +1,157 @@
+{
+	"abiVersion": "0.21",
+	"programId": "8ymf3QdFVfQ9d9zYdEYrbqa1N2voPdzCPFR3GDHCiuYS",
+	"versionType": "u8",
+	"auto": [
+		"accounts",
+		"instructions",
+		"events"
+	],
+	"contracts": {
+		"account:1:01": {
+			"rustName": "MessageBoard",
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "revision",
+								"rustType": "u64"
+							},
+							{
+								"name": "memo",
+								"rustType": "String<128>"
+							},
+							{
+								"name": "payload",
+								"rustType": "Vec<u8, 1024>"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:00": {
+			"rustName": "InitializeIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "board",
+								"writable": true,
+								"pda": "message_board"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:01": {
+			"rustName": "PostMemoIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "expected_revision",
+								"rustType": "u64"
+							},
+							{
+								"name": "memo",
+								"rustType": "String<128>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "board",
+								"writable": true,
+								"pda": "message_board"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:02": {
+			"rustName": "PostPayloadIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "expected_revision",
+								"rustType": "u64"
+							},
+							{
+								"name": "payload",
+								"rustType": "Vec<u8, 1024>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "board",
+								"writable": true,
+								"pda": "message_board"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		}
+	}
+}

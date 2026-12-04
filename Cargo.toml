@@ -4,6 +4,7 @@ members = [
 	".",
 	"codama/clients/cli/rust/account_realloc_program",
 	"codama/clients/cli/rust/compact_accounts_program",
+	"codama/clients/cli/rust/compact_instructions_program",
 	"codama/clients/cli/rust/counter_program",
 	"codama/clients/cli/rust/custom_errors_program",
 	"codama/clients/cli/rust/declare_id_program",
@@ -21,6 +22,7 @@ members = [
 	"codama/clients/cli/rust/privacy_pool_program",
 	"codama/clients/cli/rust/profile_program",
 	"codama/clients/cli/rust/prop_amm_program",
+	"codama/clients/cli/rust/quantum_vault_program",
 	"codama/clients/cli/rust/role_registry_program",
 	"codama/clients/cli/rust/staking_rewards_program",
 	"codama/clients/cli/rust/system_accounts_program",
@@ -32,6 +34,7 @@ members = [
 	"codama/clients/cli/rust/vesting_program",
 	"codama/clients/cpi/account_realloc_program",
 	"codama/clients/cpi/compact_accounts_program",
+	"codama/clients/cpi/compact_instructions_program",
 	"codama/clients/cpi/counter_program",
 	"codama/clients/cpi/custom_errors_program",
 	"codama/clients/cpi/declare_id_program",
@@ -49,6 +52,7 @@ members = [
 	"codama/clients/cpi/privacy_pool_program",
 	"codama/clients/cpi/profile_program",
 	"codama/clients/cpi/prop_amm_program",
+	"codama/clients/cpi/quantum_vault_program",
 	"codama/clients/cpi/role_registry_program",
 	"codama/clients/cpi/staking_rewards_program",
 	"codama/clients/cpi/system_accounts_program",
@@ -60,6 +64,7 @@ members = [
 	"codama/clients/cpi/vesting_program",
 	"codama/clients/rust/account_realloc_program",
 	"codama/clients/rust/compact_accounts_program",
+	"codama/clients/rust/compact_instructions_program",
 	"codama/clients/rust/counter_program",
 	"codama/clients/rust/custom_errors_program",
 	"codama/clients/rust/declare_id_program",
@@ -77,6 +82,7 @@ members = [
 	"codama/clients/rust/privacy_pool_program",
 	"codama/clients/rust/profile_program",
 	"codama/clients/rust/prop_amm_program",
+	"codama/clients/rust/quantum_vault_program",
 	"codama/clients/rust/role_registry_program",
 	"codama/clients/rust/staking_rewards_program",
 	"codama/clients/rust/system_accounts_program",
@@ -101,6 +107,8 @@ members = [
 	"examples/account_realloc_program/tests/surfpool",
 	"examples/compact_accounts_program",
 	"examples/compact_accounts_program/tests/surfpool",
+	"examples/compact_instructions_program",
+	"examples/compact_instructions_program/tests/surfpool",
 	"examples/counter_program",
 	"examples/counter_program/tests/surfpool",
 	"examples/custom_errors_program",
@@ -135,6 +143,8 @@ members = [
 	"examples/profile_program/tests/surfpool",
 	"examples/prop_amm_program",
 	"examples/prop_amm_program/tests/surfpool",
+	"examples/quantum_vault_program",
+	"examples/quantum_vault_program/tests/surfpool",
 	"examples/role_registry_program",
 	"examples/role_registry_program/tests/surfpool",
 	"examples/staking_rewards_program",
@@ -258,6 +268,9 @@ ark-snark = { default-features = false, version = "0.5.0" }
 ark-std = { default-features = false, version = "0.5.0" }
 light-poseidon = { default-features = false, version = "0.4.0" }
 
+# Host-only FIPS 203 (ML-KEM-768) post-quantum key encapsulation for hybrid
+# note encryption against harvest-now-decrypt-later adversaries.
+fips203 = { default-features = false, version = "0.5.0", features = ["ml-kem-768"] }
 flate2 = { default-features = true, version = "1.1.2" }
 fs2 = { default-features = false, version = "^0.4" }
 getrandom = { default-features = false, version = "0.4.2" }
@@ -310,8 +323,11 @@ solana-account-info = { version = "^3", default-features = false }
 # nothing in the workspace uses.
 solana-address = { default-features = false, version = "^2.0", features = ["copy", "curve25519", "decode"] }
 solana-cpi = { version = "^3", default-features = false }
+# Opt-in on-chain post-quantum signature verifiers behind `pina`'s `quantum-*` features.
+solana-falcon512 = { default-features = false, version = "0.2.1" }
 solana-instruction = { version = "^3", default-features = false }
 solana-message = { version = "~4.6", default-features = false }
+solana-ml-dsa = { default-features = false, version = "0.1.0" }
 solana-program-error = { version = "^3", default-features = false }
 solana-program-log = { default-features = false, version = "^1.1" }
 solana-pubkey = { version = "^4", default-features = false }
@@ -320,6 +336,8 @@ solana-sdk = { version = "^4", default-features = false }
 solana-sdk-ids = { version = "^3", default-features = false }
 solana-sha256-hasher = { version = "^3", default-features = false }
 solana-system-interface = { version = "^3", default-features = false }
+solana-winternitz = { default-features = false, version = "0.3.0" }
+solana-xmss = { default-features = false, version = "0.1.0" }
 syn = { default-features = false, version = "^3", features = ["full"] }
 tempfile = { default-features = false, version = "^3" }
 thiserror = { default-features = false, version = "^2" }

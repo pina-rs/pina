@@ -42,6 +42,7 @@ const SBF_OUT_DIR = process.env.SBF_OUT_DIR ??
 const EXAMPLE_PROGRAMS = [
 	"account_realloc_program",
 	"compact_accounts_program",
+	"compact_instructions_program",
 	"counter_program",
 	"custom_errors_program",
 	"declare_id_program",
@@ -59,6 +60,7 @@ const EXAMPLE_PROGRAMS = [
 	"privacy_pool_program",
 	"profile_program",
 	"prop_amm_program",
+	"quantum_vault_program",
 	"role_registry_program",
 	"staking_rewards_program",
 	"system_accounts_program",
@@ -492,6 +494,11 @@ const EXPECTED_ENTRYPOINT_CASES: Record<
 		accounts: "none",
 		programError: "NotEnoughAccountKeys",
 	},
+	compact_instructions_program: {
+		instruction: "initialize",
+		accounts: "none",
+		programError: "NotEnoughAccountKeys",
+	},
 	system_accounts_program: {
 		instruction: "initialize",
 		accounts: "none",
@@ -545,6 +552,11 @@ const EXPECTED_ENTRYPOINT_CASES: Record<
 		accounts: "none",
 		programError: "NotEnoughAccountKeys",
 	},
+	quantum_vault_program: {
+		instruction: "initializeVault",
+		accounts: "none",
+		programError: "NotEnoughAccountKeys",
+	},
 	role_registry_program: {
 		instruction: "initialize",
 		accounts: "none",
@@ -585,6 +597,7 @@ const ACCESS_GUARD_PROGRAMS: Partial<
 	float_accounts_program: "InvalidAccountData",
 	account_realloc_program: "InvalidAccountData",
 	compact_accounts_program: "InvalidAccountData",
+	compact_instructions_program: "InvalidAccountData",
 	system_accounts_program: "MissingRequiredSignature",
 	counter_program: "InvalidAccountData",
 	escrow_program: "InvalidAccountData",
@@ -594,6 +607,7 @@ const ACCESS_GUARD_PROGRAMS: Partial<
 	optional_accounts_program: "MissingRequiredSignature",
 	profile_program: "InvalidAccountData",
 	prop_amm_program: "InvalidAccountData",
+	quantum_vault_program: "MissingRequiredSignature",
 	role_registry_program: "InvalidAccountData",
 	staking_rewards_program: "InvalidAccountData",
 	todo_program: "InvalidAccountData",

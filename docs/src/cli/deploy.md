@@ -84,7 +84,7 @@ One explicit target is required:
 - `--cluster localnet`
 - `--cluster devnet`
 - `--cluster testnet`
-- `--cluster mainnet-beta`
+- `--cluster mainnet` (`mainnet-beta` is accepted as an alias)
 - `--cluster <HTTP(S)-URL>`
 
 Custom endpoints reject URL user information, query parameters, and fragments. The Solana CLI accepts its RPC endpoint through `--url`, so every accepted host and path is visible in the dry-run plan, confirmation, and operating-system process listings. Pina cannot distinguish a provider token embedded in a path from a legitimate endpoint path. Never put a secret anywhere in a custom URL; prefer a named cluster when possible.
@@ -93,7 +93,7 @@ Local endpoints execute after displaying the plan. Every other endpoint prompts 
 
 A loopback endpoint is `localnet` or a URL whose parsed host is a loopback address (`localhost`, `127.0.0.0/8`, or `[::1]`), so spellings such as `localhost.example.com`, `127.0.0.1.nip.io`, or `http://127.0.0.1@example.com` are classified as remote or rejected. A loopback port is not proof of a local cluster, because an SSH tunnel or proxy can forward it to a live one. So before planning, Pina asks a loopback endpoint for its genesis hash (`getGenesisHash`) and version (`getVersion`), and the answer decides its safeguards:
 
-- An endpoint that reports the devnet, testnet, or mainnet-beta genesis hash gets that cluster's safeguards, and the plan warns that it is not a local validator.
+- An endpoint that reports the devnet, testnet, or mainnet genesis hash gets that cluster's safeguards, and the plan warns that it is not a local validator.
 - Surfpool reports the genesis hash of the cluster it forks, but it runs every transaction locally. Its `getVersion` answer carries a `surfnet-version`, so a Surfpool endpoint is local whatever genesis hash it reports.
 - Any other genesis hash, such as the one `solana-test-validator` creates, belongs to a local validator.
 - An endpoint that does not answer both requests, or answers with an invalid hash, is treated as an unknown cluster that may be mainnet, and the plan says why. Start the validator before deploying to it.

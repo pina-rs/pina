@@ -40,9 +40,15 @@
 			"name": "require_reason_for_duplicate_remaining_accounts",
 			"level": "deny"
 		},
+		{
+			"name": "require_stack_height_for_sysvar_auth",
+			"level": "warn"
+		},
 		{ "name": "require_sysvar_assert_before_sysvar_use", "level": "deny" },
 		{ "name": "require_type_assert_before_zero_copy_cast", "level": "deny" },
 		{ "name": "require_writable_before_account_resize", "level": "deny" },
-		{ "name": "require_zeroed_before_close", "level": "deny" }
+		{ "name": "require_zeroed_before_close", "level": "deny" },
+		{ "name": "warn_large_zc_stack_copy", "level": "warn" },
+		{ "name": "warn_on_curve_signer_assumption", "level": "warn" }
 	]
 }

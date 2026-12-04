@@ -521,6 +521,12 @@ pub fn harden_generated_dart_clients(
 				"{}.dart",
 				instruction.name.as_ref().to_snake_case()
 			));
+			let capacities = capacity_index
+				.instruction_capacities()
+				.iter()
+				.filter(|((owner, _), _)| owner == instruction.name.as_ref())
+				.map(|((_, field), capacity)| (field.clone(), *capacity))
+				.collect::<Vec<_>>();
 			let layouts = instruction
 				.arguments
 				.iter()
@@ -529,11 +535,11 @@ pub fn harden_generated_dart_clients(
 						.map(|layout| (argument.name.as_ref().to_owned(), layout))
 				})
 				.collect::<Vec<_>>();
-			if layouts.is_empty() {
+			if capacities.is_empty() && layouts.is_empty() {
 				continue;
 			}
 			needs_helper = true;
-			harden_dart_file(&path, &[], &layouts)?;
+			harden_dart_file(&path, &capacities, &layouts)?;
 		}
 
 		needs_helper |= crate::dart_events::emit_dart_event_modules(&generated, program, &root)?;
@@ -1388,6 +1394,46 @@ mod tests {
 			harden_generated_dart_clients(temporary.path(), &["events_program".to_owned()], &[idl])
 				.expect_err("an event without a discriminator must fail");
 		assert!(matches!(error, CodamaError::DartClient { .. }));
+	}
+
+	#[test]
+	fn harden_generated_dart_clients_enforces_compact_instruction_capacities() {
+		let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+		let idl = workspace.join("codama/idls/compact_instructions_program.json");
+		let temporary = tempfile::tempdir().expect("temp dir");
+		let instructions_dir = temporary
+			.path()
+			.join("lib/src/generated/compact_instructions_program/instructions");
+		std::fs::create_dir_all(&instructions_dir).expect("instructions dir");
+		let src_dir =
+			workspace.join("codama/clients/dart/lib/src/generated/compact_instructions_program");
+		for subdir in ["accounts", "instructions"] {
+			let dest = temporary
+				.path()
+				.join("lib/src/generated/compact_instructions_program")
+				.join(subdir);
+			std::fs::create_dir_all(&dest).expect("create subdir");
+			for entry in std::fs::read_dir(src_dir.join(subdir)).expect("read subdir") {
+				let entry = entry.expect("dir entry");
+				if entry.path().extension().is_some_and(|ext| ext == "dart") {
+					std::fs::copy(entry.path(), dest.join(entry.file_name())).expect("copy dart");
+				}
+			}
+		}
+
+		harden_generated_dart_clients(
+			temporary.path(),
+			&["compact_instructions_program".to_owned()],
+			&[idl],
+		)
+		.expect("hardening compact instruction Dart client should succeed");
+
+		let post_memo = std::fs::read_to_string(instructions_dir.join("post_memo.dart"))
+			.expect("read post_memo.dart");
+		assert!(
+			post_memo.contains("pinaPodEnforceMaxUtf8Bytes") || post_memo.contains("128"),
+			"compact instruction Dart client should keep capacity guard:\n{post_memo}"
+		);
 	}
 
 	#[test]

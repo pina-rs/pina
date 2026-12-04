@@ -75,6 +75,8 @@ mod pda;
 #[cfg(any(target_os = "solana", target_arch = "bpf"))]
 mod pda_sbf;
 mod pod;
+#[cfg(feature = "quantum")]
+pub mod quantum;
 #[cfg(feature = "sha512")]
 pub mod sha512;
 #[cfg(all(feature = "sha512", any(target_os = "solana", target_arch = "bpf")))]

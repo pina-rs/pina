@@ -1,0 +1,10 @@
+warning: Instructions-sysvar introspection without a call-stack height check can be bypassed via self-CPI or nested CPI
+  --> $DIR/sysvar_auth.rs:14:2
+   |
+LL |     assert_current_instruction_program_id()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `pina::introspection::assert_top_level_instruction()?` before trusting Instructions-sysvar entries for authorization
+   = note: `#[warn(require_stack_height_for_sysvar_auth)]` on by default
+
+warning: 1 warning emitted

@@ -193,8 +193,12 @@ describe("renderTypeScript", () => {
 
 		const context = files.get("src/context.ts")!;
 		expect(context).toContain('"--compute-unit-limit <units>"');
+		expect(context).toContain('"--tx-version <version>"');
+		expect(context).toContain("createTransactionMessage({ version: 1 })");
+		expect(context).toContain("setTransactionMessageConfig");
 		expect(context).toContain("setTransactionMessageComputeUnitLimit");
 		expect(files.get("README.md")!).toContain("--compute-unit-limit");
+		expect(files.get("README.md")!).toContain("--tx-version");
 	});
 
 	it("names the client constant in the client's constant case", () => {

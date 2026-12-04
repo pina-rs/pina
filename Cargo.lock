@@ -1172,6 +1172,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "compact-instructions-program-client"
+version = "0.0.0"
+dependencies = [
+ "num-derive 0.5.1",
+ "num-traits",
+ "pina",
+ "solana-account-info",
+ "solana-cpi",
+ "solana-instruction 3.5.1",
+ "solana-program-error",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "compact-instructions-surfpool-tests"
+version = "0.0.0"
+dependencies = [
+ "pina",
+ "pina_test",
+]
+
+[[package]]
 name = "compact_accounts_program"
 version = "0.0.0"
 dependencies = [
@@ -1211,6 +1234,33 @@ dependencies = [
 [[package]]
 name = "compact_accounts_program_cpi"
 version = "0.0.0"
+
+[[package]]
+name = "compact_instructions_program"
+version = "0.0.0"
+dependencies = [
+ "pina",
+]
+
+[[package]]
+name = "compact_instructions_program_cli"
+version = "0.1.0"
+dependencies = [
+ "bs58",
+ "clap",
+ "compact-instructions-program-client",
+ "serde_json",
+ "solana-rpc-client",
+ "solana-sdk",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "compact_instructions_program_cpi"
+version = "0.0.0"
+dependencies = [
+ "pina",
+]
 
 [[package]]
 name = "compression-codecs"
@@ -2257,6 +2307,18 @@ name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+
+[[package]]
+name = "fips203"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "602e37d80ffd53e1b6037a91bbc471d94bd18a6d1f86493b721b7ef4609a013c"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha3",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "five8"
@@ -3861,8 +3923,12 @@ dependencies = [
  "proptest",
  "sha2 0.11.0",
  "solana-address 2.9.1",
+ "solana-falcon512",
+ "solana-ml-dsa",
  "solana-program-log",
  "solana-sha256-hasher",
+ "solana-winternitz",
+ "solana-xmss",
  "trybuild",
 ]
 
@@ -4318,6 +4384,7 @@ dependencies = [
  "ark-serialize 0.5.0",
  "ark-snark",
  "ark-std 0.5.0",
+ "fips203",
  "light-poseidon 0.4.0",
  "pina",
  "pina_test",
@@ -4338,6 +4405,7 @@ dependencies = [
  "ark-serialize 0.5.0",
  "ark-snark",
  "ark-std 0.5.0",
+ "fips203",
  "light-poseidon 0.4.0",
  "mollusk-svm",
  "pina",
@@ -4540,6 +4608,58 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "quantum-vault-program-client"
+version = "0.0.0"
+dependencies = [
+ "num-derive 0.5.1",
+ "num-traits",
+ "pina",
+ "solana-account-info",
+ "solana-cpi",
+ "solana-instruction 3.5.1",
+ "solana-program-error",
+ "solana-pubkey 4.3.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "quantum-vault-surfpool-tests"
+version = "0.0.0"
+dependencies = [
+ "pina",
+ "pina_test",
+ "solana-winternitz",
+ "solana-xmss",
+]
+
+[[package]]
+name = "quantum_vault_program"
+version = "0.0.0"
+dependencies = [
+ "pina",
+]
+
+[[package]]
+name = "quantum_vault_program_cli"
+version = "0.1.0"
+dependencies = [
+ "bs58",
+ "clap",
+ "quantum-vault-program-client",
+ "serde_json",
+ "solana-rpc-client",
+ "solana-sdk",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "quantum_vault_program_cpi"
+version = "0.0.0"
+dependencies = [
+ "pina",
 ]
 
 [[package]]
@@ -5390,6 +5510,7 @@ checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
 dependencies = [
  "digest 0.10.7",
  "keccak",
+ "zeroize",
 ]
 
 [[package]]
@@ -6028,6 +6149,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "solana-falcon512"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8a411bd641429947da4a343f4e4eea7b1942c85f027b4a9ada93198f937c46"
+dependencies = [
+ "solana-program-error",
+ "solana-shake",
+]
+
+[[package]]
 name = "solana-feature-gate-interface"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6325,6 +6456,15 @@ dependencies = [
  "solana-short-vec",
  "solana-transaction-error",
  "wincode",
+]
+
+[[package]]
+name = "solana-ml-dsa"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3b2840a15081fc4be37b89d0bb5f38e37816db317eda08a9304ecc6143d736f"
+dependencies = [
+ "solana-shake",
 ]
 
 [[package]]
@@ -6909,6 +7049,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "solana-shake"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01afca2d63fff9bb19b61ee09ecc0a7a570b949aee24544d4dc4301a78887d06"
+
+[[package]]
 name = "solana-short-vec"
 version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7455,6 +7601,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d15737770cec70afc784649526db191289e2b7ca988a878ed2d171f2cdd60b66"
 dependencies = [
  "wincode",
+]
+
+[[package]]
+name = "solana-winternitz"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b06328ca1f9c6844896da72ae26664589bcad29224105d5e5aec06f31e4e2032"
+dependencies = [
+ "getrandom 0.3.4",
+ "sha3",
+]
+
+[[package]]
+name = "solana-xmss"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e27ccd75788a3d244f6268a10ed5c151cd161a03253a021fdaebd4ec68a16cd5"
+dependencies = [
+ "solana-winternitz",
 ]
 
 [[package]]

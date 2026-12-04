@@ -103,7 +103,7 @@ Client stdout and stderr are drained concurrently into bounded buffers. Oversize
 
 ## Clusters and RPC safety
 
-Every network operation requires `--cluster`. Accepted aliases are `mainnet-beta`, `mainnet`, `devnet`, `testnet`, `localnet`, and `localhost`. An HTTPS RPC origin may also be supplied. Loopback HTTP is accepted for local testing; remote plaintext HTTP is rejected.
+Every network operation requires `--cluster`. Accepted aliases are `mainnet` (`mainnet-beta` is accepted as a backwards-compatible alias), `devnet`, `testnet`, `localnet`, and `localhost`. An HTTPS RPC origin may also be supplied. Loopback HTTP is accepted for local testing; remote plaintext HTTP is rejected.
 
 Custom RPC URLs may not contain user information, query parameters, fragments, or a path. This is intentional: RPC API credentials placed in a URL would otherwise be exposed to the child process argument list. Configure an authenticated local proxy and pass its credential-free origin when a provider requires secrets.
 
@@ -111,7 +111,7 @@ Custom RPC URLs may not contain user information, query parameters, fragments, o
 
 ```bash
 pina idl fetch \
-  --cluster mainnet-beta \
+  --cluster mainnet \
   --program-id <PROGRAM_ADDRESS> \
   --output ./target/fetched/program.json
 ```
@@ -128,7 +128,7 @@ The decompressed IDL is capped at 16 MiB. `--output` is written atomically. With
 pina idl diff --cluster devnet
 
 pina idl diff \
-  --cluster mainnet-beta \
+  --cluster mainnet \
   --program-id <PROGRAM_ADDRESS> \
   --file ./target/idl/program.json \
   --json
@@ -166,7 +166,7 @@ Export every planned transaction without submitting anything:
 
 ```bash
 pina idl publish \
-  --cluster mainnet-beta \
+  --cluster mainnet \
   --authority ./upgrade-authority.json \
   --export \
   --output ./idl-plan.txt
@@ -176,7 +176,7 @@ For a Squads vault or another multisig, provide its public address instead of a 
 
 ```bash
 pina idl publish \
-  --cluster mainnet-beta \
+  --cluster mainnet \
   --program-id <PROGRAM_ADDRESS> \
   --file ./target/idl/program.json \
   --export <MULTISIG_AUTHORITY> \

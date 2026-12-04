@@ -91,6 +91,21 @@ fn ui_require_zeroed_before_close() {
 }
 
 #[test]
+fn ui_require_stack_height_for_sysvar_auth() {
+	run_ui_tests("require_stack_height_for_sysvar_auth");
+}
+
+#[test]
+fn ui_warn_large_zc_stack_copy() {
+	run_ui_tests("warn_large_zc_stack_copy");
+}
+
+#[test]
+fn ui_warn_on_curve_signer_assumption() {
+	run_ui_tests("warn_on_curve_signer_assumption");
+}
+
+#[test]
 fn ui_deny_account_borrows_across_cpi() {
 	run_ui_tests("deny_account_borrows_across_cpi");
 }

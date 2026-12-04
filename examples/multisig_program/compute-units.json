@@ -21,7 +21,7 @@
 		},
 		"multisigCreate": {
 			"computeUnits": 2865,
-			"samples": 14
+			"samples": 15
 		},
 		"proposalActivate": {
 			"computeUnits": 2115,
@@ -45,7 +45,7 @@
 		},
 		"proposalCreate": {
 			"computeUnits": 5908,
-			"samples": 21
+			"samples": 22
 		},
 		"proposalReject": {
 			"computeUnits": 2164,
