@@ -295,6 +295,7 @@ pub(crate) fn run(cli: Cli) {
 			upgrade_only,
 			upgrade_authority,
 			buffer_only,
+			immutable,
 			payer,
 			cluster,
 			dry_run,
@@ -322,6 +323,7 @@ pub(crate) fn run(cli: Cli) {
 				program_address,
 				upgrade_authority,
 				buffer_only,
+				immutable,
 				payer,
 				&cluster,
 				dry_run,
@@ -2235,6 +2237,7 @@ fn run_deploy(
 	program_address: pina_cli::deploy::ProgramAddress,
 	upgrade_authority: pina_cli::deploy::UpgradeAuthority,
 	buffer_only: bool,
+	immutable: bool,
 	payer: PathBuf,
 	cluster: &str,
 	dry_run: bool,
@@ -2255,6 +2258,7 @@ fn run_deploy(
 		payer,
 		target,
 		buffer_only,
+		immutable,
 	};
 	let mut runner = pina_cli::deploy::SystemCommandRunner;
 	if let Err(error) = pina_cli::deploy::validate_deployment_target(&request.target) {

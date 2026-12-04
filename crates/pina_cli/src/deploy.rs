@@ -38,6 +38,11 @@ const DEVNET_URL: &str = "https://api.devnet.solana.com";
 const TESTNET_URL: &str = "https://api.testnet.solana.com";
 const MAINNET_URL: &str = "https://api.mainnet.solana.com";
 const MAX_KEYPAIR_FILE_BYTES: u64 = 4 * 1024;
+const BPF_LOADER_UPGRADEABLE_ID: &str = "BPFLoaderUpgradeab1e11111111111111111111111";
+const RENT_SYSVAR_ID: &str = "SysvarRent111111111111111111111111111111111";
+const CLOCK_SYSVAR_ID: &str = "SysvarC1ock11111111111111111111111111111111";
+/// Canonical base64 encoding of `BPFLoaderUpgradeable::Upgrade` (`3u32.to_le_bytes()`).
+const BPF_UPGRADE_INSTRUCTION_DATA_BASE64: &str = "AwAAAA==";
 
 /// A named Solana cluster or an explicit RPC endpoint.
 #[derive(Clone, Eq, PartialEq)]
@@ -174,6 +179,9 @@ pub struct DeploymentRequest {
 	/// Stage the artifact in a program buffer (`solana program write-buffer`)
 	/// instead of invoking `solana program deploy` directly.
 	pub buffer_only: bool,
+	/// Permanently revoke the upgrade authority (`solana program set-upgrade-authority --final`)
+	/// immediately after deployment.
+	pub immutable: bool,
 	/// Operator-supplied command that replaces `solana program deploy`.
 	pub remote_command: Option<String>,
 }
@@ -189,6 +197,31 @@ pub struct CommandPlan {
 	pub env: Vec<(String, String)>,
 }
 
+/// One ordered account meta in a governance `BPFLoaderUpgradeable::Upgrade` proposal.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct UpgradeProposalAccount {
+	/// Account role required by the upgradeable loader.
+	pub role: &'static str,
+	/// Base58 address, or `<BUFFER_PUBKEY>` filled in after `write-buffer`.
+	pub address: String,
+	/// Whether the instruction writes to this account.
+	pub writable: bool,
+	/// Whether the account must sign the governance transaction.
+	pub signer: bool,
+}
+
+/// Ready-to-propose `BPFLoaderUpgradeable::Upgrade` instruction template for
+/// `--buffer-only` governance/multisig upgrades.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct UpgradeProposalPlan {
+	/// Upgradeable BPF loader program ID (`BPFLoaderUpgradeab1e11111111111111111111111`).
+	pub program_id: &'static str,
+	/// Base64-encoded `BPFLoaderUpgradeable::Upgrade` instruction data (`3u32` LE = `"AwAAAA=="`).
+	pub instruction_data_base64: &'static str,
+	/// Exact ordered account list required by `BPFLoaderUpgradeable::Upgrade`.
+	pub accounts: Vec<UpgradeProposalAccount>,
+}
+
 /// Complete, immutable deployment plan.
 #[derive(Clone, Eq, PartialEq)]
 pub struct DeploymentPlan {
@@ -198,9 +231,12 @@ pub struct DeploymentPlan {
 	program: String,
 	program_keypair: Option<String>,
 	upgrade_authority: String,
+	upgrade_authority_pubkey: String,
 	upgrade_authority_is_address: bool,
 	buffer_only: bool,
+	immutable: bool,
 	payer: String,
+	payer_pubkey: String,
 	program_id: String,
 	target: ResolvedTarget,
 	remote_command: Option<String>,
@@ -318,7 +354,7 @@ impl DeploymentInputSnapshot {
 		})
 	}
 
-	fn command(&self, plan: &DeploymentPlan) -> CommandPlan {
+	fn commands(&self, plan: &DeploymentPlan) -> Vec<CommandPlan> {
 		match &plan.remote_command {
 			Some(command) => {
 				let facts = DeploymentFacts {
@@ -330,19 +366,32 @@ impl DeploymentInputSnapshot {
 					rpc_url: plan.rpc_url(),
 					cluster: &plan.target.cluster,
 				};
-				override_command(&facts, command)
+				vec![override_command(&facts, command)]
 			}
 			None if plan.buffer_only => {
-				write_buffer_command(&self.program, &self.payer, plan.rpc_url())
+				vec![write_buffer_command(
+					&self.program,
+					&self.payer,
+					plan.rpc_url(),
+				)]
 			}
 			None => {
-				deploy_command(
+				let mut commands = vec![deploy_command(
 					&self.program,
 					self.program_keypair.as_deref().unwrap_or(plan.program_id()),
 					&self.upgrade_authority,
 					&self.payer,
 					plan.rpc_url(),
-				)
+				)];
+				if plan.immutable {
+					commands.push(set_upgrade_authority_final_command(
+						plan.program_id(),
+						&self.upgrade_authority,
+						&self.payer,
+						plan.rpc_url(),
+					));
+				}
+				commands
 			}
 		}
 	}
@@ -363,6 +412,7 @@ fn validate_snapshot_matches_plan(
 	Ok(())
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Serialize)]
 struct SerializableDeploymentPlan<'a> {
 	project_root: &'a str,
@@ -371,6 +421,8 @@ struct SerializableDeploymentPlan<'a> {
 	upgrade_authority: &'a str,
 	#[serde(skip_serializing_if = "std::ops::Not::not")]
 	buffer_only: bool,
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	immutable: bool,
 	payer: &'a str,
 	program_id: &'a str,
 	cluster: &'a str,
@@ -380,6 +432,8 @@ struct SerializableDeploymentPlan<'a> {
 	commands: Vec<CommandPlan>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	handoff_command: Option<CommandPlan>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	upgrade_proposal: Option<UpgradeProposalPlan>,
 	#[serde(skip_serializing_if = "<[String]>::is_empty")]
 	warnings: &'a [String],
 }
@@ -402,6 +456,7 @@ impl fmt::Debug for DeploymentPlan {
 			.field("program_keypair", &self.program_keypair())
 			.field("upgrade_authority", &self.upgrade_authority())
 			.field("buffer_only", &self.buffer_only())
+			.field("immutable", &self.immutable())
 			.field("payer", &self.payer())
 			.field("program_id", &self.program_id())
 			.field("cluster", &self.cluster())
@@ -453,6 +508,13 @@ impl DeploymentPlan {
 	#[must_use]
 	pub const fn buffer_only(&self) -> bool {
 		self.buffer_only
+	}
+
+	/// Whether this plan permanently revokes upgrade authority (`--final`) after
+	/// deployment.
+	#[must_use]
+	pub const fn immutable(&self) -> bool {
+		self.immutable
 	}
 
 	/// Keypair that pays deployment transaction fees.
@@ -522,10 +584,73 @@ impl DeploymentPlan {
 		))
 	}
 
-	/// Exact modeled command derived from the validated plan state.
+	/// Governance `BPFLoaderUpgradeable::Upgrade` instruction template for
+	/// `--buffer-only` plans, ready to import into a multisig or DAO proposal.
+	#[must_use]
+	pub fn upgrade_proposal(&self) -> Option<UpgradeProposalPlan> {
+		if !self.buffer_only {
+			return None;
+		}
+
+		let program = self.program_id.parse::<solana_address::Address>().ok()?;
+		let loader = solana_address::Address::from_str_const(BPF_LOADER_UPGRADEABLE_ID);
+		let (program_data, _) =
+			solana_address::Address::find_program_address(&[program.as_ref()], &loader);
+
+		Some(UpgradeProposalPlan {
+			program_id: BPF_LOADER_UPGRADEABLE_ID,
+			instruction_data_base64: BPF_UPGRADE_INSTRUCTION_DATA_BASE64,
+			accounts: vec![
+				UpgradeProposalAccount {
+					role: "program_data",
+					address: program_data.to_string(),
+					writable: true,
+					signer: false,
+				},
+				UpgradeProposalAccount {
+					role: "program",
+					address: self.program_id.clone(),
+					writable: true,
+					signer: false,
+				},
+				UpgradeProposalAccount {
+					role: "buffer",
+					address: "<BUFFER_PUBKEY>".to_owned(),
+					writable: true,
+					signer: false,
+				},
+				UpgradeProposalAccount {
+					role: "spill",
+					address: self.payer_pubkey.clone(),
+					writable: true,
+					signer: false,
+				},
+				UpgradeProposalAccount {
+					role: "rent",
+					address: RENT_SYSVAR_ID.to_owned(),
+					writable: false,
+					signer: false,
+				},
+				UpgradeProposalAccount {
+					role: "clock",
+					address: CLOCK_SYSVAR_ID.to_owned(),
+					writable: false,
+					signer: false,
+				},
+				UpgradeProposalAccount {
+					role: "authority",
+					address: self.upgrade_authority_pubkey.clone(),
+					writable: false,
+					signer: true,
+				},
+			],
+		})
+	}
+
+	/// Exact modeled commands derived from the validated plan state.
 	#[must_use]
 	pub fn commands(&self) -> Vec<CommandPlan> {
-		vec![match &self.remote_command {
+		match &self.remote_command {
 			Some(command) => {
 				let facts = DeploymentFacts {
 					program: self.program(),
@@ -536,21 +661,34 @@ impl DeploymentPlan {
 					rpc_url: self.rpc_url(),
 					cluster: &self.target.cluster,
 				};
-				override_command(&facts, command)
+				vec![override_command(&facts, command)]
 			}
 			None if self.buffer_only => {
-				write_buffer_command(self.program(), self.payer(), self.rpc_url())
+				vec![write_buffer_command(
+					self.program(),
+					self.payer(),
+					self.rpc_url(),
+				)]
 			}
 			None => {
-				deploy_command(
+				let mut commands = vec![deploy_command(
 					self.program(),
 					self.program_keypair().unwrap_or(self.program_id()),
 					self.upgrade_authority(),
 					self.payer(),
 					self.rpc_url(),
-				)
+				)];
+				if self.immutable {
+					commands.push(set_upgrade_authority_final_command(
+						self.program_id(),
+						self.upgrade_authority(),
+						self.payer(),
+						self.rpc_url(),
+					));
+				}
+				commands
 			}
-		}]
+		}
 	}
 
 	/// Recheck every planned deployment input against its captured digest.
@@ -587,6 +725,7 @@ impl DeploymentPlan {
 			program_keypair: self.program_keypair(),
 			upgrade_authority: self.upgrade_authority(),
 			buffer_only: self.buffer_only(),
+			immutable: self.immutable(),
 			payer: self.payer(),
 			program_id: self.program_id(),
 			cluster: self.cluster(),
@@ -595,6 +734,7 @@ impl DeploymentPlan {
 			requires_mainnet_acknowledgement: self.requires_mainnet_acknowledgement(),
 			commands: self.commands(),
 			handoff_command: self.handoff_command(),
+			upgrade_proposal: self.upgrade_proposal(),
 			warnings: &self.warnings,
 		}
 	}
@@ -720,6 +860,28 @@ impl DeploymentPlan {
 				output.push_str(&diagnostic_quote(&arg));
 			}
 			output.push('\n');
+		}
+
+		if let Some(proposal) = self.upgrade_proposal() {
+			output.push_str("  Governance upgrade instruction (BPFLoaderUpgradeable::Upgrade):\n");
+			let _ = writeln!(output, "    Loader:   {}", proposal.program_id);
+			let _ = writeln!(output, "    Data b64: {}", proposal.instruction_data_base64);
+			output.push_str("    Accounts:\n");
+			for (index, account) in proposal.accounts.iter().enumerate() {
+				let access = if account.signer {
+					"signer"
+				} else if account.writable {
+					"writable"
+				} else {
+					"readonly"
+				};
+				let _ = writeln!(
+					output,
+					"      {index}. {}: {} ({access})",
+					account.role,
+					diagnostic_quote(&account.address)
+				);
+			}
 		}
 
 		for warning in &self.warnings {
@@ -950,6 +1112,10 @@ pub enum DeployError {
 	)]
 	AddressAuthorityRequiresBufferOnly { authority: String },
 
+	/// `--immutable` revokes authority after direct deployment and cannot combine with `--buffer-only` or `--remote-command`.
+	#[error("`--immutable` cannot be combined with `--buffer-only` or `--remote-command`")]
+	ImmutableRequiresDirectDeploy,
+
 	/// The project-aware SBF build failed before deployment planning.
 	#[error("deployment build failed: {0}")]
 	Build(#[from] crate::build::BuildError),
@@ -1100,6 +1266,9 @@ fn prepare_deployment_with(
 		}
 		ProgramAddress::DeclaredId => None,
 	};
+	if request.immutable && (request.buffer_only || request.remote_command.is_some()) {
+		return Err(DeployError::ImmutableRequiresDirectDeploy);
+	}
 	let (upgrade_authority, upgrade_authority_is_address, authority_pubkey, authority_digest) =
 		match &request.upgrade_authority {
 			UpgradeAuthority::Keypair(path) => {
@@ -1129,6 +1298,9 @@ fn prepare_deployment_with(
 			}
 		};
 	let payer_path = canonical_file(&request.payer, "fee payer", Some("fee payer"))?;
+	let (payer_bytes, payer_digest) = read_keypair_with_digest(&payer_path, "fee payer")?;
+	let payer_pubkey = bs58::encode(&payer_bytes[32..64]).into_string();
+	let upgrade_authority_pubkey = bs58::encode(&authority_pubkey).into_string();
 	let declared_program_id =
 		crate::generate_idl(&project.program_dir, Some(&project.library_name))
 			.map_err(|error| {
@@ -1162,17 +1334,28 @@ fn prepare_deployment_with(
 		program: file_digest(&program_path, "program")?,
 		program_keypair: program_keypair_file.map(|keypair| keypair.digest),
 		upgrade_authority: authority_digest,
-		payer: file_digest(&payer_path, "fee payer")?,
+		payer: payer_digest,
 	};
 	let mut warnings =
 		deployment_warnings_for_pubkey(&program_path, &authority_pubkey, &declared_program_id);
 	// Every local input is valid before anything is sent to the endpoint.
 	warnings.extend(target.identify(probe));
-	if target.policy == TargetPolicy::MainnetOrUnknown && is_on_curve_ed25519(&authority_pubkey) {
+	if request.immutable {
+		warnings.push(
+			"deploying with --immutable permanently revokes the upgrade authority (`--final`); \
+			 the program can never be upgraded again"
+				.to_owned(),
+		);
+	}
+	if target.policy == TargetPolicy::MainnetOrUnknown
+		&& !request.immutable
+		&& is_on_curve_ed25519(&authority_pubkey)
+	{
 		warnings.push(
 			"upgrade authority is an on-curve Ed25519 key; for post-quantum resilience on \
 			 mainnet, prefer an off-curve PDA multisig or governance authority and stage upgrades \
-			 with --buffer-only"
+			 with --buffer-only (or pass --immutable), and avoid seedless/MPC Ed25519 custody \
+			 because Ed25519-PoKoS recovery requires RFC 8032 seed-derived keys"
 				.to_owned(),
 		);
 	}
@@ -1185,9 +1368,12 @@ fn prepare_deployment_with(
 		program,
 		program_keypair,
 		upgrade_authority,
+		upgrade_authority_pubkey,
 		upgrade_authority_is_address,
 		buffer_only: request.buffer_only,
+		immutable: request.immutable,
 		payer,
+		payer_pubkey,
 		program_id: declared_program_id,
 		target,
 		input_fingerprint,
@@ -1349,6 +1535,36 @@ fn deploy_command(
 	}
 }
 
+/// Permanently revoke the program's upgrade authority (`--final`) after
+/// deployment when `--immutable` is requested.
+fn set_upgrade_authority_final_command(
+	program_id: &str,
+	upgrade_authority: &str,
+	payer: &str,
+	rpc_url: &str,
+) -> CommandPlan {
+	CommandPlan {
+		program: "solana".to_owned(),
+		args: vec![
+			"program".to_owned(),
+			"set-upgrade-authority".to_owned(),
+			program_id.to_owned(),
+			"--final".to_owned(),
+			"--upgrade-authority".to_owned(),
+			upgrade_authority.to_owned(),
+			"--fee-payer".to_owned(),
+			payer.to_owned(),
+			"--url".to_owned(),
+			rpc_url.to_owned(),
+			"--keypair".to_owned(),
+			payer.to_owned(),
+			"--commitment".to_owned(),
+			"finalized".to_owned(),
+		],
+		env: Vec::new(),
+	}
+}
+
 /// Build the operator-supplied deployment command with exported facts.
 ///
 /// The override runs through the platform shell so simple commands like
@@ -1415,11 +1631,13 @@ pub struct ApprovedDeployment<'plan> {
 }
 
 impl ApprovedDeployment<'_> {
-	/// Execute the command from private copies that match every planned input.
+	/// Execute the planned command(s) from private copies that match every planned input.
 	pub fn execute(self, runner: &mut impl CommandRunner) -> Result<(), DeployError> {
 		let snapshot = DeploymentInputSnapshot::capture(self.plan)?;
-		let command = snapshot.command(self.plan);
-		run_command(&command, Path::new(self.plan.project_root()), runner)
+		for command in snapshot.commands(self.plan) {
+			run_command(&command, Path::new(self.plan.project_root()), runner)?;
+		}
+		Ok(())
 	}
 }
 
@@ -2121,6 +2339,7 @@ mod tests {
 				payer: self.payer.clone(),
 				target,
 				buffer_only: false,
+				immutable: false,
 			}
 		}
 	}
@@ -2401,7 +2620,7 @@ mod tests {
 
 		let snapshot = DeploymentInputSnapshot::capture(&plan).expect("capture upgrade snapshot");
 		assert_eq!(snapshot.program_keypair, None);
-		assert_eq!(keys(&snapshot.command(&plan)), expected);
+		assert_eq!(keys(&snapshot.commands(&plan)[0]), expected);
 	}
 
 	#[test]
@@ -3753,12 +3972,35 @@ mod tests {
 		let text = pda_buffer_plan.render_text();
 		assert!(text.contains("write-buffer"));
 		assert!(text.contains("set-buffer-authority"));
+		assert!(text.contains("Governance upgrade instruction (BPFLoaderUpgradeable::Upgrade)"));
+		assert!(text.contains("Data b64: AwAAAA=="));
+		assert!(text.contains("program_data:"));
+		assert!(text.contains("(signer)"));
+		assert!(text.contains("(readonly)"));
+		let proposal = pda_buffer_plan
+			.upgrade_proposal()
+			.expect("buffer-only plans include a governance upgrade proposal");
+		assert_eq!(proposal.program_id, BPF_LOADER_UPGRADEABLE_ID);
+		assert_eq!(proposal.instruction_data_base64, "AwAAAA==");
+		assert_eq!(proposal.accounts.len(), 7);
+		assert_eq!(proposal.accounts[1].address, pda_buffer_plan.program_id());
+		assert_eq!(proposal.accounts[2].address, "<BUFFER_PUBKEY>");
+		assert_eq!(proposal.accounts[6].address, pda_authority.to_string());
+		assert!(proposal.accounts[6].signer);
 		let json_value = serde_json::to_value(&pda_buffer_plan)
 			.unwrap_or_else(|error| panic!("serialize plan: {error}"));
 		assert_eq!(json_value["buffer_only"], true);
 		assert_eq!(
 			json_value["handoff_command"]["args"][1],
 			"set-buffer-authority"
+		);
+		assert_eq!(
+			json_value["upgrade_proposal"]["instruction_data_base64"],
+			"AwAAAA=="
+		);
+		assert_eq!(
+			json_value["upgrade_proposal"]["accounts"][6]["address"],
+			pda_authority.to_string()
 		);
 
 		// Executing the approved buffer-only plan captures inputs without reading a keypair file
@@ -3786,9 +4028,10 @@ mod tests {
 		.unwrap_or_else(|error| panic!("PDA remote plan should succeed: {error}"));
 		assert!(!pda_remote_plan.buffer_only());
 		assert!(pda_remote_plan.handoff_command().is_none());
+		assert!(pda_remote_plan.upgrade_proposal().is_none());
 
-		// Mainnet with an on-curve Ed25519 keypair emits the post-quantum EOA warning,
-		// while Devnet does not.
+		// Mainnet with an on-curve Ed25519 keypair emits the post-quantum EOA + Ed25519-PoKoS
+		// warning, while Devnet does not.
 		let authority_bytes = read_keypair_with_digest(&fixture.authority, "upgrade authority")
 			.unwrap()
 			.0;
@@ -3800,14 +4043,14 @@ mod tests {
 			prepare_deployment(&fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta)))
 				.unwrap_or_else(|error| panic!("mainnet EOA plan: {error}"));
 		assert!(
-			eoa_mainnet
-				.warnings
-				.iter()
-				.any(|warning| warning.contains("on-curve Ed25519")),
-			"mainnet on-curve EOA should emit post-quantum warning: {:?}",
+			eoa_mainnet.warnings.iter().any(|warning| {
+				warning.contains("on-curve Ed25519") && warning.contains("Ed25519-PoKoS")
+			}),
+			"mainnet on-curve EOA should emit post-quantum + PoKoS warning: {:?}",
 			eoa_mainnet.warnings
 		);
 		assert!(eoa_mainnet.handoff_command().is_none());
+		assert!(eoa_mainnet.upgrade_proposal().is_none());
 
 		let eoa_devnet =
 			prepare_deployment(&fixture.request(DeploymentTarget::Cluster(Cluster::Devnet)))
@@ -3834,6 +4077,80 @@ mod tests {
 				..
 			})
 		));
+	}
+
+	#[test]
+	fn immutable_deployment_plans_and_executes_final_authority_revocation() {
+		let fixture = Fixture::new();
+
+		// `--immutable` conflicts with `--buffer-only` and `--remote-command`.
+		let conflict_buffer = DeploymentRequest {
+			buffer_only: true,
+			immutable: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::Devnet))
+		};
+		assert!(matches!(
+			prepare_deployment(&conflict_buffer),
+			Err(DeployError::ImmutableRequiresDirectDeploy)
+		));
+		let conflict_remote = DeploymentRequest {
+			remote_command: Some("echo custom".to_owned()),
+			immutable: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::Devnet))
+		};
+		assert!(matches!(
+			prepare_deployment(&conflict_remote),
+			Err(DeployError::ImmutableRequiresDirectDeploy)
+		));
+
+		// `--immutable` on mainnet schedules deploy + set-upgrade-authority --final,
+		// emits permanence warning, and suppresses the ongoing on-curve EOA warning.
+		let plan = prepare_deployment(&DeploymentRequest {
+			immutable: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta))
+		})
+		.unwrap_or_else(|error| panic!("immutable plan should succeed: {error}"));
+		assert!(plan.immutable());
+		assert!(format!("{plan:?}").contains("immutable: true"));
+		let commands = plan.commands();
+		assert_eq!(commands.len(), 2);
+		assert_eq!(commands[0].args[1], "deploy");
+		assert_eq!(commands[1].args[1], "set-upgrade-authority");
+		assert_eq!(commands[1].args[2], plan.program_id());
+		assert_eq!(commands[1].args[3], "--final");
+		assert!(
+			plan.warnings
+				.iter()
+				.any(|warning| warning.contains("--immutable") && warning.contains("--final")),
+			"expected immutable permanence warning: {:?}",
+			plan.warnings
+		);
+		assert!(
+			!plan
+				.warnings
+				.iter()
+				.any(|warning| warning.contains("on-curve Ed25519")),
+			"immutable deploy revokes the EOA authority immediately: {:?}",
+			plan.warnings
+		);
+		let json_value = serde_json::to_value(&plan).unwrap();
+		assert_eq!(json_value["immutable"], true);
+		assert_eq!(json_value["commands"][1]["args"][3], "--final");
+
+		let mut runner = FakeRunner::default();
+		let mut confirmer = FakeConfirmer {
+			confirmed: Ok(true),
+			prompts: Vec::new(),
+		};
+		let approved = approve_deployment(&plan, true, true, &mut confirmer)
+			.unwrap_or_else(|error| panic!("approve immutable plan: {error}"));
+		approved
+			.execute(&mut runner)
+			.unwrap_or_else(|error| panic!("execute immutable plan: {error}"));
+		assert_eq!(runner.calls.len(), 2);
+		assert_eq!(runner.calls[0].1[1], "deploy");
+		assert_eq!(runner.calls[1].1[1], "set-upgrade-authority");
+		assert_eq!(runner.calls[1].1[3], "--final");
 	}
 }
 

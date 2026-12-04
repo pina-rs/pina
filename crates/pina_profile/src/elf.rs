@@ -266,6 +266,34 @@ fn executable_text_segment<'data>(
 	})
 }
 
+/// Inspect an ELF binary for unresolved dynamic `sol_*` syscall symbols.
+///
+/// SBPF v3 (SIMD-0178) requires static syscall hashing rather than dynamic
+/// `sol_*` relocations. Returns sorted, deduplicated undefined `sol_*` symbol
+/// names found in `.symtab` or `.dynsym`, or an empty list if `data` is not an
+/// ELF or contains no unresolved `sol_*` syscalls.
+#[must_use]
+pub fn find_dynamic_syscall_relocations(data: &[u8]) -> Vec<String> {
+	let Ok(obj) = object::File::parse(data) else {
+		return Vec::new();
+	};
+	if obj.format() != BinaryFormat::Elf {
+		return Vec::new();
+	}
+
+	let mut syscalls = std::collections::BTreeSet::new();
+	for symbol in obj.symbols().chain(obj.dynamic_symbols()) {
+		if symbol.is_undefined()
+			&& let Ok(name) = symbol.name()
+			&& name.starts_with("sol_")
+		{
+			syscalls.insert(name.to_owned());
+		}
+	}
+
+	syscalls.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -474,5 +502,77 @@ mod tests {
 
 		assert!(unstripped_symbols(Path::new("demo.so"), &stripped).is_none());
 		assert!(unstripped_symbols(Path::new("/"), &stripped).is_none());
+	}
+
+	#[test]
+	fn find_dynamic_syscall_relocations_detects_unresolved_sol_symbols() {
+		use object::Endianness;
+		use object::SectionKind;
+		use object::SymbolFlags;
+		use object::SymbolScope;
+		use object::write::Object;
+		use object::write::Symbol as WriteSymbol;
+		use object::write::SymbolSection;
+
+		// Non-ELF and non-ELF binary formats return empty.
+		assert!(find_dynamic_syscall_relocations(b"not-an-elf").is_empty());
+		let mut macho = Object::new(
+			BinaryFormat::MachO,
+			Architecture::X86_64,
+			Endianness::Little,
+		);
+		let macho_text = macho.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		macho.set_section_data(macho_text, vec![0u8; 8], 8);
+		let macho_bytes = macho.write().expect("write Mach-O");
+		assert!(find_dynamic_syscall_relocations(&macho_bytes).is_empty());
+
+		// Clean BPF ELF with defined entrypoint + undefined non-syscall symbol returns empty.
+		let mut clean = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+		let text = clean.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		clean.set_section_data(text, vec![0u8; 16], 8);
+		clean.add_symbol(WriteSymbol {
+			name: b"entrypoint".to_vec(),
+			value: 0,
+			size: 16,
+			kind: SymbolKind::Text,
+			scope: SymbolScope::Dynamic,
+			weak: false,
+			section: SymbolSection::Section(text),
+			flags: SymbolFlags::None,
+		});
+		clean.add_symbol(WriteSymbol {
+			name: b"helper_extern".to_vec(),
+			value: 0,
+			size: 0,
+			kind: SymbolKind::Text,
+			scope: SymbolScope::Dynamic,
+			weak: false,
+			section: SymbolSection::Undefined,
+			flags: SymbolFlags::None,
+		});
+		let clean_bytes = clean.write().expect("write clean BPF ELF");
+		assert!(find_dynamic_syscall_relocations(&clean_bytes).is_empty());
+
+		// BPF ELF with unresolved `sol_*` syscall symbols returns them sorted.
+		let mut dynamic = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+		let text = dynamic.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		dynamic.set_section_data(text, vec![0u8; 16], 8);
+		for name in [&b"sol_sha256"[..], &b"sol_log_"[..], &b"sol_log_"[..]] {
+			dynamic.add_symbol(WriteSymbol {
+				name: name.to_vec(),
+				value: 0,
+				size: 0,
+				kind: SymbolKind::Text,
+				scope: SymbolScope::Dynamic,
+				weak: false,
+				section: SymbolSection::Undefined,
+				flags: SymbolFlags::None,
+			});
+		}
+		let dynamic_bytes = dynamic.write().expect("write dynamic-syscall BPF ELF");
+		assert_eq!(
+			find_dynamic_syscall_relocations(&dynamic_bytes),
+			vec!["sol_log_".to_owned(), "sol_sha256".to_owned()]
+		);
 	}
 }
