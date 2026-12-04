@@ -607,7 +607,7 @@ const ACCESS_GUARD_PROGRAMS: Partial<
 	optional_accounts_program: "MissingRequiredSignature",
 	profile_program: "InvalidAccountData",
 	prop_amm_program: "InvalidAccountData",
-	quantum_vault_program: "MissingRequiredSignature",
+	quantum_vault_program: "InvalidAccountData",
 	role_registry_program: "InvalidAccountData",
 	staking_rewards_program: "InvalidAccountData",
 	todo_program: "InvalidAccountData",
