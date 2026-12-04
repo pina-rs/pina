@@ -1,5 +1,6 @@
 ---
 source: crates/pina_cli/tests/cli_snapshots.rs
+assertion_line: 619
 info:
   program: pina
   args:
@@ -36,6 +37,9 @@ Options:
 
       --buffer-only
           Stage the compiled artifact in a program buffer (`solana program write-buffer`) instead of calling `solana program deploy`. Use this when the upgrade authority is an off-curve PDA multisig or governance vault
+
+      --immutable
+          Permanently revoke the upgrade authority (`solana program set-upgrade-authority --final`) immediately after deployment so the program becomes immutable
 
       --payer <KEYPAIR>
           Keypair that pays the deployment transaction fees

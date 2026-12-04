@@ -58,6 +58,7 @@ impl RehearsedProject {
 			payer: self.authority.clone(),
 			target: DeploymentTarget::from_cluster_arg(cluster),
 			buffer_only: false,
+			immutable: false,
 		})
 		.unwrap_or_else(|error| panic!("plan a deployment to {cluster}: {error}"))
 	}

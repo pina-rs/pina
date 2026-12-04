@@ -101,9 +101,19 @@ pub(super) fn verify(plan: &DeploymentPlan) -> Result<(), DeployError> {
 		|| data_account.executable
 		|| data.len() < PROGRAMDATA_HEADER_BYTES
 		|| data[..4] != 3_u32.to_le_bytes()
-		|| data[12] != 1
-		|| data[13..PROGRAMDATA_HEADER_BYTES] != authority_pubkey
 	{
+		return Err(PublicationUnverified(
+			"ProgramData loader state or upgrade authority does not match",
+		));
+	}
+
+	let authority_matches = if plan.immutable {
+		data[12] == 0
+	} else {
+		data[12] == 1 && data[13..PROGRAMDATA_HEADER_BYTES] == authority_pubkey
+	};
+
+	if !authority_matches {
 		return Err(PublicationUnverified(
 			"ProgramData loader state or upgrade authority does not match",
 		));

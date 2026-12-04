@@ -52,9 +52,12 @@ fn fixture() -> (tempfile::TempDir, DeploymentPlan, Value) {
 		program: program_path.to_str().unwrap().to_owned(),
 		program_keypair: None,
 		upgrade_authority: authority_path.to_str().unwrap().to_owned(),
+		upgrade_authority_pubkey: String::new(),
 		upgrade_authority_is_address: false,
 		buffer_only: false,
+		immutable: false,
 		payer: String::new(),
+		payer_pubkey: String::new(),
 		program_id: program.to_string(),
 		target: ResolvedTarget::resolve(&super::super::DeploymentTarget::from_cluster_arg(
 			"localnet",
@@ -408,4 +411,25 @@ fn pins_named_cluster_genesis_and_rejects_unreadable_inputs() {
 
 	addr_plan.upgrade_authority = "not-a-pubkey".to_owned();
 	assert!(addr_plan.verify_publication().is_err());
+
+	// Immutable plans require ProgramData authority byte [12] == 0 (revoked).
+	let (_temp_imm, mut imm_plan, mut imm_accounts) = fixture();
+	imm_plan.immutable = true;
+	let server_still_mutable = self::server(imm_accounts.clone());
+	imm_plan.target.rpc_url = server_still_mutable.url.clone();
+	assert!(imm_plan.verify_publication().is_err());
+
+	let data_b64 = imm_accounts["value"][1]["data"][0].as_str().unwrap();
+	let mut raw_data = base64::engine::general_purpose::STANDARD
+		.decode(data_b64)
+		.unwrap();
+	raw_data[12] = 0;
+	raw_data[13..PROGRAMDATA_HEADER_BYTES].fill(0);
+	imm_accounts["value"][1]["data"][0] =
+		json!(base64::engine::general_purpose::STANDARD.encode(raw_data));
+	let server_immutable = self::server(imm_accounts);
+	imm_plan.target.rpc_url = server_immutable.url.clone();
+	imm_plan
+		.verify_publication()
+		.expect("immutable publication with revoked authority should verify");
 }

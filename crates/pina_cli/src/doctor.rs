@@ -718,6 +718,10 @@ fn diagnose_project(
 		&artifact_metadata,
 		artifact_exists,
 	));
+	if artifact_exists && let Some(check) = artifact_static_syscalls_check(&artifact) {
+		findings.push(check.message.clone());
+		checks.push(check);
+	}
 	checks.push(keypair_check(
 		&keypair,
 		&keypair_metadata,
@@ -820,6 +824,25 @@ fn artifact_check(
 			format!("{} at {}", presence(exists), path.display())
 		}),
 	}
+}
+
+fn artifact_static_syscalls_check(path: &Path) -> Option<DoctorCheck> {
+	let bytes = fs::read(path).ok()?;
+	let syscalls = pina_profile::elf::find_dynamic_syscall_relocations(&bytes);
+	if syscalls.is_empty() {
+		return None;
+	}
+
+	Some(DoctorCheck {
+		id: "project.sbpf-static-syscalls".to_owned(),
+		status: CheckStatus::Warn,
+		message: format!(
+			"{} contains unresolved dynamic syscall relocation(s) ({}); rebuild with \
+			 `cargo-build-sbf` 4.4+ (`--arch v3`) so SBPF v3 static syscalls are emitted",
+			path.display(),
+			syscalls.join(", ")
+		),
+	})
 }
 
 fn keypair_check(
@@ -2570,6 +2593,91 @@ mod tests {
 			message.contains("version not reported")
 				&& message.contains("default architecture is unknown"),
 			"{message}"
+		);
+	}
+
+	#[test]
+	fn artifact_static_syscalls_check_warns_only_on_dynamic_sol_relocations() {
+		use object::Architecture;
+		use object::BinaryFormat;
+		use object::Endianness;
+		use object::SectionKind;
+		use object::SymbolFlags;
+		use object::SymbolKind;
+		use object::SymbolScope;
+		use object::write::Object;
+		use object::write::Symbol;
+		use object::write::SymbolSection;
+
+		let temp = tempfile::TempDir::new().unwrap_or_else(|error| panic!("temp dir: {error}"));
+		let missing = temp.path().join("missing.so");
+		assert_eq!(artifact_static_syscalls_check(&missing), None);
+
+		let clean_path = temp.path().join("clean.so");
+		let mut clean = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+		let text = clean.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		clean.set_section_data(text, vec![0u8; 8], 8);
+		fs::write(
+			&clean_path,
+			clean.write().unwrap_or_else(|e| panic!("write clean: {e}")),
+		)
+		.unwrap_or_else(|e| panic!("write clean file: {e}"));
+		assert_eq!(artifact_static_syscalls_check(&clean_path), None);
+
+		let dynamic_path = temp.path().join("dynamic.so");
+		let mut dynamic = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+		let text = dynamic.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		dynamic.set_section_data(text, vec![0u8; 8], 8);
+		dynamic.add_symbol(Symbol {
+			name: b"sol_sha256".to_vec(),
+			value: 0,
+			size: 0,
+			kind: SymbolKind::Text,
+			scope: SymbolScope::Dynamic,
+			weak: false,
+			section: SymbolSection::Undefined,
+			flags: SymbolFlags::None,
+		});
+		let dynamic_bytes = dynamic
+			.write()
+			.unwrap_or_else(|e| panic!("write dynamic: {e}"));
+		fs::write(&dynamic_path, &dynamic_bytes)
+			.unwrap_or_else(|e| panic!("write dynamic file: {e}"));
+		let check = artifact_static_syscalls_check(&dynamic_path)
+			.unwrap_or_else(|| panic!("expected dynamic syscall doctor warning"));
+		assert_eq!(check.id, "project.sbpf-static-syscalls");
+		assert_eq!(check.status, CheckStatus::Warn);
+		assert!(check.message.contains("sol_sha256"));
+
+		// Verify `diagnose_project` surfaces the check and finding when the
+		// project's compiled artifact contains dynamic syscall relocations.
+		let project_root = temp.path().join("demo");
+		let source_dir = project_root.join("src");
+		let deploy_dir = project_root.join("target/deploy");
+		fs::create_dir_all(&source_dir).unwrap_or_else(|e| panic!("create src dir: {e}"));
+		fs::create_dir_all(&deploy_dir).unwrap_or_else(|e| panic!("create deploy dir: {e}"));
+		fs::write(
+			project_root.join("Cargo.toml"),
+			"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+		)
+		.unwrap_or_else(|e| panic!("write Cargo.toml: {e}"));
+		fs::write(source_dir.join("lib.rs"), "").unwrap_or_else(|e| panic!("write lib.rs: {e}"));
+		fs::write(deploy_dir.join("demo.so"), &dynamic_bytes)
+			.unwrap_or_else(|e| panic!("write project artifact: {e}"));
+		let mut findings = Vec::new();
+		let mut checks = Vec::new();
+		diagnose_project(&project_root, &mut findings, &mut checks);
+		assert!(
+			checks
+				.iter()
+				.any(|item| item.id == "project.sbpf-static-syscalls"),
+			"expected project.sbpf-static-syscalls check in diagnose_project: {checks:?}"
+		);
+		assert!(
+			findings
+				.iter()
+				.any(|finding| finding.contains("sol_sha256")),
+			"expected sol_sha256 finding in diagnose_project: {findings:?}"
 		);
 	}
 }

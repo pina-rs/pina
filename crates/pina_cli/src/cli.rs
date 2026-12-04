@@ -1168,6 +1168,11 @@ Rehearsal:
 		#[arg(long, conflicts_with = "record_publication")]
 		buffer_only: bool,
 
+		/// Permanently revoke the upgrade authority (`solana program set-upgrade-authority --final`)
+		/// immediately after deployment so the program becomes immutable.
+		#[arg(long, conflicts_with_all = ["buffer_only", "remote_command"])]
+		immutable: bool,
+
 		/// Keypair that pays the deployment transaction fees.
 		#[arg(long, value_name = "KEYPAIR")]
 		payer: PathBuf,

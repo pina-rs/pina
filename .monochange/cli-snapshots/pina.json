@@ -5018,6 +5018,25 @@
 				},
 				{
 					"names": [
+						"--immutable"
+					],
+					"canonical_name": "--immutable",
+					"hidden": false,
+					"global": false,
+					"summary": "Permanently revoke the upgrade authority (`solana program set-upgrade-authority --final`) immediately after deployment so the program becomes immutable",
+					"value": {
+						"kind": "flag",
+						"required": false,
+						"repeatable": false,
+						"variadic": false,
+						"enum_values": [
+							"true",
+							"false"
+						]
+					}
+				},
+				{
+					"names": [
 						"--payer"
 					],
 					"canonical_name": "--payer",

@@ -293,12 +293,39 @@ fn build_with_measurements(
 		&compiler_artifact,
 		&sbf_artifact,
 	)?;
+	warn_sbpf_v3_dynamic_syscalls(&sbf_artifact);
 
 	Ok(BuildOutput {
 		package_name: project.package_name.clone(),
 		sbf_artifact,
 		idl: idl_path,
 	})
+}
+
+/// Inspect a compiled SBPF v3 ELF artifact for unresolved dynamic `sol_*`
+/// syscall symbols and return a warning message if any are present.
+#[must_use]
+pub(crate) fn sbpf_v3_dynamic_syscall_warning(elf_bytes: &[u8], artifact: &Path) -> Option<String> {
+	let syscalls = pina_profile::elf::find_dynamic_syscall_relocations(elf_bytes);
+	if syscalls.is_empty() {
+		return None;
+	}
+
+	Some(format!(
+		"warning: {} contains unresolved dynamic syscall relocation(s) ({}); SBPF v3 \
+		 (SIMD-0178) requires static syscall hashing — ensure you build with `cargo-build-sbf` \
+		 4.4+ (`--arch v3`) and static-syscall `pinocchio` / `solana-define-syscall` bindings",
+		artifact.display(),
+		syscalls.join(", ")
+	))
+}
+
+fn warn_sbpf_v3_dynamic_syscalls(artifact: &Path) {
+	if let Ok(bytes) = std::fs::read(artifact)
+		&& let Some(warning) = sbpf_v3_dynamic_syscall_warning(&bytes, artifact)
+	{
+		eprintln!("{warning}");
+	}
 }
 
 /// Where and how one `cargo build-sbf` run writes its artifact.
@@ -2553,5 +2580,71 @@ exec "{cargo}" "$@"
 		let project = Project::discover(&program_dir)
 			.unwrap_or_else(|error| panic!("discover fixture: {error}"));
 		(temp, project)
+	}
+
+	#[test]
+	fn sbpf_v3_dynamic_syscall_warning_flags_unresolved_sol_symbols() {
+		use object::Architecture;
+		use object::BinaryFormat;
+		use object::Endianness;
+		use object::SectionKind;
+		use object::SymbolFlags;
+		use object::SymbolKind;
+		use object::SymbolScope;
+		use object::write::Object;
+		use object::write::Symbol;
+		use object::write::SymbolSection;
+
+		let temp = TempDir::new().unwrap_or_else(|error| panic!("temp dir failed: {error}"));
+		let artifact = temp.path().join("demo.so");
+
+		// Missing artifact file does not panic.
+		warn_sbpf_v3_dynamic_syscalls(&artifact);
+
+		// Clean ELF without `sol_*` relocations emits no warning.
+		let mut clean = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+		let text = clean.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		clean.set_section_data(text, vec![0u8; 8], 8);
+		let clean_bytes = clean
+			.write()
+			.unwrap_or_else(|error| panic!("write clean ELF: {error}"));
+		assert_eq!(
+			sbpf_v3_dynamic_syscall_warning(&clean_bytes, &artifact),
+			None
+		);
+		fs::write(&artifact, &clean_bytes)
+			.unwrap_or_else(|error| panic!("write artifact: {error}"));
+		warn_sbpf_v3_dynamic_syscalls(&artifact);
+
+		// ELF with an unresolved `sol_log_` symbol produces an actionable warning.
+		let mut dynamic = Object::new(BinaryFormat::Elf, Architecture::Bpf, Endianness::Little);
+		let text = dynamic.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		dynamic.set_section_data(text, vec![0u8; 8], 8);
+		dynamic.add_symbol(Symbol {
+			name: b"sol_log_".to_vec(),
+			value: 0,
+			size: 0,
+			kind: SymbolKind::Text,
+			scope: SymbolScope::Dynamic,
+			weak: false,
+			section: SymbolSection::Undefined,
+			flags: SymbolFlags::None,
+		});
+		let dynamic_bytes = dynamic
+			.write()
+			.unwrap_or_else(|error| panic!("write dynamic ELF: {error}"));
+		let warning = sbpf_v3_dynamic_syscall_warning(&dynamic_bytes, &artifact)
+			.unwrap_or_else(|| panic!("expected dynamic syscall warning"));
+		assert!(
+			warning.contains("sol_log_"),
+			"unexpected warning: {warning}"
+		);
+		assert!(
+			warning.contains("SIMD-0178"),
+			"unexpected warning: {warning}"
+		);
+		fs::write(&artifact, &dynamic_bytes)
+			.unwrap_or_else(|error| panic!("write dynamic artifact: {error}"));
+		warn_sbpf_v3_dynamic_syscalls(&artifact);
 	}
 }

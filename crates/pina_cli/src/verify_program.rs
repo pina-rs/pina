@@ -652,6 +652,9 @@ pub(crate) fn verify_program_with_executor(
 			 authority at any time"
 				.to_owned(),
 		);
+		if let Some(pq_warning) = post_quantum_authority_diagnostic(deployed.upgrade_authority) {
+			diagnostics.push(pq_warning);
+		}
 	}
 	if matches!(overall, VerdictOverall::Unverified) {
 		diagnostics.push(
@@ -765,6 +768,22 @@ fn build_authority_dimension(deployed: &DeployedProgramBinary) -> AuthorityDimen
 		mutable: deployed.mutable,
 		upgrade_authority: deployed.upgrade_authority.map(|a| a.to_string()),
 	}
+}
+
+/// Emit a post-quantum advisory when an upgradeable program is controlled by
+/// an on-curve Ed25519 keypair rather than an off-curve PDA authority.
+fn post_quantum_authority_diagnostic(authority: Option<Address>) -> Option<String> {
+	let auth = authority?;
+	if !auth.is_on_curve() {
+		return None;
+	}
+
+	Some(format!(
+		"upgrade authority `{auth}` is an on-curve Ed25519 key; for post-quantum resilience, \
+		 migrate to an off-curve PDA multisig/governance authority or revoke upgradeability \
+		 (`--final`), and avoid seedless/MPC Ed25519 custody because Ed25519-PoKoS recovery \
+		 requires RFC 8032 seed-derived keys"
+	))
 }
 
 fn unavailable_build_surface() -> BuildSurfaceDimension {
@@ -2950,6 +2969,46 @@ exit 0
 			vd.diagnostics
 				.iter()
 				.any(|d| d.contains("overrides on-chain canonical"))
+		);
+	}
+
+	#[test]
+	fn post_quantum_authority_diagnostic_flags_on_curve_and_skips_pda_or_immutable() {
+		assert_eq!(post_quantum_authority_diagnostic(None), None);
+
+		let program = Address::from_str_const(PMP_PROGRAM_ID);
+		let (pda, _) = Address::find_program_address(&[b"gov"], &program);
+		assert!(!pda.is_on_curve());
+		assert_eq!(post_quantum_authority_diagnostic(Some(pda)), None);
+
+		let key = SigningKey::from_bytes(&[7u8; 32]);
+		let eoa = Address::new_from_array(key.verifying_key().to_bytes());
+		assert!(eoa.is_on_curve());
+		let msg = post_quantum_authority_diagnostic(Some(eoa))
+			.expect("on-curve Ed25519 authority must emit PQ diagnostic");
+		assert!(msg.contains("on-curve Ed25519"));
+		assert!(msg.contains("Ed25519-PoKoS"));
+		assert!(msg.contains("RFC 8032"));
+
+		// Verify the end-to-end verdict surfaces the PQ diagnostic for an on-curve EOA.
+		let elf = make_valid_elf(0x33);
+		let pd = Address::new_from_array([0x44; 32]);
+		let (prog_rpc, pd_rpc) = make_upgradeable_program_rpc(&pd, Some(&eoa), &elf);
+		let (url, handle) = spawn_mock_rpc(vec![prog_rpc, pd_rpc, null_rpc(), null_rpc()]);
+		let mut opts = VerifyProgramOptions::new(program.to_string(), false, url.parse().unwrap());
+		opts.mode = VerdictMode::Attestation;
+		let exec = MockRebuildExecutor {
+			response: Err("unused"),
+		};
+		let verdict = verify_program_with_executor(&opts, Duration::from_secs(5), &exec).unwrap();
+		handle.join().unwrap();
+		assert!(
+			verdict
+				.diagnostics
+				.iter()
+				.any(|diag| diag.contains("on-curve Ed25519") && diag.contains("Ed25519-PoKoS")),
+			"expected PQ authority diagnostic in verdict: {:?}",
+			verdict.diagnostics
 		);
 	}
 }
