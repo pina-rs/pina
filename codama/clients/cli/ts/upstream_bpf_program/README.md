@@ -18,5 +18,6 @@ Global flags:
 - `--simulate`: simulate instead of sending, and report the compute units consumed against the limit requested
 - `--json`: machine-readable output
 - `--compute-unit-limit <UNITS>`: request this compute unit limit instead of the one recorded for the instruction
+- `--tx-version <VERSION>`: transaction wire format — `v1` (default, 4,096 B, inline compute budget) or `v0`
 
-Commands for instructions with a recorded measurement request its compute unit limit automatically; the others request none, so the runtime default applies.
+Commands default to SIMD-0385 Transaction v1 and request each measured instruction's recorded compute unit limit inline.

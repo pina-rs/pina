@@ -90,7 +90,7 @@ test("caps the sum at the transaction maximum", () => {
 	);
 });
 
-test("the CLI prepends exactly one limit instruction when a limit is requested", async () => {
+test("the CLI defaults to Transaction v1 with inline compute budget config", async () => {
 	const payer = await generateKeyPairSigner();
 	const lifetime = {
 		blockhash: blockhash("11111111111111111111111111111111"),
@@ -98,6 +98,31 @@ test("the CLI prepends exactly one limit instruction when a limit is requested",
 	};
 
 	const limited = buildTransactionMessage(payer, lifetime, increment, 800);
+	assert.equal(limited.version, 1);
+	assert.deepEqual(limited.instructions, [increment]);
+	assert.equal(limited.config?.computeUnitLimit, 800);
+	assert.equal(limited.config?.loadedAccountsDataSizeLimit, 64 * 1024 * 1024);
+
+	const unlimited = buildTransactionMessage(
+		payer,
+		lifetime,
+		increment,
+		undefined,
+	);
+	assert.equal(unlimited.version, 1);
+	assert.deepEqual(unlimited.instructions, [increment]);
+	assert.equal(unlimited.config?.computeUnitLimit, 200_000);
+});
+
+test("the CLI prepends exactly one limit instruction when v0 is requested", async () => {
+	const payer = await generateKeyPairSigner();
+	const lifetime = {
+		blockhash: blockhash("11111111111111111111111111111111"),
+		lastValidBlockHeight: 0n,
+	};
+
+	const limited = buildTransactionMessage(payer, lifetime, increment, 800, 0);
+	assert.equal(limited.version, 0);
 	assert.equal(limited.instructions.length, 2);
 	assert.equal(limited.instructions[0]?.programAddress, COMPUTE_BUDGET);
 	assert.deepEqual(
@@ -111,7 +136,9 @@ test("the CLI prepends exactly one limit instruction when a limit is requested",
 		lifetime,
 		increment,
 		undefined,
+		0,
 	);
+	assert.equal(unlimited.version, 0);
 	assert.deepEqual(unlimited.instructions, [increment]);
 });
 

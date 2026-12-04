@@ -15,6 +15,8 @@ pub mod events;
 pub mod instructions;
 pub mod programs;
 
+pub use compute_budget::V1TransactionBudget;
 pub use compute_budget::set_compute_unit_limit_instruction;
+pub use compute_budget::v1_transaction_budget;
 #[allow(unused_imports)]
 pub(crate) use programs::*;
