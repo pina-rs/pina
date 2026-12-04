@@ -465,7 +465,28 @@ jobs:
           fi
           expected_targets_json="$(printf '%s\n' "${expected_targets[@]}" | jq -R . | jq -s .)"
 
-          jobs_json="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$DRY_RUN_ID/attempts/$run_attempt/jobs?per_page=100" --jq '.jobs[]' | jq -s '.')"
+          job_pages_json="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$DRY_RUN_ID/attempts/$run_attempt/jobs?per_page=100")"
+
+          if ! jq -e '
+            type == "array" and
+            length > 0 and
+            (.[0] | type == "object" and (.total_count | type == "number" and . >= 0 and floor == .)) and
+            (
+              (.[0].total_count) as $first_total |
+              all(
+                type == "object" and
+                (.jobs | type == "array") and
+                (.total_count | type == "number" and . >= 0 and floor == .) and
+                .total_count == $first_total
+              ) and
+              ([.[].jobs[]] | length) == $first_total
+            )
+          ' <<<"$job_pages_json" >/dev/null; then
+            echo "::error::Dry run $DRY_RUN_ID attempt $run_attempt jobs response failed pagination shape or total_count verification." >&2
+            exit 1
+          fi
+
+          jobs_json="$(jq -c '[.[].jobs[]]' <<<"$job_pages_json")"
 
           if ! jq -e \
             --argjson expected_targets "$expected_targets_json" \
@@ -491,6 +512,38 @@ jobs:
             ([ $jobs[] | select(.conclusion == "success") ] | length) == (2 + ($expected_targets | length))
           ' <<<"$jobs_json" >/dev/null; then
             echo "::error::Dry run $DRY_RUN_ID attempt $run_attempt jobs did not satisfy the full dry-run matrix and skipped-privileged-job checks." >&2
+            exit 1
+          fi
+
+          if ! resolve_job_id="$(
+            jq -er '
+              [ .[] | select(.name == "resolve release revision" and .conclusion == "success") ] as $matches |
+              select(($matches | length) == 1) |
+              $matches[0].id |
+              select(type == "number" and . >= 1 and floor == .)
+            ' <<<"$jobs_json"
+          )" || [[ ! "$resolve_job_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Could not determine a valid job ID for 'resolve release revision' in dry run $DRY_RUN_ID." >&2
+            exit 1
+          fi
+
+          resolve_log_file="$(mktemp)"
+          trap 'rm -f "$resolve_log_file"' EXIT
+          if ! gh run view "$DRY_RUN_ID" --repo "$GITHUB_REPOSITORY" --job "$resolve_job_id" --log >"$resolve_log_file"; then
+            echo "::error::Failed to fetch log for 'resolve release revision' job $resolve_job_id in dry run $DRY_RUN_ID." >&2
+            exit 1
+          fi
+
+          mapfile -t release_lines < <(
+            tr -d '\r' <"$resolve_log_file" \
+              | awk -F'\t' '{ print $NF }' \
+              | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' \
+              | awk '/^Releasing /'
+          )
+
+          expected_release_line="Releasing ${RELEASE_TAG} from ${RELEASE_SHA}"
+          if [[ "${#release_lines[@]}" -ne 1 || "${release_lines[0]}" != "$expected_release_line" ]]; then
+            echo "::error::Dry run $DRY_RUN_ID job $resolve_job_id did not log the exact resolved revision '${expected_release_line}' (found ${#release_lines[@]} matching line(s))." >&2
             exit 1
           fi
 
@@ -548,7 +601,152 @@ jobs:
           RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
         run: |
           set -euo pipefail
-          monochange --log-level=debug step publish-release --from-ref="$RELEASE_SHA" --draft --format json
+
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full commit SHA for RELEASE_SHA." >&2
+            exit 1
+          fi
+
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "$work_dir"' EXIT
+
+          release_record="$work_dir/release-record.json"
+          monochange step release-record --from "$RELEASE_SHA" --format json > "$release_record"
+
+          if ! jq -e --arg release_sha "$RELEASE_SHA" '
+            .resolved_commit == $release_sha and
+            .record_commit == $release_sha and
+            .distance == 0
+          ' "$release_record" >/dev/null; then
+            echo "::error::Commit $RELEASE_SHA is not an exact release record commit." >&2
+            exit 1
+          fi
+
+          mapfile -t release_tags < <(
+            jq -r '.record.release_targets[] | select(.tag == true) | .tag_name' "$release_record"
+          )
+          if [ "${#release_tags[@]}" -eq 0 ]; then
+            echo "::error::The release record does not contain a publishable tag." >&2
+            exit 1
+          fi
+
+          verify_remote_tag_commit() {
+            local tag="$1"
+            local attempt resolved_sha
+            for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              if resolved_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq '.sha' 2>/dev/null)"; then
+                if [[ ! "$resolved_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "::error::Remote tag '$tag' resolved to invalid commit SHA '$resolved_sha'." >&2
+                  exit 1
+                fi
+                if [[ "$resolved_sha" != "$RELEASE_SHA" ]]; then
+                  echo "::error::Remote tag '$tag' points to $resolved_sha instead of expected release commit $RELEASE_SHA." >&2
+                  exit 1
+                fi
+                echo "Verified remote tag $tag resolves to $RELEASE_SHA."
+                return 0
+              fi
+              if [ "$attempt" -eq 12 ]; then
+                echo "::error::Remote tag '$tag' did not resolve to $RELEASE_SHA after waiting." >&2
+                exit 1
+              fi
+              echo "Remote tag '$tag' is not visible via GitHub API yet; retrying in 5 seconds..."
+              sleep 5
+            done
+          }
+
+          missing_tags=()
+          existing_count=0
+          for tag in "${release_tags[@]}"; do
+            if [[ ! "$tag" =~ ^(abi/)?v[0-9A-Za-z._+-]+$ || "$tag" == *..* ]]; then
+              echo "::error::Refusing to process unexpected release tag '$tag'." >&2
+              exit 1
+            fi
+
+            verify_remote_tag_commit "$tag"
+
+            release_view_out="$work_dir/release-view.json"
+            release_view_err="$work_dir/release-view.err"
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets >"$release_view_out" 2>"$release_view_err"; then
+              if ! is_draft="$(
+                jq -er '
+                  select(type == "object" and (.isDraft | type == "boolean") and (.assets | type == "array")) |
+                  (.isDraft | tostring)
+                ' "$release_view_out"
+              )"; then
+                echo "::error::Unexpected gh release view response for '$tag'." >&2
+                exit 1
+              fi
+              asset_count="$(jq -r '.assets | length' "$release_view_out")"
+              existing_count=$((existing_count + 1))
+              if [[ "$is_draft" == "true" ]]; then
+                if [[ "$tag" == v* && "$asset_count" -ne 0 ]]; then
+                  echo "::error::Existing draft release '$tag' already contains $asset_count asset(s); refusing to reuse a non-empty partial draft." >&2
+                  exit 1
+                fi
+                echo "Release '$tag' already exists as a draft ($asset_count asset(s)); leaving untouched."
+              else
+                echo "Release '$tag' is already published for $RELEASE_SHA; leaving untouched."
+              fi
+            elif grep -qi 'release not found' "$release_view_err"; then
+              missing_tags+=("$tag")
+            else
+              echo "::error::Failed to inspect GitHub release state for '$tag':" >&2
+              cat "$release_view_err" >&2
+              exit 1
+            fi
+          done
+
+          if [ "${#missing_tags[@]}" -eq 0 ]; then
+            echo "All release drafts/releases already exist for $RELEASE_SHA; skipping draft creation."
+            exit 0
+          fi
+
+          if [ "$existing_count" -eq 0 ]; then
+            monochange --log-level=debug step publish-release --from-ref="$RELEASE_SHA" --draft --format json
+            exit 0
+          fi
+
+          # Partial retry: some releases already exist, so never invoke
+          # `monochange step publish-release --draft` (which patches existing
+          # releases back to draft). Render titles/bodies via `--dry-run` and
+          # create only the missing draft(s).
+          dry_run_plan="$work_dir/publish-release-plan.json"
+          monochange step publish-release --from-ref="$RELEASE_SHA" --draft --dry-run --format json >"$dry_run_plan"
+
+          for tag in "${missing_tags[@]}"; do
+            if ! jq -e --arg tag "$tag" '
+              type == "object" and
+              (.releases | type == "array") and
+              ([.releases[] | select(.tag_name == $tag)] | length) == 1 and
+              ([.releases[] | select(.tag_name == $tag)][0] |
+                (.name | type == "string" and length > 0) and
+                (.body | type == "string") and
+                ((.prerelease // false) | type == "boolean")
+              )
+            ' "$dry_run_plan" >/dev/null; then
+              echo "::error::Could not find a unique valid release entry for '$tag' in monochange dry-run output." >&2
+              exit 1
+            fi
+
+            title="$(jq -r --arg tag "$tag" '[.releases[] | select(.tag_name == $tag)][0].name' "$dry_run_plan")"
+            is_prerelease="$(jq -r --arg tag "$tag" '[.releases[] | select(.tag_name == $tag)][0].prerelease // false' "$dry_run_plan")"
+            notes_file="$work_dir/notes.md"
+            jq -j --arg tag "$tag" '[.releases[] | select(.tag_name == $tag)][0].body' "$dry_run_plan" >"$notes_file"
+
+            create_args=(
+              release create "$tag"
+              --repo "$GITHUB_REPOSITORY"
+              --draft
+              --target "$RELEASE_SHA"
+              --title "$title"
+              --notes-file "$notes_file"
+            )
+            if [[ "$is_prerelease" == "true" ]]; then
+              create_args+=(--prerelease)
+            fi
+            gh "${create_args[@]}"
+          done
         shell: bash
 
       # A tag pushed with GITHUB_TOKEN does not trigger another workflow. Use
@@ -562,8 +760,26 @@ jobs:
           RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
         run: |
           set -euo pipefail
-          release_record="$RUNNER_TEMP/release-record.json"
+
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full commit SHA for RELEASE_SHA." >&2
+            exit 1
+          fi
+
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "$work_dir"' EXIT
+
+          release_record="$work_dir/release-record.json"
           monochange step release-record --from "$RELEASE_SHA" --format json > "$release_record"
+
+          if ! jq -e --arg release_sha "$RELEASE_SHA" '
+            .resolved_commit == $release_sha and
+            .record_commit == $release_sha and
+            .distance == 0
+          ' "$release_record" >/dev/null; then
+            echo "::error::Commit $RELEASE_SHA is not an exact release record commit." >&2
+            exit 1
+          fi
 
           mapfile -t release_tags < <(
             jq -r '.record.release_targets[] | select(.tag == true) | .tag_name' "$release_record"
@@ -573,29 +789,72 @@ jobs:
             exit 1
           fi
 
-          # Hold the dispatch until every tag is visible on the remote: the
-          # tag step pushed them moments ago, and a workflow_dispatch ref
-          # that has not propagated yet fails the whole publish.
-          for tag in "${release_tags[@]}"; do
+          verify_remote_tag_commit() {
+            local tag="$1"
+            local attempt resolved_sha
             for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-              if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null 2>&1; then
-                echo "Tag $tag is visible on the remote."
-                break
+              if resolved_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq '.sha' 2>/dev/null)"; then
+                if [[ ! "$resolved_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "::error::Remote tag '$tag' resolved to invalid commit SHA '$resolved_sha'." >&2
+                  exit 1
+                fi
+                if [[ "$resolved_sha" != "$RELEASE_SHA" ]]; then
+                  echo "::error::Remote tag '$tag' points to $resolved_sha instead of expected release commit $RELEASE_SHA." >&2
+                  exit 1
+                fi
+                echo "Verified remote tag $tag resolves to $RELEASE_SHA."
+                return 0
               fi
               if [ "$attempt" -eq 12 ]; then
-                echo "::error::Tag $tag was not visible on the remote after waiting." >&2
+                echo "::error::Remote tag '$tag' did not resolve to $RELEASE_SHA after waiting." >&2
                 exit 1
               fi
-              echo "Tag $tag is not visible on the remote yet; retrying in 5 seconds..."
+              echo "Remote tag '$tag' is not visible via GitHub API yet; retrying in 5 seconds..."
               sleep 5
             done
-          done
+          }
 
+          # Pre-flight validate every tag's release state and remote commit
+          # before mutating or dispatching any release.
+          declare -A release_is_draft=()
           for tag in "${release_tags[@]}"; do
-            if [[ "$tag" != v* && "$tag" != abi/v* ]]; then
+            if [[ ! "$tag" =~ ^(abi/)?v[0-9A-Za-z._+-]+$ || "$tag" == *..* ]]; then
               echo "::error::Refusing to dispatch unexpected release tag '$tag'." >&2
               exit 1
             fi
+
+            verify_remote_tag_commit "$tag"
+
+            release_view_out="$work_dir/release-view.json"
+            if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets >"$release_view_out"; then
+              echo "::error::Expected GitHub release for '$tag' to exist before publishing." >&2
+              exit 1
+            fi
+            if ! is_draft="$(
+              jq -er '
+                select(type == "object" and (.isDraft | type == "boolean") and (.assets | type == "array")) |
+                (.isDraft | tostring)
+              ' "$release_view_out"
+            )"; then
+              echo "::error::Unexpected gh release view response for '$tag'." >&2
+              exit 1
+            fi
+            asset_count="$(jq -r '.assets | length' "$release_view_out")"
+            if [[ "$is_draft" == "true" && "$tag" == v* && "$asset_count" -ne 0 ]]; then
+              echo "::error::Draft release '$tag' already contains $asset_count asset(s); refusing to dispatch publish.yml against a non-empty partial draft." >&2
+              exit 1
+            fi
+            release_is_draft["$tag"]="$is_draft"
+          done
+
+          for tag in "${release_tags[@]}"; do
+            verify_remote_tag_commit "$tag"
+
+            if [[ "${release_is_draft[$tag]}" != "true" ]]; then
+              echo "Release '$tag' is already published for $RELEASE_SHA; skipping publish dispatch."
+              continue
+            fi
+
             if [[ "$tag" == abi/* ]]; then
               # Namespaced lines publish through the primary dispatch, whose
               # `publish-packages --all` covers every package in the record.
