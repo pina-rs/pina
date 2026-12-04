@@ -302,6 +302,7 @@ fn proposal_data(
 			.expires_at(0)
 			.approved_mask(0)
 			.rejected_mask(0)
+			.approval_epoch(0)
 			.replace_message(message)
 			.replace_actions(actions),
 	)

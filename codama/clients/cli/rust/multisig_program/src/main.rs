@@ -54,6 +54,12 @@ use solana_sdk::pubkey::Pubkey;
 /// discriminator, inline `Vec<Member>` roster), zero-copy parsing it and
 /// seeding this program's compact state from the roster and consensus
 /// parameters.
+/// - [`MultisigInstruction::ProposalApproveSigned`] verifies a batch of up to
+/// 16 off-chain Ed25519 member approval signatures inside the program via
+/// `pina::ed25519` (SIMD-0512 `sol_sha512` + `sol_curve_multiscalar_mul`),
+/// allowing any gasless relayer to collect threshold consent in one
+/// Transaction V1 without requiring members to sign the Solana transaction
+/// header or inspect the instructions sysvar.
 /// - Every account is enrolled in the pina migration envelope, so future
 /// layout changes ship checked-in transitions instead of forks.
 ///
@@ -163,6 +169,13 @@ enum Command {
 	SpendingLimitUse(commands::SpendingLimitUseArgs),
 
 	ProposalClose(commands::ProposalCloseArgs),
+	/// Off-chain Ed25519 batch approval arguments.
+	///
+	/// Carries up to [`MAX_MEMBERS`] (16) member approvals in a single instruction
+	/// (1,042 bytes total). A full 16-member batch fits comfortably inside a Solana
+	/// Transaction V1 (4,096-byte wire ceiling) while exceeding both the legacy
+	/// 1,232-byte packet limit and Solana's 12-header-signer cap.
+	ProposalApproveSigned(commands::ProposalApproveSignedArgs),
 	/// Fetch and decode a program account.
 	#[command(subcommand)]
 	Fetch(fetch::Command),
@@ -209,6 +222,9 @@ fn run(cli: Cli) -> Result<(), context::CliError> {
 		}
 		Command::SpendingLimitUse(args) => commands::spending_limit_use::run(&context, args),
 		Command::ProposalClose(args) => commands::proposal_close::run(&context, args),
+		Command::ProposalApproveSigned(args) => {
+			commands::proposal_approve_signed::run(&context, args)
+		}
 		Command::Fetch(command) => fetch::run(&context, command),
 	}
 }

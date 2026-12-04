@@ -32,6 +32,7 @@ pub struct Proposal<'data> {
 	pub expires_at: i64,
 	pub approved_mask: u32,
 	pub rejected_mask: u32,
+	pub approval_epoch: u32,
 	pub ephemeral_bumps: &'data [u8],
 	pub message: &'data [u8],
 	pub actions: &'data [u8],
@@ -42,7 +43,7 @@ pub const PROPOSAL_DISCRIMINATOR: [u8; 2] = [3, 0];
 
 impl<'data> Proposal<'data> {
 	/// Largest encoded size of this account's data.
-	pub const MAX_LEN: usize = 131433;
+	pub const MAX_LEN: usize = 131437;
 	/// Why this account has no generated parser.
 	pub const PARSER_UNSUPPORTED: &'static str = "unsupported type `accountNode` at `account `Proposal` field `ephemeral_bumps``: this field's width is not fixed, so a read-only parser cannot locate the field that follows it";
 

@@ -45,6 +45,11 @@
 //! - `account-resize` — enables raw realloc helpers on top of Pinocchio's safe
 //!   resize support. Enable it with `compact` for typed compact-account creation
 //!   and reallocation.
+//! - `sha512` — enables native SHA-512 hashing (`pina::sha512`) backed by
+//!   SIMD-0512's `sol_sha512` syscall on SBF.
+//! - `ed25519` — enables allocation-free, strict in-program Ed25519 signature
+//!   verification (`pina::ed25519`) using `sol_sha512` and
+//!   `sol_curve_multiscalar_mul` on SBF. Implies `sha512`.
 
 #![no_std]
 // Kani injects `feature(register_tool)` while compiling proof harnesses.
@@ -54,6 +59,10 @@
 #![allow(clippy::inline_always)]
 
 mod cpi;
+#[cfg(feature = "ed25519")]
+pub mod ed25519;
+#[cfg(all(feature = "ed25519", any(target_os = "solana", target_arch = "bpf")))]
+mod ed25519_sbf;
 // The `entry` functions are public so the entrypoint macros can reach them
 // from the program crate; the module itself is not part of the API.
 mod entry;
@@ -68,6 +77,10 @@ mod pda_sbf;
 mod pod;
 #[cfg(feature = "quantum")]
 pub mod quantum;
+#[cfg(feature = "sha512")]
+pub mod sha512;
+#[cfg(all(feature = "sha512", any(target_os = "solana", target_arch = "bpf")))]
+mod sha512_sbf;
 #[cfg(feature = "token")]
 pub mod token;
 #[cfg(feature = "token")]

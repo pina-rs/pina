@@ -165,6 +165,7 @@ final class FetchProposalCommand extends Command<void> {
       'expires_at': account.data.expiresAt,
       'approved_mask': account.data.approvedMask,
       'rejected_mask': account.data.rejectedMask,
+      'approval_epoch': account.data.approvalEpoch,
       'ephemeral_bumps': account.data.ephemeralBumps,
       'message': account.data.message,
       'actions': account.data.actions,

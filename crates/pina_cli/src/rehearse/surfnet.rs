@@ -251,6 +251,8 @@ fn arguments(launch: &SurfnetLaunch<'_>) -> Vec<OsString> {
 		"0",
 		"--feature",
 		crate::workflow::SIMD_0449_FEATURE_ID,
+		"--feature",
+		crate::workflow::SIMD_0512_FEATURE_ID,
 	]
 	.into_iter()
 	.map(OsString::from)

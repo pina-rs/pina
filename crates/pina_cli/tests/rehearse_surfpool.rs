@@ -275,6 +275,68 @@ fn signed_transaction(
 	transaction
 }
 
+/// Encode and sign a SIMD-0385 Transaction V1 whose only signer is the fee payer.
+fn signed_v1_transaction(
+	payer: &SigningKey,
+	program_id: &Address,
+	accounts: &[AccountMeta],
+	data: &[u8],
+	blockhash: &[u8; 32],
+) -> Vec<u8> {
+	let payer_address = Address::new_from_array(payer.verifying_key().to_bytes());
+	let mut keys = vec![payer_address];
+
+	for meta in accounts {
+		if !keys.contains(&meta.address) {
+			keys.push(meta.address);
+		}
+	}
+
+	keys.push(*program_id);
+	let is_writable = |key: &Address| {
+		*key == payer_address
+			|| accounts
+				.iter()
+				.any(|meta| meta.address == *key && meta.writable)
+	};
+	let (mut ordered, readonly): (Vec<Address>, Vec<Address>) =
+		keys.into_iter().partition(|key| is_writable(key));
+	let readonly_count = u8::try_from(readonly.len()).unwrap_or(u8::MAX);
+	ordered.extend(readonly);
+	let index = |key: &Address| -> u8 {
+		ordered
+			.iter()
+			.position(|candidate| candidate == key)
+			.and_then(|position| u8::try_from(position).ok())
+			.unwrap_or_else(|| panic!("missing account key {key}"))
+	};
+
+	let mut message = Vec::new();
+	message.push(0x81);
+	message.push(1);
+	message.push(0);
+	message.push(readonly_count);
+	// Config mask: compute unit limit (bit 2) + loaded accounts data size limit (bit 3).
+	message.extend_from_slice(&0b0_1100_u32.to_le_bytes());
+	message.extend_from_slice(blockhash);
+	message.push(1);
+	message.push(u8::try_from(ordered.len()).unwrap_or(u8::MAX));
+	for key in &ordered {
+		message.extend_from_slice(key.as_ref());
+	}
+	message.extend_from_slice(&200_000_u32.to_le_bytes());
+	message.extend_from_slice(&(64_u32 * 1024 * 1024).to_le_bytes());
+	message.push(index(program_id));
+	message.push(u8::try_from(accounts.len()).unwrap_or(u8::MAX));
+	message.extend_from_slice(&u16::try_from(data.len()).unwrap_or(u16::MAX).to_le_bytes());
+	message.extend(accounts.iter().map(|meta| index(&meta.address)));
+	message.extend_from_slice(data);
+
+	let mut transaction = message.clone();
+	transaction.extend_from_slice(&payer.sign(&message).to_bytes());
+	transaction
+}
+
 fn latest_blockhash(cluster: &RemoteCluster) -> [u8; 32] {
 	let value = rpc(&cluster.url, "getLatestBlockhash", json!([]));
 	let encoded = value["value"]["blockhash"]
@@ -361,7 +423,7 @@ fn counter_traffic_at(cluster: &RemoteCluster, program_id: &str, artifact: &Path
 	let mut signatures = vec![send(cluster, &initialize)];
 
 	for _ in 0..3 {
-		let increment = signed_transaction(
+		let increment = signed_v1_transaction(
 			&authority,
 			&program_id,
 			&[

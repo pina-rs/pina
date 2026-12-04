@@ -21,6 +21,7 @@
 		"src/generated/instructions/multisig_import.rs",
 		"src/generated/instructions/proposal_activate.rs",
 		"src/generated/instructions/proposal_approve.rs",
+		"src/generated/instructions/proposal_approve_signed.rs",
 		"src/generated/instructions/proposal_cancel.rs",
 		"src/generated/instructions/proposal_close.rs",
 		"src/generated/instructions/proposal_create.rs",

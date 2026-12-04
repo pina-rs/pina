@@ -40,9 +40,12 @@ use program::MultisigImportIx;
 use program::MultisigInstruction;
 use program::PERIOD_DAY;
 use program::PERIOD_ONE_TIME;
+use program::PERMISSION_EXECUTE;
+use program::PERMISSION_INITIATE;
 use program::PERMISSIONS_ALL;
 use program::ProgramConfig;
 use program::Proposal;
+use program::ProposalApproveSignedIx;
 use program::ProposalCreateIx;
 use program::STATUS_ACTIVE;
 use program::STATUS_APPROVED;
@@ -53,6 +56,8 @@ use program::STATUS_REJECTED;
 use program::SpendingLimit;
 use program::SpendingLimitPatch;
 use program::SpendingLimitUseIx;
+use program::proposal_approve_message;
+use program::proposal_payload_hash;
 
 const FUND: u64 = 1_000_000_000;
 const VAULT_FUND: u64 = 2_000_000_000;
@@ -3421,6 +3426,621 @@ fn audit_sec_09_an_expired_config_proposal_cannot_execute() {
 			"the expired proposal's config change must not apply: {}",
 			error.message()
 		);
+
+		program
+			.stop()
+			.unwrap_or_else(|error| panic!("stop program test: {error:?}"));
+	});
+}
+
+fn proposal_approve_signed_ix(approvals: &[(u8, [u8; 64])]) -> Vec<u8> {
+	let mut data = vec![0_u8; ProposalApproveSignedIx::SIZE];
+	ProposalApproveSignedIx::initialize(&mut data, |ix| {
+		ix.approval_count = approvals.len() as u8;
+		for (slot, (member_index, signature)) in approvals.iter().enumerate() {
+			ix.member_indices[slot] = *member_index;
+			ix.signatures[slot * 64..(slot + 1) * 64].copy_from_slice(signature);
+		}
+		Ok(())
+	})
+	.unwrap_or_else(|error| panic!("encode proposal approve signed: {error:?}"));
+	data
+}
+
+fn assert_multisig_error(error: &pina_test::TestError, expected: MultisigError) {
+	let code = expected as u32;
+	assert!(
+		matches!(
+			error.transaction_error(),
+			Some(TransactionError::InstructionError(
+				_,
+				InstructionError::Custom(actual)
+			)) if actual == code
+		),
+		"expected MultisigError::{expected:?} ({code}), got: {error:?}"
+	);
+}
+
+#[test]
+#[ignore = "run with pina test"]
+fn gasless_batch_signed_approval_and_execution_in_v1_transaction() {
+	pina_test::run(async {
+		let pid = program_id();
+		let mut program = ProgramTest::start(pid)
+			.await
+			.unwrap_or_else(|error| panic!("start program test: {error:?}"));
+
+		let authority = config_authority();
+		install_program_config(&program, &authority.pubkey());
+
+		// Four members sorted by pubkey: indices 0, 1, 2 can vote (threshold 2,
+		// rejection cutoff 2); index 3 is initiate+execute only (no PERMISSION_VOTE)
+		// so we can exercise threshold approval, non-voter rejection, and active-
+		// proposal on-chain rejection cancellation in one fixture.
+		let member_d = Keypair::new_from_array([0xD4; 32]);
+		let mut roster_keypairs = [member_a(), member_b(), member_c(), member_d];
+		roster_keypairs.sort_by_key(Signer::pubkey);
+		let members: [Pubkey; 4] = [
+			roster_keypairs[0].pubkey(),
+			roster_keypairs[1].pubkey(),
+			roster_keypairs[2].pubkey(),
+			roster_keypairs[3].pubkey(),
+		];
+
+		let create = create_key();
+		let relayer = Keypair::new_from_array([0xE1; 32]);
+		for key in [
+			create.pubkey(),
+			members[0],
+			members[1],
+			members[2],
+			members[3],
+			relayer.pubkey(),
+		] {
+			program
+				.fund(&key, FUND)
+				.unwrap_or_else(|error| panic!("fund account: {error:?}"));
+		}
+
+		let (config_key, _) = program_config_pda();
+		let (multisig_key, multisig_bump) = multisig_pda(&create.pubkey());
+		let mut create_data = vec![0_u8; MultisigCreateIx::SIZE];
+		MultisigCreateIx::initialize(&mut create_data, |ix| {
+			ix.bump = multisig_bump;
+			ix.threshold.set(2);
+			ix.timelock.set(0);
+			ix.ttl.set(0);
+			ix.member_permissions[0] = PERMISSIONS_ALL;
+			ix.member_permissions[1] = PERMISSIONS_ALL;
+			ix.member_permissions[2] = PERMISSIONS_ALL;
+			ix.member_permissions[3] = PERMISSION_INITIATE | PERMISSION_EXECUTE;
+			ix.config_authority = Address::default();
+			ix.rent_collector = Address::default();
+			Ok(())
+		})
+		.unwrap_or_else(|error| panic!("encode multisig create: {error:?}"));
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&create_data,
+					vec![
+						AccountMeta::new_readonly(config_key, false),
+						AccountMeta::new_readonly(create.pubkey(), true),
+						AccountMeta::new(multisig_key, false),
+						AccountMeta::new(relayer.pubkey(), true),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(pid, false),
+						AccountMeta::new_readonly(members[0], false),
+						AccountMeta::new_readonly(members[1], false),
+						AccountMeta::new_readonly(members[2], false),
+						AccountMeta::new_readonly(members[3], false),
+					],
+				),
+				&[&create, &relayer],
+			)
+			.unwrap_or_else(|error| panic!("create multisig: {error:?}"));
+
+		let (vault_key, _) = vault_pda(&multisig_key, 0);
+		program
+			.fund(&vault_key, VAULT_FUND)
+			.unwrap_or_else(|error| panic!("fund vault: {error:?}"));
+		let recipient = destination();
+		let transfer_message = encode_message_fixture(
+			&[vault_key, recipient, system()],
+			&[(2, &[0, 1], &system_transfer_data(TRANSFER))],
+		);
+
+		// Proposal #1: create & activate, then approve via a gasless relayer
+		// submitting both off-chain Ed25519 signatures in one Transaction V1.
+		let (proposal_1, proposal_1_bump) = proposal_pda(&multisig_key, 1);
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&proposal_create_ix(
+						&multisig_key,
+						proposal_1_bump,
+						KIND_VAULT,
+						&transfer_message,
+						&[],
+					),
+					vec![
+						AccountMeta::new(multisig_key, false),
+						AccountMeta::new(proposal_1, false),
+						AccountMeta::new_readonly(members[0], true),
+						AccountMeta::new(relayer.pubkey(), true),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&roster_keypairs[0], &relayer],
+			)
+			.unwrap_or_else(|error| panic!("create proposal 1: {error:?}"));
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&bare_ix(MultisigInstruction::ProposalActivate as u8),
+					vec![
+						AccountMeta::new_readonly(multisig_key, false),
+						AccountMeta::new(proposal_1, false),
+						AccountMeta::new_readonly(members[0], true),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&roster_keypairs[0]],
+			)
+			.unwrap_or_else(|error| panic!("activate proposal 1: {error:?}"));
+
+		let payload_hash = proposal_payload_hash(KIND_VAULT, 0, &transfer_message, &[]);
+		let msg_1 = proposal_approve_message(
+			&pina_address(&multisig_key),
+			&pina_address(&proposal_1),
+			1,
+			0,
+			0,
+			&payload_hash,
+		);
+		let sig_0: [u8; 64] = roster_keypairs[0]
+			.sign_message(&msg_1)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let sig_1: [u8; 64] = roster_keypairs[1]
+			.sign_message(&msg_1)
+			.as_ref()
+			.try_into()
+			.unwrap();
+
+		let accounts_1 = vec![
+			AccountMeta::new_readonly(multisig_key, false),
+			AccountMeta::new(proposal_1, false),
+			AccountMeta::new_readonly(clock(), false),
+		];
+		// Signature bound to tampered proposal contents must fail with InvalidSignature.
+		let tampered_payload = proposal_payload_hash(KIND_VAULT, 1, &transfer_message, &[]);
+		let tampered_msg = proposal_approve_message(
+			&pina_address(&multisig_key),
+			&pina_address(&proposal_1),
+			1,
+			0,
+			0,
+			&tampered_payload,
+		);
+		let tampered_sig: [u8; 64] = roster_keypairs[0]
+			.sign_message(&tampered_msg)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(0, tampered_sig)]),
+				accounts_1.clone(),
+			))
+			.expect_err("tampered payload hash must fail");
+		assert_multisig_error(&err, MultisigError::InvalidSignature);
+
+		let approve_1_ix = Instruction::new_with_bytes(
+			pid,
+			&proposal_approve_signed_ix(&[(0, sig_0), (1, sig_1)]),
+			accounts_1.clone(),
+		);
+		// Neither member signs the transaction: only the non-member relayer (default payer) pays.
+		program
+			.send_instruction(approve_1_ix)
+			.unwrap_or_else(|error| panic!("gasless batch signed approve: {error:?}"));
+
+		let proposal_acc = program
+			.account(&proposal_1)
+			.unwrap_or_else(|error| panic!("proposal 1 exists: {error:?}"));
+		let proposal_state = Proposal::try_from_bytes(&proposal_acc.data)
+			.unwrap_or_else(|error| panic!("decode proposal 1: {error:?}"));
+		assert_eq!(proposal_state.status, STATUS_APPROVED);
+		assert_eq!(proposal_state.approved_mask.get(), 0b11);
+		assert_eq!(proposal_state.approval_epoch.get(), 0);
+
+		// Member 0 revokes approval: proposal returns to ACTIVE and `approval_epoch`
+		// bumps to 1 so a front-running relayer cannot replay `sig_0` (signed for epoch 0).
+		program
+			.send_instructions(
+				&[Instruction::new_with_bytes(
+					pid,
+					&bare_ix(MultisigInstruction::ProposalRevoke as u8),
+					vec![
+						AccountMeta::new_readonly(multisig_key, false),
+						AccountMeta::new(proposal_1, false),
+						AccountMeta::new_readonly(members[0], true),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				)],
+				&[&roster_keypairs[0]],
+			)
+			.unwrap_or_else(|error| panic!("revoke proposal 1: {error:?}"));
+		let revoked_acc = program
+			.account(&proposal_1)
+			.unwrap_or_else(|error| panic!("revoked proposal 1 exists: {error:?}"));
+		let revoked_state = Proposal::try_from_bytes(&revoked_acc.data)
+			.unwrap_or_else(|error| panic!("decode revoked proposal 1: {error:?}"));
+		assert_eq!(revoked_state.status, STATUS_ACTIVE);
+		assert_eq!(revoked_state.approved_mask.get(), 0b10);
+		assert_eq!(revoked_state.approval_epoch.get(), 1);
+
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(0, sig_0)]),
+				accounts_1.clone(),
+			))
+			.expect_err("replaying revoked epoch-0 off-chain signature must fail");
+		assert_multisig_error(&err, MultisigError::InvalidSignature);
+
+		// A fresh off-chain signature committing to epoch 1 succeeds and re-approves proposal 1.
+		let msg_1_epoch_1 = proposal_approve_message(
+			&pina_address(&multisig_key),
+			&pina_address(&proposal_1),
+			1,
+			0,
+			1,
+			&payload_hash,
+		);
+		let sig_0_epoch_1: [u8; 64] = roster_keypairs[0]
+			.sign_message(&msg_1_epoch_1)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(0, sig_0_epoch_1)]),
+				accounts_1,
+			))
+			.unwrap_or_else(|error| panic!("fresh epoch-1 signed approve: {error:?}"));
+
+		// Execute the vault transfer approved solely through off-chain Ed25519 signatures.
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&bare_ix(MultisigInstruction::VaultExecute as u8),
+					vec![
+						AccountMeta::new_readonly(multisig_key, false),
+						AccountMeta::new(proposal_1, false),
+						AccountMeta::new_readonly(members[3], true),
+						AccountMeta::new_readonly(clock(), false),
+						AccountMeta::new(vault_key, false),
+						AccountMeta::new(recipient, false),
+						AccountMeta::new_readonly(system(), false),
+					],
+				),
+				&[&roster_keypairs[3]],
+			)
+			.unwrap_or_else(|error| panic!("execute batch-approved vault proposal: {error:?}"));
+		assert_eq!(program.account(&recipient).unwrap().lamports, TRANSFER);
+
+		// Proposal #2: exercise every rejection guard on ProposalApproveSigned.
+		let (proposal_2, proposal_2_bump) = proposal_pda(&multisig_key, 2);
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&proposal_create_ix(
+						&multisig_key,
+						proposal_2_bump,
+						KIND_VAULT,
+						&transfer_message,
+						&[],
+					),
+					vec![
+						AccountMeta::new(multisig_key, false),
+						AccountMeta::new(proposal_2, false),
+						AccountMeta::new_readonly(members[0], true),
+						AccountMeta::new(relayer.pubkey(), true),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&roster_keypairs[0], &relayer],
+			)
+			.unwrap_or_else(|error| panic!("create proposal 2: {error:?}"));
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&bare_ix(MultisigInstruction::ProposalActivate as u8),
+					vec![
+						AccountMeta::new_readonly(multisig_key, false),
+						AccountMeta::new(proposal_2, false),
+						AccountMeta::new_readonly(members[0], true),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&roster_keypairs[0]],
+			)
+			.unwrap_or_else(|error| panic!("activate proposal 2: {error:?}"));
+
+		let accounts_2 = vec![
+			AccountMeta::new_readonly(multisig_key, false),
+			AccountMeta::new(proposal_2, false),
+			AccountMeta::new_readonly(clock(), false),
+		];
+		let msg_2 = proposal_approve_message(
+			&pina_address(&multisig_key),
+			&pina_address(&proposal_2),
+			2,
+			0,
+			0,
+			&payload_hash,
+		);
+		let p2_sig_0: [u8; 64] = roster_keypairs[0]
+			.sign_message(&msg_2)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let p2_sig_3: [u8; 64] = roster_keypairs[3]
+			.sign_message(&msg_2)
+			.as_ref()
+			.try_into()
+			.unwrap();
+
+		// Empty batch -> InvalidSignature.
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[]),
+				accounts_2.clone(),
+			))
+			.expect_err("empty batch must fail");
+		assert_multisig_error(&err, MultisigError::InvalidSignature);
+
+		// Bit-flipped signature -> InvalidSignature.
+		let mut forged = p2_sig_0;
+		forged[0] ^= 0x01;
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(0, forged)]),
+				accounts_2.clone(),
+			))
+			.expect_err("forged signature must fail");
+		assert_multisig_error(&err, MultisigError::InvalidSignature);
+
+		// Cross-proposal replay (proposal #1 signature submitted for proposal #2) -> InvalidSignature.
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(0, sig_0)]),
+				accounts_2.clone(),
+			))
+			.expect_err("cross-proposal replay must fail");
+		assert_multisig_error(&err, MultisigError::InvalidSignature);
+
+		// Duplicate member index within one batch -> AlreadyVoted.
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(0, p2_sig_0), (0, p2_sig_0)]),
+				accounts_2.clone(),
+			))
+			.expect_err("duplicate index in batch must fail");
+		assert_multisig_error(&err, MultisigError::AlreadyVoted);
+
+		// Out-of-range member index -> NotAMember.
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(4, p2_sig_0)]),
+				accounts_2.clone(),
+			))
+			.expect_err("out-of-range member index must fail");
+		assert_multisig_error(&err, MultisigError::NotAMember);
+
+		// Member lacking PERMISSION_VOTE -> Unauthorized.
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(3, p2_sig_3)]),
+				accounts_2.clone(),
+			))
+			.expect_err("member without vote permission must fail");
+		assert_multisig_error(&err, MultisigError::Unauthorized);
+
+		// On-chain rejection leaves the proposal ACTIVE (cutoff is 2) and
+		// permanently cancels an unsubmitted off-chain approval for member 0.
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&bare_ix(MultisigInstruction::ProposalReject as u8),
+					vec![
+						AccountMeta::new_readonly(multisig_key, false),
+						AccountMeta::new(proposal_2, false),
+						AccountMeta::new_readonly(members[0], true),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&roster_keypairs[0]],
+			)
+			.unwrap_or_else(|error| panic!("reject proposal 2: {error:?}"));
+		let err = program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&proposal_approve_signed_ix(&[(0, p2_sig_0)]),
+				accounts_2,
+			))
+			.expect_err("off-chain approval must not overwrite an on-chain rejection");
+		assert_multisig_error(&err, MultisigError::AlreadyVoted);
+
+		program
+			.stop()
+			.unwrap_or_else(|error| panic!("stop program test: {error:?}"));
+	});
+}
+
+#[test]
+#[ignore = "run with pina test"]
+fn sixteen_member_signed_approval_exceeds_legacy_packet_and_signer_cap() {
+	pina_test::run(async {
+		let pid = program_id();
+		let mut program = ProgramTest::start(pid)
+			.await
+			.unwrap_or_else(|error| panic!("start program test: {error:?}"));
+
+		let authority = config_authority();
+		install_program_config(&program, &authority.pubkey());
+
+		// 16 deterministic members — exceeds Solana's 12-header-signer limit,
+		// and a 16-signature batch instruction (1,042 bytes data + header +
+		// accounts) requires Transaction V1's 4,096-byte wire ceiling.
+		let mut roster: Vec<Keypair> = (0..16_u8)
+			.map(|index| Keypair::new_from_array([0x30 + index; 32]))
+			.collect();
+		roster.sort_by_key(Signer::pubkey);
+
+		let create = Keypair::new_from_array([0x5F; 32]);
+		let relayer = Keypair::new_from_array([0xE2; 32]);
+		program.fund(&create.pubkey(), FUND).unwrap();
+		program.fund(&relayer.pubkey(), FUND).unwrap();
+		program.fund(&roster[0].pubkey(), FUND).unwrap();
+
+		let (config_key, _) = program_config_pda();
+		let (multisig_key, multisig_bump) = multisig_pda(&create.pubkey());
+		let mut create_accounts = vec![
+			AccountMeta::new_readonly(config_key, false),
+			AccountMeta::new_readonly(create.pubkey(), true),
+			AccountMeta::new(multisig_key, false),
+			AccountMeta::new(relayer.pubkey(), true),
+			AccountMeta::new_readonly(system(), false),
+			AccountMeta::new_readonly(pid, false),
+		];
+		for member in &roster {
+			create_accounts.push(AccountMeta::new_readonly(member.pubkey(), false));
+		}
+
+		let (vault_key, _) = vault_pda(&multisig_key, 0);
+		let transfer_message = encode_message_fixture(
+			&[vault_key, destination(), system()],
+			&[(2, &[0, 1], &system_transfer_data(TRANSFER))],
+		);
+		let (proposal_key, proposal_bump) = proposal_pda(&multisig_key, 1);
+
+		// Batch the 16-member multisig creation, proposal creation, and
+		// activation into a single atomic Transaction V1.
+		program
+			.send_instructions_v1(
+				&[
+					Instruction::new_with_bytes(
+						pid,
+						&create_multisig_ix(multisig_bump, roster.len(), 16, 0),
+						create_accounts,
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&proposal_create_ix(
+							&multisig_key,
+							proposal_bump,
+							KIND_VAULT,
+							&transfer_message,
+							&[],
+						),
+						vec![
+							AccountMeta::new(multisig_key, false),
+							AccountMeta::new(proposal_key, false),
+							AccountMeta::new_readonly(roster[0].pubkey(), true),
+							AccountMeta::new(relayer.pubkey(), true),
+							AccountMeta::new_readonly(system(), false),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalActivate as u8),
+						vec![
+							AccountMeta::new_readonly(multisig_key, false),
+							AccountMeta::new(proposal_key, false),
+							AccountMeta::new_readonly(roster[0].pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+				],
+				&[&create, &relayer, &roster[0]],
+				pina_test::default_budget().with_compute_unit_limit(600_000),
+			)
+			.unwrap_or_else(|error| panic!("setup 16-of-16 proposal in V1 batch: {error:?}"));
+
+		let payload_hash = proposal_payload_hash(KIND_VAULT, 0, &transfer_message, &[]);
+		let msg = proposal_approve_message(
+			&pina_address(&multisig_key),
+			&pina_address(&proposal_key),
+			1,
+			0,
+			0,
+			&payload_hash,
+		);
+		let approvals: Vec<(u8, [u8; 64])> = roster
+			.iter()
+			.enumerate()
+			.map(|(slot, member)| {
+				let sig: [u8; 64] = member.sign_message(&msg).as_ref().try_into().unwrap();
+				(slot as u8, sig)
+			})
+			.collect();
+
+		let batch_ix = Instruction::new_with_bytes(
+			pid,
+			&proposal_approve_signed_ix(&approvals),
+			vec![
+				AccountMeta::new_readonly(multisig_key, false),
+				AccountMeta::new(proposal_key, false),
+				AccountMeta::new_readonly(clock(), false),
+			],
+		);
+		let cu = program
+			.simulate_compute_units_with_format(
+				&[batch_ix.clone()],
+				&[],
+				&pina_test::TransactionFormat::V1(pina_test::default_budget()),
+			)
+			.unwrap_or_else(|error| panic!("simulate 16-sig batch approval: {error:?}"));
+		// 16 Ed25519 verifications via SIMD-0512 sol_sha512 + sol_curve_multiscalar_mul
+		// should stay well below 100k CU (~3.8k-5k CU per signature).
+		assert!(
+			cu < 100_000,
+			"expected 16-signature batch approval under 100k CU, consumed {cu}"
+		);
+
+		program
+			.send_instruction(batch_ix)
+			.unwrap_or_else(|error| panic!("submit 16-of-16 signed batch approval: {error:?}"));
+
+		let proposal_acc = program
+			.account(&proposal_key)
+			.unwrap_or_else(|error| panic!("proposal exists: {error:?}"));
+		let proposal_state = Proposal::try_from_bytes(&proposal_acc.data)
+			.unwrap_or_else(|error| panic!("decode proposal: {error:?}"));
+		assert_eq!(proposal_state.status, STATUS_APPROVED);
+		assert_eq!(proposal_state.approved_mask.get(), 0xFFFF);
 
 		program
 			.stop()

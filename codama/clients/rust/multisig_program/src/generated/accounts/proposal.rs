@@ -42,6 +42,10 @@ pub struct Proposal {
 	pub approved_mask: u32,
 	/// Rejection bitmask over the multisig's sorted member list.
 	pub rejected_mask: u32,
+	/// Monotonic approval epoch bumped on every [`MultisigInstruction::ProposalRevoke`].
+	/// Off-chain signatures commit to this epoch so a revoked signature can
+	/// never be replayed to re-approve the proposal.
+	pub approval_epoch: u32,
 	/// Ephemeral signer bumps, one per ephemeral PDA, for vault proposals.
 	pub ephemeral_bumps: pina::PodVec<u8, 4, 1>,
 	/// Encoded vault message ([`MAX_MESSAGE_BYTES`] cap).

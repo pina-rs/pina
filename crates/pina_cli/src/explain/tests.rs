@@ -1631,13 +1631,13 @@ fn fetches_transactions_and_reports_rpc_failures() {
 	)]);
 	let value = rpc::get_transaction(&endpoint(&url), SIGNATURE)
 		.unwrap_or_else(|error| panic!("fetch: {error}"));
-	let requests = server.join().unwrap_or_else(|_| panic!("server"));
 	assert_eq!(value, result);
+	let requests = server.join().unwrap_or_else(|_| panic!("server"));
 	let body = request_body(&requests[0]);
 	assert_eq!(body["method"], "getTransaction");
 	assert_eq!(
 		body["params"],
-		json!([SIGNATURE, { "encoding": "json", "maxSupportedTransactionVersion": 0, "commitment": "confirmed" }])
+		json!([SIGNATURE, { "encoding": "json", "maxSupportedTransactionVersion": 1, "commitment": "confirmed" }])
 	);
 
 	let cases = [

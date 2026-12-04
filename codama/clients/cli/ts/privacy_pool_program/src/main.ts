@@ -4,6 +4,7 @@
 
 import { Command } from "commander";
 import { approveDisclosureCommand } from "./commands/approve_disclosure.ts";
+import { approveDisclosureSignedCommand } from "./commands/approve_disclosure_signed.ts";
 import { cancelDisclosureCommand } from "./commands/cancel_disclosure.ts";
 import { challengeDisclosureCommand } from "./commands/challenge_disclosure.ts";
 import { depositCommand } from "./commands/deposit.ts";
@@ -48,5 +49,6 @@ program.addCommand(depositTokenCommand);
 program.addCommand(withdrawTokenCommand);
 program.addCommand(setPolicyCommand);
 program.addCommand(verifyPolicyCommand);
+program.addCommand(approveDisclosureSignedCommand);
 program.addCommand(fetchCommand);
 program.parseAsync(process.argv);

@@ -1181,3 +1181,304 @@ fn tier_zero_disclosure_and_every_remaining_instruction() {
 		s.program.stop().unwrap();
 	});
 }
+
+#[test]
+#[ignore = "run with pina test"]
+fn signed_batch_custodian_disclosure_approval_in_v1_transaction() {
+	let _guard = journey_guard();
+	pina_test::run(async {
+		let mut s = start_pool().await;
+		let pid = program_id();
+		let req = requester();
+		let rel = relayer();
+		let viewer = view_key();
+		s.program.fund(&req.pubkey(), 1_000_000_000).unwrap();
+		s.program.fund(&rel.pubkey(), 1_000_000_000).unwrap();
+
+		// File a Tier-0 consent disclosure request and have the note view key grant consent.
+		let nonce = 1_u64;
+		let path_bytes = s.tree.witness_bytes(0);
+		let (req_key, req_bump) = request_pda(&req.pubkey(), nonce);
+		let commitment = s.note.commitment_bytes();
+		let mut req_data = vec![0_u8; RequestDisclosureIx::SIZE];
+		RequestDisclosureIx::initialize(&mut req_data, |ix| {
+			ix.bump = req_bump;
+			ix.nonce.set(nonce);
+			ix.tier = TIER_CONSENT;
+			ix.commitment = commitment;
+			ix.view_pubkey = s.note.view_pubkey;
+			ix.leaf_index.set(0);
+			ix.path_elements = path_bytes;
+			ix.notice_len = 8;
+			ix.notice = [0xC1; 96];
+			ix.legal_basis_hash = [0; 32];
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&req_data,
+					vec![
+						AccountMeta::new(req.pubkey(), true),
+						AccountMeta::new_readonly(config_pda().0, false),
+						AccountMeta::new_readonly(requesters_pda().0, false),
+						AccountMeta::new_readonly(tree_pda().0, false),
+						AccountMeta::new(req_key, false),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&req],
+			)
+			.unwrap();
+
+		let mut grant = vec![0_u8; GrantDisclosureIx::SIZE];
+		GrantDisclosureIx::initialize(&mut grant, |_| Ok(())).unwrap();
+		s.program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&grant,
+					vec![
+						AccountMeta::new(req_key, false),
+						AccountMeta::new_readonly(viewer.pubkey(), true),
+					],
+				),
+				&[&viewer],
+			)
+			.unwrap();
+
+		// Custodians 0 and 2 sign the canonical disclosure approval message off-chain.
+		let message = approve_disclosure_message(
+			&pina_address(&config_pda().0),
+			&pina_address(&req_key),
+			&commitment,
+			&pina_address(&req.pubkey()),
+			nonce,
+			TIER_CONSENT,
+		);
+		let sig_a: [u8; 64] = custodian_a()
+			.sign_message(&message)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let sig_c: [u8; 64] = custodian_c()
+			.sign_message(&message)
+			.as_ref()
+			.try_into()
+			.unwrap();
+
+		let accounts = vec![
+			AccountMeta::new_readonly(config_pda().0, false),
+			AccountMeta::new_readonly(custodians_pda().0, false),
+			AccountMeta::new(req_key, false),
+			AccountMeta::new(log_pda().0, false),
+			AccountMeta::new_readonly(clock(), false),
+		];
+
+		// Negative guard: forged signature must fail with InvalidSignature (26).
+		let mut forged = sig_a;
+		forged[0] ^= 0x80;
+		let mut bad_ix = vec![0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut bad_ix, |ix| {
+			ix.approval_count = 2;
+			ix.custodian_indices = [0, 2, 0];
+			ix.signatures[..64].copy_from_slice(&forged);
+			ix.signatures[64..128].copy_from_slice(&sig_c);
+			Ok(())
+		})
+		.unwrap();
+		let err = s
+			.program
+			.send_instruction(Instruction::new_with_bytes(pid, &bad_ix, accounts.clone()))
+			.expect_err("forged custodian signature must fail");
+		assert!(
+			matches!(
+				err.transaction_error(),
+				Some(pina_test::TransactionError::InstructionError(
+					_,
+					pina_test::InstructionError::Custom(code)
+				)) if code == PrivacyPoolError::InvalidSignature as u32
+			),
+			"expected InvalidSignature, got: {err:?}"
+		);
+
+		// Negative guard: duplicate custodian slot in one batch must fail with AlreadyApproved (12).
+		let mut dup_ix = vec![0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut dup_ix, |ix| {
+			ix.approval_count = 2;
+			ix.custodian_indices = [0, 0, 0];
+			ix.signatures[..64].copy_from_slice(&sig_a);
+			ix.signatures[64..128].copy_from_slice(&sig_a);
+			Ok(())
+		})
+		.unwrap();
+		let err = s
+			.program
+			.send_instruction(Instruction::new_with_bytes(pid, &dup_ix, accounts.clone()))
+			.expect_err("duplicate custodian in batch must fail");
+		assert!(
+			matches!(
+				err.transaction_error(),
+				Some(pina_test::TransactionError::InstructionError(
+					_,
+					pina_test::InstructionError::Custom(code)
+				)) if code == PrivacyPoolError::AlreadyApproved as u32
+			),
+			"expected AlreadyApproved, got: {err:?}"
+		);
+
+		// Relayer (default payer) submits both off-chain custodian signatures in one Transaction V1 —
+		// zero custodian transaction signers required.
+		let mut ok_ix = vec![0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut ok_ix, |ix| {
+			ix.approval_count = 2;
+			ix.custodian_indices = [0, 2, 0];
+			ix.signatures[..64].copy_from_slice(&sig_a);
+			ix.signatures[64..128].copy_from_slice(&sig_c);
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_instruction(Instruction::new_with_bytes(pid, &ok_ix, accounts))
+			.unwrap_or_else(|error| panic!("batch signed disclosure approval: {error:?}"));
+
+		let req_acc = s.program.account(&req_key).unwrap();
+		let req_state = DisclosureRequest::try_from_bytes(&req_acc.data).unwrap();
+		assert_eq!(req_state.status, STATUS_EXECUTED);
+		assert_eq!(req_state.approvals, 0b101);
+
+		let log_acc = s.program.account(&log_pda().0).unwrap();
+		let expected_scope =
+			disclosure_scope_hash(&commitment, &pina_address(&req.pubkey()), nonce);
+		assert_eq!(&log_acc.data[43..75], &expected_scope[..]);
+
+		// Second request (nonce = 2): verify below-threshold partial signed
+		// approval updates the approval bitmap while keeping STATUS_PENDING and
+		// not appending to DisclosureLog until the second custodian signs.
+		let nonce_2 = 2_u64;
+		let (req_key_2, req_bump_2) = request_pda(&req.pubkey(), nonce_2);
+		let mut req_data_2 = vec![0_u8; RequestDisclosureIx::SIZE];
+		RequestDisclosureIx::initialize(&mut req_data_2, |ix| {
+			ix.bump = req_bump_2;
+			ix.nonce.set(nonce_2);
+			ix.tier = TIER_CONSENT;
+			ix.commitment = commitment;
+			ix.view_pubkey = s.note.view_pubkey;
+			ix.leaf_index.set(0);
+			ix.path_elements = path_bytes;
+			ix.notice_len = 8;
+			ix.notice = [0xC2; 96];
+			ix.legal_basis_hash = [0; 32];
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_instructions_v1(
+				&[
+					Instruction::new_with_bytes(
+						pid,
+						&req_data_2,
+						vec![
+							AccountMeta::new(req.pubkey(), true),
+							AccountMeta::new_readonly(config_pda().0, false),
+							AccountMeta::new_readonly(requesters_pda().0, false),
+							AccountMeta::new_readonly(tree_pda().0, false),
+							AccountMeta::new(req_key_2, false),
+							AccountMeta::new_readonly(system(), false),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&grant,
+						vec![
+							AccountMeta::new(req_key_2, false),
+							AccountMeta::new_readonly(viewer.pubkey(), true),
+						],
+					),
+				],
+				&[&req, &viewer],
+				pina_test::default_budget().with_compute_unit_limit(400_000),
+			)
+			.unwrap();
+
+		let message_2 = approve_disclosure_message(
+			&pina_address(&config_pda().0),
+			&pina_address(&req_key_2),
+			&commitment,
+			&pina_address(&req.pubkey()),
+			nonce_2,
+			TIER_CONSENT,
+		);
+		let sig_2_a: [u8; 64] = custodian_a()
+			.sign_message(&message_2)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let sig_2_c: [u8; 64] = custodian_c()
+			.sign_message(&message_2)
+			.as_ref()
+			.try_into()
+			.unwrap();
+		let accounts_2 = vec![
+			AccountMeta::new_readonly(config_pda().0, false),
+			AccountMeta::new_readonly(custodians_pda().0, false),
+			AccountMeta::new(req_key_2, false),
+			AccountMeta::new(log_pda().0, false),
+			AccountMeta::new_readonly(clock(), false),
+		];
+
+		// 1-of-2 partial approval: remains STATUS_PENDING, log count stays 1.
+		let mut partial_ix = vec![0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut partial_ix, |ix| {
+			ix.approval_count = 1;
+			ix.custodian_indices = [0, 0, 0];
+			ix.signatures[..64].copy_from_slice(&sig_2_a);
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_instruction(Instruction::new_with_bytes(
+				pid,
+				&partial_ix,
+				accounts_2.clone(),
+			))
+			.unwrap_or_else(|error| panic!("partial 1-of-2 signed disclosure approval: {error:?}"));
+
+		let req_acc_2 = s.program.account(&req_key_2).unwrap();
+		let req_state_2 = DisclosureRequest::try_from_bytes(&req_acc_2.data).unwrap();
+		assert_eq!(req_state_2.status, STATUS_PENDING);
+		assert_eq!(req_state_2.approvals, 0b001);
+		let log_acc_mid = s.program.account(&log_pda().0).unwrap();
+		let log_state_mid = DisclosureLog::try_from_bytes(&log_acc_mid.data).unwrap();
+		assert_eq!(log_state_mid.count.get(), 1);
+
+		// Second custodian completes the 2-of-3 threshold: executes and appends log entry #2.
+		let mut finish_ix = vec![0_u8; ApproveDisclosureSignedIx::SIZE];
+		ApproveDisclosureSignedIx::initialize(&mut finish_ix, |ix| {
+			ix.approval_count = 1;
+			ix.custodian_indices = [2, 0, 0];
+			ix.signatures[..64].copy_from_slice(&sig_2_c);
+			Ok(())
+		})
+		.unwrap();
+		s.program
+			.send_instruction(Instruction::new_with_bytes(pid, &finish_ix, accounts_2))
+			.unwrap_or_else(|error| {
+				panic!("second custodian signed disclosure approval: {error:?}")
+			});
+
+		let req_acc_2 = s.program.account(&req_key_2).unwrap();
+		let req_state_2 = DisclosureRequest::try_from_bytes(&req_acc_2.data).unwrap();
+		assert_eq!(req_state_2.status, STATUS_EXECUTED);
+		assert_eq!(req_state_2.approvals, 0b101);
+		let log_acc_end = s.program.account(&log_pda().0).unwrap();
+		let log_state_end = DisclosureLog::try_from_bytes(&log_acc_end.data).unwrap();
+		assert_eq!(log_state_end.count.get(), 2);
+
+		s.program.stop().unwrap();
+	});
+}

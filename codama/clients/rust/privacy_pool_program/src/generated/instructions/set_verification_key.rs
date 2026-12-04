@@ -11,12 +11,12 @@
 pub const SET_VERIFICATION_KEY_DISCRIMINATOR: u8 = 1u8;
 /// Compute units `SetVerificationKey` consumed in its most expensive recorded
 /// Surfpool simulation.
-pub const SET_VERIFICATION_KEY_MEASURED_COMPUTE_UNITS: u32 = 4596;
+pub const SET_VERIFICATION_KEY_MEASURED_COMPUTE_UNITS: u32 = 4412;
 /// Compute unit limit to request for a transaction carrying `SetVerificationKey`:
 /// the measurement plus the project's margin and the cost of the compute budget
 /// instructions. Pass it, or the sum for several instructions, to
 /// `set_compute_unit_limit_instruction`.
-pub const SET_VERIFICATION_KEY_COMPUTE_UNIT_LIMIT: u32 = 5900;
+pub const SET_VERIFICATION_KEY_COMPUTE_UNIT_LIMIT: u32 = 5600;
 
 /// Accounts.
 #[derive(Clone, Debug)]

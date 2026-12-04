@@ -13,6 +13,7 @@
 		"src/generated/accounts/requester_registry.rs",
 		"src/generated/accounts/verifying_key_account.rs",
 		"src/generated/instructions/approve_disclosure.rs",
+		"src/generated/instructions/approve_disclosure_signed.rs",
 		"src/generated/instructions/cancel_disclosure.rs",
 		"src/generated/instructions/challenge_disclosure.rs",
 		"src/generated/instructions/deposit.rs",

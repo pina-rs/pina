@@ -50,6 +50,7 @@ enum PrivacyPoolProgramInstruction {
   withdrawToken,
   setPolicy,
   verifyPolicy,
+  approveDisclosureSigned,
 }
 
 /// Identifies the type of a PrivacyPoolProgram instruction.
@@ -109,6 +110,9 @@ PrivacyPoolProgramInstruction identifyPrivacyPoolProgramInstruction(
   }
   if (containsBytes(data, getU8Encoder().encode(17), 0)) {
     return PrivacyPoolProgramInstruction.verifyPolicy;
+  }
+  if (containsBytes(data, getU8Encoder().encode(18), 0)) {
+    return PrivacyPoolProgramInstruction.approveDisclosureSigned;
   }
 
   throw SolanaError(SolanaErrorCode.programClientsFailedToIdentifyInstruction, {
@@ -273,6 +277,15 @@ final class ParsedVerifyPolicy extends ParsedPrivacyPoolProgramInstruction {
   final VerifyPolicyInstructionData data;
 }
 
+/// A parsed ApproveDisclosureSigned instruction.
+final class ParsedApproveDisclosureSigned
+    extends ParsedPrivacyPoolProgramInstruction {
+  const ParsedApproveDisclosureSigned({required this.data})
+    : super(PrivacyPoolProgramInstruction.approveDisclosureSigned);
+
+  final ApproveDisclosureSignedInstructionData data;
+}
+
 /// Parses a PrivacyPoolProgram instruction.
 ParsedPrivacyPoolProgramInstruction parsePrivacyPoolProgramInstruction(
   Instruction instruction,
@@ -336,5 +349,9 @@ ParsedPrivacyPoolProgramInstruction parsePrivacyPoolProgramInstruction(
     PrivacyPoolProgramInstruction.verifyPolicy => ParsedVerifyPolicy(
       data: parseVerifyPolicyInstruction(instruction),
     ),
+    PrivacyPoolProgramInstruction.approveDisclosureSigned =>
+      ParsedApproveDisclosureSigned(
+        data: parseApproveDisclosureSignedInstruction(instruction),
+      ),
   };
 }

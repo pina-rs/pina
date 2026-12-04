@@ -815,6 +815,7 @@ pub fn program_error_name(code: u32) -> Option<&'static str> {
 		23 => Some("ArithmeticOverflow"),
 		24 => Some("PolicyCosignerRequired"),
 		25 => Some("InvalidAssetVault"),
+		26 => Some("InvalidSignature"),
 		_ => None,
 	}
 }

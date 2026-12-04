@@ -46,6 +46,7 @@ pub use solana_transaction_error::TransactionError;
 use crate::surfnet::ManagedSurfnet;
 pub use crate::surfnet::PINA_SURFPOOL_CACHE_DIR;
 pub use crate::surfnet::PINA_SURFPOOL_ENV;
+pub use crate::surfnet::SIMD_0512_SHA512_SYSCALL_FEATURE;
 pub use crate::surfnet::SURFPOOL_VERSION;
 use crate::surfnet::StartupError;
 use crate::surfnet::is_retryable_startup_failure;
@@ -2192,7 +2193,10 @@ mod tests {
 			airdrop_lamports: crate::surfnet::TEST_PAYER_AIRDROP_LAMPORTS,
 			genesis_hash: Some(genesis),
 			tpu_quic_port_ephemeral: true,
-			enable_simd_0449: true,
+			features: &[
+				crate::surfnet::SIMD_0449_FEATURE_ID,
+				SIMD_0512_SHA512_SYSCALL_FEATURE,
+			],
 			directory,
 			ready_timeout: std::time::Duration::from_secs(5),
 		};
@@ -2231,10 +2235,12 @@ mod tests {
 				"18488",
 				"--tpu-quic-port",
 				"0",
-				"--feature",
-				crate::surfnet::SIMD_0449_FEATURE_ID,
 				"--genesis-hash",
 				&genesis.to_string(),
+				"--feature",
+				crate::surfnet::SIMD_0449_FEATURE_ID,
+				"--feature",
+				SIMD_0512_SHA512_SYSCALL_FEATURE,
 				"--log-path",
 				&directory.join("logs").to_string_lossy(),
 			]
@@ -2253,7 +2259,7 @@ mod tests {
 		);
 		assert_eq!(
 			crate::surfnet::parse_capabilities(
-				"--genesis-hash --tpu-quic-port --feature <FEATURE_PUBKEY>",
+				"--genesis-hash --tpu-quic-port -f, --feature <FEATURE_PUBKEY>",
 				"",
 			),
 			crate::surfnet::SurfpoolCapabilities {
@@ -2261,6 +2267,10 @@ mod tests {
 				tpu_quic_port: true,
 				feature_flag: true,
 			}
+		);
+		assert_eq!(
+			crate::surfnet::parse_capabilities("--features-all --disable-feature <PUBKEY>", ""),
+			crate::surfnet::SurfpoolCapabilities::default()
 		);
 		assert_eq!(
 			crate::surfnet::parse_capabilities("usage: surfpool start --features-all", ""),

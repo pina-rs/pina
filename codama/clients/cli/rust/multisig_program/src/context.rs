@@ -822,6 +822,7 @@ pub fn program_error_name(code: u32) -> Option<&'static str> {
 		30 => Some("MissingRentPayer"),
 		31 => Some("ProposalExpired"),
 		32 => Some("SpendingLimitRequiresProposal"),
+		33 => Some("InvalidSignature"),
 		_ => None,
 	}
 }

@@ -1473,6 +1473,56 @@
 					}
 				}
 			]
+		},
+		"instruction:1:12": {
+			"rustName": "ApproveDisclosureSignedIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "approval_count",
+								"rustType": "u8"
+							},
+							{
+								"name": "custodian_indices",
+								"rustType": "[u8; 3]"
+							},
+							{
+								"name": "signatures",
+								"rustType": "[u8; 192]"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "pool_config",
+								"pda": "pool_config"
+							},
+							{
+								"name": "custodian_registry",
+								"pda": "custodian_registry"
+							},
+							{
+								"name": "disclosure_request",
+								"writable": true,
+								"pda": "disclosure_request"
+							},
+							{
+								"name": "disclosure_log",
+								"writable": true,
+								"pda": "disclosure_log"
+							},
+							{
+								"name": "clock"
+							}
+						]
+					}
+				}
+			]
 		}
 	}
 }

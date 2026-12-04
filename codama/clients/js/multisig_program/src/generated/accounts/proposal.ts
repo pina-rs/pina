@@ -103,6 +103,12 @@ export type Proposal = {
 	approvedMask: number;
 	/** Rejection bitmask over the multisig's sorted member list. */
 	rejectedMask: number;
+	/**
+	 * Monotonic approval epoch bumped on every [`MultisigInstruction::ProposalRevoke`].
+	 * Off-chain signatures commit to this epoch so a revoked signature can
+	 * never be replayed to re-approve the proposal.
+	 */
+	approvalEpoch: number;
 	/** Ephemeral signer bumps, one per ephemeral PDA, for vault proposals. */
 	ephemeralBumps: Array<number>;
 	/** Encoded vault message ([`MAX_MESSAGE_BYTES`] cap). */
@@ -136,6 +142,12 @@ export type ProposalArgs = {
 	approvedMask: number;
 	/** Rejection bitmask over the multisig's sorted member list. */
 	rejectedMask: number;
+	/**
+	 * Monotonic approval epoch bumped on every [`MultisigInstruction::ProposalRevoke`].
+	 * Off-chain signatures commit to this epoch so a revoked signature can
+	 * never be replayed to re-approve the proposal.
+	 */
+	approvalEpoch: number;
 	/** Ephemeral signer bumps, one per ephemeral PDA, for vault proposals. */
 	ephemeralBumps: Array<number>;
 	/** Encoded vault message ([`MAX_MESSAGE_BYTES`] cap). */
@@ -162,13 +174,14 @@ export function getProposalEncoder(): Encoder<ProposalArgs> {
 			["expiresAt", getI64Encoder()],
 			["approvedMask", getU32Encoder()],
 			["rejectedMask", getU32Encoder()],
+			["approvalEpoch", getU32Encoder()],
 			[
 				"ephemeralBumps",
 				offsetEncoder(
 					getPinaPodBoundedArrayEncoder(
 						getArrayEncoder(getU8Encoder(), {
 							size: offsetEncoder(
-								offsetEncoder(getU8Encoder(), { preOffset: () => 103 }),
+								offsetEncoder(getU8Encoder(), { preOffset: () => 107 }),
 								{ postOffset: ({ preOffset }) => preOffset + 0 },
 							),
 						}),
@@ -182,7 +195,7 @@ export function getProposalEncoder(): Encoder<ProposalArgs> {
 				getPinaPodBoundedArrayEncoder(
 					getArrayEncoder(getU8Encoder(), {
 						size: offsetEncoder(
-							offsetEncoder(getU16Encoder(), { preOffset: () => 104 }),
+							offsetEncoder(getU16Encoder(), { preOffset: () => 108 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
 					}),
@@ -194,7 +207,7 @@ export function getProposalEncoder(): Encoder<ProposalArgs> {
 				getPinaPodBoundedArrayEncoder(
 					getArrayEncoder(getU8Encoder(), {
 						size: offsetEncoder(
-							offsetEncoder(getU16Encoder(), { preOffset: () => 106 }),
+							offsetEncoder(getU16Encoder(), { preOffset: () => 110 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
 					}),
@@ -226,19 +239,20 @@ export function getProposalDecoder(): Decoder<Proposal> {
 		["expiresAt", getI64Decoder()],
 		["approvedMask", getU32Decoder()],
 		["rejectedMask", getU32Decoder()],
+		["approvalEpoch", getU32Decoder()],
 		[
 			"ephemeralBumps",
 			offsetDecoder(
 				getPinaPodBoundedArrayDecoder(
 					getArrayDecoder(getU8Decoder(), {
 						size: offsetDecoder(
-							offsetDecoder(getU8Decoder(), { preOffset: () => 103 }),
+							offsetDecoder(getU8Decoder(), { preOffset: () => 107 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
 					}),
 					getPinaPodBoundedCountDecoder(
 						offsetDecoder(
-							offsetDecoder(getU8Decoder(), { preOffset: () => 103 }),
+							offsetDecoder(getU8Decoder(), { preOffset: () => 107 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
 						4,
@@ -253,13 +267,13 @@ export function getProposalDecoder(): Decoder<Proposal> {
 			getPinaPodBoundedArrayDecoder(
 				getArrayDecoder(getU8Decoder(), {
 					size: offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 104 }),
+						offsetDecoder(getU16Decoder(), { preOffset: () => 108 }),
 						{ postOffset: ({ preOffset }) => preOffset + 0 },
 					),
 				}),
 				getPinaPodBoundedCountDecoder(
 					offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 104 }),
+						offsetDecoder(getU16Decoder(), { preOffset: () => 108 }),
 						{ postOffset: ({ preOffset }) => preOffset + 0 },
 					),
 					640,
@@ -272,13 +286,13 @@ export function getProposalDecoder(): Decoder<Proposal> {
 			getPinaPodBoundedArrayDecoder(
 				getArrayDecoder(getU8Decoder(), {
 					size: offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 106 }),
+						offsetDecoder(getU16Decoder(), { preOffset: () => 110 }),
 						{ postOffset: ({ preOffset }) => preOffset + 0 },
 					),
 				}),
 				getPinaPodBoundedCountDecoder(
 					offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 106 }),
+						offsetDecoder(getU16Decoder(), { preOffset: () => 110 }),
 						{ postOffset: ({ preOffset }) => preOffset + 0 },
 					),
 					128,

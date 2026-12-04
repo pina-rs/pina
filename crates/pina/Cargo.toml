@@ -51,6 +51,11 @@ compact = ["derive", "pina_macros/compact"]
 fixed = ["derive", "pinapod/fixed"]
 floats = ["derive", "pinapod/floats"]
 validation = ["derive", "pina_macros/validation"]
+# Native SHA-512 hashing via SIMD-0512 (`sol_sha512`) on SBF and `sha2` on host.
+sha512 = ["dep:sha2"]
+# Allocation-free strict in-program Ed25519 signature verification via
+# SIMD-0512 (`sol_sha512`) and `sol_curve_multiscalar_mul` on SBF.
+ed25519 = ["sha512", "dep:curve25519-dalek"]
 # Opt-in post-quantum primitives: crypto-agile `PqVerifier` traits, hashed PQ
 # identity commitments, aligned account-slice views, staged >10 KiB account
 # lifecycle helpers, stateful key-reuse guards, and Keccak-f[1600].
@@ -88,9 +93,12 @@ solana-xmss = { workspace = true, optional = true }
 solana-sha256-hasher = { workspace = true }
 
 [target.'cfg(not(any(target_os = "solana", target_arch = "bpf")))'.dependencies]
+curve25519-dalek = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 
 [dev-dependencies]
+ed25519-dalek = { workspace = true }
 proptest = { workspace = true, default-features = true }
 solana-winternitz = { workspace = true, features = ["sign"] }
 solana-xmss = { workspace = true, features = ["sign"] }

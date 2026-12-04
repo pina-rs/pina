@@ -10,10 +10,12 @@ name = "escrow-program-cli"
 path = "src/main.rs"
 
 [dependencies]
+base64 = { workspace = true, default-features = true }
 bs58 = { workspace = true, default-features = true }
 clap = { workspace = true, default-features = true, features = ["derive", "std", "env"] }
 escrow-program-client = { path = "../../../rust/escrow_program" }
 serde_json = { workspace = true, default-features = true }
+solana-message = { workspace = true, default-features = true, features = ["wincode"] }
 solana-rpc-client = { workspace = true, default-features = true }
 solana-sdk = { workspace = true, default-features = true }
 thiserror = { workspace = true, default-features = true }

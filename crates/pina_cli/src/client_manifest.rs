@@ -82,6 +82,7 @@ enum ClientDepEntry {
 /// features)`. Default features are off, as in this repository's workspace,
 /// so each client's own `default-features` setting decides.
 pub(crate) const CLIENT_DEPENDENCY_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
+	("base64", "^0.23.1", &[]),
 	("bs58", "^0.5.1", &[]),
 	("clap", "^4", &["derive", "std"]),
 	("num-derive", "^0.5", &[]),
@@ -90,6 +91,7 @@ pub(crate) const CLIENT_DEPENDENCY_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
 	("solana-account-info", "^3", &[]),
 	("solana-cpi", "^3", &[]),
 	("solana-instruction", "^3", &[]),
+	("solana-message", "^4.6", &["wincode"]),
 	("solana-program-error", "^3", &[]),
 	("solana-pubkey", "^4", &[]),
 	// A fresh resolution of `^4` can select an older RPC client whose

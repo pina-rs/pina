@@ -391,6 +391,9 @@ fn run_surfpool_test(
 /// Feature gate activating SIMD-0449 (direct account pointers in program input).
 pub(crate) const SIMD_0449_FEATURE_ID: &str = "ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK";
 
+/// Feature gate activating SIMD-0512 (`sol_sha512` syscall).
+pub(crate) const SIMD_0512_FEATURE_ID: &str = "s512oDwgx8hjMnaQjXfqqrZroVj4HvC6TkN3iSSWXCh";
+
 fn dev_arguments(
 	artifacts_dir: &Path,
 	runbook: &Path,
@@ -406,6 +409,8 @@ fn dev_arguments(
 		runbook.as_os_str().to_owned(),
 		OsString::from("--feature"),
 		OsString::from(SIMD_0449_FEATURE_ID),
+		OsString::from("--feature"),
+		OsString::from(SIMD_0512_FEATURE_ID),
 	];
 
 	if accept_runbook_changes {
@@ -811,6 +816,8 @@ mod tests {
 				"project directory/txtx.yml",
 				"--feature",
 				SIMD_0449_FEATURE_ID,
+				"--feature",
+				SIMD_0512_FEATURE_ID,
 				"--yes",
 				"--offline",
 			]
@@ -822,6 +829,7 @@ mod tests {
 			false,
 		));
 		assert!(cluster_args.contains(&SIMD_0449_FEATURE_ID.to_owned()));
+		assert!(cluster_args.contains(&SIMD_0512_FEATURE_ID.to_owned()));
 		assert!(cluster_args.ends_with(&["--network".to_owned(), "devnet".to_owned()]));
 		let rpc_args = strings(dev_arguments(
 			artifacts,
@@ -830,6 +838,7 @@ mod tests {
 			false,
 		));
 		assert!(rpc_args.contains(&SIMD_0449_FEATURE_ID.to_owned()));
+		assert!(rpc_args.contains(&SIMD_0512_FEATURE_ID.to_owned()));
 		assert!(rpc_args.ends_with(&["--rpc-url".to_owned(), "https://rpc.example".to_owned()]));
 	}
 

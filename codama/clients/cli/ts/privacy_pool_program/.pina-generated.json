@@ -4,6 +4,7 @@
 		"package.json",
 		"src/client.ts",
 		"src/commands/approve_disclosure.ts",
+		"src/commands/approve_disclosure_signed.ts",
 		"src/commands/cancel_disclosure.ts",
 		"src/commands/challenge_disclosure.ts",
 		"src/commands/deposit.ts",

@@ -19,7 +19,8 @@ Pina invokes the foreground equivalent of:
 ```bash
 surfpool start --watch --artifacts-path target/deploy \
   --manifest-file-path txtx.yml --offline \
-  --feature ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK
+  --feature ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK \
+  --feature s512oDwgx8hjMnaQjXfqqrZroVj4HvC6TkN3iSSWXCh
 ```
 
 Surfpool remains in control of its terminal UI, logs, file watcher, redeployment, and shutdown. Pina intentionally leaves standard input, output, and errors attached to the foreground Surfpool process so prompts and Ctrl-C work normally. The short non-interactive version probe receives closed input and bounded output instead. Rebuild the program in another terminal to update the canonical `.so` and trigger redeployment.

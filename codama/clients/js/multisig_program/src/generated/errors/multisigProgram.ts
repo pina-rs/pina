@@ -93,6 +93,11 @@ export const MULTISIG_PROGRAM_ERROR__PROPOSAL_EXPIRED = 0x1f; // 31
  * proposal, not the instant config-authority path.
  */
 export const MULTISIG_PROGRAM_ERROR__SPENDING_LIMIT_REQUIRES_PROPOSAL = 0x20; // 32
+/**
+ * An off-chain Ed25519 approval signature is missing, malformed, or
+ * does not verify against the member's key and proposal payload.
+ */
+export const MULTISIG_PROGRAM_ERROR__INVALID_SIGNATURE = 0x21; // 33
 
 export type MultisigProgramError =
 	| typeof MULTISIG_PROGRAM_ERROR__ALREADY_VOTED
@@ -111,6 +116,7 @@ export type MultisigProgramError =
 	| typeof MULTISIG_PROGRAM_ERROR__INVALID_PERIOD
 	| typeof MULTISIG_PROGRAM_ERROR__INVALID_PROPOSAL_KIND
 	| typeof MULTISIG_PROGRAM_ERROR__INVALID_PROPOSAL_STATUS
+	| typeof MULTISIG_PROGRAM_ERROR__INVALID_SIGNATURE
 	| typeof MULTISIG_PROGRAM_ERROR__INVALID_THRESHOLD
 	| typeof MULTISIG_PROGRAM_ERROR__MISSING_ACCOUNT
 	| typeof MULTISIG_PROGRAM_ERROR__MISSING_RENT_PAYER
@@ -166,6 +172,8 @@ if (process.env["NODE_ENV"] !== "production") {
 			`The proposal kind does not match the instruction.`,
 		[MULTISIG_PROGRAM_ERROR__INVALID_PROPOSAL_STATUS]:
 			`The proposal is not in the status this instruction requires.`,
+		[MULTISIG_PROGRAM_ERROR__INVALID_SIGNATURE]:
+			`An off-chain Ed25519 approval signature is missing, malformed, or`,
 		[MULTISIG_PROGRAM_ERROR__INVALID_THRESHOLD]:
 			`The threshold is zero or exceeds the number of voting members.`,
 		[MULTISIG_PROGRAM_ERROR__MISSING_ACCOUNT]:

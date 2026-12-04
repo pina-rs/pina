@@ -6,7 +6,9 @@ import {
 	lamports,
 	pipe,
 	type SendableTransaction,
+	setTransactionMessageComputeUnitLimit,
 	setTransactionMessageFeePayerSigner,
+	setTransactionMessageLoadedAccountsDataSizeLimit,
 	signTransactionMessageWithSigners,
 	type Transaction,
 	type TransactionSigner,
@@ -17,6 +19,8 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 export const LAMPORTS_PER_SOL = 1_000_000_000n;
+const DEFAULT_COMPUTE_UNIT_LIMIT = 200_000;
+const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 64 * 1024 * 1024;
 
 /**
  * Resolve the path to a compiled SBF program binary.
@@ -30,7 +34,7 @@ export function findProgramBinary(programName: string): string | null {
 }
 
 /**
- * Build and sign a v0 transaction from instructions.
+ * Build and sign a v1 transaction from instructions.
  */
 export async function buildAndSignTransaction(
 	svm: LiteSVM,
@@ -38,8 +42,15 @@ export async function buildAndSignTransaction(
 	instructions: Instruction[],
 ): Promise<SendableTransaction & Transaction & TransactionWithLifetime> {
 	return await pipe(
-		createTransactionMessage({ version: 0 }),
+		createTransactionMessage({ version: 1 }),
 		(tx) => setTransactionMessageFeePayerSigner(payer, tx),
+		(tx) =>
+			setTransactionMessageComputeUnitLimit(DEFAULT_COMPUTE_UNIT_LIMIT, tx),
+		(tx) =>
+			setTransactionMessageLoadedAccountsDataSizeLimit(
+				DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+				tx,
+			),
 		(tx) => appendTransactionMessageInstructions(instructions, tx),
 		(tx) => svm.setTransactionMessageLifetimeUsingLatestBlockhash(tx),
 		(tx) => signTransactionMessageWithSigners(tx),

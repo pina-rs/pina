@@ -156,6 +156,10 @@
 								"rustType": "u32"
 							},
 							{
+								"name": "approval_epoch",
+								"rustType": "u32"
+							},
+							{
 								"name": "ephemeral_bumps",
 								"rustType": "PodVec<u8, 4, 1>"
 							},
@@ -957,6 +961,46 @@
 							},
 							{
 								"name": "rent_collector",
+								"writable": true
+							},
+							{
+								"name": "clock"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:0f": {
+			"rustName": "ProposalApproveSignedIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "approval_count",
+								"rustType": "u8"
+							},
+							{
+								"name": "member_indices",
+								"rustType": "[u8; 16]"
+							},
+							{
+								"name": "signatures",
+								"rustType": "[u8; 1024]"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "multisig",
+								"pda": "multisig"
+							},
+							{
+								"name": "proposal",
 								"writable": true
 							},
 							{

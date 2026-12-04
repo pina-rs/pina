@@ -12,6 +12,7 @@
 		"src/commands/multisig_import.rs",
 		"src/commands/proposal_activate.rs",
 		"src/commands/proposal_approve.rs",
+		"src/commands/proposal_approve_signed.rs",
 		"src/commands/proposal_cancel.rs",
 		"src/commands/proposal_close.rs",
 		"src/commands/proposal_create.rs",

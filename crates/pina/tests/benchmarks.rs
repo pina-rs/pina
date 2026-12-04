@@ -734,6 +734,61 @@ fn benchmark_minimum_balance_const() {
 	});
 }
 
+#[cfg(feature = "sha512")]
+#[test]
+fn benchmark_sha512_hash() {
+	let payload = [0xab_u8; 128];
+	bench("sha512::hash (128 bytes)", || {
+		let _ = black_box(pina::sha512::hash(black_box(&payload)));
+	});
+}
+
+#[cfg(feature = "ed25519")]
+#[test]
+fn benchmark_ed25519_verify_slices() {
+	use ed25519_dalek::Signer as _;
+	use ed25519_dalek::SigningKey;
+
+	let signing_key = SigningKey::from_bytes(&[0x5a; 32]);
+	let pubkey = Address::new_from_array(signing_key.verifying_key().to_bytes());
+	let domain = b"pina:multisig:approve:v1";
+	let payload = [0x33_u8; 64];
+	let mut full = Vec::with_capacity(domain.len() + payload.len());
+	full.extend_from_slice(domain);
+	full.extend_from_slice(&payload);
+	let signature = signing_key.sign(&full).to_bytes();
+
+	#[cfg(debug_assertions)]
+	const VERIFY_ITERATIONS: u32 = 16;
+	#[cfg(not(debug_assertions))]
+	const VERIFY_ITERATIONS: u32 = ITERATIONS;
+
+	// Warm up
+	for _ in 0..2 {
+		let result = pina::ed25519::verify_slices(
+			black_box(&pubkey),
+			black_box(&[domain.as_slice(), payload.as_slice()]),
+			black_box(&signature),
+		);
+		assert!(black_box(result.is_ok()));
+	}
+
+	let start = Instant::now();
+	for _ in 0..VERIFY_ITERATIONS {
+		let result = pina::ed25519::verify_slices(
+			black_box(&pubkey),
+			black_box(&[domain.as_slice(), payload.as_slice()]),
+			black_box(&signature),
+		);
+		assert!(black_box(result.is_ok()));
+	}
+	let elapsed = start.elapsed();
+	let avg_ns = elapsed.as_nanos() / u128::from(VERIFY_ITERATIONS);
+	eprintln!(
+		"[BENCH] ed25519::verify_slices (2 slices, 88 bytes): total={elapsed:?}, avg={avg_ns}ns ({VERIFY_ITERATIONS} iterations)"
+	);
+}
+
 #[cfg(feature = "compact")]
 #[test]
 fn benchmark_compact_instruction_decode() {

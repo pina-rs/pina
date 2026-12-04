@@ -56,7 +56,9 @@ exclude_globs = [
 	"**/*_test.rs",
 	"**/*tests.rs",
 	"target/**",
+	"crates/pina/src/ed25519_sbf.rs",
 	"crates/pina/src/pda_sbf.rs",
+	"crates/pina/src/sha512_sbf.rs",
 	"crates/pina/src/verification.rs",
 	"crates/pina/src/verification/**",
 ]

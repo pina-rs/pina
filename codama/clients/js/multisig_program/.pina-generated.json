@@ -19,6 +19,7 @@
 		"src/generated/instructions/multisigImport.ts",
 		"src/generated/instructions/proposalActivate.ts",
 		"src/generated/instructions/proposalApprove.ts",
+		"src/generated/instructions/proposalApproveSigned.ts",
 		"src/generated/instructions/proposalCancel.ts",
 		"src/generated/instructions/proposalClose.ts",
 		"src/generated/instructions/proposalCreate.ts",

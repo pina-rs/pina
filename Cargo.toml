@@ -250,6 +250,7 @@ cargo_metadata = { default-features = false, version = "^0.23" }
 clap = { default-features = false, version = "^4", features = ["derive", "std"] }
 clap_complete = { default-features = false, version = "^4" }
 codama-nodes = { default-features = false, version = "0.13.2" }
+curve25519-dalek = { default-features = false, version = "5.1.0" }
 darling = { default-features = false, version = "0.24.0" }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 
@@ -325,6 +326,7 @@ solana-cpi = { version = "^3", default-features = false }
 # Opt-in on-chain post-quantum signature verifiers behind `pina`'s `quantum-*` features.
 solana-falcon512 = { default-features = false, version = "0.2.1" }
 solana-instruction = { version = "^3", default-features = false }
+solana-message = { version = "~4.6", default-features = false }
 solana-ml-dsa = { default-features = false, version = "0.1.0" }
 solana-program-error = { version = "^3", default-features = false }
 solana-program-log = { default-features = false, version = "^1.1" }

@@ -67,6 +67,11 @@ export const PRIVACY_POOL_PROGRAM_ERROR__ARITHMETIC_OVERFLOW = 0x17; // 23
 export const PRIVACY_POOL_PROGRAM_ERROR__POLICY_COSIGNER_REQUIRED = 0x18; // 24
 /** The token account or mint does not match the registered asset vault. */
 export const PRIVACY_POOL_PROGRAM_ERROR__INVALID_ASSET_VAULT = 0x19; // 25
+/**
+ * An off-chain Ed25519 custodian approval signature is missing, malformed,
+ * or does not verify against the registered custodian key and request.
+ */
+export const PRIVACY_POOL_PROGRAM_ERROR__INVALID_SIGNATURE = 0x1a; // 26
 
 export type PrivacyPoolProgramError =
 	| typeof PRIVACY_POOL_PROGRAM_ERROR__ALREADY_APPROVED
@@ -79,6 +84,7 @@ export type PrivacyPoolProgramError =
 	| typeof PRIVACY_POOL_PROGRAM_ERROR__INVALID_CUSTODIAN_SET
 	| typeof PRIVACY_POOL_PROGRAM_ERROR__INVALID_MERKLE_PROOF
 	| typeof PRIVACY_POOL_PROGRAM_ERROR__INVALID_REQUEST_STATUS
+	| typeof PRIVACY_POOL_PROGRAM_ERROR__INVALID_SIGNATURE
 	| typeof PRIVACY_POOL_PROGRAM_ERROR__INVALID_TIER
 	| typeof PRIVACY_POOL_PROGRAM_ERROR__INVALID_VERIFYING_KEY_SLOT
 	| typeof PRIVACY_POOL_PROGRAM_ERROR__LOG_FULL
@@ -121,6 +127,8 @@ if (process.env["NODE_ENV"] !== "production") {
 			`The submitted Merkle membership proof does not match any known root.`,
 		[PRIVACY_POOL_PROGRAM_ERROR__INVALID_REQUEST_STATUS]:
 			`The request status does not allow this transition.`,
+		[PRIVACY_POOL_PROGRAM_ERROR__INVALID_SIGNATURE]:
+			`An off-chain Ed25519 custodian approval signature is missing, malformed,`,
 		[PRIVACY_POOL_PROGRAM_ERROR__INVALID_TIER]:
 			`The disclosure tier is unknown.`,
 		[PRIVACY_POOL_PROGRAM_ERROR__INVALID_VERIFYING_KEY_SLOT]:

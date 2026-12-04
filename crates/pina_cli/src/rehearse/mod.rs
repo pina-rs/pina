@@ -628,7 +628,7 @@ fn fetch(
 			"getTransaction",
 			&json!([
 				signature,
-				{ "encoding": "base64", "maxSupportedTransactionVersion": 0, "commitment": "confirmed" }
+				{ "encoding": "base64", "maxSupportedTransactionVersion": 1, "commitment": "confirmed" }
 			]),
 		);
 		let transaction = match response {

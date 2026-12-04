@@ -123,3 +123,111 @@ fn reads_canonical_compact_lengths() {
 		Err("compact length is longer than three bytes".to_owned())
 	);
 }
+
+fn v1_transaction(
+	config_mask: u32,
+	config_bytes: &[u8],
+	instructions: &[(u8, &[u8], &[u8])],
+) -> Vec<u8> {
+	let mut bytes = Vec::new();
+	bytes.push(V1_PREFIX);
+	// Header: 2 required signers, 0 readonly signed, 1 readonly unsigned.
+	bytes.extend([2, 0, 1]);
+	bytes.extend(config_mask.to_le_bytes());
+	// 32-byte lifetime specifier.
+	bytes.extend([0xaa_u8; 32]);
+	// num_instructions, num_addresses.
+	bytes.push(u8::try_from(instructions.len()).unwrap_or(0));
+	bytes.push(3);
+	// 3 account keys.
+	bytes.extend([1_u8; 32]);
+	bytes.extend([2_u8; 32]);
+	bytes.extend([3_u8; 32]);
+	// Inline config values.
+	bytes.extend_from_slice(config_bytes);
+	// Split instruction headers.
+	for &(program_id_index, accounts, data) in instructions {
+		bytes.push(program_id_index);
+		bytes.push(u8::try_from(accounts.len()).unwrap_or(0));
+		let data_len = u16::try_from(data.len()).unwrap_or(0);
+		bytes.extend(data_len.to_le_bytes());
+	}
+	// Instruction payloads.
+	for &(_, accounts, data) in instructions {
+		bytes.extend_from_slice(accounts);
+		bytes.extend_from_slice(data);
+	}
+	// 2 trailing Ed25519 signatures (no length prefix).
+	bytes.extend([0x55_u8; 128]);
+	bytes
+}
+
+#[test]
+fn decodes_v1_transactions_with_all_config_masks_and_multiple_instructions() {
+	// Empty config (mask 0) and full config (mask 0b1_1111 = 20 bytes).
+	for (mask, config_bytes) in [
+		(0_u32, &[][..]),
+		(0b0_1100_u32, &[0_u8; 8][..]),
+		(0b1_1111_u32, &[0_u8; 20][..]),
+	] {
+		let wire = v1_transaction(
+			mask,
+			config_bytes,
+			&[(2, &[0, 1], &[1, 2, 3]), (2, &[0], &[9])],
+		);
+		let decoded = WireTransaction::decode(&wire)
+			.unwrap_or_else(|error| panic!("decode v1 transaction (mask {mask:#x}): {error}"));
+
+		assert_eq!(
+			decoded.account_keys,
+			vec![[1_u8; 32], [2_u8; 32], [3_u8; 32]]
+		);
+		assert!(decoded.lookup_tables.is_empty());
+		assert_eq!(
+			decoded.instructions,
+			vec![
+				WireInstruction {
+					program_id_index: 2,
+					data: vec![1, 2, 3],
+				},
+				WireInstruction {
+					program_id_index: 2,
+					data: vec![9],
+				},
+			]
+		);
+		assert_eq!(
+			decoded.program_id(&decoded.instructions[0]),
+			Some(&[3_u8; 32])
+		);
+	}
+}
+
+#[test]
+fn rejects_invalid_and_truncated_v1_transactions() {
+	let unknown_mask = v1_transaction(0b10_0000, &[], &[]);
+	assert!(
+		WireTransaction::decode(&unknown_mask)
+			.unwrap_err()
+			.contains("unknown bits")
+	);
+
+	for partial in [0b01_u32, 0b10_u32] {
+		let bad_pf = v1_transaction(partial, &[], &[]);
+		assert!(
+			WireTransaction::decode(&bad_pf)
+				.unwrap_err()
+				.contains("invalid priority fee bits")
+		);
+	}
+
+	let valid = v1_transaction(0b0_1100, &[0_u8; 8], &[(2, &[0], &[4, 5])]);
+	for truncated in 1..valid.len() {
+		assert!(
+			WireTransaction::decode(&valid[..truncated])
+				.unwrap_err()
+				.contains("transaction ends before byte"),
+			"truncation at {truncated} bytes must fail"
+		);
+	}
+}
