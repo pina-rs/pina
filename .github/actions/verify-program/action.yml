@@ -1,0 +1,142 @@
+name: verify-program
+description: "Verify a deployed Solana program or buffer using Pina's Multidimensional Trust Verdict engine and emit an optional SLSA v1.0 VSA"
+
+inputs:
+  program-id:
+    description: "Deployed Solana program address (mutually exclusive with buffer)"
+    required: false
+    default: ""
+  buffer:
+    description: "Pre-deploy Upgradeable BPF Loader buffer address (mutually exclusive with program-id)"
+    required: false
+    default: ""
+  cluster:
+    description: "Solana cluster alias (`mainnet`, `devnet`, `testnet`, `localnet`) or credential-free HTTPS RPC URL"
+    required: false
+    default: "mainnet"
+  mode:
+    description: "Verification mode (`auto`, `rebuild`, `attestation`, or `inspect`)"
+    required: false
+    default: "auto"
+  attestation:
+    description: "Optional path to an external `build-record` v2 (in-toto v1) or v1 JSON file"
+    required: false
+    default: ""
+  witness:
+    description: "Optional comma-separated third-party witness authority pubkeys"
+    required: false
+    default: ""
+  toolchain-catalog:
+    description: "Optional Day-0 `toolchain-catalog` JSON file"
+    required: false
+    default: ""
+  emit-vsa:
+    description: "Optional file path to write an SLSA v1.0 Verification Summary Attestation"
+    required: false
+    default: ""
+  pina-bin:
+    description: "Path to the `pina` CLI executable (defaults to `pina` on PATH)"
+    required: false
+    default: "pina"
+
+outputs:
+  verdict-path:
+    description: "Path to the emitted Multidimensional Trust Verdict JSON (`verdict.v1.schema.json`)"
+    value: ${{ steps.verify.outputs.verdict-path }}
+  overall:
+    description: "Aggregate verdict outcome (`verified`, `partially_verified`, `unverified`, `mismatch`, or `error`)"
+    value: ${{ steps.verify.outputs.overall }}
+  on-chain-sha256:
+    description: "Trailing-zero-stripped SHA-256 digest of the on-chain executable"
+    value: ${{ steps.verify.outputs.on-chain-sha256 }}
+  vsa-path:
+    description: "Path to the emitted SLSA v1.0 VSA file (when `emit-vsa` is configured)"
+    value: ${{ steps.verify.outputs.vsa-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: verify Solana program with Pina
+      id: verify
+      shell: bash
+      env:
+        INPUT_PROGRAM_ID: ${{ inputs.program-id }}
+        INPUT_BUFFER: ${{ inputs.buffer }}
+        INPUT_CLUSTER: ${{ inputs.cluster }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_ATTESTATION: ${{ inputs.attestation }}
+        INPUT_WITNESS: ${{ inputs.witness }}
+        INPUT_TOOLCHAIN_CATALOG: ${{ inputs.toolchain-catalog }}
+        INPUT_EMIT_VSA: ${{ inputs.emit-vsa }}
+        INPUT_PINA_BIN: ${{ inputs.pina-bin }}
+      run: |
+        set -euo pipefail
+
+        verdict_file="${RUNNER_TEMP}/pina-trust-verdict.json"
+        args=("verify" "program")
+
+        if [[ -n "$INPUT_PROGRAM_ID" && -n "$INPUT_BUFFER" ]]; then
+          echo "::error::Specify either program-id or buffer, not both." >&2
+          exit 1
+        elif [[ -n "$INPUT_PROGRAM_ID" ]]; then
+          args+=("$INPUT_PROGRAM_ID")
+        elif [[ -n "$INPUT_BUFFER" ]]; then
+          args+=("--buffer" "$INPUT_BUFFER")
+        else
+          echo "::error::Either program-id or buffer is required." >&2
+          exit 1
+        fi
+
+        args+=("--cluster" "$INPUT_CLUSTER" "--mode" "$INPUT_MODE" "--json")
+
+        if [[ -n "$INPUT_ATTESTATION" ]]; then
+          args+=("--attestation" "$INPUT_ATTESTATION")
+        fi
+        if [[ -n "$INPUT_TOOLCHAIN_CATALOG" ]]; then
+          args+=("--toolchain-catalog" "$INPUT_TOOLCHAIN_CATALOG")
+        fi
+        if [[ -n "$INPUT_EMIT_VSA" ]]; then
+          args+=("--emit-vsa" "$INPUT_EMIT_VSA")
+        fi
+        if [[ -n "$INPUT_WITNESS" ]]; then
+          IFS=',' read -ra witnesses <<< "$INPUT_WITNESS"
+          for w in "${witnesses[@]}"; do
+            trimmed="${w#"${w%%[![:space:]]*}"}"
+            trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+            if [[ -n "$trimmed" ]]; then
+              args+=("--witness" "$trimmed")
+            fi
+          done
+        fi
+
+        set +e
+        "$INPUT_PINA_BIN" "${args[@]}" > "$verdict_file"
+        status=$?
+        set -e
+
+        echo "verdict-path=$verdict_file" >> "$GITHUB_OUTPUT"
+        if [[ -n "$INPUT_EMIT_VSA" && -f "$INPUT_EMIT_VSA" ]]; then
+          echo "vsa-path=$INPUT_EMIT_VSA" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [[ -s "$verdict_file" ]]; then
+          overall="$(jq -r '.overall // "error"' "$verdict_file")"
+          cluster="$(jq -r '.cluster // ""' "$verdict_file")"
+          mode="$(jq -r '.mode // ""' "$verdict_file")"
+          on_chain_sha256="$(jq -r '.dimensions.bytecode.onChainSha256 // ""' "$verdict_file")"
+          schema_version="$(jq -r '.schemaVersion // "unknown"' "$verdict_file")"
+          echo "overall=$overall" >> "$GITHUB_OUTPUT"
+          echo "on-chain-sha256=$on_chain_sha256" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Pina Program Verification Verdict (\`schema v${schema_version}\`)"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Overall | \`${overall}\` |"
+            echo "| Cluster | \`${cluster}\` |"
+            echo "| Mode | \`${mode}\` |"
+            echo "| On-chain SHA-256 | \`${on_chain_sha256}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        exit "$status"

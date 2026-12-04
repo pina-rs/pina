@@ -1,80 +1,226 @@
 # `pina verify`
 
-Verify deployed executables and publish source-build records with the official `solana-verify` 0.5.2 workflow.
+Build, anchor, audit, and independently verify deployed Solana programs natively — without requiring external `solana-verify` binaries or Node.js.
 
-Start with a deterministic build:
+Every subcommand runs natively over JSON-RPC, HTTP, and Docker/Podman by default. Operators who explicitly need the legacy `solana-verify` 0.5.2 workflow can opt into it with `pina verify --solana-verify [<COMMAND>] ...`.
+
+See the open, Pina-independent [Verified Build Specification (`pina-verify/v1`)](../specs/verify.md) for wire formats, schema versioning rules, and how independent agents or auditors can verify any program without installing Pina.
+
+## End-to-end workflow
+
+1. **Audit compile-time attack surface** (zero code execution):
+
+   ```bash
+   pina verify audit-build
+   ```
+
+2. **Build deterministically** inside Pina's air-gapped container:
+
+   ```bash
+   pina build --verify
+   ```
+
+3. **Compare the local `.so` with a deployed program or pre-deploy buffer**:
+
+   ```bash
+   pina verify check --program-id <ADDRESS> --cluster mainnet
+   pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
+   ```
+
+4. **Anchor the verification witness on-chain** (or export an unsigned Squads/multisig transaction):
+
+   ```bash
+   pina verify record \
+     --program-id <ADDRESS> \
+     --cluster mainnet \
+     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
+     --authority ./upgrade-authority.json \
+     --payer ./fee-payer.json \
+     --priority-fee 10000 \
+     --acknowledge-mainnet
+   ```
+
+5. **Independently verify any deployed program or buffer** and emit a Multidimensional Trust Verdict (plus optional SLSA v1.0 VSA):
+
+   ```bash
+   pina verify program <PROGRAM_ID> --cluster mainnet --json
+   ```
+
+## `pina verify program` (Multidimensional Trust Verdict)
+
+Evaluate any deployed program (or pre-deploy buffer) across **six independent security dimensions** instead of a single binary pass/fail flag:
+
+1. **Bytecode**: loader type (BPF Loader v2, Upgradeable BPF Loader v3, Buffer, Loader v4), SBPF ISA version, trailing-zero-stripped SHA-256 digest, and deployed slot.
+2. **Authority**: mutable vs. immutable upgrade authority, or third-party authority state.
+3. **Provenance**: on-chain Program Metadata Program (`pina-verify`) canonical witness, optional third-party `--witness <PUBKEY>` PDAs, legacy `otter-verify` PDA fallback, and/or external `--attestation <FILE>` (`build-record` v2 or v1).
+4. **Toolchain**: pinned `anza-xyz/platform-tools` tag and SHA-256, driver version, Agave release, and catalog recognition (including Day-0 `--toolchain-catalog`).
+5. **Build-time audit**: compile-time attack surface (`build.rs` scripts, `proc-macro` crates, non-registry/git/path dependencies, `[patch]` overrides).
+6. **Reproducibility**: hermetic air-gapped container rebuild verdict (`verified`, `mismatch`, `unverified`, or `skipped`) plus Pina-free reproduction steps (`requiresPina: false`).
 
 ```bash
-pina build --verify
+# Auto mode: discover provenance on-chain and rebuild hermetically when possible
+pina verify program <PROGRAM_ID> --cluster mainnet
+
+# Inspect mode: read-only on-chain + witness inspection without Docker
+pina verify program <PROGRAM_ID> --cluster mainnet --mode inspect --json
+
+# Pre-deploy buffer check against a local or CI build-record v2 attestation
+pina verify program --buffer <BUFFER_ADDRESS> --cluster mainnet \
+  --attestation ./target/pina/verifiable/my_program-<HASH>.json --json
+
+# Emit and Ed25519 DSSE-sign an SLSA v1.0 Verification Summary Attestation
+pina verify program <PROGRAM_ID> --cluster mainnet \
+  --witness <AUDITOR_PUBKEY> \
+  --emit-vsa ./verdict.vsa.json \
+  --sign-vsa ./verifier-keypair.json \
+  --json
 ```
 
-That command prints a content-addressed JSON record beside its `.so` artifact under `target/pina/verifiable`. Pina re-reads the record, rejects filesystem aliases and unsupported schema/tool versions, and recomputes the artifact's trailing-zero-aware executable hash before it uses any provenance.
+| Mode          | Behavior                                                                           |
+| ------------- | ---------------------------------------------------------------------------------- |
+| `auto`        | Discover on-chain/external provenance, rebuild hermetically when available.        |
+| `rebuild`     | Require a full hermetic rebuild; fails closed if provenance or runtime is missing. |
+| `attestation` | Verify on-chain/external provenance and digests without executing a rebuild.       |
+| `inspect`     | Read-only bytecode, authority, and witness inspection (never exits `3`).           |
 
-## Compare a deployment
+| Exit code | Meaning                                                                        |
+| --------- | ------------------------------------------------------------------------------ |
+| `0`       | `verified`, `partially_verified`, or `inspect` mode without bytecode mismatch. |
+| `2`       | Bytecode mismatch — rebuilt or attested executable hash differs from on-chain. |
+| `3`       | `unverified` — no matching provenance found (non-inspect modes).               |
+| `1`       | Operational, RPC, validation, or forced-rebuild error.                         |
+
+Every `--json` verdict conforms to `verdict.v1.schema.json` (`schemaVersion: "1.0.0"`).
+
+## `pina verify check` (Native Bytecode Comparison)
+
+Compare a local `.so` executable against a deployed program or Upgradeable BPF Loader buffer natively over JSON-RPC:
 
 ```bash
-pina verify check \
-  --program-id <ADDRESS> \
-  --cluster devnet
+pina verify check --program-id <ADDRESS> --cluster devnet
+pina verify check --program-id <ADDRESS> --cluster mainnet \
+  --program ./target/deploy/my_program.so
+pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
 ```
 
-Use `--program <PROGRAM.SO>` to select an executable directly or `--project <DIR>` to discover `target/deploy/<library>.so`. Pina delegates both hashes to `solana-verify`: executable hashing removes trailing zero padding before SHA-256, matching the official deployed-program comparison.
+Pina natively decodes BPF Loader v2, Upgradeable BPF Loader v3 (`Program` → `ProgramData`), pre-deploy `Buffer` accounts, and Loader v4 accounts, parses the ELF header (including SBPF ISA version), and compares trailing-zero-stripped SHA-256 hashes.
 
 | Exit code | Meaning                                                     |
 | --------- | ----------------------------------------------------------- |
 | `0`       | The local and deployed executable hashes match.             |
 | `2`       | The comparison completed, but the executable hashes differ. |
-| `1`       | Validation, tool execution, or RPC access failed.           |
+| `1`       | Validation, ELF parsing, or RPC access failed.              |
 
 `check` is read-only.
 
-## Record verified source
+## `pina verify record` (Native On-Chain Anchoring & Multisig Export)
+
+Anchor a `pina build --verify` receipt on-chain without `solana-verify` or Node.js. By default, Pina writes a compact, zlib-compressed UTF-8 JSON `pina-verify` witness to Solana's **Program Metadata Program** (`ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S`):
 
 ```bash
+# Canonical witness signed by the program's upgrade authority, with separate fee payer
+pina verify record \
+  --program-id <ADDRESS> \
+  --cluster mainnet \
+  --build-record ./target/pina/verifiable/my_program-<HASH>.json \
+  --authority ./upgrade-authority.json \
+  --payer ./fee-payer.json \
+  --priority-fee 10000 \
+  --yes \
+  --acknowledge-mainnet
+
+# Third-party auditor / non-canonical witness PDA ([program, authority, "pina-verify"])
 pina verify record \
   --program-id <ADDRESS> \
   --cluster devnet \
   --build-record ./target/pina/verifiable/my_program-<HASH>.json \
-  --authority ./upgrade-authority.json
+  --authority ./auditor.json \
+  --non-canonical \
+  --yes
+
+# Legacy otter-verify PDA compatibility (required for OtterSec's default remote verifier)
+pina verify record \
+  --program-id <ADDRESS> \
+  --cluster mainnet \
+  --build-record ./target/pina/verifiable/my_program-<HASH>.json \
+  --authority ./upgrade-authority.json \
+  --compat otter-verify \
+  --yes \
+  --acknowledge-mainnet
 ```
 
-Before invoking the repository rebuild, Pina verifies that the record's artifact hash matches the deployed program. It then passes the record's public repository, full revision, mount path, workspace path, library name, Cargo features, and default-feature choice to `verify-from-repo`. Arbitrary repository or revision overrides are intentionally unavailable.
+Before submitting or exporting, Pina:
 
-Interactive recording prints a plan and requires typing `record`. Automation must pass `--yes`. Submissions to mainnet and unknown remote RPC origins also require `--acknowledge-mainnet`; `--yes` does not imply that acknowledgement. Exports are non-mutating and require neither flag. The authority keypair also pays transaction fees because `solana-verify` 0.5.2 does not support a separate payer.
+1. Reads and freezes the build record and keypairs in memory, verifying the local artifact's executable hash matches the deployed on-chain program (exiting `2` on mismatch).
+2. In interactive mode, displays the complete non-secret plan (backend, canonical flag, cluster, program ID, target PDA, repository, commit, hash, authority, payer, and priority fee) and requires typing `record`. Automation must pass `--yes`.
+3. Requires `--acknowledge-mainnet` for submissions to `mainnet` or unknown remote RPC origins (`--yes` does not imply it). Exports never submit and require neither flag.
+4. Prefunds any rent-exemption gap cleanly (accounting for already-prefunded System-owned PDAs) and rejects unexpected account owners or corrupted metadata states fail-closed.
+5. Compiles a bounded legacy Solana transaction (≤ 1,232 bytes), signs locally with Ed25519, and preserves the transaction signature if confirmation polling encounters transient RPC errors.
 
-Pina recognizes the upstream hash-mismatch transcript (unchanged from 0.5.1) as exit code `2`. This guard matters because that upstream release exits successfully when its repository rebuild differs and does not write a verification record. `record` and `export-pda-tx` pass `--cargo-build-sbf-args=--arch v3` so the repository rebuild is SBPF v3, matching `pina build`.
-
-Repository recording uses upstream clone and Docker behavior and is supported only on Linux and macOS. Read-only comparison and remote-status commands remain available when the exact executable works on another platform.
-
-## Export for a multisig
+### Export for a multisig (Squads)
 
 ```bash
 pina verify record \
   --program-id <ADDRESS> \
-  --cluster mainnet-beta \
+  --cluster mainnet \
   --build-record ./target/pina/verifiable/my_program-<HASH>.json \
   --export <MULTISIG_ADDRESS> \
   --output ./verification.tx \
   --export-encoding base64
 ```
 
-Export never submits. It runs the separate upstream `export-pda-tx` operation after Pina's build-record/deployment hash preflight. That upstream operation encodes the source and build arguments but does not rebuild the repository; remote verification happens only after the transaction is submitted. Upstream progress remains diagnostic output; only the final validated base58 or base64 transaction payload is atomically written to `--output`. Supplying a public address after `--export` does not require an authority secret.
+Export never submits and requires no private key when a public authority address is passed after `--export`. The validated base64 (default) or base58 transaction wire payload is written atomically to `--output`.
 
-## Remote verifier
+## `pina verify submit` and `pina verify status` (Direct HTTP Remote Verifier)
 
-After an on-chain record exists:
+Interact directly with a remote verification API over HTTP without spawning `solana-verify`:
 
 ```bash
 pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
+pina verify submit --program-id <ADDRESS> --uploader <ADDRESS> --cluster devnet --json
 pina verify status --program-id <ADDRESS>
+pina verify status --program-id <ADDRESS> --cluster devnet --json
 ```
 
-These commands target the official mainnet remote verifier. `uploader` is the public address that created the record, not a keypair. Status is read-only.
+Default endpoints are `https://verify.osec.io` (`mainnet`) and `https://verify-devnet.osec.io` (`devnet`). OtterSec's default endpoints look up an `otter-verify` PDA, so programs submitted there must first be recorded with `pina verify record --compat otter-verify`. Custom endpoints may be supplied via `--remote-url <URL>` (credential-free HTTPS or loopback HTTP origin). Unsupported clusters (`testnet`, `localnet`, or custom RPC URLs) fail closed unless `--remote-url` is provided. `uploader` is the public address that created the on-chain record, not a keypair. `status` is read-only.
 
-## Tool and RPC security
+## `pina verify audit-build` (Zero-Execution Supply-Chain Audit)
 
-Pina requires the exact version string `solana-verify 0.5.2` and never installs it. 0.5.2 is the first release whose Docker image map includes Solana 4.3.0, the SBPF v3 image. Select an executable explicitly with `pina verify --solana-verify <COMMAND> ...`.
+Inspect the compile-time attack surface of a program without compiling or executing any `build.rs` scripts or `proc-macro` crates:
 
-Cluster aliases are `mainnet-beta`, `devnet`, `testnet`, and `localnet`. A custom endpoint must be a credential-free HTTPS origin with no path, query, or fragment; loopback HTTP is allowed for local development. RPC endpoints are necessarily passed to `solana-verify` in process arguments, where the operating system's process listing may expose them. Put no credentials or access tokens in an RPC URL.
+```bash
+pina verify audit-build
+pina verify audit-build --project ./programs/my_program --json
+```
 
-Authority files must be private regular files, not symbolic links. Pina bounds the file size, parses the 64-byte Solana keypair, and cryptographically verifies that its public half matches its secret half before starting the network workflow. Before confirmation, Pina freezes the reviewed provenance in memory and copies the validated keypair into a private temporary file so replacing the original paths cannot change the approved submission. Keypair bytes are never printed or passed in arguments; only that private temporary path is passed to upstream `--keypair`.
+Reports every `build.rs` script (with SHA-256 hashes), `proc-macro` dependency, git/path/external-registry dependency, and workspace `[patch]` override across normal and build dependencies (`dev-dependencies` are excluded). Emits `build-audit.v1` JSON (`schemaVersion: "1.0.0"`).
+
+## `pina verify toolchains` (Decoupled SBF Toolchain Catalog)
+
+List Pina's pinned `anza-xyz/platform-tools` archives and Agave `cargo-build-sbf` mappings, or validate an operator-supplied Day-0 catalog file:
+
+```bash
+pina verify toolchains
+pina verify toolchains --json
+pina verify toolchains --catalog ./custom-toolchains.json --json
+```
+
+## `pina verify schema` (Strict `SemVer` JSON Schemas)
+
+Every verification JSON document emitted by Pina carries both a permanent `$schema` URI and a strict `MAJOR.MINOR.PATCH` `schemaVersion`. Major version bumps are breaking (consumers fail closed); minor version bumps are strictly additive.
+
+```bash
+pina verify schema --list
+pina verify schema verdict
+pina verify schema verdict --version 1.0.0
+pina verify schema build-record --version 2.0.0
+pina verify schema toolchain-catalog
+pina verify schema build-audit
+```
+
+## Cluster aliases, RPC safety, and legacy escape hatch
+
+- **Canonical cluster aliases**: `mainnet` (default; `mainnet-beta` is accepted as a backwards-compatible alias), `devnet`, `testnet`, and `localnet` (`localhost`).
+- **Custom RPC / verifier URLs**: Must be credential-free HTTPS origins with no path, query, or fragment; loopback HTTP (`127.0.0.1`, `[::1]`, `localhost`) is accepted for local testing. Rejected URLs are never echoed in error output so accidental credentials are never leaked into logs.
+- **Keypair safety**: Authority and fee-payer keypair files must be private regular files (not symbolic links, bounded to 4 KiB, `0600` on Unix) whose Ed25519 public half cryptographically matches their secret half. Keypair bytes are frozen in memory before confirmation and never printed or passed in process arguments.
+- **Legacy `solana-verify` opt-in**: Pass `pina verify --solana-verify [<COMMAND>] ...` to delegate `check`, `record`, `submit`, or `status` to an external `solana-verify 0.5.2` executable. Native-only options (`--buffer`, `--payer`, `--priority-fee`, `--non-canonical`, `--compat`, `--remote-url`, `--cluster` other than `mainnet` on `submit`/`status`, and `--json`) are rejected fail-closed in legacy mode rather than silently ignored.
