@@ -4989,12 +4989,31 @@
 					"canonical_name": "--upgrade-authority",
 					"hidden": false,
 					"global": false,
-					"summary": "Keypair authorized to upgrade the deployed program",
+					"summary": "Keypair file or base58 public key (such as an off-curve PDA multisig or governance authority) authorized to upgrade the deployed program",
 					"value": {
 						"kind": "string",
 						"required": true,
 						"repeatable": true,
 						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--buffer-only"
+					],
+					"canonical_name": "--buffer-only",
+					"hidden": false,
+					"global": false,
+					"summary": "Stage the compiled artifact in a program buffer (`solana program write-buffer`) instead of calling `solana program deploy`. Use this when the upgrade authority is an off-curve PDA multisig or governance vault",
+					"value": {
+						"kind": "flag",
+						"required": false,
+						"repeatable": false,
+						"variadic": false,
+						"enum_values": [
+							"true",
+							"false"
+						]
 					}
 				},
 				{
