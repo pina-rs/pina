@@ -176,6 +176,7 @@ members = [
 	"security/10-sysvar-address-checking/secure",
 	"security/11-admin-key-compromise/secure",
 	"security/12-oracle-integrity/secure",
+	"security/13-quantum-key-exposure/secure",
 ]
 
 exclude = [
@@ -193,6 +194,7 @@ exclude = [
 	"security/10-sysvar-address-checking/insecure",
 	"security/11-admin-key-compromise/insecure",
 	"security/12-oracle-integrity/insecure",
+	"security/13-quantum-key-exposure/insecure",
 ]
 
 [package]

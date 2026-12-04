@@ -76,6 +76,7 @@ pub const DYLINT_VERSION: &str = "0.1.0";
 /// Every lint in this crate, in catalog (alphabetical) order.
 pub static LINTS: &[&rustc_lint::Lint] = &[
 	lints::deny_account_borrows_across_cpi::DENY_ACCOUNT_BORROWS_ACROSS_CPI,
+	lints::deny_closing_stateful_pq_account::DENY_CLOSING_STATEFUL_PQ_ACCOUNT,
 	lints::deny_colliding_account_discriminators::DENY_COLLIDING_ACCOUNT_DISCRIMINATORS,
 	lints::deny_heap_allocations_in_onchain_instruction_handlers::DENY_HEAP_ALLOCATIONS_IN_ONCHAIN_INSTRUCTION_HANDLERS,
 	lints::deny_readonly_account_copy_escalation::DENY_READONLY_ACCOUNT_COPY_ESCALATION,
@@ -100,11 +101,13 @@ pub static LINTS: &[&rustc_lint::Lint] = &[
 	lints::require_zeroed_before_close::REQUIRE_ZEROED_BEFORE_CLOSE,
 	lints::warn_large_zc_stack_copy::WARN_LARGE_ZC_STACK_COPY,
 	lints::warn_on_curve_signer_assumption::WARN_ON_CURVE_SIGNER_ASSUMPTION,
+	lints::warn_unversioned_ec_signature_verify::WARN_UNVERSIONED_EC_SIGNATURE_VERIFY,
 ];
 
 /// Names of every lint in this crate, in catalog (alphabetical) order.
 pub const LINT_NAMES: &[&str] = &[
 	"deny_account_borrows_across_cpi",
+	"deny_closing_stateful_pq_account",
 	"deny_colliding_account_discriminators",
 	"deny_heap_allocations_in_onchain_instruction_handlers",
 	"deny_readonly_account_copy_escalation",
@@ -129,6 +132,7 @@ pub const LINT_NAMES: &[&str] = &[
 	"require_zeroed_before_close",
 	"warn_large_zc_stack_copy",
 	"warn_on_curve_signer_assumption",
+	"warn_unversioned_ec_signature_verify",
 ];
 
 /// A catalog entry described with plain Rust types.
@@ -190,6 +194,17 @@ fn register_one_lint(name: &str, lint_store: &mut rustc_lint::LintStore) {
 			]);
 			lint_store.register_late_lint_pass(Box::new(|_| {
 				Box::new(lints::deny_account_borrows_across_cpi::DenyAccountBorrowsAcrossCpi)
+			}));
+		}
+		"deny_closing_stateful_pq_account" => {
+			lint_store.register_lints(&[
+				lints::deny_closing_stateful_pq_account::DENY_CLOSING_STATEFUL_PQ_ACCOUNT,
+			]);
+			lint_store.register_late_lint_pass(Box::new(|_| {
+				Box::new(
+					lints::deny_closing_stateful_pq_account::DenyClosingStatefulPqAccount::default(
+					),
+				)
 			}));
 		}
 		"deny_colliding_account_discriminators" => {
@@ -405,6 +420,16 @@ fn register_one_lint(name: &str, lint_store: &mut rustc_lint::LintStore) {
 			]);
 			lint_store.register_late_lint_pass(Box::new(|_| {
 				Box::new(lints::warn_on_curve_signer_assumption::WarnOnCurveSignerAssumption)
+			}));
+		}
+		"warn_unversioned_ec_signature_verify" => {
+			lint_store.register_lints(&[
+				lints::warn_unversioned_ec_signature_verify::WARN_UNVERSIONED_EC_SIGNATURE_VERIFY,
+			]);
+			lint_store.register_late_lint_pass(Box::new(|_| {
+				Box::new(
+					lints::warn_unversioned_ec_signature_verify::WarnUnversionedEcSignatureVerify,
+				)
 			}));
 		}
 		_ => {}

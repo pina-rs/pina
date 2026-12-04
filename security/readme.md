@@ -29,6 +29,7 @@ Based on the [sealevel-attacks](https://github.com/coral-xyz/sealevel-attacks) t
 | [10](10-sysvar-address-checking/)    | Sysvar Address Checking    | `assert_sysvar()`                                                 |
 | [11](11-admin-key-compromise/)       | Admin Key Compromise       | Guardian-gated pause, circuit breaker, two-phase rotation         |
 | [12](12-oracle-integrity/)           | Oracle Integrity           | Feed pinning (`assert_address`) + Clock staleness bound           |
+| [13](13-quantum-key-exposure/)       | Quantum Key Exposure       | `assert_stateful_account_non_closable()` + scheme-agile PQ auth   |
 
 ## How to Use
 

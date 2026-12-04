@@ -11,6 +11,7 @@
 //! The lints are registered together by [`crate::register_all_lints`].
 
 pub mod deny_account_borrows_across_cpi;
+pub mod deny_closing_stateful_pq_account;
 pub mod deny_colliding_account_discriminators;
 pub mod deny_heap_allocations_in_onchain_instruction_handlers;
 pub mod deny_readonly_account_copy_escalation;
@@ -35,3 +36,4 @@ pub mod require_writable_before_account_resize;
 pub mod require_zeroed_before_close;
 pub mod warn_large_zc_stack_copy;
 pub mod warn_on_curve_signer_assumption;
+pub mod warn_unversioned_ec_signature_verify;

@@ -1,0 +1,14 @@
+[package]
+name = "security_13_quantum_key_exposure_secure"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+pina = { workspace = true, features = ["logs", "derive", "quantum-winternitz", "quantum-xmss"] }
+
+[lints]
+workspace = true

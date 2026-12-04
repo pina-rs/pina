@@ -106,6 +106,16 @@ fn ui_warn_on_curve_signer_assumption() {
 }
 
 #[test]
+fn ui_warn_unversioned_ec_signature_verify() {
+	run_ui_tests("warn_unversioned_ec_signature_verify");
+}
+
+#[test]
+fn ui_deny_closing_stateful_pq_account() {
+	run_ui_tests("deny_closing_stateful_pq_account");
+}
+
+#[test]
 fn ui_deny_account_borrows_across_cpi() {
 	run_ui_tests("deny_account_borrows_across_cpi");
 }

@@ -119,7 +119,7 @@ mod tests {
 	#[test]
 	fn catalog_has_exactly_one_entry_per_pina_lint() {
 		let catalog = LintCatalog::global();
-		assert_eq!(catalog.entries.len(), 25);
+		assert_eq!(catalog.entries.len(), 27);
 
 		let mut names = catalog.names();
 		names.sort_unstable();
@@ -149,6 +149,7 @@ mod tests {
 				"require_stack_height_for_sysvar_auth",
 				"warn_large_zc_stack_copy",
 				"warn_on_curve_signer_assumption",
+				"warn_unversioned_ec_signature_verify",
 			]
 		);
 	}

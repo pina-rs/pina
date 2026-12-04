@@ -1,0 +1,11 @@
+[package]
+name = "security_13_quantum_key_exposure_insecure"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+pina = { path = "../../../crates/pina", features = ["logs", "derive", "quantum-winternitz"] }
