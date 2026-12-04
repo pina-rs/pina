@@ -2,6 +2,15 @@ name: release-pr
 
 on:
   workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "Optional merged release commit SHA on protected main to resume tagging and publishing (defaults to HEAD)."
+        required: false
+        type: string
+      dry_run_id:
+        description: "Optional completed publish.yml dry-run workflow run ID to verify and consume instead of dispatching a new dry run."
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -21,6 +30,7 @@ jobs:
     needs: authorize
     outputs:
       is_release_commit: ${{ steps.release_record.outputs.is_release_commit }}
+      release_sha: ${{ steps.release_record.outputs.release_sha }}
     timeout-minutes: 20
     runs-on: ubuntu-24.04
     permissions:
@@ -52,24 +62,97 @@ jobs:
 
       - name: detect current release commit
         id: release_record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          AUTHORIZED_SHA: ${{ needs.authorize.outputs.sha }}
+          APPROVED_MAIN_SHA: ${{ needs.authorize.outputs.main_sha }}
+          INPUT_RELEASE_SHA: ${{ inputs.release_sha }}
+          INPUT_DRY_RUN_ID: ${{ inputs.dry_run_id }}
         run: |
           set -euo pipefail
 
+          if [[ ! "$AUTHORIZED_SHA" =~ ^[0-9a-f]{40}$ || ! "$APPROVED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected full commit SHAs for AUTHORIZED_SHA and APPROVED_MAIN_SHA." >&2
+            exit 1
+          fi
+
+          has_resume_input=false
+          if [[ -n "$INPUT_RELEASE_SHA" || -n "$INPUT_DRY_RUN_ID" ]]; then
+            has_resume_input=true
+            if [[ "$EVENT_NAME" != "workflow_dispatch" ]]; then
+              echo "::error::Resume inputs are only allowed on workflow_dispatch events." >&2
+              exit 1
+            fi
+          fi
+
+          if [[ -n "$INPUT_DRY_RUN_ID" && ! "$INPUT_DRY_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::dry_run_id must be a positive integer." >&2
+            exit 1
+          fi
+
+          if [[ -n "$INPUT_RELEASE_SHA" ]]; then
+            if [[ ! "$INPUT_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::release_sha must be a full 40-character lowercase hex commit SHA." >&2
+              exit 1
+            fi
+            compare_status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$INPUT_RELEASE_SHA...$APPROVED_MAIN_SHA" --jq '.status')"
+            if [[ "$compare_status" != "identical" && "$compare_status" != "ahead" ]]; then
+              echo "::error::release_sha $INPUT_RELEASE_SHA has not been merged into protected main ($APPROVED_MAIN_SHA)." >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$INPUT_RELEASE_SHA" "$APPROVED_MAIN_SHA"; then
+              echo "::error::release_sha $INPUT_RELEASE_SHA is not a git ancestor of protected main ($APPROVED_MAIN_SHA)." >&2
+              exit 1
+            fi
+            target_sha="$INPUT_RELEASE_SHA"
+          else
+            target_sha="$AUTHORIZED_SHA"
+          fi
+
+          release_record_json="$(mktemp)"
           release_record_error="$(mktemp)"
-          if is_release_commit="$(monochange --log-level=debug step release-record --from HEAD --format json --jq '.resolved_commit == .record_commit' 2>"$release_record_error")"; then
-            echo "is_release_commit=${is_release_commit}" >> "$GITHUB_OUTPUT"
+          trap 'rm -f "$release_record_json" "$release_record_error"' EXIT
+
+          if monochange --log-level=debug step release-record --from "$target_sha" --format json >"$release_record_json" 2>"$release_record_error" \
+            && jq -e 'type == "object"' "$release_record_json" >/dev/null 2>&1; then
+            if jq -e --arg target_sha "$target_sha" '
+              .resolved_commit == $target_sha and
+              .record_commit == $target_sha and
+              .distance == 0 and
+              ([.record.release_targets[] | select(.tag == true)] | length > 0)
+            ' "$release_record_json" >/dev/null; then
+              echo "is_release_commit=true" >> "$GITHUB_OUTPUT"
+              echo "release_sha=${target_sha}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            if [[ "$has_resume_input" == "true" ]]; then
+              echo "::error::Commit $target_sha is not an exact taggable release commit; refusing to fall through with resume inputs." >&2
+              exit 1
+            fi
+
+            echo "is_release_commit=false" >> "$GITHUB_OUTPUT"
+            echo "release_sha=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          subject="$(git log -1 --pretty=%s)"
-          body="$(git log -1 --pretty=%B)"
+          if [[ "$has_resume_input" == "true" ]]; then
+            echo "::error::Could not read a release record for $target_sha." >&2
+            cat "$release_record_error" >&2
+            exit 1
+          fi
+
+          subject="$(git log -1 --pretty=%s "$target_sha")"
+          body="$(git log -1 --pretty=%B "$target_sha")"
           if [[ "$subject" == chore\(release\):\ prepare\ release* ]] || grep -q '<!-- monochange:release-record:start -->' <<<"$body"; then
-            echo "::error::Release-looking commit could not be read as a release record; failing instead of silently skipping release automation."
+            echo "::error::Release-looking commit could not be read as a release record; failing instead of silently skipping release automation." >&2
             cat "$release_record_error" >&2
             exit 1
           fi
 
           echo "is_release_commit=false" >> "$GITHUB_OUTPUT"
+          echo "release_sha=" >> "$GITHUB_OUTPUT"
         shell: bash
 
       - name: detect pending changesets
@@ -224,28 +307,213 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh auth setup-git
 
+      - name: verify release commit
+        id: release_target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.create.outputs.release_sha }}
+          APPROVED_MAIN_SHA: ${{ needs.authorize.outputs.main_sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$APPROVED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected full commit SHAs for RELEASE_SHA and APPROVED_MAIN_SHA." >&2
+            exit 1
+          fi
+
+          compare_status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_SHA...$APPROVED_MAIN_SHA" --jq '.status')"
+          if [[ "$compare_status" != "identical" && "$compare_status" != "ahead" ]]; then
+            echo "::error::Release commit $RELEASE_SHA has not been merged into protected main ($APPROVED_MAIN_SHA)." >&2
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$RELEASE_SHA" "$APPROVED_MAIN_SHA"; then
+            echo "::error::Release commit $RELEASE_SHA is not a git ancestor of protected main ($APPROVED_MAIN_SHA)." >&2
+            exit 1
+          fi
+
+          release_record="$(mktemp)"
+          trap 'rm -f "$release_record"' EXIT
+          monochange step release-record --from "$RELEASE_SHA" --format json > "$release_record"
+
+          if ! jq -e --arg release_sha "$RELEASE_SHA" '
+            .resolved_commit == $release_sha and
+            .record_commit == $release_sha and
+            .distance == 0
+          ' "$release_record" >/dev/null; then
+            echo "::error::Commit $RELEASE_SHA is not an exact release record commit." >&2
+            exit 1
+          fi
+
+          # `publish.yml` builds release binaries only for a `v*` tag, so a
+          # release that also carries an `abi/v*` target must select the `v*`
+          # tag rather than letting the dry run skip every build.
+          release_tag="$(jq -r '[.record.release_targets[] | select(.tag == true)] | sort_by(.tag_name | startswith("v") | not) | first | .tag_name // empty' "$release_record")"
+          if [[ ! "$release_tag" =~ ^v[^[:space:]]+$ ]]; then
+            echo "::error::Could not determine a valid primary v* release tag for $RELEASE_SHA." >&2
+            exit 1
+          fi
+
+          echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
+        shell: bash
+
+      - name: verify existing publish dry run
+        if: inputs.dry_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN_ID: ${{ inputs.dry_run_id }}
+          RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
+          RELEASE_TAG: ${{ steps.release_target.outputs.tag }}
+          APPROVED_MAIN_SHA: ${{ needs.authorize.outputs.main_sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "workflow_dispatch" ]]; then
+            echo "::error::Reusing an existing publish dry run is only permitted on workflow_dispatch." >&2
+            exit 1
+          fi
+
+          if [[ ! "$DRY_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::dry_run_id must be a positive integer." >&2
+            exit 1
+          fi
+
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$APPROVED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected full commit SHAs for RELEASE_SHA and APPROVED_MAIN_SHA." >&2
+            exit 1
+          fi
+
+          if [[ ! "$RELEASE_TAG" =~ ^v[^[:space:]]+$ ]]; then
+            echo "::error::Expected a valid v* release tag for RELEASE_TAG." >&2
+            exit 1
+          fi
+
+          workflow_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml")"
+          if ! expected_workflow_id="$(
+            jq -er '
+              select(.path == ".github/workflows/publish.yml" and .state == "active") |
+              select(.id | type == "number" and . >= 1 and floor == .) |
+              .id
+            ' <<<"$workflow_json"
+          )" || [[ ! "$expected_workflow_id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Could not resolve an active authoritative publish.yml workflow ID." >&2
+            exit 1
+          fi
+
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DRY_RUN_ID")"
+          expected_title="publish ${RELEASE_TAG} @ ${RELEASE_SHA} (dry-run=true)"
+
+          if ! jq -e \
+            --arg dry_run_id "$DRY_RUN_ID" \
+            --arg expected_workflow_id "$expected_workflow_id" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg expected_title "$expected_title" '
+            .id == ($dry_run_id | tonumber) and
+            .workflow_id == ($expected_workflow_id | tonumber) and
+            .path == ".github/workflows/publish.yml" and
+            .repository.full_name == $repo and
+            .head_repository.full_name == $repo and
+            .event == "workflow_dispatch" and
+            .head_branch == "main" and
+            .status == "completed" and
+            .conclusion == "success" and
+            (.run_attempt | type == "number" and . >= 1 and floor == .) and
+            .display_title == $expected_title and
+            .name == $expected_title
+          ' <<<"$run_json" >/dev/null; then
+            echo "::error::Dry run $DRY_RUN_ID did not match the expected completed publish.yml dry run for $RELEASE_TAG @ $RELEASE_SHA." >&2
+            exit 1
+          fi
+
+          run_head_sha="$(jq -r '.head_sha // empty' <<<"$run_json")"
+          run_attempt="$(jq -r '.run_attempt // empty' <<<"$run_json")"
+          if [[ ! "$run_head_sha" =~ ^[0-9a-f]{40}$ || ! "$run_attempt" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Dry run $DRY_RUN_ID returned an invalid head_sha or run_attempt." >&2
+            exit 1
+          fi
+
+          compare_status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$run_head_sha...$APPROVED_MAIN_SHA" --jq '.status')"
+          if [[ "$compare_status" != "identical" && "$compare_status" != "ahead" ]]; then
+            echo "::error::Dry run $DRY_RUN_ID head_sha $run_head_sha has not been merged into protected main ($APPROVED_MAIN_SHA)." >&2
+            exit 1
+          fi
+
+          if ! jq -e \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg run_head_sha "$run_head_sha" '
+            (.referenced_workflows | type == "array" and length > 0) and
+            (.referenced_workflows | all(
+              .ref == "refs/heads/main" and
+              .sha == $run_head_sha and
+              (.path | type == "string" and startswith($repo + "/.github/workflows/"))
+            )) and
+            (.referenced_workflows | any(.path == ($repo + "/.github/workflows/authorize-main.yml@" + $run_head_sha))) and
+            (.referenced_workflows | any(.path == ($repo + "/.github/workflows/build-release.yml@" + $run_head_sha)))
+          ' <<<"$run_json" >/dev/null; then
+            echo "::error::Dry run $DRY_RUN_ID referenced_workflows failed provenance verification." >&2
+            exit 1
+          fi
+
+          mapfile -t expected_targets < <(
+            sed -nE 's/^[[:space:]]*- target: ([^[:space:]]+)$/\1/p' .github/workflows/build-release.yml
+          )
+          if [[ "${#expected_targets[@]}" -eq 0 ]]; then
+            echo "::error::Could not determine expected build targets from .github/workflows/build-release.yml." >&2
+            exit 1
+          fi
+          expected_targets_json="$(printf '%s\n' "${expected_targets[@]}" | jq -R . | jq -s .)"
+
+          jobs_json="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$DRY_RUN_ID/attempts/$run_attempt/jobs?per_page=100" --jq '.jobs[]' | jq -s '.')"
+
+          if ! jq -e \
+            --argjson expected_targets "$expected_targets_json" \
+            --arg attempt "$run_attempt" \
+            --arg run_head_sha "$run_head_sha" '
+            . as $jobs |
+            ([ "authorize / authorize", "resolve release revision" ] + ($expected_targets | map("preview_assets / build " + .))) as $required_success |
+            [ "upload_assets", "attest release assets", "publish packages and release" ] as $required_skipped |
+            ($expected_targets | (length > 0) and ((unique | length) == length)) and
+            ($jobs | type == "array" and length == (($required_success | length) + ($required_skipped | length))) and
+            ($jobs | all(
+              .status == "completed" and
+              .run_attempt == ($attempt | tonumber) and
+              .head_sha == $run_head_sha and
+              (.conclusion == "success" or .conclusion == "skipped")
+            )) and
+            ($required_success | all(. as $name |
+              ([ $jobs[] | select(.name == $name and .conclusion == "success") ] | length) == 1
+            )) and
+            ($required_skipped | all(. as $name |
+              ([ $jobs[] | select(.name == $name and .conclusion == "skipped") ] | length) == 1
+            )) and
+            ([ $jobs[] | select(.conclusion == "success") ] | length) == (2 + ($expected_targets | length))
+          ' <<<"$jobs_json" >/dev/null; then
+            echo "::error::Dry run $DRY_RUN_ID attempt $run_attempt jobs did not satisfy the full dry-run matrix and skipped-privileged-job checks." >&2
+            exit 1
+          fi
+
+          echo "Verified completed publish dry run $DRY_RUN_ID (attempt $run_attempt) for $RELEASE_TAG @ $RELEASE_SHA."
+        shell: bash
+
       - name: dispatch publish dry run for the release tree
+        if: inputs.dry_run_id == ''
         env:
           # See the create job: GITHUB_TOKEN dispatches start as
           # `startup_failure`. Dispatch as the release PAT actor.
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
+          RELEASE_TAG: ${{ steps.release_target.outputs.tag }}
         run: |
           set -euo pipefail
           # Run the publish dry run against the exact merge commit being
           # tagged. If it fails, the release stops here: no tag, no draft
           # release, no registry publish.
           #
-          # `publish.yml` builds release binaries only for a `v*` tag, so a
-          # release that also carries an `abi/v*` target must dispatch with the
-          # `v*` one or the dry run skips every build and passes hollow.
-          release_tag="$(monochange step release-record --from HEAD --format json \
-            | jq -r '[.record.release_targets[] | select(.tag == true)] | sort_by(.tag_name | startswith("v") | not) | first | .tag_name // empty')"
-          if [ -z "$release_tag" ]; then
-            echo "::error::Could not determine the release tag for the dry run." >&2
-            exit 1
-          fi
           # Load the workflow from main, while building this immutable commit.
-          release_sha="$(git rev-parse HEAD)"
+          release_tag="$RELEASE_TAG"
+          release_sha="$RELEASE_SHA"
           gh workflow run publish.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref main \
@@ -268,17 +536,19 @@ jobs:
       - name: create release tags
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
         run: |
           set -euo pipefail
-          monochange --log-level=debug step tag-release --from HEAD --push=true --format json | tee /tmp/tag-report.json
+          monochange --log-level=debug step tag-release --from "$RELEASE_SHA" --push=true --format json | tee /tmp/tag-report.json
         shell: bash
 
       - name: create draft releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
         run: |
           set -euo pipefail
-          monochange --log-level=debug step publish-release --from-ref="HEAD" --draft --format json
+          monochange --log-level=debug step publish-release --from-ref="$RELEASE_SHA" --draft --format json
         shell: bash
 
       # A tag pushed with GITHUB_TOKEN does not trigger another workflow. Use
@@ -289,10 +559,11 @@ jobs:
           # GITHUB_TOKEN dispatches start as `startup_failure`, so publish
           # must be dispatched as the release PAT actor.
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
         run: |
           set -euo pipefail
           release_record="$RUNNER_TEMP/release-record.json"
-          monochange step release-record --from HEAD --format json > "$release_record"
+          monochange step release-record --from "$RELEASE_SHA" --format json > "$release_record"
 
           mapfile -t release_tags < <(
             jq -r '.record.release_targets[] | select(.tag == true) | .tag_name' "$release_record"
@@ -337,7 +608,7 @@ jobs:
                 --repo "$GITHUB_REPOSITORY" \
                 --ref main \
                 --field "tag=$tag" \
-                --field "checkout_ref=$(git rev-parse HEAD)"
+                --field "checkout_ref=$RELEASE_SHA"
             fi
           done
         shell: bash
@@ -345,7 +616,8 @@ jobs:
       - name: comment on released issues
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
         run: |
           set -euo pipefail
-          monochange --log-level=debug step comment-released-issues --from-ref="HEAD" --auto-close-issues
+          monochange --log-level=debug step comment-released-issues --from-ref="$RELEASE_SHA" --auto-close-issues
         shell: bash
