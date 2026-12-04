@@ -126,6 +126,36 @@ pub enum ProgramAddress {
 	DeclaredId,
 }
 
+/// How a deployment specifies its upgrade authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpgradeAuthority {
+	/// A local 64-byte Solana keypair JSON file (EOA signer).
+	Keypair(PathBuf),
+	/// A base58 public key address (for example an off-curve PDA multisig or
+	/// governance vault) with no private key file on disk.
+	Address(String),
+}
+
+impl UpgradeAuthority {
+	/// Parse `--upgrade-authority`: an existing path is treated as a keypair
+	/// file, a bare valid base58 Solana address without an existing file is
+	/// treated as an address-only authority (such as a PDA), and everything else
+	/// falls through as a keypair path so missing-file diagnostics stay clear.
+	#[must_use]
+	pub fn from_cli_arg(value: &str) -> Self {
+		let path = Path::new(value);
+		if path.exists() {
+			return Self::Keypair(path.to_path_buf());
+		}
+
+		if value.parse::<solana_address::Address>().is_ok() {
+			return Self::Address(value.to_owned());
+		}
+
+		Self::Keypair(path.to_path_buf())
+	}
+}
+
 /// Inputs used to resolve a deployment plan.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeploymentRequest {
@@ -135,12 +165,15 @@ pub struct DeploymentRequest {
 	pub program: Option<PathBuf>,
 	/// Source of the program address.
 	pub program_address: ProgramAddress,
-	/// Required upgrade-authority keypair.
-	pub upgrade_authority: PathBuf,
+	/// Upgrade-authority keypair file or bare base58 public key address.
+	pub upgrade_authority: UpgradeAuthority,
 	/// Required deployment fee-payer keypair.
 	pub payer: PathBuf,
 	/// Explicit cluster or RPC target.
 	pub target: DeploymentTarget,
+	/// Stage the artifact in a program buffer (`solana program write-buffer`)
+	/// instead of invoking `solana program deploy` directly.
+	pub buffer_only: bool,
 	/// Operator-supplied command that replaces `solana program deploy`.
 	pub remote_command: Option<String>,
 }
@@ -165,6 +198,8 @@ pub struct DeploymentPlan {
 	program: String,
 	program_keypair: Option<String>,
 	upgrade_authority: String,
+	upgrade_authority_is_address: bool,
+	buffer_only: bool,
 	payer: String,
 	program_id: String,
 	target: ResolvedTarget,
@@ -227,11 +262,24 @@ impl DeploymentInputSnapshot {
 			}
 			None => None,
 		};
-		let upgrade_authority_path = snapshot_input(
-			Path::new(plan.upgrade_authority()),
-			&directory.path().join("upgrade-authority.json"),
-			"upgrade authority",
-		)?;
+		let (upgrade_authority_snapshot, authority_digest) = if plan.upgrade_authority_is_address {
+			(
+				plan.upgrade_authority().to_owned(),
+				Sha256::digest(plan.upgrade_authority().as_bytes()).into(),
+			)
+		} else {
+			let upgrade_authority_path = snapshot_input(
+				Path::new(plan.upgrade_authority()),
+				&directory.path().join("upgrade-authority.json"),
+				"upgrade authority",
+			)?;
+			protect_snapshot_keypair(&upgrade_authority_path, "upgrade authority")?;
+			validate_keypair(&upgrade_authority_path, "upgrade authority")?;
+			(
+				path_string(&upgrade_authority_path, "upgrade authority snapshot")?,
+				file_digest(&upgrade_authority_path, "upgrade authority")?,
+			)
+		};
 		let payer_path = snapshot_input(
 			Path::new(plan.payer()),
 			&directory.path().join("payer.json"),
@@ -240,16 +288,14 @@ impl DeploymentInputSnapshot {
 		if let Some(path) = &program_keypair_path {
 			protect_snapshot_keypair(path, "program keypair")?;
 		}
-		protect_snapshot_keypair(&upgrade_authority_path, "upgrade authority")?;
 		protect_snapshot_keypair(&payer_path, "fee payer")?;
 
 		let program_keypair = ProgramKeypairFile::read_optional(program_keypair_path.as_deref())?;
-		validate_keypair(&upgrade_authority_path, "upgrade authority")?;
 		validate_keypair(&payer_path, "fee payer")?;
 		let fingerprint = InputFingerprint {
 			program: file_digest(&program_path, "program")?,
 			program_keypair: program_keypair.as_ref().map(|keypair| keypair.digest),
-			upgrade_authority: file_digest(&upgrade_authority_path, "upgrade authority")?,
+			upgrade_authority: authority_digest,
 			payer: file_digest(&payer_path, "fee payer")?,
 		};
 		let keypair_program_id = program_keypair
@@ -266,7 +312,7 @@ impl DeploymentInputSnapshot {
 		Ok(Self {
 			program: path_string(&program_path, "program snapshot")?,
 			program_keypair: program_keypair_snapshot,
-			upgrade_authority: path_string(&upgrade_authority_path, "upgrade authority snapshot")?,
+			upgrade_authority: upgrade_authority_snapshot,
 			payer: path_string(&payer_path, "fee payer snapshot")?,
 			_directory: directory,
 		})
@@ -285,6 +331,9 @@ impl DeploymentInputSnapshot {
 					cluster: &plan.target.cluster,
 				};
 				override_command(&facts, command)
+			}
+			None if plan.buffer_only => {
+				write_buffer_command(&self.program, &self.payer, plan.rpc_url())
 			}
 			None => {
 				deploy_command(
@@ -320,6 +369,8 @@ struct SerializableDeploymentPlan<'a> {
 	program: &'a str,
 	program_keypair: Option<&'a str>,
 	upgrade_authority: &'a str,
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	buffer_only: bool,
 	payer: &'a str,
 	program_id: &'a str,
 	cluster: &'a str,
@@ -327,6 +378,8 @@ struct SerializableDeploymentPlan<'a> {
 	is_local: bool,
 	requires_mainnet_acknowledgement: bool,
 	commands: Vec<CommandPlan>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	handoff_command: Option<CommandPlan>,
 	#[serde(skip_serializing_if = "<[String]>::is_empty")]
 	warnings: &'a [String],
 }
@@ -348,6 +401,7 @@ impl fmt::Debug for DeploymentPlan {
 			.field("program", &self.program())
 			.field("program_keypair", &self.program_keypair())
 			.field("upgrade_authority", &self.upgrade_authority())
+			.field("buffer_only", &self.buffer_only())
 			.field("payer", &self.payer())
 			.field("program_id", &self.program_id())
 			.field("cluster", &self.cluster())
@@ -388,10 +442,17 @@ impl DeploymentPlan {
 		self.program_keypair.as_deref()
 	}
 
-	/// Keypair authorized to upgrade the program.
+	/// Keypair path or base58 public key authorized to upgrade the program.
 	#[must_use]
 	pub fn upgrade_authority(&self) -> &str {
 		&self.upgrade_authority
+	}
+
+	/// Whether this plan stages a program buffer (`--buffer-only`) instead of
+	/// invoking `solana program deploy` directly.
+	#[must_use]
+	pub const fn buffer_only(&self) -> bool {
+		self.buffer_only
 	}
 
 	/// Keypair that pays deployment transaction fees.
@@ -447,6 +508,20 @@ impl DeploymentPlan {
 		}
 	}
 
+	/// Follow-up authority transfer command template for `--buffer-only` plans.
+	#[must_use]
+	pub fn handoff_command(&self) -> Option<CommandPlan> {
+		if !self.buffer_only {
+			return None;
+		}
+
+		Some(set_buffer_authority_handoff_command(
+			self.upgrade_authority(),
+			self.payer(),
+			self.rpc_url(),
+		))
+	}
+
 	/// Exact modeled command derived from the validated plan state.
 	#[must_use]
 	pub fn commands(&self) -> Vec<CommandPlan> {
@@ -462,6 +537,9 @@ impl DeploymentPlan {
 					cluster: &self.target.cluster,
 				};
 				override_command(&facts, command)
+			}
+			None if self.buffer_only => {
+				write_buffer_command(self.program(), self.payer(), self.rpc_url())
 			}
 			None => {
 				deploy_command(
@@ -508,6 +586,7 @@ impl DeploymentPlan {
 			program: self.program(),
 			program_keypair: self.program_keypair(),
 			upgrade_authority: self.upgrade_authority(),
+			buffer_only: self.buffer_only(),
 			payer: self.payer(),
 			program_id: self.program_id(),
 			cluster: self.cluster(),
@@ -515,6 +594,7 @@ impl DeploymentPlan {
 			is_local: self.is_local(),
 			requires_mainnet_acknowledgement: self.requires_mainnet_acknowledgement(),
 			commands: self.commands(),
+			handoff_command: self.handoff_command(),
 			warnings: &self.warnings,
 		}
 	}
@@ -522,17 +602,22 @@ impl DeploymentPlan {
 	fn revalidate(&self) -> Result<(), DeployError> {
 		let program = Path::new(self.program());
 		let program_keypair = self.program_keypair().map(Path::new);
-		let upgrade_authority = Path::new(self.upgrade_authority());
 		let payer = Path::new(self.payer());
 		canonical_file(program, "program", None)?;
 		if let Some(program_keypair) = program_keypair {
 			canonical_file(program_keypair, "program keypair", Some("program keypair"))?;
 		}
-		canonical_file(
-			upgrade_authority,
-			"upgrade authority",
-			Some("upgrade authority"),
-		)?;
+		let upgrade_authority_digest = if self.upgrade_authority_is_address {
+			Sha256::digest(self.upgrade_authority().as_bytes()).into()
+		} else {
+			let upgrade_authority = Path::new(self.upgrade_authority());
+			canonical_file(
+				upgrade_authority,
+				"upgrade authority",
+				Some("upgrade authority"),
+			)?;
+			file_digest(upgrade_authority, "upgrade authority")?
+		};
 		canonical_file(payer, "fee payer", Some("fee payer"))?;
 		let current_program_id =
 			crate::generate_idl(Path::new(&self.program_dir), Some(&self.library_name))
@@ -548,7 +633,7 @@ impl DeploymentPlan {
 		let fingerprint = InputFingerprint {
 			program: file_digest(program, "program")?,
 			program_keypair: program_keypair.as_ref().map(|keypair| keypair.digest),
-			upgrade_authority: file_digest(upgrade_authority, "upgrade authority")?,
+			upgrade_authority: upgrade_authority_digest,
 			payer: file_digest(payer, "fee payer")?,
 		};
 
@@ -623,6 +708,17 @@ impl DeploymentPlan {
 				output.push_str(&diagnostic_quote(&arg));
 			}
 
+			output.push('\n');
+		}
+
+		if let Some(handoff) = self.handoff_command() {
+			output.push_str("  Next step (transfer buffer authority before governance upgrade):\n");
+			output.push_str("    ");
+			output.push_str(&diagnostic_quote(&handoff.program));
+			for arg in handoff.args {
+				output.push(' ');
+				output.push_str(&diagnostic_quote(&arg));
+			}
 			output.push('\n');
 		}
 
@@ -847,6 +943,13 @@ pub enum DeployError {
 	#[error("{program:?} exited unsuccessfully with status {status}")]
 	CommandFailed { program: String, status: String },
 
+	/// A bare public key upgrade authority cannot sign `solana program deploy`.
+	#[error(
+		"bare public key upgrade authority `{authority}` requires `--buffer-only` (or \
+		 `--remote-command`); `solana program deploy` requires a local signing keypair"
+	)]
+	AddressAuthorityRequiresBufferOnly { authority: String },
+
 	/// The project-aware SBF build failed before deployment planning.
 	#[error("deployment build failed: {0}")]
 	Build(#[from] crate::build::BuildError),
@@ -997,11 +1100,34 @@ fn prepare_deployment_with(
 		}
 		ProgramAddress::DeclaredId => None,
 	};
-	let upgrade_authority_path = canonical_file(
-		&request.upgrade_authority,
-		"upgrade authority",
-		Some("upgrade authority"),
-	)?;
+	let (upgrade_authority, upgrade_authority_is_address, authority_pubkey, authority_digest) =
+		match &request.upgrade_authority {
+			UpgradeAuthority::Keypair(path) => {
+				let authority_path =
+					canonical_file(path, "upgrade authority", Some("upgrade authority"))?;
+				let authority_str = path_string(&authority_path, "upgrade authority")?;
+				let (authority_bytes, authority_digest) =
+					read_keypair_with_digest(&authority_path, "upgrade authority")?;
+				let mut pubkey = [0u8; 32];
+				pubkey.copy_from_slice(&authority_bytes[32..64]);
+				(authority_str, false, pubkey, authority_digest)
+			}
+			UpgradeAuthority::Address(address) => {
+				if !request.buffer_only && request.remote_command.is_none() {
+					return Err(DeployError::AddressAuthorityRequiresBufferOnly {
+						authority: address.clone(),
+					});
+				}
+				let parsed: solana_address::Address = address.parse().map_err(|_| {
+					DeployError::InvalidFile {
+						kind: "upgrade authority",
+						path: PathBuf::from(address),
+					}
+				})?;
+				let digest: [u8; 32] = Sha256::digest(address.as_bytes()).into();
+				(address.clone(), true, parsed.to_bytes(), digest)
+			}
+		};
 	let payer_path = canonical_file(&request.payer, "fee payer", Some("fee payer"))?;
 	let declared_program_id =
 		crate::generate_idl(&project.program_dir, Some(&project.library_name))
@@ -1029,21 +1155,27 @@ fn prepare_deployment_with(
 		Some(path) => Some(path_string(path, "program keypair")?),
 		None => None,
 	};
-	let upgrade_authority = path_string(&upgrade_authority_path, "upgrade authority")?;
 	let payer = path_string(&payer_path, "fee payer")?;
 	let project_root = path_string(&project.root, "project root")?;
 	let program_dir = path_string(&project.program_dir, "program directory")?;
-	let (authority_bytes, authority_digest) =
-		read_keypair_with_digest(&upgrade_authority_path, "upgrade authority")?;
 	let input_fingerprint = InputFingerprint {
 		program: file_digest(&program_path, "program")?,
 		program_keypair: program_keypair_file.map(|keypair| keypair.digest),
 		upgrade_authority: authority_digest,
 		payer: file_digest(&payer_path, "fee payer")?,
 	};
-	let mut warnings = deployment_warnings(&program_path, &authority_bytes, &declared_program_id);
+	let mut warnings =
+		deployment_warnings_for_pubkey(&program_path, &authority_pubkey, &declared_program_id);
 	// Every local input is valid before anything is sent to the endpoint.
 	warnings.extend(target.identify(probe));
+	if target.policy == TargetPolicy::MainnetOrUnknown && is_on_curve_ed25519(&authority_pubkey) {
+		warnings.push(
+			"upgrade authority is an on-curve Ed25519 key; for post-quantum resilience on \
+			 mainnet, prefer an off-curve PDA multisig or governance authority and stage upgrades \
+			 with --buffer-only"
+				.to_owned(),
+		);
+	}
 
 	Ok(DeploymentPlan {
 		remote_command: request.remote_command.clone(),
@@ -1053,6 +1185,8 @@ fn prepare_deployment_with(
 		program,
 		program_keypair,
 		upgrade_authority,
+		upgrade_authority_is_address,
+		buffer_only: request.buffer_only,
 		payer,
 		program_id: declared_program_id,
 		target,
@@ -1061,10 +1195,28 @@ fn prepare_deployment_with(
 	})
 }
 
+/// Returns `true` when `pubkey_bytes` is a valid on-curve Ed25519 point (EOA)
+/// rather than an off-curve PDA.
+#[must_use]
+pub fn is_on_curve_ed25519(pubkey_bytes: &[u8; 32]) -> bool {
+	solana_address::Address::new_from_array(*pubkey_bytes).is_on_curve()
+}
+
 /// Plan-time findings that are legal but almost always a mistake.
+#[cfg(test)]
 fn deployment_warnings(program: &Path, upgrade_authority: &[u8], program_id: &str) -> Vec<String> {
+	let mut pubkey = [0u8; 32];
+	pubkey.copy_from_slice(&upgrade_authority[32..64]);
+	deployment_warnings_for_pubkey(program, &pubkey, program_id)
+}
+
+fn deployment_warnings_for_pubkey(
+	program: &Path,
+	authority_pubkey: &[u8; 32],
+	program_id: &str,
+) -> Vec<String> {
 	let mut warnings = Vec::new();
-	if bs58::encode(&upgrade_authority[32..]).into_string() == program_id {
+	if bs58::encode(authority_pubkey).into_string() == program_id {
 		warnings.push(
 			"the program keypair is also the upgrade authority, so anyone holding the program \
 			 keypair can upgrade the program; use a separate authority"
@@ -1100,6 +1252,63 @@ fn build_deployment_program_with(
 	build: impl FnOnce(&Path) -> Result<crate::build::BuildOutput, crate::build::BuildError>,
 ) -> Result<(), DeployError> {
 	build(project).map(|_| ()).map_err(DeployError::Build)
+}
+
+/// The `solana program write-buffer` command used by `--buffer-only` plans.
+///
+/// The fee payer signs chunk writes as temporary buffer authority; the operator
+/// then transfers buffer authority to the PDA or governance vault via
+/// [`set_buffer_authority_handoff_command`].
+fn write_buffer_command(program: &str, payer: &str, rpc_url: &str) -> CommandPlan {
+	CommandPlan {
+		program: "solana".to_owned(),
+		args: vec![
+			"program".to_owned(),
+			"write-buffer".to_owned(),
+			program.to_owned(),
+			"--buffer-authority".to_owned(),
+			payer.to_owned(),
+			"--fee-payer".to_owned(),
+			payer.to_owned(),
+			"--url".to_owned(),
+			rpc_url.to_owned(),
+			"--keypair".to_owned(),
+			payer.to_owned(),
+			"--commitment".to_owned(),
+			"finalized".to_owned(),
+		],
+		env: Vec::new(),
+	}
+}
+
+/// Follow-up command template transferring buffer authority to the target
+/// PDA multisig or governance upgrade authority.
+fn set_buffer_authority_handoff_command(
+	upgrade_authority: &str,
+	payer: &str,
+	rpc_url: &str,
+) -> CommandPlan {
+	CommandPlan {
+		program: "solana".to_owned(),
+		args: vec![
+			"program".to_owned(),
+			"set-buffer-authority".to_owned(),
+			"<BUFFER_PUBKEY>".to_owned(),
+			"--new-buffer-authority".to_owned(),
+			upgrade_authority.to_owned(),
+			"--buffer-authority".to_owned(),
+			payer.to_owned(),
+			"--fee-payer".to_owned(),
+			payer.to_owned(),
+			"--url".to_owned(),
+			rpc_url.to_owned(),
+			"--keypair".to_owned(),
+			payer.to_owned(),
+			"--commitment".to_owned(),
+			"finalized".to_owned(),
+		],
+		env: Vec::new(),
+	}
 }
 
 /// The `solana program deploy` command. `program_id` is the program keypair
@@ -1908,9 +2117,10 @@ mod tests {
 				project: self.root.clone(),
 				program: None,
 				program_address: ProgramAddress::ConventionalKeypair,
-				upgrade_authority: self.authority.clone(),
+				upgrade_authority: UpgradeAuthority::Keypair(self.authority.clone()),
 				payer: self.payer.clone(),
 				target,
+				buffer_only: false,
 			}
 		}
 	}
@@ -3442,6 +3652,188 @@ mod tests {
 
 	fn path(path: &Path) -> String {
 		path.to_string_lossy().into_owned()
+	}
+
+	#[test]
+	fn pda_upgrade_authority_buffer_only_and_mainnet_eoa_warning() {
+		let fixture = Fixture::new();
+		let loader =
+			solana_address::Address::from_str_const("BPFLoaderUpgradeab1e11111111111111111111111");
+		let (pda_authority, _) =
+			solana_address::Address::find_program_address(&[b"pq-governance"], &loader);
+		assert!(!is_on_curve_ed25519(pda_authority.as_array()));
+
+		// `UpgradeAuthority::from_cli_arg` distinguishes existing keypair files,
+		// bare base58 pubkeys, and missing paths.
+		assert_eq!(
+			UpgradeAuthority::from_cli_arg(&path(&fixture.authority)),
+			UpgradeAuthority::Keypair(fixture.authority.clone())
+		);
+		assert_eq!(
+			UpgradeAuthority::from_cli_arg(&pda_authority.to_string()),
+			UpgradeAuthority::Address(pda_authority.to_string())
+		);
+		assert_eq!(
+			UpgradeAuthority::from_cli_arg("/nonexistent/authority.json"),
+			UpgradeAuthority::Keypair(PathBuf::from("/nonexistent/authority.json"))
+		);
+
+		// Bare pubkey without --buffer-only or --remote-command is rejected cleanly.
+		let missing_buffer_only = DeploymentRequest {
+			upgrade_authority: UpgradeAuthority::Address(pda_authority.to_string()),
+			buffer_only: false,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta))
+		};
+		assert!(matches!(
+			prepare_deployment(&missing_buffer_only),
+			Err(DeployError::AddressAuthorityRequiresBufferOnly { .. })
+		));
+
+		// Off-curve PDA + --buffer-only plans `write-buffer` + handoff without an EOA warning.
+		let pda_buffer_plan = prepare_deployment(&DeploymentRequest {
+			upgrade_authority: UpgradeAuthority::Address(pda_authority.to_string()),
+			buffer_only: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta))
+		})
+		.unwrap_or_else(|error| panic!("PDA buffer plan should succeed: {error}"));
+		assert!(pda_buffer_plan.buffer_only());
+		assert!(format!("{pda_buffer_plan:?}").contains("buffer_only: true"));
+		let write_cmd = &pda_buffer_plan.commands()[0];
+		assert_eq!(write_cmd.program, "solana");
+		assert_eq!(
+			write_cmd.args,
+			vec![
+				"program",
+				"write-buffer",
+				pda_buffer_plan.program(),
+				"--buffer-authority",
+				pda_buffer_plan.payer(),
+				"--fee-payer",
+				pda_buffer_plan.payer(),
+				"--url",
+				pda_buffer_plan.rpc_url(),
+				"--keypair",
+				pda_buffer_plan.payer(),
+				"--commitment",
+				"finalized",
+			]
+		);
+		let handoff = pda_buffer_plan
+			.handoff_command()
+			.expect("buffer-only plans include a handoff command");
+		assert_eq!(handoff.program, "solana");
+		assert_eq!(
+			handoff.args,
+			vec![
+				"program",
+				"set-buffer-authority",
+				"<BUFFER_PUBKEY>",
+				"--new-buffer-authority",
+				&pda_authority.to_string(),
+				"--buffer-authority",
+				pda_buffer_plan.payer(),
+				"--fee-payer",
+				pda_buffer_plan.payer(),
+				"--url",
+				pda_buffer_plan.rpc_url(),
+				"--keypair",
+				pda_buffer_plan.payer(),
+				"--commitment",
+				"finalized",
+			]
+		);
+		assert!(
+			!pda_buffer_plan
+				.warnings
+				.iter()
+				.any(|warning| warning.contains("on-curve Ed25519")),
+			"off-curve PDA must not trigger EOA warning: {:?}",
+			pda_buffer_plan.warnings
+		);
+		let text = pda_buffer_plan.render_text();
+		assert!(text.contains("write-buffer"));
+		assert!(text.contains("set-buffer-authority"));
+		let json_value = serde_json::to_value(&pda_buffer_plan)
+			.unwrap_or_else(|error| panic!("serialize plan: {error}"));
+		assert_eq!(json_value["buffer_only"], true);
+		assert_eq!(
+			json_value["handoff_command"]["args"][1],
+			"set-buffer-authority"
+		);
+
+		// Executing the approved buffer-only plan captures inputs without reading a keypair file
+		// for the address authority and runs `write-buffer`.
+		let mut runner = FakeRunner::default();
+		let mut confirmer = FakeConfirmer {
+			confirmed: Ok(true),
+			prompts: Vec::new(),
+		};
+		let approved = approve_deployment(&pda_buffer_plan, true, true, &mut confirmer)
+			.unwrap_or_else(|error| panic!("approve PDA buffer plan: {error}"));
+		approved
+			.execute(&mut runner)
+			.unwrap_or_else(|error| panic!("execute PDA buffer plan: {error}"));
+		assert_eq!(runner.calls.len(), 1);
+		assert_eq!(runner.calls[0].1[1], "write-buffer");
+
+		// Bare pubkey with --remote-command is allowed without --buffer-only.
+		let pda_remote_plan = prepare_deployment(&DeploymentRequest {
+			upgrade_authority: UpgradeAuthority::Address(pda_authority.to_string()),
+			buffer_only: false,
+			remote_command: Some("echo remote-upgrade".to_owned()),
+			..fixture.request(DeploymentTarget::Cluster(Cluster::Devnet))
+		})
+		.unwrap_or_else(|error| panic!("PDA remote plan should succeed: {error}"));
+		assert!(!pda_remote_plan.buffer_only());
+		assert!(pda_remote_plan.handoff_command().is_none());
+
+		// Mainnet with an on-curve Ed25519 keypair emits the post-quantum EOA warning,
+		// while Devnet does not.
+		let authority_bytes = read_keypair_with_digest(&fixture.authority, "upgrade authority")
+			.unwrap()
+			.0;
+		let mut authority_pubkey = [0u8; 32];
+		authority_pubkey.copy_from_slice(&authority_bytes[32..64]);
+		assert!(is_on_curve_ed25519(&authority_pubkey));
+
+		let eoa_mainnet =
+			prepare_deployment(&fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta)))
+				.unwrap_or_else(|error| panic!("mainnet EOA plan: {error}"));
+		assert!(
+			eoa_mainnet
+				.warnings
+				.iter()
+				.any(|warning| warning.contains("on-curve Ed25519")),
+			"mainnet on-curve EOA should emit post-quantum warning: {:?}",
+			eoa_mainnet.warnings
+		);
+		assert!(eoa_mainnet.handoff_command().is_none());
+
+		let eoa_devnet =
+			prepare_deployment(&fixture.request(DeploymentTarget::Cluster(Cluster::Devnet)))
+				.unwrap_or_else(|error| panic!("devnet EOA plan: {error}"));
+		assert!(
+			!eoa_devnet
+				.warnings
+				.iter()
+				.any(|warning| warning.contains("on-curve Ed25519")),
+			"devnet EOA should not trigger mainnet post-quantum warning: {:?}",
+			eoa_devnet.warnings
+		);
+
+		// Invalid bare address returns InvalidFile even with --buffer-only.
+		let failing = DeploymentRequest {
+			upgrade_authority: UpgradeAuthority::Address("not-a-pubkey".to_owned()),
+			buffer_only: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::Devnet))
+		};
+		assert!(matches!(
+			prepare_deployment(&failing),
+			Err(DeployError::InvalidFile {
+				kind: "upgrade authority",
+				..
+			})
+		));
 	}
 }
 

@@ -28,8 +28,22 @@ pub(super) fn verify(plan: &DeploymentPlan) -> Result<(), DeployError> {
 		.map_err(|_| PublicationUnverified("invalid program address"))?;
 	let loader = Address::from_str_const(LOADER);
 	let (programdata, _) = Address::find_program_address(&[program.as_ref()], &loader);
-	let (authority, authority_digest) =
-		super::read_keypair_with_digest(Path::new(plan.upgrade_authority()), "upgrade authority")?;
+	let (authority_pubkey, authority_digest) = if plan.upgrade_authority_is_address {
+		let parsed = Address::from_str(plan.upgrade_authority())
+			.map_err(|_| PublicationUnverified("invalid upgrade authority address"))?;
+		(
+			parsed.to_bytes(),
+			<[u8; 32]>::from(Sha256::digest(plan.upgrade_authority().as_bytes())),
+		)
+	} else {
+		let (authority, authority_digest) = super::read_keypair_with_digest(
+			Path::new(plan.upgrade_authority()),
+			"upgrade authority",
+		)?;
+		let mut pubkey = [0u8; 32];
+		pubkey.copy_from_slice(&authority[32..64]);
+		(pubkey, authority_digest)
+	};
 	let approved_artifact = std::fs::read(plan.program())
 		.map_err(|_| PublicationUnverified("could not read the approved artifact"))?;
 	let artifact_len = approved_artifact.len();
@@ -88,7 +102,7 @@ pub(super) fn verify(plan: &DeploymentPlan) -> Result<(), DeployError> {
 		|| data.len() < PROGRAMDATA_HEADER_BYTES
 		|| data[..4] != 3_u32.to_le_bytes()
 		|| data[12] != 1
-		|| data[13..PROGRAMDATA_HEADER_BYTES] != authority[32..]
+		|| data[13..PROGRAMDATA_HEADER_BYTES] != authority_pubkey
 	{
 		return Err(PublicationUnverified(
 			"ProgramData loader state or upgrade authority does not match",

@@ -52,6 +52,8 @@ fn fixture() -> (tempfile::TempDir, DeploymentPlan, Value) {
 		program: program_path.to_str().unwrap().to_owned(),
 		program_keypair: None,
 		upgrade_authority: authority_path.to_str().unwrap().to_owned(),
+		upgrade_authority_is_address: false,
+		buffer_only: false,
 		payer: String::new(),
 		program_id: program.to_string(),
 		target: ResolvedTarget::resolve(&super::super::DeploymentTarget::from_cluster_arg(
@@ -384,4 +386,26 @@ fn pins_named_cluster_genesis_and_rejects_unreadable_inputs() {
 	assert!(plan.verify_publication().is_err());
 	plan.program_id = "invalid".to_owned();
 	assert!(plan.verify_publication().is_err());
+
+	// Address-only upgrade authority resolves directly from its base58 pubkey.
+	let (_temp_addr, mut addr_plan, accounts) = fixture();
+	let authority_bytes = super::super::read_keypair_with_digest(
+		std::path::Path::new(addr_plan.upgrade_authority()),
+		"upgrade authority",
+	)
+	.unwrap()
+	.0;
+	let authority_addr = bs58::encode(&authority_bytes[32..64]).into_string();
+	addr_plan.upgrade_authority_is_address = true;
+	addr_plan.upgrade_authority = authority_addr.clone();
+	addr_plan.input_fingerprint.upgrade_authority =
+		Sha256::digest(authority_addr.as_bytes()).into();
+	let server = server(accounts);
+	addr_plan.target.rpc_url = server.url.clone();
+	addr_plan
+		.verify_publication()
+		.expect("address-only authority publication should verify");
+
+	addr_plan.upgrade_authority = "not-a-pubkey".to_owned();
+	assert!(addr_plan.verify_publication().is_err());
 }
