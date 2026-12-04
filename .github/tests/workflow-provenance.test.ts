@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+	copyFileSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -11,9 +13,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { createManifest } from "../../scripts/release-assets.ts";
+
 const MAIN = "a".repeat(40);
 const RELEASE = "b".repeat(40);
 const UNMERGED = "c".repeat(40);
+const OLDER_RELEASE = "d".repeat(40);
 
 /** Run the actual checkout-free workflow scripts with only GitHub's API replaced. */
 function runStep(
@@ -402,6 +407,7 @@ type GhCallRecord = {
 	cmd: string;
 	args?: string[];
 	endpoint?: string;
+	paginate?: boolean;
 	slurp?: boolean;
 	jqExpr?: string;
 	tag?: string;
@@ -416,10 +422,18 @@ type ReleasePrStepOptions = {
 		jobs: Array<Record<string, unknown>>;
 		total_count?: number;
 	}>;
+	jobPagesByAttempt?: Record<
+		number,
+		Array<{
+			jobs: Array<Record<string, unknown>>;
+			total_count?: number;
+		}>
+	>;
 	rawJobPagesJson?: unknown;
 	resolveJobLog?: string;
 	resolveJobLogExitCode?: number;
 	releaseRecordJson?: unknown;
+	releaseRecordsByFrom?: Record<string, unknown>;
 	publishReleasePlanJson?: unknown;
 	tagCommits?: Record<string, string | string[]>;
 	releasesByTag?: Record<string, MockReleaseState>;
@@ -621,6 +635,17 @@ function runReleasePrStep(
 			? options.rawJobPagesJson
 			: normalizeJobPages(options.jobPages ?? [{ jobs: makeDryRunJobs() }]),
 	);
+	const jobPagesByAttemptFixture = writeFixture(
+		"job-pages-by-attempt.json",
+		Object.fromEntries(
+			Object.entries(options.jobPagesByAttempt ?? {}).map((
+				[attempt, pages],
+			) => [
+				attempt,
+				normalizeJobPages(pages),
+			]),
+		),
+	);
 	const resolveJobLogFixture = join(root, "resolve-job.log");
 	writeFileSync(
 		resolveJobLogFixture,
@@ -633,6 +658,10 @@ function runReleasePrStep(
 	const releaseRecordFixture = writeFixture(
 		"release-record.json",
 		options.releaseRecordJson ?? makeReleaseRecord(),
+	);
+	const releaseRecordsByFromFixture = writeFixture(
+		"release-records-by-from.json",
+		options.releaseRecordsByFrom ?? {},
 	);
 	const publishReleasePlanFixture = writeFixture(
 		"publish-release-plan.json",
@@ -669,10 +698,14 @@ const recordGh = (entry) => {
 if (args[0] === "api") {
   let endpoint = "";
   let jqExpr = "";
+  let paginate = false;
   let slurp = false;
   for (let i = 1; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--paginate") continue;
+    if (arg === "--paginate") {
+      paginate = true;
+      continue;
+    }
     if (arg === "--slurp") {
       slurp = true;
       continue;
@@ -687,7 +720,7 @@ if (args[0] === "api") {
     }
   }
   appendFileSync(process.env.API_LOG, endpoint + "\\n");
-  recordGh({ cmd: "api", endpoint, slurp, jqExpr });
+  recordGh({ cmd: "api", endpoint, paginate, slurp, jqExpr });
   if (process.env.API_FAILURE === "true") process.exit(1);
 
   if (endpoint.includes("/compare/")) {
@@ -703,18 +736,39 @@ if (args[0] === "api") {
     console.log(readFileSync(process.env.WORKFLOW_FIXTURE, "utf8"));
   } else if (/^repos\\/pina-rs\\/pina\\/actions\\/runs\\/[0-9]+$/.test(endpoint)) {
     console.log(readFileSync(process.env.RUN_FIXTURE, "utf8"));
-  } else if (/^repos\\/pina-rs\\/pina\\/actions\\/runs\\/[0-9]+\\/attempts\\/[0-9]+\\/jobs(\\?.*)?$/.test(endpoint)) {
-    const pages = JSON.parse(readFileSync(process.env.JOB_PAGES_FIXTURE, "utf8"));
-    if (slurp) {
+  } else if (/^repos\\/pina-rs\\/pina\\/actions\\/runs\\/([0-9]+)\\/attempts\\/([0-9]+)\\/jobs(\\?.*)?$/.test(endpoint)) {
+    const match = /^repos\\/pina-rs\\/pina\\/actions\\/runs\\/([0-9]+)\\/attempts\\/([0-9]+)\\/jobs(\\?.*)?$/.exec(endpoint);
+    const requestedRunId = match[1];
+    const requestedAttempt = match[2];
+    const run = JSON.parse(readFileSync(process.env.RUN_FIXTURE, "utf8"));
+    if (requestedRunId !== String(run.id)) {
+      throw new Error("Expected run " + run.id + " jobs endpoint, got " + endpoint);
+    }
+    const jobPagesByAttempt = JSON.parse(readFileSync(process.env.JOB_PAGES_BY_ATTEMPT_FIXTURE, "utf8"));
+    let pages;
+    if (Object.keys(jobPagesByAttempt).length > 0) {
+      if (!(requestedAttempt in jobPagesByAttempt)) {
+        throw new Error("Unexpected attempt " + requestedAttempt + " queried in " + endpoint);
+      }
+      pages = jobPagesByAttempt[requestedAttempt];
+    } else {
+      if (requestedAttempt !== String(run.run_attempt)) {
+        throw new Error("Expected attempt " + run.run_attempt + " jobs endpoint, got attempt " + requestedAttempt);
+      }
+      pages = JSON.parse(readFileSync(process.env.JOB_PAGES_FIXTURE, "utf8"));
+    }
+
+    if (!paginate) {
+      const firstPage = Array.isArray(pages) ? (pages[0] ?? { total_count: 0, jobs: [] }) : pages;
+      console.log(JSON.stringify(firstPage));
+    } else if (slurp) {
       console.log(JSON.stringify(pages));
-    } else if (jqExpr === ".jobs[]") {
+    } else if (Array.isArray(pages)) {
       for (const page of pages) {
-        for (const job of page.jobs ?? []) {
-          console.log(JSON.stringify(job));
-        }
+        console.log(JSON.stringify(page));
       }
     } else {
-      console.log(JSON.stringify(pages[0] ?? { jobs: [] }));
+      console.log(JSON.stringify(pages));
     }
   } else if (endpoint.startsWith("repos/pina-rs/pina/commits/refs/tags/")) {
     const tag = endpoint.slice("repos/pina-rs/pina/commits/refs/tags/".length);
@@ -810,14 +864,40 @@ if (exitCode !== 0) {
   }
   process.exit(exitCode);
 }
+const getFlag = (name) => {
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === name) return args[i + 1];
+    if (args[i]?.startsWith(name + "=")) return args[i].slice(name.length + 1);
+  }
+  return undefined;
+};
 if (args.includes("publish-release")) {
   if (args.includes("--dry-run")) {
     process.stdout.write(readFileSync(process.env.PUBLISH_RELEASE_PLAN_FIXTURE, "utf8"));
   } else {
-    process.stdout.write(JSON.stringify({ releases: [] }));
+    throw new Error("Non-dry-run monochange publish-release must not be invoked");
   }
 } else {
-  process.stdout.write(readFileSync(process.env.RELEASE_RECORD_FIXTURE, "utf8"));
+  const fromRef = getFlag("--from");
+  const jqExpr = getFlag("--jq");
+  const recordsByFrom = JSON.parse(readFileSync(process.env.RELEASE_RECORDS_BY_FROM_FIXTURE, "utf8"));
+  const record = (fromRef && fromRef in recordsByFrom)
+    ? recordsByFrom[fromRef]
+    : JSON.parse(readFileSync(process.env.RELEASE_RECORD_FIXTURE, "utf8"));
+  if (record === "error") {
+    process.stderr.write("failed to read release record for " + fromRef + "\\n");
+    process.exit(1);
+  }
+  if (jqExpr !== undefined) {
+    if (jqExpr !== ".record_commit") {
+      throw new Error("Unexpected monochange --jq expression: " + jqExpr);
+    }
+    if (typeof record?.record_commit === "string") {
+      process.stdout.write(record.record_commit + "\\n");
+    }
+  } else {
+    process.stdout.write(JSON.stringify(record));
+  }
 }
 `;
 
@@ -864,9 +944,11 @@ exit 0
 				WORKFLOW_FIXTURE: workflowFixture,
 				RUN_FIXTURE: runFixture,
 				JOB_PAGES_FIXTURE: jobPagesFixture,
+				JOB_PAGES_BY_ATTEMPT_FIXTURE: jobPagesByAttemptFixture,
 				RESOLVE_JOB_LOG_FIXTURE: resolveJobLogFixture,
 				RESOLVE_JOB_LOG_EXIT_CODE: String(options.resolveJobLogExitCode ?? 0),
 				RELEASE_RECORD_FIXTURE: releaseRecordFixture,
+				RELEASE_RECORDS_BY_FROM_FIXTURE: releaseRecordsByFromFixture,
 				PUBLISH_RELEASE_PLAN_FIXTURE: publishReleasePlanFixture,
 				TAG_COMMITS_FIXTURE: tagCommitsFixture,
 				TAG_COMMIT_COUNTERS_FIXTURE: tagCommitCountersFixture,
@@ -912,6 +994,81 @@ test("build-release matrix exposes all 9 release targets and release-pr avoids s
 			match[1] ?? "",
 			/\$\{\{\s*inputs\./,
 			"workflow_dispatch inputs must be bound via env, never interpolated into run blocks",
+		);
+	}
+});
+
+test("release-pr enforces mutual exclusion on dry-run steps and threads RELEASE_SHA across tag steps", () => {
+	const source = readFileSync(
+		new URL("../workflows/release-pr.yml", import.meta.url),
+		"utf8",
+	);
+	const createJob = source.split("\n  create:\n")[1]?.split("\n  tag:\n")[0];
+	const tagJob = source.split("\n  tag:\n")[1];
+	assert.ok(createJob, "Missing create job");
+	assert.ok(tagJob, "Missing tag job");
+
+	assert.match(
+		createJob,
+		/release_sha: \$\{\{ steps\.release_record\.outputs\.release_sha \}\}/,
+	);
+
+	const getTagStep = (name: string) => {
+		const section = tagJob
+			.split(`      - name: ${name}\n`)[1]
+			?.split("\n      - name: ")[0];
+		assert.ok(section, `Missing tag job step: ${name}`);
+		return section;
+	};
+
+	const verifyCommitStep = getTagStep("verify release commit");
+	assert.match(verifyCommitStep, /^ {8}id: release_target$/m);
+	assert.match(
+		verifyCommitStep,
+		/RELEASE_SHA: \$\{\{ needs\.create\.outputs\.release_sha \}\}/,
+	);
+	assert.match(
+		verifyCommitStep,
+		/APPROVED_MAIN_SHA: \$\{\{ needs\.authorize\.outputs\.main_sha \}\}/,
+	);
+
+	const verifyDryRunStep = getTagStep("verify existing publish dry run");
+	assert.match(verifyDryRunStep, /^ {8}if: inputs\.dry_run_id != ''$/m);
+	assert.match(
+		verifyDryRunStep,
+		/RELEASE_SHA: \$\{\{ steps\.release_target\.outputs\.sha \}\}/,
+	);
+	assert.match(
+		verifyDryRunStep,
+		/RELEASE_TAG: \$\{\{ steps\.release_target\.outputs\.tag \}\}/,
+	);
+
+	const dispatchDryRunStep = getTagStep(
+		"dispatch publish dry run for the release tree",
+	);
+	assert.match(dispatchDryRunStep, /^ {8}if: inputs\.dry_run_id == ''$/m);
+	assert.match(
+		dispatchDryRunStep,
+		/RELEASE_SHA: \$\{\{ steps\.release_target\.outputs\.sha \}\}/,
+	);
+	assert.match(
+		dispatchDryRunStep,
+		/RELEASE_TAG: \$\{\{ steps\.release_target\.outputs\.tag \}\}/,
+	);
+
+	for (
+		const downstreamStep of [
+			"create release tags",
+			"create draft releases",
+			"dispatch release publishing",
+			"comment on released issues",
+		]
+	) {
+		const section = getTagStep(downstreamStep);
+		assert.match(
+			section,
+			/RELEASE_SHA: \$\{\{ steps\.release_target\.outputs\.sha \}\}/,
+			`${downstreamStep} must receive RELEASE_SHA from steps.release_target.outputs.sha`,
 		);
 	}
 });
@@ -1137,19 +1294,129 @@ test("verify release commit validates ancestry, exact record, and primary v* tag
 	}
 });
 
+test("detect current release commit and verify release commit reject superseded release commits on main", () => {
+	const supersededBaseOptions: ReleasePrStepOptions = {
+		gitAncestors: [MAIN, RELEASE, OLDER_RELEASE],
+		compareStatusByBase: { [OLDER_RELEASE]: "ahead" },
+		releaseRecordsByFrom: {
+			[OLDER_RELEASE]: makeReleaseRecord({
+				resolved_commit: OLDER_RELEASE,
+				record_commit: OLDER_RELEASE,
+				distance: 0,
+			}),
+			[MAIN]: makeReleaseRecord({
+				resolved_commit: MAIN,
+				record_commit: RELEASE,
+				distance: 1,
+			}),
+		},
+	};
+
+	const detectSupersededDispatch = runReleasePrStep(
+		"detect current release commit",
+		{
+			...supersededBaseOptions,
+			env: {
+				EVENT_NAME: "workflow_dispatch",
+				AUTHORIZED_SHA: MAIN,
+				APPROVED_MAIN_SHA: MAIN,
+				INPUT_RELEASE_SHA: OLDER_RELEASE,
+				INPUT_DRY_RUN_ID: DRY_RUN_ID,
+			},
+		},
+	);
+	assert.equal(detectSupersededDispatch.status, 1);
+	assert.equal(detectSupersededDispatch.output, "");
+	assert.match(detectSupersededDispatch.stderr, /superseded release/);
+
+	const detectSupersededPush = runReleasePrStep(
+		"detect current release commit",
+		{
+			...supersededBaseOptions,
+			env: {
+				EVENT_NAME: "push",
+				AUTHORIZED_SHA: OLDER_RELEASE,
+				APPROVED_MAIN_SHA: MAIN,
+			},
+		},
+	);
+	assert.equal(detectSupersededPush.status, 1);
+	assert.equal(detectSupersededPush.output, "");
+
+	const verifySuperseded = runReleasePrStep("verify release commit", {
+		...supersededBaseOptions,
+		env: {
+			RELEASE_SHA: OLDER_RELEASE,
+			APPROVED_MAIN_SHA: MAIN,
+		},
+	});
+	assert.equal(verifySuperseded.status, 1);
+	assert.equal(verifySuperseded.output, "");
+	assert.match(verifySuperseded.stderr, /superseded release/);
+
+	// Failing to resolve latest release record on APPROVED_MAIN_SHA must also fail closed.
+	for (
+		const mainRecord of ["error", { record_commit: "not-a-sha" }]
+	) {
+		const detectFailure = runReleasePrStep("detect current release commit", {
+			env: {
+				EVENT_NAME: "workflow_dispatch",
+				AUTHORIZED_SHA: MAIN,
+				APPROVED_MAIN_SHA: MAIN,
+				INPUT_RELEASE_SHA: RELEASE,
+			},
+			releaseRecordsByFrom: {
+				[RELEASE]: makeReleaseRecord({
+					resolved_commit: RELEASE,
+					record_commit: RELEASE,
+					distance: 0,
+				}),
+				[MAIN]: mainRecord,
+			},
+		});
+		assert.equal(detectFailure.status, 1);
+		assert.equal(detectFailure.output, "");
+
+		const verifyFailure = runReleasePrStep("verify release commit", {
+			env: {
+				RELEASE_SHA: RELEASE,
+				APPROVED_MAIN_SHA: MAIN,
+			},
+			releaseRecordsByFrom: {
+				[RELEASE]: makeReleaseRecord({
+					resolved_commit: RELEASE,
+					record_commit: RELEASE,
+					distance: 0,
+				}),
+				[MAIN]: mainRecord,
+			},
+		});
+		assert.equal(verifyFailure.status, 1);
+		assert.equal(verifyFailure.output, "");
+	}
+});
+
 test("verify existing publish dry run accepts valid completed runs on attempt 1 and rerun attempt 2", () => {
 	for (const attempt of [1, 2]) {
 		const jobs = makeDryRunJobs({ attempt, headSha: RELEASE });
 		const mid = Math.floor(jobs.length / 2);
+		const failedAttempt1Jobs = makeDryRunJobs({
+			attempt: 1,
+			headSha: RELEASE,
+		}).map((job, idx) => (idx === 2 ? { ...job, conclusion: "failure" } : job));
 		const result = runReleasePrStep("verify existing publish dry run", {
 			runJson: makeDryRunMetadata({
 				head_sha: RELEASE,
 				run_attempt: attempt,
 			}),
-			jobPages: [
-				{ jobs: jobs.slice(0, mid) },
-				{ jobs: jobs.slice(mid) },
-			],
+			jobPagesByAttempt: attempt === 2
+				? {
+					1: [{ jobs: failedAttempt1Jobs }],
+					2: [{ jobs: jobs.slice(0, mid) }, { jobs: jobs.slice(mid) }],
+				}
+				: {
+					1: [{ jobs: jobs.slice(0, mid) }, { jobs: jobs.slice(mid) }],
+				},
 		});
 		assert.equal(
 			result.status,
@@ -1161,6 +1428,16 @@ test("verify existing publish dry run accepts valid completed runs on attempt 1 
 			new RegExp(
 				`Verified completed publish dry run ${DRY_RUN_ID} \\(attempt ${attempt}\\)`,
 			),
+		);
+		assert.ok(
+			result.ghCalls.some((call) =>
+				call.cmd === "api" &&
+				call.endpoint ===
+					`repos/pina-rs/pina/actions/runs/${DRY_RUN_ID}/attempts/${attempt}/jobs?per_page=100` &&
+				call.paginate === true &&
+				call.slurp === true
+			),
+			`expected attempt ${attempt} jobs query to pass --paginate --slurp against /attempts/${attempt}/jobs`,
 		);
 	}
 });
@@ -1600,7 +1877,8 @@ test("verify existing publish dry run validates slurped pagination shape and rec
 });
 
 test("create draft releases verifies remote tag commits and handles clean runs and retries safely", () => {
-	// Clean first run: all releases missing -> uses fast monochange publish-release path.
+	// Clean first run: all releases missing -> still renders via --dry-run and uses
+	// create-only `gh release create --draft` (never non-dry-run monochange publish-release).
 	const cleanRun = runReleasePrStep("create draft releases", {
 		releasesByTag: {
 			[ABI_TAG]: "missing",
@@ -1613,18 +1891,47 @@ test("create draft releases verifies remote tag commits and handles clean runs a
 		},
 	});
 	assert.equal(cleanRun.status, 0, cleanRun.stderr);
+	assert.equal(
+		cleanRun.monochangeCalls.some((args) =>
+			args.includes("publish-release") && !args.includes("--dry-run")
+		),
+		false,
+		"clean run must never invoke non-dry-run monochange publish-release",
+	);
 	assert.ok(
 		cleanRun.monochangeCalls.some((args) =>
 			args.includes("publish-release") &&
 			args.includes("--draft") &&
-			!args.includes("--dry-run")
+			args.includes("--dry-run")
 		),
-		"clean run should use monochange publish-release --draft fast path",
+		"clean run must render draft metadata locally via --dry-run",
 	);
-	assert.equal(
-		cleanRun.ghCalls.filter((call) => call.cmd === "release create").length,
-		0,
+	const cleanCreated = cleanRun.ghCalls.filter((call) =>
+		call.cmd === "release create"
 	);
+	assert.equal(cleanCreated.length, 2);
+	assert.deepEqual(cleanCreated[0]?.args?.slice(0, 8), [
+		ABI_TAG,
+		"--repo",
+		"pina-rs/pina",
+		"--draft",
+		"--target",
+		RELEASE,
+		"--title",
+		"abi v0.21.1 (2026-12-04)",
+	]);
+	assert.equal(cleanCreated[0]?.notes, "Grouped release for `abi`.\n");
+	assert.deepEqual(cleanCreated[1]?.args?.slice(0, 8), [
+		RELEASE_TAG,
+		"--repo",
+		"pina-rs/pina",
+		"--draft",
+		"--target",
+		RELEASE,
+		"--title",
+		"v0.26.0 (2026-12-04)",
+	]);
+	assert.equal(cleanCreated[1]?.notes, "Grouped release for `core`.\n");
 
 	// Partial retry: abi/* already published, v* missing -> NEVER invokes non-dry-run
 	// monochange publish-release; renders via --dry-run and creates only missing v* draft.
@@ -1683,7 +1990,7 @@ test("create draft releases verifies remote tag commits and handles clean runs a
 		0,
 	);
 
-	// Failure modes: non-empty primary draft, moved remote tag, unexpected release view error.
+	// Failure modes: non-empty primary draft, non-empty abi draft, moved remote tag, unexpected release view error.
 	const failureCases: Array<[string, ReleasePrStepOptions]> = [
 		[
 			"non-empty partial primary draft",
@@ -1691,6 +1998,15 @@ test("create draft releases verifies remote tag commits and handles clean runs a
 				releasesByTag: {
 					[ABI_TAG]: { isDraft: false, assets: [] },
 					[RELEASE_TAG]: { isDraft: true, assets: [{ name: "pina.tar.gz" }] },
+				},
+			},
+		],
+		[
+			"non-empty abi draft",
+			{
+				releasesByTag: {
+					[ABI_TAG]: { isDraft: true, assets: [{ name: "unexpected.bin" }] },
+					[RELEASE_TAG]: "missing",
 				},
 			},
 		],
@@ -1822,7 +2138,7 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 		0,
 	);
 
-	// Failure modes: non-empty v* draft, moved tag before pre-flight, tag moved right before dispatch, missing release.
+	// Failure modes: non-empty v* draft, non-empty abi/v* draft, moved tag before pre-flight, tag moved right before dispatch, missing release.
 	const failureCases: Array<[string, ReleasePrStepOptions]> = [
 		[
 			"non-empty primary draft",
@@ -1830,6 +2146,15 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 				releasesByTag: {
 					[ABI_TAG]: { isDraft: true, assets: [] },
 					[RELEASE_TAG]: { isDraft: true, assets: [{ name: "pina.tar.gz" }] },
+				},
+			},
+		],
+		[
+			"non-empty abi draft",
+			{
+				releasesByTag: {
+					[ABI_TAG]: { isDraft: true, assets: [{ name: "unexpected.bin" }] },
+					[RELEASE_TAG]: { isDraft: true, assets: [] },
 				},
 			},
 		],
@@ -1895,6 +2220,208 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 			result.ghCalls.filter((call) => call.cmd === "workflow run").length,
 			0,
 			`must not dispatch publish.yml on failure (${label})`,
+		);
+	}
+});
+
+/** Run the actual `publish draft release` step from publish.yml with mocked GitHub API/CLI. */
+function runPublishDraftReleaseStep(options: {
+	releaseTag: string;
+	currentLatestTag: string | "missing";
+}) {
+	const source = readFileSync(
+		new URL("../workflows/publish.yml", import.meta.url),
+		"utf8",
+	);
+	const section = source.split("      - name: publish draft release\n")[1];
+	assert.ok(section, "Missing workflow step: publish draft release");
+	const body = section.split("        run: |\n")[1]?.split(
+		/\n        [a-z-]+:/,
+	)[0];
+	assert.ok(body, "Missing shell script: publish draft release");
+	const script = body.split("\n").map((line) => line.slice(10)).join("\n");
+
+	const root = mkdtempSync(join(tmpdir(), "pina-publish-draft-release-"));
+	const bin = join(root, "bin");
+	const assets = join(root, "sealed-release/assets");
+	const manifest = join(root, "sealed-release/manifest.sha256");
+	const tools = join(root, ".release-tools/scripts");
+	const ghLog = join(root, "gh-calls");
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(assets, { recursive: true });
+	mkdirSync(tools, { recursive: true });
+	writeFileSync(join(assets, "pina-linux-v1.tar.gz"), "built archive");
+	const digest = createManifest(assets, manifest);
+	copyFileSync(
+		new URL("../../scripts/release-assets.ts", import.meta.url),
+		join(tools, "release-assets.ts"),
+	);
+	writeFileSync(ghLog, "");
+
+	const mockGh = `#!${process.execPath}
+import { appendFileSync, cpSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const root = process.env.RUNNER_TEMP;
+appendFileSync(process.env.GH_LOG, JSON.stringify(args) + "\\n");
+if (args[0] === "api") {
+  const endpoint = args[1];
+  if (endpoint === "repos/pina-rs/pina/releases/latest") {
+    if (process.env.CURRENT_LATEST_TAG === "missing") {
+      process.stderr.write("HTTP 404: Not Found\\n");
+      process.exit(1);
+    }
+    const jqIdx = args.indexOf("--jq");
+    const jqExpr = jqIdx !== -1 ? args[jqIdx + 1] : "";
+    console.log(
+      jqExpr === ".tag_name"
+        ? process.env.CURRENT_LATEST_TAG
+        : JSON.stringify({ tag_name: process.env.CURRENT_LATEST_TAG }),
+    );
+    process.exit(0);
+  }
+  throw new Error("Unexpected api endpoint: " + endpoint);
+}
+if (args[0] === "release" && args[1] === "view") {
+  process.exit(0);
+}
+if (args[0] === "release" && args[1] === "upload") {
+  mkdirSync(join(root, "draft"), { recursive: true });
+  for (const name of readdirSync(join(root, "sealed-release/assets"))) {
+    cpSync(join(root, "sealed-release/assets", name), join(root, "draft", name));
+  }
+  cpSync(join(root, "sealed-release/manifest.sha256"), join(root, "draft/manifest.sha256"));
+  process.exit(0);
+}
+if (args[0] === "release" && args[1] === "download") {
+  const dir = args[args.indexOf("--dir") + 1];
+  for (const name of readdirSync(join(root, "draft"))) {
+    cpSync(join(root, "draft", name), join(dir, name));
+  }
+  process.exit(0);
+}
+if (args[0] === "release" && args[1] === "edit") {
+  process.exit(0);
+}
+throw new Error("Unexpected gh command: " + args.join(" "));
+`;
+
+	try {
+		writeFileSync(join(bin, "gh"), mockGh, { mode: 0o755 });
+		const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+			cwd: root,
+			encoding: "utf8",
+			env: {
+				...process.env,
+				PATH: `${bin}:${process.env.PATH}`,
+				RUNNER_TEMP: root,
+				MANIFEST_SHA256: digest,
+				GITHUB_REPOSITORY: "pina-rs/pina",
+				RELEASE_TAG: options.releaseTag,
+				CURRENT_LATEST_TAG: options.currentLatestTag,
+				GH_LOG: ghLog,
+			},
+		});
+		const ghCalls = readFileSync(ghLog, "utf8")
+			.split("\n")
+			.filter((line) => line.length > 0)
+			.map((line) => JSON.parse(line) as string[]);
+		return { ...result, ghCalls };
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}
+
+test("publish draft release guards --latest against newer already-published releases", () => {
+	const cases: Array<{
+		label: string;
+		releaseTag: string;
+		currentLatestTag: string | "missing";
+		expectedLatestFlag: "--latest" | "--latest=false";
+	}> = [
+		{
+			label: "no existing latest release",
+			releaseTag: "v0.26.0",
+			currentLatestTag: "missing",
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label: "release newer than current latest",
+			releaseTag: "v0.26.0",
+			currentLatestTag: "v0.25.0",
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label: "release newer than current latest across multi-digit minor",
+			releaseTag: "v0.10.0",
+			currentLatestTag: "v0.9.0",
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label: "release equal to current latest",
+			releaseTag: "v0.26.0",
+			currentLatestTag: "v0.26.0",
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label: "non-v* current latest tag",
+			releaseTag: "v0.26.0",
+			currentLatestTag: "abi/v0.99.0",
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label: "strictly newer minor already latest",
+			releaseTag: "v0.26.0",
+			currentLatestTag: "v0.27.0",
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label: "strictly newer patch already latest",
+			releaseTag: "v0.26.0",
+			currentLatestTag: "v0.26.1",
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label: "strictly newer major already latest",
+			releaseTag: "v0.26.0",
+			currentLatestTag: "v1.0.0",
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label: "strictly newer multi-digit minor already latest",
+			releaseTag: "v0.9.0",
+			currentLatestTag: "v0.10.0",
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label: "stable release strictly newer than prerelease of same version",
+			releaseTag: "v0.26.0-rc.1",
+			currentLatestTag: "v0.26.0",
+			expectedLatestFlag: "--latest=false",
+		},
+	];
+
+	for (const tc of cases) {
+		const result = runPublishDraftReleaseStep({
+			releaseTag: tc.releaseTag,
+			currentLatestTag: tc.currentLatestTag,
+		});
+		assert.equal(result.status, 0, `${tc.label}: ${result.stderr}`);
+		const editCall = result.ghCalls.find((args) =>
+			args[0] === "release" && args[1] === "edit"
+		);
+		assert.deepEqual(
+			editCall,
+			[
+				"release",
+				"edit",
+				tc.releaseTag,
+				"--draft=false",
+				tc.expectedLatestFlag,
+				"--repo",
+				"pina-rs/pina",
+			],
+			`unexpected gh release edit args for ${tc.label}`,
 		);
 	}
 });

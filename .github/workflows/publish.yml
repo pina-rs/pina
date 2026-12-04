@@ -560,7 +560,48 @@ jobs:
           mv "$RUNNER_TEMP/final-release/assets/manifest.sha256" "$RUNNER_TEMP/final-release/manifest.sha256"
           node .release-tools/scripts/release-assets.ts verify "$RUNNER_TEMP/final-release/assets" \
             "$RUNNER_TEMP/final-release/manifest.sha256" "$MANIFEST_SHA256"
-          gh release edit "$RELEASE_TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+          # Guard against promoting an older release over a newer `latest` release
+          # if another release was promoted while this job waited for approval.
+          current_latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+          latest_flag="$(
+            node -e '
+              const parse = (tag) => {
+                const match = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(tag.trim());
+                if (!match) return null;
+                return {
+                  core: [Number(match[1]), Number(match[2]), Number(match[3])],
+                  pre: match[4] ? match[4].split(".") : [],
+                };
+              };
+              const compare = (a, b) => {
+                for (let i = 0; i < 3; i += 1) {
+                  if (a.core[i] !== b.core[i]) return a.core[i] - b.core[i];
+                }
+                if (a.pre.length === 0 && b.pre.length === 0) return 0;
+                if (a.pre.length === 0) return 1;
+                if (b.pre.length === 0) return -1;
+                const len = Math.max(a.pre.length, b.pre.length);
+                for (let i = 0; i < len; i += 1) {
+                  if (i >= a.pre.length) return -1;
+                  if (i >= b.pre.length) return 1;
+                  const x = a.pre[i];
+                  const y = b.pre[i];
+                  if (x === y) continue;
+                  const xn = /^[0-9]+$/.test(x);
+                  const yn = /^[0-9]+$/.test(y);
+                  if (xn && yn) return Number(x) - Number(y);
+                  if (xn) return -1;
+                  if (yn) return 1;
+                  return x < y ? -1 : 1;
+                }
+                return 0;
+              };
+              const current = parse(process.argv[1] ?? "");
+              const release = parse(process.argv[2] ?? "");
+              process.stdout.write(current && release && compare(current, release) > 0 ? "--latest=false" : "--latest");
+            ' -- "$current_latest_tag" "$RELEASE_TAG"
+          )"
+          gh release edit "$RELEASE_TAG" --draft=false "$latest_flag" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           MANIFEST_SHA256: ${{ needs.attest_assets.outputs.manifest_sha256 }}

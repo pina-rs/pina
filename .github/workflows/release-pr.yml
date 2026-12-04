@@ -122,6 +122,14 @@ jobs:
               .distance == 0 and
               ([.record.release_targets[] | select(.tag == true)] | length > 0)
             ' "$release_record_json" >/dev/null; then
+              if ! latest_release_commit="$(monochange step release-record --from "$APPROVED_MAIN_SHA" --format json --jq '.record_commit')"; then
+                echo "::error::Could not determine the latest release record on protected main ($APPROVED_MAIN_SHA)." >&2
+                exit 1
+              fi
+              if [[ ! "$latest_release_commit" =~ ^[0-9a-f]{40}$ || "$latest_release_commit" != "$target_sha" ]]; then
+                echo "::error::Commit $target_sha is not the latest release record on protected main ($APPROVED_MAIN_SHA; latest is ${latest_release_commit:-unknown}); refusing to resume a superseded release." >&2
+                exit 1
+              fi
               echo "is_release_commit=true" >> "$GITHUB_OUTPUT"
               echo "release_sha=${target_sha}" >> "$GITHUB_OUTPUT"
               exit 0
@@ -342,6 +350,15 @@ jobs:
             .distance == 0
           ' "$release_record" >/dev/null; then
             echo "::error::Commit $RELEASE_SHA is not an exact release record commit." >&2
+            exit 1
+          fi
+
+          if ! latest_release_commit="$(monochange step release-record --from "$APPROVED_MAIN_SHA" --format json --jq '.record_commit')"; then
+            echo "::error::Could not determine the latest release record on protected main ($APPROVED_MAIN_SHA)." >&2
+            exit 1
+          fi
+          if [[ ! "$latest_release_commit" =~ ^[0-9a-f]{40}$ || "$latest_release_commit" != "$RELEASE_SHA" ]]; then
+            echo "::error::Commit $RELEASE_SHA is not the latest release record on protected main ($APPROVED_MAIN_SHA; latest is ${latest_release_commit:-unknown}); refusing to resume a superseded release." >&2
             exit 1
           fi
 
@@ -656,7 +673,6 @@ jobs:
           }
 
           missing_tags=()
-          existing_count=0
           for tag in "${release_tags[@]}"; do
             if [[ ! "$tag" =~ ^(abi/)?v[0-9A-Za-z._+-]+$ || "$tag" == *..* ]]; then
               echo "::error::Refusing to process unexpected release tag '$tag'." >&2
@@ -678,13 +694,12 @@ jobs:
                 exit 1
               fi
               asset_count="$(jq -r '.assets | length' "$release_view_out")"
-              existing_count=$((existing_count + 1))
               if [[ "$is_draft" == "true" ]]; then
-                if [[ "$tag" == v* && "$asset_count" -ne 0 ]]; then
-                  echo "::error::Existing draft release '$tag' already contains $asset_count asset(s); refusing to reuse a non-empty partial draft." >&2
+                if [[ "$asset_count" -ne 0 ]]; then
+                  echo "::error::Existing draft release '$tag' already contains $asset_count asset(s); refusing to reuse a non-empty draft." >&2
                   exit 1
                 fi
-                echo "Release '$tag' already exists as a draft ($asset_count asset(s)); leaving untouched."
+                echo "Release '$tag' already exists as an empty draft; leaving untouched."
               else
                 echo "Release '$tag' is already published for $RELEASE_SHA; leaving untouched."
               fi
@@ -702,17 +717,13 @@ jobs:
             exit 0
           fi
 
-          if [ "$existing_count" -eq 0 ]; then
-            monochange --log-level=debug step publish-release --from-ref="$RELEASE_SHA" --draft --format json
-            exit 0
-          fi
-
-          # Partial retry: some releases already exist, so never invoke
-          # `monochange step publish-release --draft` (which patches existing
-          # releases back to draft). Render titles/bodies via `--dry-run` and
-          # create only the missing draft(s).
+          # Always render draft metadata locally via `--dry-run` and create
+          # each missing draft with create-only `gh release create --draft`.
+          # Never invoke `monochange step publish-release --draft` directly,
+          # because monochange v0.21.0 upserts existing releases and can PATCH
+          # a concurrently created or published release back to draft.
           dry_run_plan="$work_dir/publish-release-plan.json"
-          monochange step publish-release --from-ref="$RELEASE_SHA" --draft --dry-run --format json >"$dry_run_plan"
+          monochange --log-level=debug step publish-release --from-ref="$RELEASE_SHA" --draft --dry-run --format json >"$dry_run_plan"
 
           for tag in "${missing_tags[@]}"; do
             if ! jq -e --arg tag "$tag" '
@@ -840,8 +851,8 @@ jobs:
               exit 1
             fi
             asset_count="$(jq -r '.assets | length' "$release_view_out")"
-            if [[ "$is_draft" == "true" && "$tag" == v* && "$asset_count" -ne 0 ]]; then
-              echo "::error::Draft release '$tag' already contains $asset_count asset(s); refusing to dispatch publish.yml against a non-empty partial draft." >&2
+            if [[ "$is_draft" == "true" && "$asset_count" -ne 0 ]]; then
+              echo "::error::Draft release '$tag' already contains $asset_count asset(s); refusing to promote or dispatch a non-empty draft." >&2
               exit 1
             fi
             release_is_draft["$tag"]="$is_draft"
