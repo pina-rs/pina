@@ -4,17 +4,25 @@
 //! instruction list. Common use cases include:
 //!
 //! - **Program checks** — verify the transaction-level instruction at the
-//!   current index targets the expected program.
+//!   current or preceding index targets the expected program.
 //! - **Sandwich detection** — check whether a specific program appears before or
 //!   after the current instruction in the transaction.
+//! - **Companion verifier & post-quantum transaction digests** — borrow
+//!   arbitrarily indexed instructions zero-copy and hash the full Instructions
+//!   sysvar while excluding a signature byte range with a single `sol_sha256`
+//!   call.
 //!
 //! All functions accept a reference to the Instructions sysvar account
 //! (`&AccountView`) and validate its address before reading data.
 
 use pinocchio::AccountView;
 use pinocchio::Address;
+use pinocchio::account::Ref;
 use pinocchio::error::ProgramError;
+pub use pinocchio::sysvars::instructions::INSTRUCTIONS_ID;
 use pinocchio::sysvars::instructions::Instructions;
+pub use pinocchio::sysvars::instructions::IntrospectedInstruction;
+pub use pinocchio::sysvars::instructions::IntrospectedInstructionAccount;
 
 use crate::ProgramResult;
 
@@ -347,6 +355,253 @@ pub fn assert_preceding_instruction_program_id(
 	}
 
 	Ok(())
+}
+
+/// Borrows the instruction at `index` in the transaction zero-copy and passes
+/// it to `inspect`.
+///
+/// The borrow guard stays scoped to this call so callers can inspect companion
+/// precompile or signature-verification instructions (program ID, account
+/// metas, and instruction data) without allocating or copying buffers. Always
+/// pair with [`assert_top_level_instruction`] before trusting sysvar entries
+/// for authorization.
+///
+/// # Errors
+///
+/// - Returns `ProgramError::UnsupportedSysvar` if `instructions_account` is not
+///   the Instructions sysvar.
+/// - Returns `ProgramError::InvalidInstructionData` if `index` is out of bounds.
+/// - Propagates any error returned by `inspect`.
+pub fn with_instruction_at<R>(
+	instructions_account: &AccountView,
+	index: usize,
+	inspect: impl FnOnce(&IntrospectedInstruction<'_>) -> Result<R, ProgramError>,
+) -> Result<R, ProgramError> {
+	let instructions = Instructions::try_from(instructions_account)?;
+	let instruction = instructions.load_instruction_at(index)?;
+	inspect(&instruction)
+}
+
+/// Borrows the instruction immediately preceding the current instruction
+/// zero-copy and passes it to `inspect`.
+///
+/// Always pair with [`assert_top_level_instruction`] before trusting companion
+/// verifier instructions for authorization.
+///
+/// # Errors
+///
+/// - Returns `ProgramError::UnsupportedSysvar` if `instructions_account` is not
+///   the Instructions sysvar.
+/// - Returns `ProgramError::InvalidInstructionData` if the current instruction
+///   is index `0` or the preceding index is out of bounds.
+/// - Propagates any error returned by `inspect`.
+pub fn with_preceding_instruction<R>(
+	instructions_account: &AccountView,
+	inspect: impl FnOnce(&IntrospectedInstruction<'_>) -> Result<R, ProgramError>,
+) -> Result<R, ProgramError> {
+	let instructions = Instructions::try_from(instructions_account)?;
+	let current_index = instructions.load_current_index() as usize;
+	let preceding_index = current_index
+		.checked_sub(1)
+		.ok_or(ProgramError::InvalidInstructionData)?;
+	let instruction = instructions.load_instruction_at(preceding_index)?;
+	inspect(&instruction)
+}
+
+/// Returns the program ID of the transaction-level instruction at `index`.
+///
+/// # Errors
+///
+/// - Returns `ProgramError::UnsupportedSysvar` if `instructions_account` is not
+///   the Instructions sysvar.
+/// - Returns `ProgramError::InvalidInstructionData` if `index` is out of bounds.
+pub fn get_instruction_program_id(
+	instructions_account: &AccountView,
+	index: usize,
+) -> Result<Address, ProgramError> {
+	with_instruction_at(instructions_account, index, |ix| Ok(*ix.get_program_id()))
+}
+
+/// Returns the program ID of the instruction immediately preceding the current
+/// instruction.
+///
+/// # Errors
+///
+/// - Returns `ProgramError::UnsupportedSysvar` if `instructions_account` is not
+///   the Instructions sysvar.
+/// - Returns `ProgramError::InvalidInstructionData` if the current instruction
+///   is index `0` or the preceding index is out of bounds.
+pub fn get_preceding_instruction_program_id(
+	instructions_account: &AccountView,
+) -> Result<Address, ProgramError> {
+	with_preceding_instruction(instructions_account, |ix| Ok(*ix.get_program_id()))
+}
+
+/// Computes `SHA-256(bytes[..excluded_offset] || bytes[excluded_offset + excluded_len..])`
+/// in a single syscall with zero allocations or copies.
+///
+/// This is useful for signing a serialized buffer (such as the Instructions
+/// sysvar or an instruction payload) while omitting an embedded post-quantum
+/// signature slice from the signed preimage.
+///
+/// # Errors
+///
+/// Returns `ProgramError::InvalidInstructionData` if `excluded_offset +
+/// excluded_len` overflows or extends past `bytes.len()`.
+pub fn hash_bytes_excluding(
+	bytes: &[u8],
+	excluded_offset: usize,
+	excluded_len: usize,
+) -> Result<[u8; 32], ProgramError> {
+	let excluded_end = excluded_offset
+		.checked_add(excluded_len)
+		.ok_or(ProgramError::InvalidInstructionData)?;
+	let prefix = bytes
+		.get(..excluded_offset)
+		.ok_or(ProgramError::InvalidInstructionData)?;
+	let suffix = bytes
+		.get(excluded_end..)
+		.ok_or(ProgramError::InvalidInstructionData)?;
+	Ok(solana_sha256_hasher::hashv(&[prefix, suffix]).to_bytes())
+}
+
+fn borrow_sysvar_data(instructions_account: &AccountView) -> Result<Ref<'_, [u8]>, ProgramError> {
+	if instructions_account.address() != &INSTRUCTIONS_ID {
+		return Err(ProgramError::UnsupportedSysvar);
+	}
+
+	instructions_account.try_borrow()
+}
+
+fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, ProgramError> {
+	let slice = bytes
+		.get(offset..)
+		.and_then(|rest| rest.get(..2))
+		.ok_or(ProgramError::InvalidInstructionData)?;
+	Ok(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+/// Locate `(data_start, data_len)` within the serialized Instructions sysvar
+/// buffer for instruction `ix_index` using bounds-checked slice reads.
+fn locate_instruction_data_range(
+	bytes: &[u8],
+	ix_index: usize,
+) -> Result<(usize, usize), ProgramError> {
+	let num_instructions = usize::from(read_u16_le(bytes, 0)?);
+	if ix_index >= num_instructions {
+		return Err(ProgramError::InvalidInstructionData);
+	}
+
+	let ix_offset = usize::from(read_u16_le(bytes, 2 + ix_index * 2)?);
+	let num_accounts = usize::from(read_u16_le(bytes, ix_offset)?);
+	let data_len_offset =
+		ix_offset + 2 + num_accounts * size_of::<IntrospectedInstructionAccount>() + 32;
+	let data_len = usize::from(read_u16_le(bytes, data_len_offset)?);
+	let data_start = data_len_offset + 2;
+	let data_end = data_start + data_len;
+	if data_end > bytes.len() - 2 {
+		return Err(ProgramError::InvalidInstructionData);
+	}
+
+	Ok((data_start, data_len))
+}
+
+fn hash_sysvar_bytes_excluding_ix_data(
+	sysvar_bytes: &[u8],
+	ix_index: usize,
+	data_offset: usize,
+	data_len: usize,
+) -> Result<[u8; 32], ProgramError> {
+	let (ix_data_start, ix_data_len) = locate_instruction_data_range(sysvar_bytes, ix_index)?;
+	let rel_end = data_offset
+		.checked_add(data_len)
+		.ok_or(ProgramError::InvalidInstructionData)?;
+	if rel_end > ix_data_len {
+		return Err(ProgramError::InvalidInstructionData);
+	}
+
+	hash_bytes_excluding(sysvar_bytes, ix_data_start + data_offset, data_len)
+}
+
+/// Hashes the raw Instructions sysvar bytes while excluding the raw byte span
+/// `excluded_offset..excluded_offset + excluded_len`.
+///
+/// Validates that `instructions_account` is the Instructions sysvar and
+/// computes the digest in one `sol_sha256` call with zero heap allocations.
+/// Pair with [`assert_top_level_instruction`] when binding transaction-wide
+/// digests to post-quantum authorization.
+///
+/// # Errors
+///
+/// - Returns `ProgramError::UnsupportedSysvar` if `instructions_account` is not
+///   the Instructions sysvar.
+/// - Returns `ProgramError::AccountBorrowFailed` if the account is mutably
+///   borrowed.
+/// - Returns `ProgramError::InvalidInstructionData` if the excluded span
+///   overflows or exceeds the sysvar data length.
+pub fn hash_instructions_sysvar_excluding(
+	instructions_account: &AccountView,
+	excluded_offset: usize,
+	excluded_len: usize,
+) -> Result<[u8; 32], ProgramError> {
+	let data = borrow_sysvar_data(instructions_account)?;
+	hash_bytes_excluding(&data, excluded_offset, excluded_len)
+}
+
+/// Hashes the entire Instructions sysvar while excluding the byte range
+/// `data_offset..data_offset + data_len` inside instruction `ix_index`'s
+/// instruction data.
+///
+/// This binds every instruction's program ID, account keys, signer/writable
+/// flags, instruction ordering, and non-signature payload bytes into a single
+/// 32-byte digest suitable for post-quantum signature verification without
+/// copying or allocating. Always pair with [`assert_top_level_instruction`].
+///
+/// # Errors
+///
+/// - Returns `ProgramError::UnsupportedSysvar` if `instructions_account` is not
+///   the Instructions sysvar.
+/// - Returns `ProgramError::AccountBorrowFailed` if the account is mutably
+///   borrowed.
+/// - Returns `ProgramError::InvalidInstructionData` if `ix_index` is out of
+///   bounds, the sysvar layout is truncated/malformed, or
+///   `data_offset..data_offset + data_len` exceeds instruction `ix_index`'s
+///   data length.
+pub fn hash_instructions_sysvar_excluding_ix_data(
+	instructions_account: &AccountView,
+	ix_index: usize,
+	data_offset: usize,
+	data_len: usize,
+) -> Result<[u8; 32], ProgramError> {
+	let data = borrow_sysvar_data(instructions_account)?;
+	hash_sysvar_bytes_excluding_ix_data(&data, ix_index, data_offset, data_len)
+}
+
+/// Hashes the entire Instructions sysvar while excluding the byte range
+/// `data_offset..data_offset + data_len` inside the currently executing
+/// instruction's data.
+///
+/// Convenience wrapper over [`hash_instructions_sysvar_excluding_ix_data`] that
+/// resolves the current instruction index from the trailing 2 bytes of the
+/// Instructions sysvar. Always pair with [`assert_top_level_instruction`].
+///
+/// # Errors
+///
+/// Returns the same errors as [`hash_instructions_sysvar_excluding_ix_data`],
+/// plus `ProgramError::InvalidInstructionData` if the sysvar buffer is shorter
+/// than 2 bytes.
+pub fn hash_instructions_sysvar_excluding_current_ix_data(
+	instructions_account: &AccountView,
+	data_offset: usize,
+	data_len: usize,
+) -> Result<[u8; 32], ProgramError> {
+	let data = borrow_sysvar_data(instructions_account)?;
+	let current_offset = data
+		.len()
+		.checked_sub(2)
+		.ok_or(ProgramError::InvalidInstructionData)?;
+	let current_index = usize::from(read_u16_le(&data, current_offset)?);
+	hash_sysvar_bytes_excluding_ix_data(&data, current_index, data_offset, data_len)
 }
 
 #[cfg(all(test, not(any(target_os = "solana", target_arch = "bpf"))))]
