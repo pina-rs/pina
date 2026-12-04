@@ -8,9 +8,8 @@ import {
 	REQUEST_DISCLOSURE_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -61,13 +60,13 @@ export const requestDisclosureCommand = registerGlobals(
 			bump: smallInteger("--bump", options.bump),
 			nonce: bigInteger("--nonce", options.nonce),
 			tier: smallInteger("--tier", options.tier),
-			commitment: base58("--commitment", options.commitment),
-			viewPubkey: base58("--view-pubkey", options.viewPubkey),
+			commitment: bytesArg("--commitment", options.commitment),
+			viewPubkey: bytesArg("--view-pubkey", options.viewPubkey),
 			leafIndex: bigInteger("--leaf-index", options.leafIndex),
-			pathElements: base58("--path-elements", options.pathElements),
+			pathElements: bytesArg("--path-elements", options.pathElements),
 			noticeLen: smallInteger("--notice-len", options.noticeLen),
-			notice: base58("--notice", options.notice),
-			legalBasisHash: base58("--legal-basis-hash", options.legalBasisHash),
+			notice: bytesArg("--notice", options.notice),
+			legalBasisHash: bytesArg("--legal-basis-hash", options.legalBasisHash),
 			requester: context.payer,
 			poolConfig: options.poolConfig === undefined
 				? undefined

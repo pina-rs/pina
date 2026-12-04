@@ -8,9 +8,8 @@ import {
 	getCheckPolicyInstructionAsync,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -32,7 +31,7 @@ export const checkPolicyCommand = registerGlobals(new Command("check_policy"))
 		const input = {
 			amount: bigInteger("--amount", options.amount),
 			memo: options.memo,
-			approvals: base58Vec("--approvals", options.approvals),
+			approvals: bytesArg("--approvals", options.approvals),
 			authority: context.payer,
 			policy: options.policy === undefined
 				? undefined

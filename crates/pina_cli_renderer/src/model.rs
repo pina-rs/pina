@@ -363,7 +363,12 @@ fn is_compact_tail_type(type_node: &TypeNode) -> bool {
 	match type_node {
 		TypeNode::PreOffset(offset) => is_compact_tail_type(&offset.r#type),
 		TypeNode::PostOffset(offset) => is_compact_tail_type(&offset.r#type),
-		TypeNode::SizePrefix(prefix) => matches!(prefix.r#type.as_ref(), TypeNode::String(_)),
+		TypeNode::SizePrefix(prefix) => {
+			matches!(
+				prefix.r#type.as_ref(),
+				TypeNode::String(_) | TypeNode::Bytes(_)
+			)
+		}
 		TypeNode::Array(array) => matches!(array.count.as_ref(), CountNode::Prefixed(_)),
 		_ => false,
 	}
@@ -417,7 +422,7 @@ fn arg_kind(type_node: &TypeNode, context: &str) -> Result<ArgKind> {
 					Err(unsupported(
 						other,
 						context,
-						"bytes, size-prefixed strings, or fixed u8 arrays",
+						"bytes, size-prefixed strings or bytes, or fixed u8 arrays",
 					))
 				}
 			}
@@ -439,11 +444,12 @@ fn size_prefix_arg_kind(
 ) -> Result<ArgKind> {
 	match prefix.r#type.as_ref() {
 		TypeNode::String(StringTypeNode { .. }) => Ok(ArgKind::FixedString { capacity }),
+		TypeNode::Bytes(_) => Ok(ArgKind::ByteVec { capacity }),
 		other => {
 			Err(unsupported(
 				other,
 				context,
-				"only UTF-8 size-prefixed strings",
+				"only UTF-8 size-prefixed strings or bytes",
 			))
 		}
 	}
@@ -820,14 +826,19 @@ fn is_compact_tail(type_node: &TypeNode) -> bool {
 			) && !matches!(type_node, TypeNode::FixedSize(_))
 		}
 		TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. }) => {
-			matches!(r#type.as_ref(), TypeNode::String(StringTypeNode { .. }))
-				&& !matches!(type_node, TypeNode::FixedSize(_))
+			matches!(
+				r#type.as_ref(),
+				TypeNode::String(StringTypeNode { .. }) | TypeNode::Bytes(_)
+			) && !matches!(type_node, TypeNode::FixedSize(_))
 		}
 		TypeNode::Option(option) if option.fixed != Some(true) => {
 			matches!(option.item.as_ref(), TypeNode::Array(array)
 				if matches!(array.count.as_ref(), CountNode::Prefixed(_) | CountNode::Remainder(_)))
 				|| matches!(option.item.as_ref(), TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. })
-					if matches!(r#type.as_ref(), TypeNode::String(StringTypeNode { .. })))
+				if matches!(
+					r#type.as_ref(),
+					TypeNode::String(StringTypeNode { .. }) | TypeNode::Bytes(_)
+				))
 		}
 		_ => false,
 	}
@@ -859,6 +870,13 @@ fn field_kind(type_node: &TypeNode, context: &str) -> Result<FieldKind> {
 		{
 			Ok(FieldKind::String)
 		}
+		TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. })
+			if matches!(r#type.as_ref(), TypeNode::Bytes(_)) =>
+		{
+			Ok(FieldKind::Vec {
+				plain_element: true,
+			})
+		}
 		TypeNode::Number(number) => {
 			little_endian(number, context).and_then(|()| {
 				number_kind(number.format)
@@ -878,11 +896,16 @@ fn field_kind(type_node: &TypeNode, context: &str) -> Result<FieldKind> {
 				TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. }) => {
 					match r#type.as_ref() {
 						TypeNode::String(StringTypeNode { .. }) => Ok(FieldKind::String),
+						TypeNode::Bytes(_) => {
+							Ok(FieldKind::Vec {
+								plain_element: true,
+							})
+						}
 						other => {
 							Err(unsupported(
 								other,
 								context,
-								"only UTF-8 size-prefixed strings",
+								"only UTF-8 size-prefixed strings or bytes",
 							))
 						}
 					}

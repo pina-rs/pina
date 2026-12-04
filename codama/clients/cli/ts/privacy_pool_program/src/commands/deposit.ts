@@ -8,9 +8,8 @@ import {
 	getDepositInstructionAsync,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -50,11 +49,11 @@ export const depositCommand = registerGlobals(new Command("deposit"))
 		const context = await CliContext.create(options);
 		const input = {
 			amount: bigInteger("--amount", options.amount),
-			commitment: base58("--commitment", options.commitment),
-			viewPubkey: base58("--view-pubkey", options.viewPubkey),
+			commitment: bytesArg("--commitment", options.commitment),
+			viewPubkey: bytesArg("--view-pubkey", options.viewPubkey),
 			envelopeLen: smallInteger("--envelope-len", options.envelopeLen),
-			envelope: base58("--envelope", options.envelope),
-			shares: base58("--shares", options.shares),
+			envelope: bytesArg("--envelope", options.envelope),
+			shares: bytesArg("--shares", options.shares),
 			depositor: context.payer,
 			poolConfig: options.poolConfig === undefined
 				? undefined

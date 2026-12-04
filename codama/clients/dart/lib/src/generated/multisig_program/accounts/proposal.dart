@@ -50,9 +50,9 @@ class Proposal {
   final int approvedMask;
   final int rejectedMask;
   final int approvalEpoch;
-  final List<int> ephemeralBumps;
-  final List<int> message;
-  final List<int> actions;
+  final Uint8List ephemeralBumps;
+  final Uint8List message;
+  final Uint8List actions;
 
   @override
   bool operator ==(Object other) =>
@@ -125,17 +125,15 @@ Encoder<Proposal> getProposalEncoder() {
     (
       'ephemeralBumps',
       offsetEncoder(
-        getPinaPodBoundedArrayEncoder(
-          getArrayEncoder(
-            transformEncoder(getU8Encoder(), (int value) => value),
-            size: PrefixedArraySize(
+        getPinaPodBoundedBytesEncoder(
+          addEncoderSizePrefix(
+            getBytesEncoder(),
+            offsetEncoder(
               offsetEncoder(
-                offsetEncoder(
-                  getU8Encoder(),
-                  OffsetConfig(preOffset: (scope) => 107),
-                ),
-                OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+                getU8Encoder(),
+                OffsetConfig(preOffset: (scope) => 107),
               ),
+              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
           ),
           4,
@@ -145,17 +143,15 @@ Encoder<Proposal> getProposalEncoder() {
     ),
     (
       'message',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(
+          getBytesEncoder(),
+          offsetEncoder(
             offsetEncoder(
-              offsetEncoder(
-                getU16Encoder(),
-                OffsetConfig(preOffset: (scope) => 108),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+              getU16Encoder(),
+              OffsetConfig(preOffset: (scope) => 108),
             ),
+            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
           ),
         ),
         640,
@@ -163,17 +159,15 @@ Encoder<Proposal> getProposalEncoder() {
     ),
     (
       'actions',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(
+          getBytesEncoder(),
+          offsetEncoder(
             offsetEncoder(
-              offsetEncoder(
-                getU16Encoder(),
-                OffsetConfig(preOffset: (scope) => 110),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+              getU16Encoder(),
+              OffsetConfig(preOffset: (scope) => 110),
             ),
+            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
           ),
         ),
         128,
@@ -226,10 +220,10 @@ Decoder<Proposal> getProposalDecoder() {
     (
       'ephemeralBumps',
       offsetDecoder(
-        getPinaPodBoundedArrayDecoder(
-          getArrayDecoder(
-            getU8Decoder(),
-            size: PrefixedArraySize(
+        getPinaPodBoundedBytesDecoder(
+          addDecoderSizePrefix(
+            getBytesDecoder(),
+            getPinaPodBoundedCountDecoder(
               offsetDecoder(
                 offsetDecoder(
                   getU8Decoder(),
@@ -237,17 +231,8 @@ Decoder<Proposal> getProposalDecoder() {
                 ),
                 OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
               ),
+              4,
             ),
-          ),
-          getPinaPodBoundedCountDecoder(
-            offsetDecoder(
-              offsetDecoder(
-                getU8Decoder(),
-                OffsetConfig(preOffset: (scope) => 107),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-            4,
           ),
           4,
         ),
@@ -256,10 +241,10 @@ Decoder<Proposal> getProposalDecoder() {
     ),
     (
       'message',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(
             offsetDecoder(
               offsetDecoder(
                 getU16Decoder(),
@@ -267,27 +252,18 @@ Decoder<Proposal> getProposalDecoder() {
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
+            640,
           ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU16Decoder(),
-              OffsetConfig(preOffset: (scope) => 108),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          640,
         ),
         640,
       ),
     ),
     (
       'actions',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(
             offsetDecoder(
               offsetDecoder(
                 getU16Decoder(),
@@ -295,17 +271,8 @@ Decoder<Proposal> getProposalDecoder() {
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
+            128,
           ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU16Decoder(),
-              OffsetConfig(preOffset: (scope) => 110),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          128,
         ),
         128,
       ),
@@ -347,9 +314,9 @@ Decoder<Proposal> getProposalDecoder() {
         approvedMask: map['approvedMask']! as int,
         rejectedMask: map['rejectedMask']! as int,
         approvalEpoch: map['approvalEpoch']! as int,
-        ephemeralBumps: map['ephemeralBumps']! as List<int>,
-        message: map['message']! as List<int>,
-        actions: map['actions']! as List<int>,
+        ephemeralBumps: map['ephemeralBumps']! as Uint8List,
+        message: map['message']! as Uint8List,
+        actions: map['actions']! as Uint8List,
       ),
       newOffset,
     );

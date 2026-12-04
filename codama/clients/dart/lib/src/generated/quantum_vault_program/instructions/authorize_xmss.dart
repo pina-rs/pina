@@ -24,7 +24,7 @@ class AuthorizeXmssInstructionData {
   final int discriminator;
   final BigInt actionTag;
   final Uint8List publicKey;
-  final List<int> signature;
+  final Uint8List signature;
 }
 
 Encoder<AuthorizeXmssInstructionData> getAuthorizeXmssInstructionDataEncoder() {
@@ -37,11 +37,8 @@ Encoder<AuthorizeXmssInstructionData> getAuthorizeXmssInstructionDataEncoder() {
     ),
     (
       'signature',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(getU16Encoder()),
-        ),
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
         1037,
       ),
     ),
@@ -65,12 +62,11 @@ Decoder<AuthorizeXmssInstructionData> getAuthorizeXmssInstructionDataDecoder() {
     ('publicKey', fixDecoderSize(getBytesDecoder(), 41)),
     (
       'signature',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(getU16Decoder()),
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(getU16Decoder(), 1037),
         ),
-        getPinaPodBoundedCountDecoder(getU16Decoder(), 1037),
         1037,
       ),
     ),
@@ -98,7 +94,7 @@ Decoder<AuthorizeXmssInstructionData> getAuthorizeXmssInstructionDataDecoder() {
       AuthorizeXmssInstructionData(
         actionTag: map['actionTag']! as BigInt,
         publicKey: map['publicKey']! as Uint8List,
-        signature: map['signature']! as List<int>,
+        signature: map['signature']! as Uint8List,
       ),
       newOffset,
     );
@@ -138,7 +134,7 @@ Instruction getAuthorizeXmssInstruction({
   required Address vault,
   required BigInt actionTag,
   required Uint8List publicKey,
-  required List<int> signature,
+  required Uint8List signature,
 }) {
   final instructionData = AuthorizeXmssInstructionData(
     actionTag: actionTag,

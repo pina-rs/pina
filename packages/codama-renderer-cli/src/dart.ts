@@ -87,6 +87,211 @@ String _authorityHost(String authority) {
 `;
 
 /**
+ * Emitted verbatim as `lib/src/byte_args.dart`: decodes CLI byte flags from
+ * `@<path>`, `base64:<...>`, `hex:<...>`, `0x<...>`, or base58.
+ */
+const BYTE_ARGS_SOURCE = `${HEADER}
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+/// Maximum byte length allowed when loading a byte flag from \`@<path>\`.
+const int maxByteArgFileBytes = 1024 * 1024;
+
+const String _base58Alphabet =
+    '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/// Decodes a CLI byte argument from \`@<path>\` (raw file bytes up to 1 MiB),
+/// \`base64:<...>\`, \`hex:<...>\`, \`0x<...>\`, or base58.
+Uint8List parseBytesArg(String flag, String value) {
+  if (value.startsWith('@')) {
+    final rawPath = value.substring(1);
+    if (rawPath.isEmpty) {
+      throw FormatException('\$flag file path after "@" cannot be empty');
+    }
+    return _readBytesFile(flag, _expandHome(rawPath));
+  }
+  if (value.startsWith('base64:')) {
+    return _decodeBase64(flag, value.substring('base64:'.length));
+  }
+  if (value.startsWith('hex:')) {
+    return _decodeHex(flag, value.substring('hex:'.length));
+  }
+  if (value.startsWith('0x')) {
+    return _decodeHex(flag, value.substring(2));
+  }
+  return parseBase58Bytes(flag, value);
+}
+
+/// Decodes a base58-encoded byte slice.
+Uint8List parseBase58Bytes(String flag, String value) {
+  var num = BigInt.zero;
+  for (var index = 0; index < value.length; index++) {
+    final digit = _base58Alphabet.indexOf(value[index]);
+    if (digit < 0) {
+      throw FormatException('\$flag must be valid base58');
+    }
+    num = num * BigInt.from(58) + BigInt.from(digit);
+  }
+  final bytes = <int>[];
+  while (num > BigInt.zero) {
+    bytes.insert(0, (num % BigInt.from(256)).toInt());
+    num ~/= BigInt.from(256);
+  }
+  var leading = 0;
+  while (leading < value.length && value[leading] == '1') {
+    leading++;
+  }
+  return Uint8List.fromList([...List<int>.filled(leading, 0), ...bytes]);
+}
+
+String _expandHome(String path) {
+  if (!path.startsWith('~/')) return path;
+  final home = Platform.environment['HOME'];
+  if (home == null || home.isEmpty) return path;
+  return '\$home/\${path.substring(2)}';
+}
+
+Uint8List _readBytesFile(String flag, String path) {
+  final RandomAccessFile file;
+  try {
+    file = File(path).openSync();
+  } on FileSystemException catch (error) {
+    throw FormatException('\$flag could not open "\$path": \${error.message}');
+  }
+  try {
+    final bytes = file.readSync(maxByteArgFileBytes + 1);
+    if (bytes.length > maxByteArgFileBytes) {
+      throw FormatException(
+        '\$flag file "\$path" exceeds the \$maxByteArgFileBytes-byte limit',
+      );
+    }
+    return bytes;
+  } finally {
+    file.closeSync();
+  }
+}
+
+Uint8List _decodeHex(String flag, String value) {
+  if (value.length.isOdd) {
+    throw FormatException('\$flag hex input must have an even number of digits');
+  }
+  final out = Uint8List(value.length ~/ 2);
+  for (var index = 0; index < out.length; index++) {
+    final hi = _hexNibble(value.codeUnitAt(index * 2));
+    final lo = _hexNibble(value.codeUnitAt(index * 2 + 1));
+    if (hi < 0 || lo < 0) {
+      throw FormatException('\$flag hex input contains a non-hexadecimal character');
+    }
+    out[index] = (hi << 4) | lo;
+  }
+  return out;
+}
+
+int _hexNibble(int unit) {
+  if (unit >= 0x30 && unit <= 0x39) return unit - 0x30;
+  if (unit >= 0x61 && unit <= 0x66) return unit - 0x61 + 10;
+  if (unit >= 0x41 && unit <= 0x46) return unit - 0x41 + 10;
+  return -1;
+}
+
+Uint8List _decodeBase64(String flag, String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) {
+    return Uint8List(0);
+  }
+  if (trimmed.length % 4 != 0) {
+    throw FormatException('\$flag base64 input length must be a multiple of 4');
+  }
+  try {
+    final decoded = base64Decode(trimmed);
+    if (base64Encode(decoded) != trimmed) {
+      throw FormatException('\$flag must be canonical standard base64');
+    }
+    return decoded;
+  } on FormatException {
+    throw FormatException('\$flag must be valid standard base64');
+  }
+}
+`;
+
+function byteArgsTest(packageName: string): string {
+	return `${HEADER}
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:test/test.dart';
+import 'package:${packageName}/src/byte_args.dart';
+
+void main() {
+  group('parseBytesArg', () {
+    test('decodes base58, hex, 0x, base64, and @file payloads', () {
+      final payload = Uint8List.fromList(
+        List<int>.generate(2420, (index) => index & 0xff),
+      );
+      final hex = payload
+          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join();
+      final b64 = base64Encode(payload);
+
+      expect(parseBytesArg('--sig', 'hex:\$hex'), payload);
+      expect(parseBytesArg('--sig', '0x\$hex'), payload);
+      expect(parseBytesArg('--sig', 'hex:'), isEmpty);
+      expect(parseBytesArg('--sig', 'base64:\$b64'), payload);
+      expect(parseBytesArg('--sig', 'base64:'), isEmpty);
+      expect(parseBytesArg('--sig', 'base64:Zg=='), utf8.encode('f'));
+      expect(parseBytesArg('--sig', 'base64:Zm8='), utf8.encode('fo'));
+      expect(parseBytesArg('--sig', 'base64:Zm9v'), utf8.encode('foo'));
+      expect(parseBytesArg('--sig', '11'), Uint8List.fromList([0, 0]));
+      expect(parseBytesArg('--sig', '2NEpo7TZRRrLZSi2U'), utf8.encode('Hello World!'));
+
+      final tempDir = Directory.systemTemp.createTempSync('pina_cli_bytes_');
+      try {
+        final file = File('\${tempDir.path}/sig.bin')..writeAsBytesSync(payload);
+        expect(parseBytesArg('--sig', '@\${file.path}'), payload);
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('rejects malformed payloads and oversized files', () {
+      for (final bad in [
+        '@',
+        '@/nonexistent/pina/path/does_not_exist.bin',
+        'hex:abc',
+        '0xzz',
+        'base64:abc',
+        'base64:@@@@',
+        'base64:Zh==',
+        'base64:Zm9=',
+        '0OIl',
+      ]) {
+        expect(
+          () => parseBytesArg('--sig', bad),
+          throwsFormatException,
+          reason: bad,
+        );
+      }
+
+      final tempDir = Directory.systemTemp.createTempSync('pina_cli_big_');
+      try {
+        final oversized = File('\${tempDir.path}/big.bin')
+          ..writeAsBytesSync(Uint8List(maxByteArgFileBytes + 1));
+        expect(
+          () => parseBytesArg('--sig', '@\${oversized.path}'),
+          throwsFormatException,
+        );
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+  });
+}
+`;
+}
+
+/**
  * Emitted verbatim as `lib/src/compute_budget.dart`: how every program's
  * commands request a compute unit limit, kept apart from the per-program
  * context so it can be tested once.
@@ -416,6 +621,7 @@ import 'package:solana_kit_rpc_spec/solana_kit_rpc_spec.dart';
 import 'package:solana_kit_rpc_types/solana_kit_rpc_types.dart' hide TransactionVersion;
 import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
 
+import '../byte_args.dart';
 import '../compute_budget.dart';
 import '../endpoint_guard.dart';
 import 'package:solana_kit_transactions/solana_kit_transactions.dart';
@@ -608,23 +814,20 @@ BigInt bigInteger(String flag, String value) {
   }
 }
 
+Uint8List bytesArg(String flag, String value) {
+  try {
+    return parseBytesArg(flag, value);
+  } on FormatException catch (error) {
+    throw CliError(error.message);
+  }
+}
+
 Uint8List base58Bytes(String flag, String value) {
-  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-  var num = BigInt.zero;
-  for (final character in value.split('')) {
-    final digit = alphabet.indexOf(character);
-    if (digit < 0) {
-      throw CliError('\${flag} must be valid base58');
-    }
-    num = num * BigInt.from(58) + BigInt.from(digit);
+  try {
+    return parseBase58Bytes(flag, value);
+  } on FormatException catch (error) {
+    throw CliError(error.message);
   }
-  final bytes = <int>[];
-  while (num > BigInt.zero) {
-    bytes.insert(0, (num % BigInt.from(256)).toInt());
-    num ~/= BigInt.from(256);
-  }
-  final leading = value.split('').takeWhile((c) => c == '1').length;
-  return Uint8List.fromList([...List<int>.filled(leading, 0), ...bytes]);
 }
 
 String resolveEndpoint(String value) {
@@ -751,7 +954,7 @@ function argExpression(arg: { snake: string; type: ArgKind }): string {
 			}', results['${arg.snake}']! as String)`;
 		case "fixedBytes":
 		case "byteVec":
-			return `base58Bytes('--${
+			return `bytesArg('--${
 				kebab(arg.snake)
 			}', results['${arg.snake}']! as String)`;
 		case "bool":
@@ -1150,6 +1353,11 @@ export function renderDart(
 	const stem = model.programSnake;
 	const clientBarrel = options.clientBarrel;
 
+	files.set("lib/src/byte_args.dart", BYTE_ARGS_SOURCE);
+	files.set(
+		"test/byte_args_test.dart",
+		byteArgsTest(options.packageName),
+	);
 	files.set("lib/src/endpoint_guard.dart", ENDPOINT_GUARD_SOURCE);
 	files.set(
 		"test/endpoint_guard_test.dart",

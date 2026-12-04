@@ -89,7 +89,7 @@ final class MultisigImportCommand extends Command<void> {
       '--legacy-program',
       results['legacy_program']! as String,
     );
-    final legacyDiscriminatorValue = base58Bytes(
+    final legacyDiscriminatorValue = bytesArg(
       '--legacy-discriminator',
       results['legacy_discriminator']! as String,
     );

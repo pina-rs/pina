@@ -55,10 +55,7 @@ final class ConfigAuthorityExecuteCommand extends Command<void> {
       '--actions-len',
       results['actions_len']! as String,
     );
-    final actionsValue = base58Bytes(
-      '--actions',
-      results['actions']! as String,
-    );
+    final actionsValue = bytesArg('--actions', results['actions']! as String);
     final instruction = getConfigAuthorityExecuteInstruction(
       programAddress: context.programAddress,
       multisig: multisig,

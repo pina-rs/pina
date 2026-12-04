@@ -130,27 +130,22 @@
 								"Latest binary payload stored in active bytes only."
 							],
 							"type": {
-								"kind": "arrayTypeNode",
-								"item": {
-									"kind": "numberTypeNode",
-									"format": "u8",
-									"endian": "le"
+								"kind": "sizePrefixTypeNode",
+								"type": {
+									"kind": "bytesTypeNode"
 								},
-								"count": {
-									"kind": "prefixedCountNode",
-									"prefix": {
-										"kind": "postOffsetTypeNode",
-										"offset": 0,
-										"strategy": "preOffset",
+								"prefix": {
+									"kind": "postOffsetTypeNode",
+									"offset": 0,
+									"strategy": "preOffset",
+									"type": {
+										"kind": "preOffsetTypeNode",
+										"offset": 44,
+										"strategy": "absolute",
 										"type": {
-											"kind": "preOffsetTypeNode",
-											"offset": 44,
-											"strategy": "absolute",
-											"type": {
-												"kind": "numberTypeNode",
-												"format": "u16",
-												"endian": "le"
-											}
+											"kind": "numberTypeNode",
+											"format": "u16",
+											"endian": "le"
 										}
 									}
 								}
@@ -514,19 +509,14 @@
 							"Variable-length binary payload (0..=1024 bytes on the wire)."
 						],
 						"type": {
-							"kind": "arrayTypeNode",
-							"item": {
-								"kind": "numberTypeNode",
-								"format": "u8",
-								"endian": "le"
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
 							},
-							"count": {
-								"kind": "prefixedCountNode",
-								"prefix": {
-									"kind": "numberTypeNode",
-									"format": "u16",
-									"endian": "le"
-								}
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
 							}
 						}
 					}

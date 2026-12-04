@@ -2,6 +2,7 @@
 	"paths": [
 		"README.md",
 		"package.json",
+		"src/bytes.ts",
 		"src/client.ts",
 		"src/commands/allows_duplicate_mutable.ts",
 		"src/commands/allows_duplicate_readonly.ts",

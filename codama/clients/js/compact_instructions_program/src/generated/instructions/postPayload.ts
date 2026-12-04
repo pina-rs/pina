@@ -9,13 +9,15 @@
 import {
 	type AccountMeta,
 	type AccountSignerMeta,
+	addDecoderSizePrefix,
+	addEncoderSizePrefix,
 	type Address,
 	type Codec,
 	combineCodec,
 	type Decoder,
 	type Encoder,
-	getArrayDecoder,
-	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	getStructDecoder,
 	getStructEncoder,
 	getU16Decoder,
@@ -46,8 +48,8 @@ import {
 } from "@solana/program-client-core";
 import { findMessageBoardPda } from "../pdas";
 import {
-	getPinaPodBoundedArrayDecoder,
-	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodDiscriminatorDecoder,
 } from "../pinaPodCodecs";
@@ -89,14 +91,14 @@ export type PostPayloadInstructionData = {
 	/** Revision the caller expects before applying this update. */
 	expectedRevision: bigint;
 	/** Variable-length binary payload (0..=1024 bytes on the wire). */
-	payload: Array<number>;
+	payload: ReadonlyUint8Array;
 };
 
 export type PostPayloadInstructionDataArgs = {
 	/** Revision the caller expects before applying this update. */
 	expectedRevision: number | bigint;
 	/** Variable-length binary payload (0..=1024 bytes on the wire). */
-	payload: Array<number>;
+	payload: ReadonlyUint8Array;
 };
 
 export function getPostPayloadInstructionDataEncoder(): Encoder<
@@ -108,8 +110,8 @@ export function getPostPayloadInstructionDataEncoder(): Encoder<
 			getU64Encoder(),
 		], [
 			"payload",
-			getPinaPodBoundedArrayEncoder(
-				getArrayEncoder(getU8Encoder(), { size: getU16Encoder() }),
+			getPinaPodBoundedBytesEncoder(
+				addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
 				1024,
 			),
 		]]),
@@ -131,9 +133,11 @@ export function getPostPayloadInstructionDataDecoder(): Decoder<
 		["expectedRevision", getU64Decoder()],
 		[
 			"payload",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), { size: getU16Decoder() }),
-				getPinaPodBoundedCountDecoder(getU16Decoder(), 1024),
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(getU16Decoder(), 1024),
+				),
 				1024,
 			),
 		],

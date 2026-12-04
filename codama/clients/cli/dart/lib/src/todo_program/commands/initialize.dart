@@ -40,7 +40,7 @@ final class InitializeCommand extends Command<void> {
             programAddress: context.programAddress,
           )).$1;
     final bumpValue = integer('--bump', results['bump']! as String);
-    final digestValue = base58Bytes('--digest', results['digest']! as String);
+    final digestValue = bytesArg('--digest', results['digest']! as String);
     final instruction = getInitializeInstruction(
       programAddress: context.programAddress,
       owner: owner,

@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getPostPayloadInstructionAsync } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -34,7 +33,7 @@ export const postPayloadCommand = registerGlobals(new Command("post_payload"))
 				"--expected-revision",
 				options.expectedRevision,
 			),
-			payload: base58Vec("--payload", options.payload),
+			payload: bytesArg("--payload", options.payload),
 			authority: context.payer,
 			board: options.board === undefined
 				? undefined

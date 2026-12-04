@@ -48,7 +48,7 @@ final class CheckPolicyCommand extends Command<void> {
     final audit = pubkey('--audit', results['audit']! as String);
     final amountValue = bigInteger('--amount', results['amount']! as String);
     final memoValue = results['memo']! as String;
-    final approvalsValue = base58Bytes(
+    final approvalsValue = bytesArg(
       '--approvals',
       results['approvals']! as String,
     );

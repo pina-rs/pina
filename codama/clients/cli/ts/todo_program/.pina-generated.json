@@ -2,6 +2,7 @@
 	"paths": [
 		"README.md",
 		"package.json",
+		"src/bytes.ts",
 		"src/client.ts",
 		"src/commands/initialize.ts",
 		"src/commands/toggle_completed.ts",

@@ -701,15 +701,15 @@ fn plan_size_prefix(
 				"&'argument [u8]".to_string(),
 				max_for_prefix_width(width),
 				format!(
-					"if self_value.len() > {max} {{\n\treturn \
+					"let bytes: &[u8] = &self_value[..];\nif bytes.len() > {max} {{\n\treturn \
 					 Err(ProgramError::InvalidInstructionData);\n}}\nif offset + {width} > \
 					 data.len() {{\n\treturn \
 					 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
-					 {width}].copy_from_slice(&(self_value.len() as \
-					 {prefix_type}).to_le_bytes());\noffset += {width};\nif offset + \
-					 self_value.len() > data.len() {{\n\treturn \
+					 {width}].copy_from_slice(&(bytes.len() as \
+					 {prefix_type}).to_le_bytes());\noffset += {width};\nif offset + bytes.len() \
+					 > data.len() {{\n\treturn \
 					 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
-					 self_value.len()].copy_from_slice(self_value);\noffset += self_value.len();",
+					 bytes.len()].copy_from_slice(bytes);\noffset += bytes.len();",
 					max = max_for_prefix_width(width)
 				),
 			)
@@ -1640,7 +1640,12 @@ mod tests {
 		);
 		let planned =
 			plan(&node.into(), &mut types, "test").expect("u8-prefixed bytes should plan");
-		assert!(planned.encode.contains("if self_value.len() > 255"));
+		assert!(
+			planned
+				.encode
+				.contains("let bytes: &[u8] = &self_value[..];")
+		);
+		assert!(planned.encode.contains("if bytes.len() > 255"));
 	}
 
 	#[test]

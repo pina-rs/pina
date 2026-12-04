@@ -185,27 +185,22 @@
 								"Independently sized markers stored as a second compact tail."
 							],
 							"type": {
-								"kind": "arrayTypeNode",
-								"item": {
-									"kind": "numberTypeNode",
-									"format": "u8",
-									"endian": "le"
+								"kind": "sizePrefixTypeNode",
+								"type": {
+									"kind": "bytesTypeNode"
 								},
-								"count": {
-									"kind": "prefixedCountNode",
-									"prefix": {
-										"kind": "postOffsetTypeNode",
-										"offset": 0,
-										"strategy": "preOffset",
+								"prefix": {
+									"kind": "postOffsetTypeNode",
+									"offset": 0,
+									"strategy": "preOffset",
+									"type": {
+										"kind": "preOffsetTypeNode",
+										"offset": 51,
+										"strategy": "absolute",
 										"type": {
-											"kind": "preOffsetTypeNode",
-											"offset": 51,
-											"strategy": "absolute",
-											"type": {
-												"kind": "numberTypeNode",
-												"format": "u64",
-												"endian": "le"
-											}
+											"kind": "numberTypeNode",
+											"format": "u64",
+											"endian": "le"
 										}
 									}
 								}

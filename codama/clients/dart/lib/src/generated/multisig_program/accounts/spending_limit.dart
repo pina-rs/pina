@@ -45,8 +45,8 @@ class SpendingLimit {
   final BigInt lastReset;
   final int period;
   final int memberGeneration;
-  final List<int> members;
-  final List<int> destinations;
+  final Uint8List members;
+  final Uint8List destinations;
 
   @override
   bool operator ==(Object other) =>
@@ -111,17 +111,15 @@ Encoder<SpendingLimit> getSpendingLimitEncoder() {
     (
       'members',
       offsetEncoder(
-        getPinaPodBoundedArrayEncoder(
-          getArrayEncoder(
-            transformEncoder(getU8Encoder(), (int value) => value),
-            size: PrefixedArraySize(
+        getPinaPodBoundedBytesEncoder(
+          addEncoderSizePrefix(
+            getBytesEncoder(),
+            offsetEncoder(
               offsetEncoder(
-                offsetEncoder(
-                  getU16Encoder(),
-                  OffsetConfig(preOffset: (scope) => 130),
-                ),
-                OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+                getU16Encoder(),
+                OffsetConfig(preOffset: (scope) => 130),
               ),
+              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
           ),
           512,
@@ -131,17 +129,15 @@ Encoder<SpendingLimit> getSpendingLimitEncoder() {
     ),
     (
       'destinations',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(
+          getBytesEncoder(),
+          offsetEncoder(
             offsetEncoder(
-              offsetEncoder(
-                getU16Encoder(),
-                OffsetConfig(preOffset: (scope) => 132),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+              getU16Encoder(),
+              OffsetConfig(preOffset: (scope) => 132),
             ),
+            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
           ),
         ),
         256,
@@ -189,10 +185,10 @@ Decoder<SpendingLimit> getSpendingLimitDecoder() {
     (
       'members',
       offsetDecoder(
-        getPinaPodBoundedArrayDecoder(
-          getArrayDecoder(
-            getU8Decoder(),
-            size: PrefixedArraySize(
+        getPinaPodBoundedBytesDecoder(
+          addDecoderSizePrefix(
+            getBytesDecoder(),
+            getPinaPodBoundedCountDecoder(
               offsetDecoder(
                 offsetDecoder(
                   getU16Decoder(),
@@ -200,17 +196,8 @@ Decoder<SpendingLimit> getSpendingLimitDecoder() {
                 ),
                 OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
               ),
+              512,
             ),
-          ),
-          getPinaPodBoundedCountDecoder(
-            offsetDecoder(
-              offsetDecoder(
-                getU16Decoder(),
-                OffsetConfig(preOffset: (scope) => 130),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-            ),
-            512,
           ),
           512,
         ),
@@ -219,10 +206,10 @@ Decoder<SpendingLimit> getSpendingLimitDecoder() {
     ),
     (
       'destinations',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(
             offsetDecoder(
               offsetDecoder(
                 getU16Decoder(),
@@ -230,17 +217,8 @@ Decoder<SpendingLimit> getSpendingLimitDecoder() {
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
+            256,
           ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU16Decoder(),
-              OffsetConfig(preOffset: (scope) => 132),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          256,
         ),
         256,
       ),
@@ -280,8 +258,8 @@ Decoder<SpendingLimit> getSpendingLimitDecoder() {
         lastReset: map['lastReset']! as BigInt,
         period: map['period']! as int,
         memberGeneration: map['memberGeneration']! as int,
-        members: map['members']! as List<int>,
-        destinations: map['destinations']! as List<int>,
+        members: map['members']! as Uint8List,
+        destinations: map['destinations']! as Uint8List,
       ),
       newOffset,
     );

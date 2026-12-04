@@ -8,9 +8,8 @@ import {
 	SET_VERIFICATION_KEY_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -45,12 +44,12 @@ export const setVerificationKeyCommand = registerGlobals(
 		const input = {
 			bump: smallInteger("--bump", options.bump),
 			slot: smallInteger("--slot", options.slot),
-			alphaG1: base58("--alpha-g1", options.alphaG1),
-			betaG2: base58("--beta-g2", options.betaG2),
-			gammaG2: base58("--gamma-g2", options.gammaG2),
-			deltaG2: base58("--delta-g2", options.deltaG2),
-			ic0: base58("--ic0", options.ic0),
-			ic1: base58("--ic1", options.ic1),
+			alphaG1: bytesArg("--alpha-g1", options.alphaG1),
+			betaG2: bytesArg("--beta-g2", options.betaG2),
+			gammaG2: bytesArg("--gamma-g2", options.gammaG2),
+			deltaG2: bytesArg("--delta-g2", options.deltaG2),
+			ic0: bytesArg("--ic0", options.ic0),
+			ic1: bytesArg("--ic1", options.ic1),
 			authority: context.payer,
 			poolConfig: options.poolConfig === undefined
 				? undefined

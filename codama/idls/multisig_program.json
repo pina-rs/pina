@@ -354,27 +354,22 @@
 								"offset": 4,
 								"strategy": "relative",
 								"type": {
-									"kind": "arrayTypeNode",
-									"item": {
-										"kind": "numberTypeNode",
-										"format": "u8",
-										"endian": "le"
+									"kind": "sizePrefixTypeNode",
+									"type": {
+										"kind": "bytesTypeNode"
 									},
-									"count": {
-										"kind": "prefixedCountNode",
-										"prefix": {
-											"kind": "postOffsetTypeNode",
-											"offset": 0,
-											"strategy": "preOffset",
+									"prefix": {
+										"kind": "postOffsetTypeNode",
+										"offset": 0,
+										"strategy": "preOffset",
+										"type": {
+											"kind": "preOffsetTypeNode",
+											"offset": 129,
+											"strategy": "absolute",
 											"type": {
-												"kind": "preOffsetTypeNode",
-												"offset": 129,
-												"strategy": "absolute",
-												"type": {
-													"kind": "numberTypeNode",
-													"format": "u16",
-													"endian": "le"
-												}
+												"kind": "numberTypeNode",
+												"format": "u16",
+												"endian": "le"
 											}
 										}
 									}
@@ -388,27 +383,22 @@
 								"Permission masks, parallel to the roster."
 							],
 							"type": {
-								"kind": "arrayTypeNode",
-								"item": {
-									"kind": "numberTypeNode",
-									"format": "u8",
-									"endian": "le"
+								"kind": "sizePrefixTypeNode",
+								"type": {
+									"kind": "bytesTypeNode"
 								},
-								"count": {
-									"kind": "prefixedCountNode",
-									"prefix": {
-										"kind": "postOffsetTypeNode",
-										"offset": 0,
-										"strategy": "preOffset",
+								"prefix": {
+									"kind": "postOffsetTypeNode",
+									"offset": 0,
+									"strategy": "preOffset",
+									"type": {
+										"kind": "preOffsetTypeNode",
+										"offset": 131,
+										"strategy": "absolute",
 										"type": {
-											"kind": "preOffsetTypeNode",
-											"offset": 131,
-											"strategy": "absolute",
-											"type": {
-												"kind": "numberTypeNode",
-												"format": "u8",
-												"endian": "le"
-											}
+											"kind": "numberTypeNode",
+											"format": "u8",
+											"endian": "le"
 										}
 									}
 								}
@@ -687,27 +677,22 @@
 								"offset": 5,
 								"strategy": "relative",
 								"type": {
-									"kind": "arrayTypeNode",
-									"item": {
-										"kind": "numberTypeNode",
-										"format": "u8",
-										"endian": "le"
+									"kind": "sizePrefixTypeNode",
+									"type": {
+										"kind": "bytesTypeNode"
 									},
-									"count": {
-										"kind": "prefixedCountNode",
-										"prefix": {
-											"kind": "postOffsetTypeNode",
-											"offset": 0,
-											"strategy": "preOffset",
+									"prefix": {
+										"kind": "postOffsetTypeNode",
+										"offset": 0,
+										"strategy": "preOffset",
+										"type": {
+											"kind": "preOffsetTypeNode",
+											"offset": 107,
+											"strategy": "absolute",
 											"type": {
-												"kind": "preOffsetTypeNode",
-												"offset": 107,
-												"strategy": "absolute",
-												"type": {
-													"kind": "numberTypeNode",
-													"format": "u8",
-													"endian": "le"
-												}
+												"kind": "numberTypeNode",
+												"format": "u8",
+												"endian": "le"
 											}
 										}
 									}
@@ -721,27 +706,22 @@
 								"Encoded vault message ([`MAX_MESSAGE_BYTES`] cap)."
 							],
 							"type": {
-								"kind": "arrayTypeNode",
-								"item": {
-									"kind": "numberTypeNode",
-									"format": "u8",
-									"endian": "le"
+								"kind": "sizePrefixTypeNode",
+								"type": {
+									"kind": "bytesTypeNode"
 								},
-								"count": {
-									"kind": "prefixedCountNode",
-									"prefix": {
-										"kind": "postOffsetTypeNode",
-										"offset": 0,
-										"strategy": "preOffset",
+								"prefix": {
+									"kind": "postOffsetTypeNode",
+									"offset": 0,
+									"strategy": "preOffset",
+									"type": {
+										"kind": "preOffsetTypeNode",
+										"offset": 108,
+										"strategy": "absolute",
 										"type": {
-											"kind": "preOffsetTypeNode",
-											"offset": 108,
-											"strategy": "absolute",
-											"type": {
-												"kind": "numberTypeNode",
-												"format": "u16",
-												"endian": "le"
-											}
+											"kind": "numberTypeNode",
+											"format": "u16",
+											"endian": "le"
 										}
 									}
 								}
@@ -754,27 +734,22 @@
 								"Encoded config action stream ([`MAX_ACTIONS_BYTES`] cap)."
 							],
 							"type": {
-								"kind": "arrayTypeNode",
-								"item": {
-									"kind": "numberTypeNode",
-									"format": "u8",
-									"endian": "le"
+								"kind": "sizePrefixTypeNode",
+								"type": {
+									"kind": "bytesTypeNode"
 								},
-								"count": {
-									"kind": "prefixedCountNode",
-									"prefix": {
-										"kind": "postOffsetTypeNode",
-										"offset": 0,
-										"strategy": "preOffset",
+								"prefix": {
+									"kind": "postOffsetTypeNode",
+									"offset": 0,
+									"strategy": "preOffset",
+									"type": {
+										"kind": "preOffsetTypeNode",
+										"offset": 110,
+										"strategy": "absolute",
 										"type": {
-											"kind": "preOffsetTypeNode",
-											"offset": 110,
-											"strategy": "absolute",
-											"type": {
-												"kind": "numberTypeNode",
-												"format": "u16",
-												"endian": "le"
-											}
+											"kind": "numberTypeNode",
+											"format": "u16",
+											"endian": "le"
 										}
 									}
 								}
@@ -990,27 +965,22 @@
 								"offset": 4,
 								"strategy": "relative",
 								"type": {
-									"kind": "arrayTypeNode",
-									"item": {
-										"kind": "numberTypeNode",
-										"format": "u8",
-										"endian": "le"
+									"kind": "sizePrefixTypeNode",
+									"type": {
+										"kind": "bytesTypeNode"
 									},
-									"count": {
-										"kind": "prefixedCountNode",
-										"prefix": {
-											"kind": "postOffsetTypeNode",
-											"offset": 0,
-											"strategy": "preOffset",
+									"prefix": {
+										"kind": "postOffsetTypeNode",
+										"offset": 0,
+										"strategy": "preOffset",
+										"type": {
+											"kind": "preOffsetTypeNode",
+											"offset": 130,
+											"strategy": "absolute",
 											"type": {
-												"kind": "preOffsetTypeNode",
-												"offset": 130,
-												"strategy": "absolute",
-												"type": {
-													"kind": "numberTypeNode",
-													"format": "u16",
-													"endian": "le"
-												}
+												"kind": "numberTypeNode",
+												"format": "u16",
+												"endian": "le"
 											}
 										}
 									}
@@ -1025,27 +995,22 @@
 								"unrestricted."
 							],
 							"type": {
-								"kind": "arrayTypeNode",
-								"item": {
-									"kind": "numberTypeNode",
-									"format": "u8",
-									"endian": "le"
+								"kind": "sizePrefixTypeNode",
+								"type": {
+									"kind": "bytesTypeNode"
 								},
-								"count": {
-									"kind": "prefixedCountNode",
-									"prefix": {
-										"kind": "postOffsetTypeNode",
-										"offset": 0,
-										"strategy": "preOffset",
+								"prefix": {
+									"kind": "postOffsetTypeNode",
+									"offset": 0,
+									"strategy": "preOffset",
+									"type": {
+										"kind": "preOffsetTypeNode",
+										"offset": 132,
+										"strategy": "absolute",
 										"type": {
-											"kind": "preOffsetTypeNode",
-											"offset": 132,
-											"strategy": "absolute",
-											"type": {
-												"kind": "numberTypeNode",
-												"format": "u16",
-												"endian": "le"
-											}
+											"kind": "numberTypeNode",
+											"format": "u16",
+											"endian": "le"
 										}
 									}
 								}

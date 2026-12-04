@@ -57,21 +57,12 @@ final class SetVerificationKeyCommand extends Command<void> {
     );
     final bumpValue = integer('--bump', results['bump']! as String);
     final slotValue = integer('--slot', results['slot']! as String);
-    final alphaG1Value = base58Bytes(
-      '--alpha-g1',
-      results['alpha_g1']! as String,
-    );
-    final betaG2Value = base58Bytes('--beta-g2', results['beta_g2']! as String);
-    final gammaG2Value = base58Bytes(
-      '--gamma-g2',
-      results['gamma_g2']! as String,
-    );
-    final deltaG2Value = base58Bytes(
-      '--delta-g2',
-      results['delta_g2']! as String,
-    );
-    final ic0Value = base58Bytes('--ic0', results['ic0']! as String);
-    final ic1Value = base58Bytes('--ic1', results['ic1']! as String);
+    final alphaG1Value = bytesArg('--alpha-g1', results['alpha_g1']! as String);
+    final betaG2Value = bytesArg('--beta-g2', results['beta_g2']! as String);
+    final gammaG2Value = bytesArg('--gamma-g2', results['gamma_g2']! as String);
+    final deltaG2Value = bytesArg('--delta-g2', results['delta_g2']! as String);
+    final ic0Value = bytesArg('--ic0', results['ic0']! as String);
+    final ic1Value = bytesArg('--ic1', results['ic1']! as String);
     final instruction = getSetVerificationKeyInstruction(
       programAddress: context.programAddress,
       authority: authority,

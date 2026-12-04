@@ -91,10 +91,15 @@ pub(crate) fn render_type_for_pod(r#type: &TypeNode, context: &str) -> Result<St
 pub(crate) fn is_compact_tail(r#type: &TypeNode) -> bool {
 	match compact_tail_core(r#type) {
 		TypeNode::Array(array) => matches!(array.count.as_ref(), CountNode::Prefixed(_)),
-		TypeNode::SizePrefix(prefix) => matches!(prefix.r#type.as_ref(), TypeNode::String(_)),
+		TypeNode::SizePrefix(prefix) => {
+			matches!(
+				prefix.r#type.as_ref(),
+				TypeNode::String(_) | TypeNode::Bytes(_)
+			)
+		}
 		TypeNode::Option(option) if option.fixed != Some(true) => {
 			matches!(option.item.as_ref(), TypeNode::Array(array) if matches!(array.count.as_ref(), CountNode::Prefixed(_)))
-				|| matches!(option.item.as_ref(), TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::String(_)))
+				|| matches!(option.item.as_ref(), TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::String(_) | TypeNode::Bytes(_)))
 		}
 		_ => false,
 	}
@@ -134,6 +139,15 @@ fn render_compact_payload(r#type: &TypeNode, capacity: usize, context: &str) -> 
 				format!("pina::String<{capacity}>")
 			} else {
 				format!("pina::PodString<{capacity}, {prefix_size}>")
+			};
+			(prefix_size, value)
+		}
+		TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::Bytes(_)) => {
+			let prefix_size = render_prefix_size(prefix.prefix.get_nested_type_node(), context)?;
+			let value = if prefix_size == 2 {
+				format!("pina::Vec<u8, {capacity}>")
+			} else {
+				format!("pina::PodVec<u8, {capacity}, {prefix_size}>")
 			};
 			(prefix_size, value)
 		}
@@ -243,6 +257,26 @@ fn render_pod_collection_type(
 			format!("pina::PodString<{capacity}, {prefix_size}>")
 		};
 		return Ok(Some(string_type));
+	}
+
+	if let TypeNode::SizePrefix(size_prefix) = inner
+		&& matches!(size_prefix.r#type.as_ref(), TypeNode::Bytes(_))
+	{
+		let prefix_size = render_prefix_size(size_prefix.prefix.get_nested_type_node(), context)?;
+		let capacity = fixed_size.checked_sub(prefix_size).ok_or_else(|| {
+			RenderError::UnsupportedType {
+				context: context.to_string(),
+				kind: inner.kind(),
+				reason: "PodVec fixed size is smaller than its length prefix".to_string(),
+			}
+		})?;
+
+		let vector_type = if prefix_size == 2 {
+			format!("pina::Vec<u8, {capacity}>")
+		} else {
+			format!("pina::PodVec<u8, {capacity}, {prefix_size}>")
+		};
+		return Ok(Some(vector_type));
 	}
 
 	let TypeNode::Array(array) = inner else {
@@ -524,4 +558,67 @@ pub(crate) fn render_defined_types_mod(defined_types: &[DefinedTypeNode]) -> Str
 		));
 	}
 	lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+	use codama_nodes::BytesTypeNode;
+	use codama_nodes::FixedSizeTypeNode;
+	use codama_nodes::NumberFormat;
+	use codama_nodes::NumberTypeNode;
+	use codama_nodes::OptionTypeNode;
+	use codama_nodes::SizePrefixTypeNode;
+
+	use super::*;
+
+	#[test]
+	fn renders_size_prefixed_bytes_for_compact_and_fixed_pod_vecs() {
+		let compact_u16: TypeNode = SizePrefixTypeNode::<TypeNode>::new(
+			BytesTypeNode::new(),
+			NumberTypeNode::le(NumberFormat::U16),
+		)
+		.into();
+		assert!(is_compact_tail(&compact_u16));
+		assert_eq!(
+			render_type_for_compact_tail(&compact_u16, 2420, "test").expect("u16 bytes"),
+			"pina::Vec<u8, 2420>"
+		);
+
+		let compact_u8: TypeNode = SizePrefixTypeNode::<TypeNode>::new(
+			BytesTypeNode::new(),
+			NumberTypeNode::le(NumberFormat::U8),
+		)
+		.into();
+		assert_eq!(
+			render_type_for_compact_tail(&compact_u8, 16, "test").expect("u8 bytes"),
+			"pina::PodVec<u8, 16, 1>"
+		);
+
+		let opt_bytes: TypeNode = OptionTypeNode {
+			fixed: None,
+			item: Box::new(compact_u16.clone()),
+			prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+		}
+		.into();
+		assert!(is_compact_tail(&opt_bytes));
+		assert_eq!(
+			render_type_for_compact_tail(&opt_bytes, 64, "test").expect("opt bytes"),
+			"Option<pina::Vec<u8, 64>>"
+		);
+
+		let fixed_u16: TypeNode = FixedSizeTypeNode::<TypeNode>::new(compact_u16, 66).into();
+		assert_eq!(
+			render_type_for_pod(&fixed_u16, "test").expect("fixed u16 bytes"),
+			"pina::Vec<u8, 64>"
+		);
+
+		let fixed_u8: TypeNode = FixedSizeTypeNode::<TypeNode>::new(compact_u8.clone(), 17).into();
+		assert_eq!(
+			render_type_for_pod(&fixed_u8, "test").expect("fixed u8 bytes"),
+			"pina::PodVec<u8, 16, 1>"
+		);
+
+		let too_small: TypeNode = FixedSizeTypeNode::<TypeNode>::new(compact_u8, 0).into();
+		assert!(render_type_for_pod(&too_small, "test").is_err());
+	}
 }

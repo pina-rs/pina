@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { CANCEL_COMPUTE_UNIT_LIMIT, getCancelInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,

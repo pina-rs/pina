@@ -897,22 +897,42 @@ fn dart_field(
 					fixed.size,
 				));
 			}
-			if let TypeNode::SizePrefix(prefix) = inner
-				&& matches!(prefix.r#type.as_ref(), TypeNode::String(_))
-			{
-				imports.core = true;
-				imports.strings = true;
-				let prefix_type = TypeNode::Number(prefix.prefix.get_nested_type_node().clone());
+			if let TypeNode::SizePrefix(prefix) = inner {
+				let prefix_node = prefix.prefix.get_nested_type_node();
+				let prefix_type = TypeNode::Number(prefix_node.clone());
 				let (_, prefix_decoder, _) = dart_field(&prefix_type, program, imports, depth + 1)?;
-				return Some((
-					"String".to_owned(),
-					format!(
-						"fixDecoderSize(addDecoderSizePrefix(getUtf8Decoder(), {prefix_decoder}), \
-						 {})",
-						fixed.size
-					),
-					fixed.size,
-				));
+				let size_prefix_decoder =
+					if matches!(prefix_node.format, NumberFormat::U64 | NumberFormat::U128) {
+						format!("transformDecoder({prefix_decoder}, (size, _, _) => size.toInt())")
+					} else {
+						prefix_decoder
+					};
+				if matches!(prefix.r#type.as_ref(), TypeNode::String(_)) {
+					imports.core = true;
+					imports.strings = true;
+					return Some((
+						"String".to_owned(),
+						format!(
+							"fixDecoderSize(addDecoderSizePrefix(getUtf8Decoder(), \
+							 {size_prefix_decoder}), {})",
+							fixed.size
+						),
+						fixed.size,
+					));
+				}
+				if matches!(prefix.r#type.as_ref(), TypeNode::Bytes(_)) {
+					imports.core = true;
+					imports.data_structures = true;
+					return Some((
+						"Uint8List".to_owned(),
+						format!(
+							"fixDecoderSize(addDecoderSizePrefix(getBytesDecoder(), \
+							 {size_prefix_decoder}), {})",
+							fixed.size
+						),
+						fixed.size,
+					));
+				}
 			}
 			if let TypeNode::Array(array) = inner {
 				return dart_fixed_array(array, fixed.size, program, imports, depth);
@@ -1167,6 +1187,26 @@ mod tests {
 				),
 			),
 			plain_field(
+				"sig",
+				fixed(
+					TypeNode::SizePrefix(SizePrefixTypeNode::<TypeNode>::new(
+						BytesTypeNode::new(),
+						NumberTypeNode::le(NumberFormat::U16),
+					)),
+					66,
+				),
+			),
+			plain_field(
+				"bigSig",
+				fixed(
+					TypeNode::SizePrefix(SizePrefixTypeNode::<TypeNode>::new(
+						BytesTypeNode::new(),
+						NumberTypeNode::le(NumberFormat::U64),
+					)),
+					16,
+				),
+			),
+			plain_field(
 				"tags",
 				fixed(
 					TypeNode::Array(ArrayTypeNode::new(
@@ -1231,7 +1271,7 @@ mod tests {
 		]);
 		let (fields, imports) =
 			dart_fields(&data, None, &program).unwrap_or_else(|error| panic!("fields: {error}"));
-		assert_eq!(fields.len(), 22);
+		assert_eq!(fields.len(), 24);
 
 		let field = |name: &str| {
 			fields
@@ -1259,6 +1299,24 @@ mod tests {
 			field("label")
 				.decoder
 				.contains("addDecoderSizePrefix(getUtf8Decoder(), getU8Decoder())")
+		);
+		assert_eq!(
+			(field("sig").ty.as_str(), field("sig").size),
+			("Uint8List", 66)
+		);
+		assert!(
+			field("sig")
+				.decoder
+				.contains("addDecoderSizePrefix(getBytesDecoder(), getU16Decoder())")
+		);
+		assert_eq!(
+			(field("bigSig").ty.as_str(), field("bigSig").size),
+			("Uint8List", 16)
+		);
+		assert!(
+			field("bigSig")
+				.decoder
+				.contains("transformDecoder(getU64Decoder()")
 		);
 		assert_eq!(field("tags").ty, "List<int>");
 		assert!(

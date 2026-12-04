@@ -1118,9 +1118,10 @@ mod tests {
 
 		let sig_json = serde_json::to_value(&root.program.instructions[1].arguments[3].r#type)
 			.unwrap_or_else(|e| panic!("serialize signature: {e}"));
-		assert_eq!(sig_json["kind"], "arrayTypeNode");
+		assert_eq!(sig_json["kind"], "sizePrefixTypeNode");
+		assert_eq!(sig_json["type"]["kind"], "bytesTypeNode");
 		assert_eq!(
-			sig_json["count"]["prefix"]["type"]["offset"], 3,
+			sig_json["prefix"]["type"]["offset"], 3,
 			"second tail reads prefix at offset 2 + 1 = 3"
 		);
 

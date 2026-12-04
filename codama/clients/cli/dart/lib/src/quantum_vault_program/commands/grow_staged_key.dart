@@ -38,7 +38,7 @@ final class GrowStagedKeyCommand extends Command<void> {
     final context = await createContext(globalResults!);
     final payer = context.payerAddress;
     final stagedKey = pubkey('--staged-key', results['staged_key']! as String);
-    final identityHashValue = base58Bytes(
+    final identityHashValue = bytesArg(
       '--identity-hash',
       results['identity_hash']! as String,
     );

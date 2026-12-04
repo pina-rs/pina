@@ -81,5 +81,9 @@ describe("renderDart", () => {
 		expect(files.get("test/compute_budget_test.dart")).toContain(
 			"import 'package:pina_cli_apps/src/compute_budget.dart';",
 		);
+		expect(files.get("lib/src/byte_args.dart")).toContain("parseBytesArg(");
+		expect(files.get("test/byte_args_test.dart")).toContain(
+			"import 'package:pina_cli_apps/src/byte_args.dart';",
+		);
 	});
 });

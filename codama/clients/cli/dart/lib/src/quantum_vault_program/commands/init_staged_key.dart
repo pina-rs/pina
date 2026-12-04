@@ -44,7 +44,7 @@ final class InitStagedKeyCommand extends Command<void> {
     final payer = context.payerAddress;
     final stagedKey = pubkey('--staged-key', results['staged_key']! as String);
     final bumpValue = integer('--bump', results['bump']! as String);
-    final identityHashValue = base58Bytes(
+    final identityHashValue = bytesArg(
       '--identity-hash',
       results['identity_hash']! as String,
     );

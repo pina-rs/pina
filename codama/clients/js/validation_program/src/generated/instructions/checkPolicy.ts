@@ -18,8 +18,8 @@ import {
 	type FixedSizeDecoder,
 	type FixedSizeEncoder,
 	fixEncoderSize,
-	getArrayDecoder,
-	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	getStructDecoder,
 	getStructEncoder,
 	getU16Decoder,
@@ -96,13 +96,13 @@ export type CheckPolicyInstructionData = {
 	discriminator: number;
 	amount: bigint;
 	memo: string;
-	approvals: Array<number>;
+	approvals: ReadonlyUint8Array;
 };
 
 export type CheckPolicyInstructionDataArgs = {
 	amount: number | bigint;
 	memo: string;
-	approvals: Array<number>;
+	approvals: ReadonlyUint8Array;
 };
 
 export function getCheckPolicyInstructionDataEncoder(): FixedSizeEncoder<
@@ -121,7 +121,7 @@ export function getCheckPolicyInstructionDataEncoder(): FixedSizeEncoder<
 		], [
 			"approvals",
 			fixPinaPodEncoderSize(
-				getArrayEncoder(getU8Encoder(), { size: getU16Encoder() }),
+				addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
 				6,
 			),
 		]]),
@@ -145,7 +145,7 @@ export function getCheckPolicyInstructionDataDecoder(): FixedSizeDecoder<
 		[
 			"approvals",
 			fixDecoderSize(
-				getArrayDecoder(getU8Decoder(), { size: getU16Decoder() }),
+				addDecoderSizePrefix(getBytesDecoder(), getU16Decoder()),
 				6,
 			),
 		],

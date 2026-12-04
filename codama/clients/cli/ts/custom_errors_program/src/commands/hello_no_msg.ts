@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getHelloNoMsgInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,

@@ -8,9 +8,8 @@ import {
 	getApproveDisclosureSignedInstructionAsync,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -56,8 +55,11 @@ export const approveDisclosureSignedCommand = registerGlobals(
 		const context = await CliContext.create(options);
 		const input = {
 			approvalCount: smallInteger("--approval-count", options.approvalCount),
-			custodianIndices: base58("--custodian-indices", options.custodianIndices),
-			signatures: base58("--signatures", options.signatures),
+			custodianIndices: bytesArg(
+				"--custodian-indices",
+				options.custodianIndices,
+			),
+			signatures: bytesArg("--signatures", options.signatures),
 			poolConfig: options.poolConfig === undefined
 				? undefined
 				: pubkey("--pool-config", options.poolConfig),

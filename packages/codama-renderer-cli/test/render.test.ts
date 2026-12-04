@@ -54,6 +54,7 @@ describe("renderTypeScript", () => {
 		expect(names).toEqual([
 			"README.md",
 			"package.json",
+			"src/bytes.ts",
 			"src/client.ts",
 			"src/commands/increment.ts",
 			"src/commands/initialize.ts",
@@ -118,6 +119,66 @@ describe("renderTypeScript", () => {
 		}
 		for (const scope of imported) {
 			expect(declared.has(scope), `undeclared import: ${scope}`).toBe(true);
+		}
+	});
+
+	it("decodes @file, base64:, hex:, 0x, and base58 byte payloads", async () => {
+		const files = renderCounterProgram();
+		const tempRoot = mkdtempSync(join(here, ".tmp-bytes-"));
+		tempRoots.push(tempRoot);
+		mkdirSync(join(tempRoot, "src"), { recursive: true });
+		writeFileSync(
+			join(tempRoot, "src", "bytes.ts"),
+			files.get("src/bytes.ts")!,
+		);
+		const module = await import(
+			pathToFileURL(join(tempRoot, "src", "bytes.ts")).href
+		);
+
+		const payload = Uint8Array.from(
+			{ length: 2420 },
+			(_, index) => index & 0xff,
+		);
+		const hex = Buffer.from(payload).toString("hex");
+		const b64 = Buffer.from(payload).toString("base64");
+		const filePath = join(tempRoot, "sig.bin");
+		writeFileSync(filePath, payload);
+
+		expect(module.decodeBytesArg("--sig", `@${filePath}`)).toEqual(payload);
+		expect(module.decodeBytesArg("--sig", `base64:${b64}`)).toEqual(payload);
+		expect(module.decodeBytesArg("--sig", "base64:")).toEqual(
+			new Uint8Array(0),
+		);
+		expect(module.decodeBytesArg("--sig", `hex:${hex}`)).toEqual(payload);
+		expect(module.decodeBytesArg("--sig", `0x${hex}`)).toEqual(payload);
+		expect(module.decodeBytesArg("--sig", "hex:")).toEqual(new Uint8Array(0));
+		expect(module.decodeBytesArg("--sig", "11")).toEqual(
+			new Uint8Array([0, 0]),
+		);
+		expect(module.decodeBytesArg("--sig", "2NEpo7TZRRrLZSi2U")).toEqual(
+			new TextEncoder().encode("Hello World!"),
+		);
+
+		const oversizedPath = join(tempRoot, "big.bin");
+		writeFileSync(
+			oversizedPath,
+			new Uint8Array(module.MAX_BYTE_ARG_FILE_BYTES + 1),
+		);
+		for (
+			const bad of [
+				"@",
+				"@/nonexistent/pina/path/does_not_exist.bin",
+				`@${oversizedPath}`,
+				"hex:abc",
+				"0xzz",
+				"base64:abc",
+				"base64:@@@@",
+				"base64:Zh==",
+				"base64:Zm9=",
+				"0OIl",
+			]
+		) {
+			expect(() => module.decodeBytesArg("--sig", bad), bad).toThrow();
 		}
 	});
 

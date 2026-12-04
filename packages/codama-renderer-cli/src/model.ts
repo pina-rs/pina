@@ -210,8 +210,11 @@ function argKind(type: unknown, context: string): ArgKind {
 			if (prefixed?.kind === "stringTypeNode") {
 				return { kind: "fixedString", capacity: 0 };
 			}
+			if (prefixed?.kind === "bytesTypeNode") {
+				return { kind: "byteVec", capacity: 0 };
+			}
 			throw new Error(
-				`${context}: only UTF-8 size-prefixed strings are supported`,
+				`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
 			);
 		}
 		case "arrayTypeNode": {
@@ -242,8 +245,11 @@ function argKind(type: unknown, context: string): ArgKind {
 				if (prefixed?.kind === "stringTypeNode") {
 					return { kind: "fixedString", capacity: Number(node.size) };
 				}
+				if (prefixed?.kind === "bytesTypeNode") {
+					return { kind: "byteVec", capacity: Number(node.size) };
+				}
 				throw new Error(
-					`${context}: only UTF-8 size-prefixed strings are supported`,
+					`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
 				);
 			}
 			if (inner?.kind === "arrayTypeNode") {
@@ -372,8 +378,11 @@ function fieldKind(type: unknown, context: string): FieldKind {
 				if (prefixed?.kind === "stringTypeNode") {
 					return { kind: "string" };
 				}
+				if (prefixed?.kind === "bytesTypeNode") {
+					return { kind: "bytes" };
+				}
 				throw new Error(
-					`${context}: only UTF-8 size-prefixed strings are supported`,
+					`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
 				);
 			}
 			if (inner?.kind === "arrayTypeNode") {
@@ -394,8 +403,11 @@ function fieldKind(type: unknown, context: string): FieldKind {
 			if (prefixed?.kind === "stringTypeNode") {
 				return { kind: "string" };
 			}
+			if (prefixed?.kind === "bytesTypeNode") {
+				return { kind: "bytes" };
+			}
 			throw new Error(
-				`${context}: only UTF-8 size-prefixed strings are supported`,
+				`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
 			);
 		}
 		case "optionTypeNode": {

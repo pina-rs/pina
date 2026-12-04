@@ -69,11 +69,11 @@ final class DepositCommand extends Command<void> {
         ? pubkey('--merkle-tree', results['merkle_tree']! as String)
         : (await findMerkleTreePda(programAddress: context.programAddress)).$1;
     final amountValue = bigInteger('--amount', results['amount']! as String);
-    final commitmentValue = base58Bytes(
+    final commitmentValue = bytesArg(
       '--commitment',
       results['commitment']! as String,
     );
-    final viewPubkeyValue = base58Bytes(
+    final viewPubkeyValue = bytesArg(
       '--view-pubkey',
       results['view_pubkey']! as String,
     );
@@ -81,11 +81,11 @@ final class DepositCommand extends Command<void> {
       '--envelope-len',
       results['envelope_len']! as String,
     );
-    final envelopeValue = base58Bytes(
+    final envelopeValue = bytesArg(
       '--envelope',
       results['envelope']! as String,
     );
-    final sharesValue = base58Bytes('--shares', results['shares']! as String);
+    final sharesValue = bytesArg('--shares', results['shares']! as String);
     final instruction = getDepositInstruction(
       programAddress: context.programAddress,
       depositor: depositor,

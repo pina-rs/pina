@@ -37,6 +37,7 @@ enum CompactTargetKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CompactCapacityKind {
 	String,
+	Bytes,
 	Vec,
 }
 
@@ -229,6 +230,9 @@ fn compact_tail_metadata(
 		TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::String(_)) => {
 			Ok(Some((CompactCapacityKind::String, None)))
 		}
+		TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::Bytes(_)) => {
+			Ok(Some((CompactCapacityKind::Bytes, None)))
+		}
 		TypeNode::Option(option) if option.fixed != Some(true) => {
 			if option.prefix.get_nested_type_node().format != NumberFormat::U8 {
 				return Err("compact option tags must use a one-byte u8 prefix".to_owned());
@@ -298,11 +302,17 @@ mod tests {
 	fn reads_compact_instruction_capacities_and_rejects_duplicates_and_missing_markers() {
 		let memo_ty =
 			SizePrefixTypeNode::new(StringTypeNode::utf8(), NumberTypeNode::le(NumberFormat::U8));
+		let sig_ty =
+			SizePrefixTypeNode::new(BytesTypeNode::new(), NumberTypeNode::le(NumberFormat::U16));
 		let marker_name = compact_instruction_capacity_marker_name("postMemo", "memo");
+		let sig_marker_name = compact_instruction_capacity_marker_name("postMemo", "signature");
 		let mut program = ProgramNode::new("demo", "11111111111111111111111111111111");
 		program.instructions.push(InstructionNode {
 			name: "postMemo".into(),
-			arguments: vec![InstructionArgumentNode::new("memo", memo_ty.clone())],
+			arguments: vec![
+				InstructionArgumentNode::new("memo", memo_ty.clone()),
+				InstructionArgumentNode::new("signature", sig_ty),
+			],
 			..InstructionNode::default()
 		});
 
@@ -313,6 +323,10 @@ mod tests {
 		program.defined_types.push(DefinedTypeNode::new(
 			marker_name.as_str(),
 			FixedSizeTypeNode::new(BytesTypeNode::new(), 64),
+		));
+		program.defined_types.push(DefinedTypeNode::new(
+			sig_marker_name.as_str(),
+			FixedSizeTypeNode::new(BytesTypeNode::new(), 2420),
 		));
 		let index = CompactCapacityIndex::read(&program)
 			.unwrap_or_else(|e| panic!("valid compact instruction marker: {e}"));
@@ -327,7 +341,18 @@ mod tests {
 				option_tag_offset: None,
 			})
 		);
+		assert_eq!(
+			index
+				.instruction_capacities()
+				.get(&("postMemo".to_owned(), "signature".to_owned())),
+			Some(&CompactCapacity {
+				capacity: 2420,
+				kind: CompactCapacityKind::Bytes,
+				option_tag_offset: None,
+			})
+		);
 		assert!(index.marker_names().contains(&marker_name));
+		assert!(index.marker_names().contains(&sig_marker_name));
 
 		// Duplicate compact instruction field resolves to the same marker name.
 		program.instructions[0]

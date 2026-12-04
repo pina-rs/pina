@@ -8,13 +8,15 @@
 
 import {
 	type AccountMeta,
+	addDecoderSizePrefix,
+	addEncoderSizePrefix,
 	type Address,
 	type Codec,
 	combineCodec,
 	type Decoder,
 	type Encoder,
-	getArrayDecoder,
-	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	getStructDecoder,
 	getStructEncoder,
 	getU16Decoder,
@@ -41,8 +43,8 @@ import {
 	type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
 import {
-	getPinaPodBoundedArrayDecoder,
-	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodDiscriminatorDecoder,
 } from "../pinaPodCodecs";
@@ -77,14 +79,14 @@ export type AuthorizeMlDsa44InstructionData = {
 	/** Application-level action identifier bound into the signed digest. */
 	actionTag: bigint;
 	/** Compact 2,420-byte ML-DSA-44 signature. */
-	signature: Array<number>;
+	signature: ReadonlyUint8Array;
 };
 
 export type AuthorizeMlDsa44InstructionDataArgs = {
 	/** Application-level action identifier bound into the signed digest. */
 	actionTag: number | bigint;
 	/** Compact 2,420-byte ML-DSA-44 signature. */
-	signature: Array<number>;
+	signature: ReadonlyUint8Array;
 };
 
 export function getAuthorizeMlDsa44InstructionDataEncoder(): Encoder<
@@ -96,8 +98,8 @@ export function getAuthorizeMlDsa44InstructionDataEncoder(): Encoder<
 			getU64Encoder(),
 		], [
 			"signature",
-			getPinaPodBoundedArrayEncoder(
-				getArrayEncoder(getU8Encoder(), { size: getU16Encoder() }),
+			getPinaPodBoundedBytesEncoder(
+				addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
 				2420,
 			),
 		]]),
@@ -119,9 +121,11 @@ export function getAuthorizeMlDsa44InstructionDataDecoder(): Decoder<
 		["actionTag", getU64Decoder()],
 		[
 			"signature",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), { size: getU16Decoder() }),
-				getPinaPodBoundedCountDecoder(getU16Decoder(), 2420),
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(getU16Decoder(), 2420),
+				),
 				2420,
 			),
 		],

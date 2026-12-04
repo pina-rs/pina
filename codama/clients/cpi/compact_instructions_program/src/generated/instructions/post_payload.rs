@@ -77,21 +77,20 @@ impl<'argument> PostPayloadIx<'argument> {
 		}
 		data[offset..offset + 8].copy_from_slice(&self.expected_revision.to_le_bytes());
 		offset += 8;
-		if (&self.payload).len() > 65535 {
+		let bytes: &[u8] = &(&self.payload)[..];
+		if bytes.len() > 65535 {
 			return Err(ProgramError::InvalidInstructionData);
 		}
 		if offset + 2 > data.len() {
 			return Err(ProgramError::InvalidInstructionData);
 		}
-		data[offset..offset + 2].copy_from_slice(&((&self.payload).len() as u16).to_le_bytes());
+		data[offset..offset + 2].copy_from_slice(&(bytes.len() as u16).to_le_bytes());
 		offset += 2;
-		for item in (&self.payload).iter() {
-			if offset + 1 > data.len() {
-				return Err(ProgramError::InvalidInstructionData);
-			}
-			data[offset..offset + 1].copy_from_slice(&(*item).to_le_bytes());
-			offset += 1;
+		if offset + bytes.len() > data.len() {
+			return Err(ProgramError::InvalidInstructionData);
 		}
+		data[offset..offset + bytes.len()].copy_from_slice(bytes);
+		offset += bytes.len();
 
 		Ok(offset)
 	}

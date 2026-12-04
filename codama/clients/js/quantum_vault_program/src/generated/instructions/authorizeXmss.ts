@@ -8,6 +8,8 @@
 
 import {
 	type AccountMeta,
+	addDecoderSizePrefix,
+	addEncoderSizePrefix,
 	type Address,
 	type Codec,
 	combineCodec,
@@ -15,8 +17,6 @@ import {
 	type Encoder,
 	fixDecoderSize,
 	fixEncoderSize,
-	getArrayDecoder,
-	getArrayEncoder,
 	getBytesDecoder,
 	getBytesEncoder,
 	getStructDecoder,
@@ -45,8 +45,8 @@ import {
 } from "@solana/program-client-core";
 import {
 	fixPinaPodEncoderSize,
-	getPinaPodBoundedArrayDecoder,
-	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodDiscriminatorDecoder,
 } from "../pinaPodCodecs";
@@ -80,7 +80,7 @@ export type AuthorizeXmssInstructionData = {
 	/** Raw 41-byte XMSS root verifying key whose hash matches `vault.identity_hash`. */
 	publicKey: ReadonlyUint8Array;
 	/** Compact 1,037-byte XMSS signature (carries its big-endian leaf index). */
-	signature: Array<number>;
+	signature: ReadonlyUint8Array;
 };
 
 export type AuthorizeXmssInstructionDataArgs = {
@@ -89,7 +89,7 @@ export type AuthorizeXmssInstructionDataArgs = {
 	/** Raw 41-byte XMSS root verifying key whose hash matches `vault.identity_hash`. */
 	publicKey: ReadonlyUint8Array;
 	/** Compact 1,037-byte XMSS signature (carries its big-endian leaf index). */
-	signature: Array<number>;
+	signature: ReadonlyUint8Array;
 };
 
 export function getAuthorizeXmssInstructionDataEncoder(): Encoder<
@@ -102,8 +102,8 @@ export function getAuthorizeXmssInstructionDataEncoder(): Encoder<
 			["publicKey", fixPinaPodEncoderSize(getBytesEncoder(), 41)],
 			[
 				"signature",
-				getPinaPodBoundedArrayEncoder(
-					getArrayEncoder(getU8Encoder(), { size: getU16Encoder() }),
+				getPinaPodBoundedBytesEncoder(
+					addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
 					1037,
 				),
 			],
@@ -127,9 +127,11 @@ export function getAuthorizeXmssInstructionDataDecoder(): Decoder<
 		["publicKey", fixDecoderSize(getBytesDecoder(), 41)],
 		[
 			"signature",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), { size: getU16Decoder() }),
-				getPinaPodBoundedCountDecoder(getU16Decoder(), 1037),
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(getU16Decoder(), 1037),
+				),
 				1037,
 			),
 		],

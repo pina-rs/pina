@@ -25,7 +25,7 @@ class PolicyCheckedEvent extends ValidationProgramEvent {
   final int migrationVersion;
   final BigInt amount;
   final String memo;
-  final List<int> approvals;
+  final Uint8List approvals;
   final int requiredApprovals;
 
   @override
@@ -79,7 +79,7 @@ PolicyCheckedEvent decodePolicyCheckedEvent(Uint8List data) {
   ).read(data, cursor);
   cursor = c3;
   final (v4, c4) = fixDecoderSize(
-    getArrayDecoder(getU8Decoder(), size: PrefixedArraySize(getU16Decoder())),
+    addDecoderSizePrefix(getBytesDecoder(), getU16Decoder()),
     6,
   ).read(data, cursor);
   cursor = c4;

@@ -31,7 +31,7 @@ class MessageBoard {
   final Address authority;
   final BigInt revision;
   final String memo;
-  final List<int> payload;
+  final Uint8List payload;
 
   @override
   bool operator ==(Object other) =>
@@ -90,17 +90,15 @@ Encoder<MessageBoard> getMessageBoardEncoder() {
     ),
     (
       'payload',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(
+          getBytesEncoder(),
+          offsetEncoder(
             offsetEncoder(
-              offsetEncoder(
-                getU16Encoder(),
-                OffsetConfig(preOffset: (scope) => 44),
-              ),
-              OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
+              getU16Encoder(),
+              OffsetConfig(preOffset: (scope) => 44),
             ),
+            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
           ),
         ),
         1024,
@@ -153,10 +151,10 @@ Decoder<MessageBoard> getMessageBoardDecoder() {
     ),
     (
       'payload',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(
             offsetDecoder(
               offsetDecoder(
                 getU16Decoder(),
@@ -164,17 +162,8 @@ Decoder<MessageBoard> getMessageBoardDecoder() {
               ),
               OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
             ),
+            1024,
           ),
-        ),
-        getPinaPodBoundedCountDecoder(
-          offsetDecoder(
-            offsetDecoder(
-              getU16Decoder(),
-              OffsetConfig(preOffset: (scope) => 44),
-            ),
-            OffsetConfig(postOffset: (scope) => scope.preOffset + 0),
-          ),
-          1024,
         ),
         1024,
       ),
@@ -207,7 +196,7 @@ Decoder<MessageBoard> getMessageBoardDecoder() {
         authority: map['authority']! as Address,
         revision: map['revision']! as BigInt,
         memo: map['memo']! as String,
-        payload: map['payload']! as List<int>,
+        payload: map['payload']! as Uint8List,
       ),
       newOffset,
     );

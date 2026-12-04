@@ -367,19 +367,14 @@
 							"kind": "fixedSizeTypeNode",
 							"size": 6,
 							"type": {
-								"kind": "arrayTypeNode",
-								"item": {
-									"kind": "numberTypeNode",
-									"format": "u8",
-									"endian": "le"
+								"kind": "sizePrefixTypeNode",
+								"type": {
+									"kind": "bytesTypeNode"
 								},
-								"count": {
-									"kind": "prefixedCountNode",
-									"prefix": {
-										"kind": "numberTypeNode",
-										"format": "u16",
-										"endian": "le"
-									}
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u16",
+									"endian": "le"
 								}
 							}
 						}
@@ -512,19 +507,14 @@
 								"kind": "fixedSizeTypeNode",
 								"size": 6,
 								"type": {
-									"kind": "arrayTypeNode",
-									"item": {
-										"kind": "numberTypeNode",
-										"format": "u8",
-										"endian": "le"
+									"kind": "sizePrefixTypeNode",
+									"type": {
+										"kind": "bytesTypeNode"
 									},
-									"count": {
-										"kind": "prefixedCountNode",
-										"prefix": {
-											"kind": "numberTypeNode",
-											"format": "u16",
-											"endian": "le"
-										}
+									"prefix": {
+										"kind": "numberTypeNode",
+										"format": "u16",
+										"endian": "le"
 									}
 								}
 							}

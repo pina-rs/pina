@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getGrowStagedKeyInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -28,7 +27,7 @@ export const growStagedKeyCommand = registerGlobals(
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
-			identityHash: base58("--identity-hash", options.identityHash),
+			identityHash: bytesArg("--identity-hash", options.identityHash),
 			payer: context.payer,
 			stagedKey: pubkey("--staged-key", options.stagedKey),
 		};

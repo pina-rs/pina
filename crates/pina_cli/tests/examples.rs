@@ -163,12 +163,18 @@ fn compact_accounts_idl_preserves_multiple_dynamic_tails() {
 		Some("markers")
 	);
 	assert_eq!(
-		markers.pointer("/type/count/kind").and_then(Value::as_str),
-		Some("prefixedCountNode"),
+		markers.pointer("/type/kind").and_then(Value::as_str),
+		Some("sizePrefixTypeNode"),
 	);
 	assert_eq!(
-		markers.pointer("/type/item/format").and_then(Value::as_str),
-		Some("u8"),
+		markers
+			.pointer("/type/prefix/type/type/format")
+			.and_then(Value::as_str),
+		Some("u64"),
+	);
+	assert_eq!(
+		markers.pointer("/type/type/kind").and_then(Value::as_str),
+		Some("bytesTypeNode"),
 	);
 	assert_eq!(note.pointer("/name").and_then(Value::as_str), Some("note"));
 	assert_eq!(

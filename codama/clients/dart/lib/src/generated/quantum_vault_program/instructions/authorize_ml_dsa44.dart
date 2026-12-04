@@ -22,7 +22,7 @@ class AuthorizeMlDsa44InstructionData {
 
   final int discriminator;
   final BigInt actionTag;
-  final List<int> signature;
+  final Uint8List signature;
 }
 
 Encoder<AuthorizeMlDsa44InstructionData>
@@ -32,11 +32,8 @@ getAuthorizeMlDsa44InstructionDataEncoder() {
     ('actionTag', getU64Encoder()),
     (
       'signature',
-      getPinaPodBoundedArrayEncoder(
-        getArrayEncoder(
-          transformEncoder(getU8Encoder(), (int value) => value),
-          size: PrefixedArraySize(getU16Encoder()),
-        ),
+      getPinaPodBoundedBytesEncoder(
+        addEncoderSizePrefix(getBytesEncoder(), getU16Encoder()),
         2420,
       ),
     ),
@@ -59,12 +56,11 @@ getAuthorizeMlDsa44InstructionDataDecoder() {
     ('actionTag', getU64Decoder()),
     (
       'signature',
-      getPinaPodBoundedArrayDecoder(
-        getArrayDecoder(
-          getU8Decoder(),
-          size: PrefixedArraySize(getU16Decoder()),
+      getPinaPodBoundedBytesDecoder(
+        addDecoderSizePrefix(
+          getBytesDecoder(),
+          getPinaPodBoundedCountDecoder(getU16Decoder(), 2420),
         ),
-        getPinaPodBoundedCountDecoder(getU16Decoder(), 2420),
         2420,
       ),
     ),
@@ -91,7 +87,7 @@ getAuthorizeMlDsa44InstructionDataDecoder() {
     return (
       AuthorizeMlDsa44InstructionData(
         actionTag: map['actionTag']! as BigInt,
-        signature: map['signature']! as List<int>,
+        signature: map['signature']! as Uint8List,
       ),
       newOffset,
     );
@@ -131,7 +127,7 @@ Instruction getAuthorizeMlDsa44Instruction({
   required Address vault,
   required Address stagedKey,
   required BigInt actionTag,
-  required List<int> signature,
+  required Uint8List signature,
 }) {
   final instructionData = AuthorizeMlDsa44InstructionData(
     actionTag: actionTag,

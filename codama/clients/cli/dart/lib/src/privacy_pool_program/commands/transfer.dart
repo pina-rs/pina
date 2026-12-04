@@ -119,24 +119,24 @@ final class TransferCommand extends Command<void> {
       '--nullifier1-bump',
       results['nullifier1_bump']! as String,
     );
-    final nullifier0Value = base58Bytes(
+    final nullifier0Value = bytesArg(
       '--nullifier0',
       results['nullifier0']! as String,
     );
-    final nullifier1Value = base58Bytes(
+    final nullifier1Value = bytesArg(
       '--nullifier1',
       results['nullifier1']! as String,
     );
-    final rootValue = base58Bytes('--root', results['root']! as String);
+    final rootValue = bytesArg('--root', results['root']! as String);
     final relayerFeeValue = bigInteger(
       '--relayer-fee',
       results['relayer_fee']! as String,
     );
-    final out0CommitmentValue = base58Bytes(
+    final out0CommitmentValue = bytesArg(
       '--out0-commitment',
       results['out0_commitment']! as String,
     );
-    final out0ViewPubkeyValue = base58Bytes(
+    final out0ViewPubkeyValue = bytesArg(
       '--out0-view-pubkey',
       results['out0_view_pubkey']! as String,
     );
@@ -144,15 +144,15 @@ final class TransferCommand extends Command<void> {
       '--out0-envelope-len',
       results['out0_envelope_len']! as String,
     );
-    final out0EnvelopeValue = base58Bytes(
+    final out0EnvelopeValue = bytesArg(
       '--out0-envelope',
       results['out0_envelope']! as String,
     );
-    final out1CommitmentValue = base58Bytes(
+    final out1CommitmentValue = bytesArg(
       '--out1-commitment',
       results['out1_commitment']! as String,
     );
-    final out1ViewPubkeyValue = base58Bytes(
+    final out1ViewPubkeyValue = bytesArg(
       '--out1-view-pubkey',
       results['out1_view_pubkey']! as String,
     );
@@ -160,13 +160,13 @@ final class TransferCommand extends Command<void> {
       '--out1-envelope-len',
       results['out1_envelope_len']! as String,
     );
-    final out1EnvelopeValue = base58Bytes(
+    final out1EnvelopeValue = bytesArg(
       '--out1-envelope',
       results['out1_envelope']! as String,
     );
-    final proofAValue = base58Bytes('--proof-a', results['proof_a']! as String);
-    final proofBValue = base58Bytes('--proof-b', results['proof_b']! as String);
-    final proofCValue = base58Bytes('--proof-c', results['proof_c']! as String);
+    final proofAValue = bytesArg('--proof-a', results['proof_a']! as String);
+    final proofBValue = bytesArg('--proof-b', results['proof_b']! as String);
+    final proofCValue = bytesArg('--proof-c', results['proof_c']! as String);
     final instruction = getTransferInstruction(
       programAddress: context.programAddress,
       payer: payer,

@@ -68,22 +68,20 @@ impl<'argument> FinalizeStagedKeyIx<'argument> {
 		}
 		data[offset..offset + 32].copy_from_slice(&self.identity_hash);
 		offset += 32;
-		if (&self.raw_public_key).len() > 65535 {
+		let bytes: &[u8] = &(&self.raw_public_key)[..];
+		if bytes.len() > 65535 {
 			return Err(ProgramError::InvalidInstructionData);
 		}
 		if offset + 2 > data.len() {
 			return Err(ProgramError::InvalidInstructionData);
 		}
-		data[offset..offset + 2]
-			.copy_from_slice(&((&self.raw_public_key).len() as u16).to_le_bytes());
+		data[offset..offset + 2].copy_from_slice(&(bytes.len() as u16).to_le_bytes());
 		offset += 2;
-		for item in (&self.raw_public_key).iter() {
-			if offset + 1 > data.len() {
-				return Err(ProgramError::InvalidInstructionData);
-			}
-			data[offset..offset + 1].copy_from_slice(&(*item).to_le_bytes());
-			offset += 1;
+		if offset + bytes.len() > data.len() {
+			return Err(ProgramError::InvalidInstructionData);
 		}
+		data[offset..offset + bytes.len()].copy_from_slice(bytes);
+		offset += bytes.len();
 
 		Ok(offset)
 	}

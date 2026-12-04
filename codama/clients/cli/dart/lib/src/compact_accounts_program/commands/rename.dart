@@ -51,7 +51,7 @@ final class RenameCommand extends Command<void> {
       '--title-len',
       results['title_len']! as String,
     );
-    final titleValue = base58Bytes('--title', results['title']! as String);
+    final titleValue = bytesArg('--title', results['title']! as String);
     final instruction = getRenameInstruction(
       programAddress: context.programAddress,
       authority: authority,

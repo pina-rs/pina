@@ -46,11 +46,11 @@ final class AuthorizeWinternitzCommand extends Command<void> {
       '--action-tag',
       results['action_tag']! as String,
     );
-    final publicKeyValue = base58Bytes(
+    final publicKeyValue = bytesArg(
       '--public-key',
       results['public_key']! as String,
     );
-    final signatureValue = base58Bytes(
+    final signatureValue = bytesArg(
       '--signature',
       results['signature']! as String,
     );

@@ -25,6 +25,7 @@ import {
 import { Command } from "commander";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { decodeBase58, decodeBytesArg } from "./bytes";
 import { endpointIsSecure } from "./endpoint";
 
 const CLUSTERS: Record<string, string> = {
@@ -324,36 +325,19 @@ export function bigInteger(flag: string, value: string): bigint {
 	}
 }
 
-export function base58Vec(flag: string, value: string): number[] {
-	const fixed = base58(flag, value);
-	return Array.from(fixed);
+export function bytesArg(flag: string, value: string): Uint8Array {
+	try {
+		return decodeBytesArg(flag, value);
+	} catch (error) {
+		throw new CliError(error instanceof Error ? error.message : String(error));
+	}
 }
 
 export function base58(flag: string, value: string): Uint8Array {
 	try {
-		const ALPHABET =
-			"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-		let num = 0n;
-		for (const character of value) {
-			const digit = ALPHABET.indexOf(character);
-			if (digit < 0) {
-				throw new Error("invalid character");
-			}
-			num = num * 58n + BigInt(digit);
-		}
-		const bytes: number[] = [];
-		while (num > 0n) {
-			bytes.unshift(Number(num % 256n));
-			num /= 256n;
-		}
-		let leading = 0;
-		for (const character of value) {
-			if (character !== "1") break;
-			leading += 1;
-		}
-		return new Uint8Array([...new Array<number>(leading).fill(0), ...bytes]);
-	} catch {
-		throw new CliError(`${flag} must be valid base58`);
+		return decodeBase58(flag, value);
+	} catch (error) {
+		throw new CliError(error instanceof Error ? error.message : String(error));
 	}
 }
 

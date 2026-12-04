@@ -309,6 +309,8 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 		let prefix = prefix_number_type(prefix_size, ty).map_err(&error)?;
 		if is_string {
 			Ok(SizePrefixTypeNode::<TypeNode>::new(StringTypeNode::utf8(), prefix).into())
+		} else if item_ty == "u8" {
+			Ok(SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix).into())
 		} else {
 			if !is_known_fixed_size_type(item_ty, pinapod_enums) {
 				return Err(error(format!(
@@ -331,15 +333,19 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 			prefix_size,
 			..
 		} => {
-			if !is_known_fixed_size_type(item_ty, pinapod_enums) {
-				return Err(error(format!(
-					"cannot determine compact `Vec` element size for `{item_ty}`"
-				)));
-			}
-			let item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)
-				.map_err(&error)?;
 			let prefix = prefix_offset(prefix_number_type(*prefix_size, ty).map_err(&error)?)?;
-			ArrayTypeNode::prefixed(item, prefix).into()
+			if item_ty == "u8" {
+				SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix).into()
+			} else {
+				if !is_known_fixed_size_type(item_ty, pinapod_enums) {
+					return Err(error(format!(
+						"cannot determine compact `Vec` element size for `{item_ty}`"
+					)));
+				}
+				let item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)
+					.map_err(&error)?;
+				ArrayTypeNode::prefixed(item, prefix).into()
+			}
 		}
 		CompactTailSchema::OptionString { prefix_size, .. } => {
 			let item = dynamic_payload("", *prefix_size, true)?;
@@ -380,6 +386,7 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 /// fixed-size Codama node.
 ///
 /// - `PodString<N, PFX = 1>` maps to a fixed-size, size-prefixed UTF-8 string.
+/// - `PodVec<u8, N, PFX = 2>` maps to a fixed-size, size-prefixed byte slice.
 /// - `PodVec<T, N, PFX = 2>` maps to a fixed-size, prefix-counted array.
 /// - `Option<T>` maps to a fixed option with pinapod's one-byte tag.
 /// - `PodOption<T, PFX = 1>` maps to a fixed option with an explicit tag width.
@@ -440,12 +447,6 @@ fn parse_pod_collection(
 			let item_ty = args
 				.first()
 				.ok_or_else(|| format!("`{ty}` is missing its element type"))?;
-			if !is_known_fixed_size_type(item_ty, pinapod_enums) {
-				return Err(format!(
-					"cannot determine the byte size of PodVec element `{item_ty}` in `{ty}`"
-				));
-			}
-			let mut item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)?;
 			let n = parse_collection_size(args.get(1), ty, "capacity")?;
 			let pfx: usize = match args.get(2) {
 				Some(s) => parse_collection_size(Some(s), ty, "prefix size")?,
@@ -453,6 +454,20 @@ fn parse_pod_collection(
 			};
 			validate_prefix_size(pfx, ty)?;
 			validate_collection_capacity(n, pfx, ty)?;
+			if item_ty == "u8" {
+				let size = n
+					.checked_add(pfx)
+					.ok_or_else(|| format!("`{ty}` byte size overflows usize"))?;
+				let prefix = prefix_number_type(pfx, ty)?;
+				let bytes = SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix);
+				return Ok(Some(FixedSizeTypeNode::<TypeNode>::new(bytes, size).into()));
+			}
+			if !is_known_fixed_size_type(item_ty, pinapod_enums) {
+				return Err(format!(
+					"cannot determine the byte size of PodVec element `{item_ty}` in `{ty}`"
+				));
+			}
+			let mut item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)?;
 			// Wire layout: [count: PFX bytes][items: N × T]. Emit the full
 			// fixed size (prefix + elements) so generated clients decode the
 			// correct account size and field offsets.
@@ -974,20 +989,58 @@ mod tests {
 	}
 
 	#[test]
+	fn maps_pod_vec_u8_to_size_prefixed_bytes() {
+		// Vec<u8, 64> = 2 count bytes + 64 payload bytes.
+		let ty = mapped("Vec<u8, 64>");
+		let bytes = SizePrefixTypeNode::<TypeNode>::new(
+			BytesTypeNode::new(),
+			NumberTypeNode::le(NumberFormat::U16),
+		);
+		let expected: TypeNode = FixedSizeTypeNode::<TypeNode>::new(bytes, 66).into();
+		assert_eq!(ty, expected);
+
+		// PodVec<u8, 16, 1> = 1 count byte + 16 payload bytes.
+		let ty_u8 = mapped("PodVec<u8, 16, 1>");
+		let bytes_u8 = SizePrefixTypeNode::<TypeNode>::new(
+			BytesTypeNode::new(),
+			NumberTypeNode::le(NumberFormat::U8),
+		);
+		let expected_u8: TypeNode = FixedSizeTypeNode::<TypeNode>::new(bytes_u8, 17).into();
+		assert_eq!(ty_u8, expected_u8);
+	}
+
+	#[test]
 	fn maps_compact_vec_tails_without_fixed_capacity_padding() {
 		for (ty, item, prefix) in [
 			("Vec<u64, 64>", NumberFormat::U64, NumberFormat::U16),
 			("PodVec<PodU16, 8, 1>", NumberFormat::U16, NumberFormat::U8),
 			("Vec<u32, 8, 4>", NumberFormat::U32, NumberFormat::U32),
-			("Vec<u8, 8, 8>", NumberFormat::U8, NumberFormat::U64),
 		] {
 			let mapped = try_rust_type_to_codama_compact_tail(ty, "test account", &[])
 				.unwrap_or_else(|error| panic!("failed to map `{ty}`: {error}"));
 			assert_eq!(
 				mapped,
-				ArrayTypeNode::prefixed(NumberTypeNode::le(item), NumberTypeNode::le(prefix),)
+				ArrayTypeNode::prefixed(NumberTypeNode::le(item), NumberTypeNode::le(prefix))
 					.into(),
 				"wrong compact node for `{ty}`"
+			);
+		}
+
+		for (ty, prefix) in [
+			("Vec<u8, 849>", NumberFormat::U16),
+			("PodVec<u8, 16, 1>", NumberFormat::U8),
+			("Vec<u8, 8, 8>", NumberFormat::U64),
+		] {
+			let mapped = try_rust_type_to_codama_compact_tail(ty, "test account", &[])
+				.unwrap_or_else(|error| panic!("failed to map `{ty}`: {error}"));
+			assert_eq!(
+				mapped,
+				SizePrefixTypeNode::<TypeNode>::new(
+					BytesTypeNode::new(),
+					NumberTypeNode::le(prefix),
+				)
+				.into(),
+				"wrong compact byte node for `{ty}`"
 			);
 		}
 	}
@@ -996,8 +1049,10 @@ mod tests {
 	fn maps_every_supported_compact_dynamic_shape() {
 		for (ty, expected_kind) in [
 			("String<8>", "sizePrefixTypeNode"),
+			("Vec<u8, 32>", "sizePrefixTypeNode"),
 			("Vec<u64, 8>", "arrayTypeNode"),
 			("Option<String<8>>", "optionTypeNode"),
+			("Option<Vec<u8, 32>>", "optionTypeNode"),
 			("Option<Vec<u64, 8>>", "optionTypeNode"),
 			("Vec<String<8>, 4>", "arrayTypeNode"),
 		] {
@@ -1014,6 +1069,16 @@ mod tests {
 		let value = serde_json::to_value(option).expect("option vector should serialize");
 		assert_eq!(value["prefix"]["format"], "u8");
 		assert_eq!(value["item"]["count"]["prefix"]["format"], "u16");
+
+		let option_bytes =
+			try_rust_type_to_codama_compact_tail("Option<Vec<u8, 32>>", "test account", &[])
+				.expect("option byte vector should map");
+		let value =
+			serde_json::to_value(option_bytes).expect("option byte vector should serialize");
+		assert_eq!(value["prefix"]["format"], "u8");
+		assert_eq!(value["item"]["kind"], "sizePrefixTypeNode");
+		assert_eq!(value["item"]["type"]["kind"], "bytesTypeNode");
+		assert_eq!(value["item"]["prefix"]["format"], "u16");
 
 		let string_vec =
 			try_rust_type_to_codama_compact_tail("Vec<String<8>, 4>", "test account", &[])

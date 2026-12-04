@@ -37,6 +37,7 @@
 		"lib/src/account_realloc_program/commands/realloc2.dart",
 		"lib/src/account_realloc_program/context.dart",
 		"lib/src/account_realloc_program/main.dart",
+		"lib/src/byte_args.dart",
 		"lib/src/compact_accounts_program/commands/commands.dart",
 		"lib/src/compact_accounts_program/commands/fetch.dart",
 		"lib/src/compact_accounts_program/commands/initialize.dart",
@@ -261,6 +262,7 @@
 		"lib/src/vesting_program/commands/initialize.dart",
 		"lib/src/vesting_program/context.dart",
 		"lib/src/vesting_program/main.dart",
+		"test/byte_args_test.dart",
 		"test/compute_budget_test.dart",
 		"test/endpoint_guard_test.dart"
 	]

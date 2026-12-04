@@ -8,6 +8,8 @@
 
 import {
 	type Account,
+	addDecoderSizePrefix,
+	addEncoderSizePrefix,
 	type Address,
 	assertAccountExists,
 	assertAccountsExist,
@@ -27,6 +29,8 @@ import {
 	getAddressEncoder,
 	getArrayDecoder,
 	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	type GetMultipleAccountsApi,
 	getStructDecoder,
 	getStructEncoder,
@@ -50,6 +54,8 @@ import { findMultisigPda, type MultisigSeeds } from "../pdas";
 import {
 	getPinaPodBoundedArrayDecoder,
 	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodDiscriminatorDecoder,
 	getPinaPodMigrationVersionDecoder,
@@ -113,9 +119,9 @@ export type Multisig = {
 	 * `member_permissions`. Raw bytes keep the generated CLI clients
 	 * renderable while the compact tail still charges rent per member.
 	 */
-	memberRoster: Array<number>;
+	memberRoster: ReadonlyUint8Array;
 	/** Permission masks, parallel to the roster. */
-	memberPermissions: Array<number>;
+	memberPermissions: ReadonlyUint8Array;
 	/**
 	 * The membership generation each member joined at, parallel to the
 	 * roster. Founding and imported members joined at generation zero.
@@ -159,9 +165,9 @@ export type MultisigArgs = {
 	 * `member_permissions`. Raw bytes keep the generated CLI clients
 	 * renderable while the compact tail still charges rent per member.
 	 */
-	memberRoster: Array<number>;
+	memberRoster: ReadonlyUint8Array;
 	/** Permission masks, parallel to the roster. */
-	memberPermissions: Array<number>;
+	memberPermissions: ReadonlyUint8Array;
 	/**
 	 * The membership generation each member joined at, parallel to the
 	 * roster. Founding and imported members joined at generation zero.
@@ -188,13 +194,14 @@ export function getMultisigEncoder(): Encoder<MultisigArgs> {
 			[
 				"memberRoster",
 				offsetEncoder(
-					getPinaPodBoundedArrayEncoder(
-						getArrayEncoder(getU8Encoder(), {
-							size: offsetEncoder(
+					getPinaPodBoundedBytesEncoder(
+						addEncoderSizePrefix(
+							getBytesEncoder(),
+							offsetEncoder(
 								offsetEncoder(getU16Encoder(), { preOffset: () => 129 }),
 								{ postOffset: ({ preOffset }) => preOffset + 0 },
 							),
-						}),
+						),
 						512,
 					),
 					{ preOffset: ({ preOffset }) => preOffset + 4 },
@@ -202,13 +209,14 @@ export function getMultisigEncoder(): Encoder<MultisigArgs> {
 			],
 			[
 				"memberPermissions",
-				getPinaPodBoundedArrayEncoder(
-					getArrayEncoder(getU8Encoder(), {
-						size: offsetEncoder(
+				getPinaPodBoundedBytesEncoder(
+					addEncoderSizePrefix(
+						getBytesEncoder(),
+						offsetEncoder(
 							offsetEncoder(getU8Encoder(), { preOffset: () => 131 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
-					}),
+					),
 					16,
 				),
 			],
@@ -250,19 +258,16 @@ export function getMultisigDecoder(): Decoder<Multisig> {
 		[
 			"memberRoster",
 			offsetDecoder(
-				getPinaPodBoundedArrayDecoder(
-					getArrayDecoder(getU8Decoder(), {
-						size: offsetDecoder(
-							offsetDecoder(getU16Decoder(), { preOffset: () => 129 }),
-							{ postOffset: ({ preOffset }) => preOffset + 0 },
+				getPinaPodBoundedBytesDecoder(
+					addDecoderSizePrefix(
+						getBytesDecoder(),
+						getPinaPodBoundedCountDecoder(
+							offsetDecoder(
+								offsetDecoder(getU16Decoder(), { preOffset: () => 129 }),
+								{ postOffset: ({ preOffset }) => preOffset + 0 },
+							),
+							512,
 						),
-					}),
-					getPinaPodBoundedCountDecoder(
-						offsetDecoder(
-							offsetDecoder(getU16Decoder(), { preOffset: () => 129 }),
-							{ postOffset: ({ preOffset }) => preOffset + 0 },
-						),
-						512,
 					),
 					512,
 				),
@@ -271,19 +276,16 @@ export function getMultisigDecoder(): Decoder<Multisig> {
 		],
 		[
 			"memberPermissions",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), {
-					size: offsetDecoder(
-						offsetDecoder(getU8Decoder(), { preOffset: () => 131 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(
+						offsetDecoder(
+							offsetDecoder(getU8Decoder(), { preOffset: () => 131 }),
+							{ postOffset: ({ preOffset }) => preOffset + 0 },
+						),
+						16,
 					),
-				}),
-				getPinaPodBoundedCountDecoder(
-					offsetDecoder(
-						offsetDecoder(getU8Decoder(), { preOffset: () => 131 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
-					),
-					16,
 				),
 				16,
 			),

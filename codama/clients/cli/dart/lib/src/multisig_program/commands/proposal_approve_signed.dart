@@ -49,11 +49,11 @@ final class ProposalApproveSignedCommand extends Command<void> {
       '--approval-count',
       results['approval_count']! as String,
     );
-    final memberIndicesValue = base58Bytes(
+    final memberIndicesValue = bytesArg(
       '--member-indices',
       results['member_indices']! as String,
     );
-    final signaturesValue = base58Bytes(
+    final signaturesValue = bytesArg(
       '--signatures',
       results['signatures']! as String,
     );

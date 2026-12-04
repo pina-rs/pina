@@ -17,7 +17,7 @@ describe("compact generated codecs", () => {
 			featuredEntry: null,
 			title: "",
 			entries: [5n, 8n],
-			markers: [21, 34],
+			markers: new Uint8Array([21, 34]),
 			note: "ok",
 		});
 
@@ -30,7 +30,7 @@ describe("compact generated codecs", () => {
 
 		const decoded = getJournalDecoder().decode(encoded);
 		expect(decoded.entries).toEqual([5n, 8n]);
-		expect(decoded.markers).toEqual([21, 34]);
+		expect(decoded.markers).toEqual(new Uint8Array([21, 34]));
 		expect(decoded.note).toEqual({ __option: "Some", value: "ok" });
 	});
 
@@ -42,7 +42,7 @@ describe("compact generated codecs", () => {
 			featuredEntry: null,
 			title: "",
 			entries: [] as bigint[],
-			markers: [] as number[],
+			markers: new Uint8Array(),
 			note: null,
 		};
 
@@ -52,7 +52,7 @@ describe("compact generated codecs", () => {
 			getJournalEncoder().encode({ ...base, entries: Array(9).fill(0n) })
 		).toThrow(/capacity/);
 		expect(() =>
-			getJournalEncoder().encode({ ...base, markers: Array(9).fill(0) })
+			getJournalEncoder().encode({ ...base, markers: new Uint8Array(9) })
 		).toThrow(/capacity/);
 		expect(() => getJournalEncoder().encode({ ...base, note: "😀".repeat(17) }))
 			.toThrow(/capacity/);
@@ -68,7 +68,7 @@ describe("compact generated codecs", () => {
 			featuredEntry: null,
 			title: "",
 			entries: [],
-			markers: [],
+			markers: new Uint8Array(),
 			note: null,
 		});
 		const excessiveEntries = Uint8Array.from(empty);
@@ -87,7 +87,7 @@ describe("compact generated codecs", () => {
 				featuredEntry: null,
 				title: "",
 				entries: [],
-				markers: [],
+				markers: new Uint8Array(),
 				note: "x",
 			}),
 		);

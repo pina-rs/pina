@@ -544,13 +544,13 @@ fn renders_compact_instruction_cli_command() {
 
 	let mut reject_cases: Vec<(&str, codama_nodes::TypeNode, &str)> = vec![
 		(
-			"non-string size prefix",
+			"non-string non-bytes size prefix",
 			codama_nodes::SizePrefixTypeNode::new(
-				codama_nodes::BytesTypeNode::new(),
+				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U32),
 				codama_nodes::NumberTypeNode::le(codama_nodes::NumberFormat::U8),
 			)
 			.into(),
-			"only UTF-8 size-prefixed strings",
+			"only UTF-8 size-prefixed strings or bytes",
 		),
 		(
 			"non-number array item",

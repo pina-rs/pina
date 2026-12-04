@@ -8,9 +8,8 @@ import {
 	WITHDRAW_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -80,22 +79,25 @@ export const withdrawCommand = registerGlobals(new Command("withdraw"))
 		const input = {
 			nullifier0Bump: smallInteger("--nullifier0-bump", options.nullifier0Bump),
 			nullifier1Bump: smallInteger("--nullifier1-bump", options.nullifier1Bump),
-			nullifier0: base58("--nullifier0", options.nullifier0),
-			nullifier1: base58("--nullifier1", options.nullifier1),
-			root: base58("--root", options.root),
+			nullifier0: bytesArg("--nullifier0", options.nullifier0),
+			nullifier1: bytesArg("--nullifier1", options.nullifier1),
+			root: bytesArg("--root", options.root),
 			publicOut: bigInteger("--public-out", options.publicOut),
 			relayerFee: bigInteger("--relayer-fee", options.relayerFee),
-			changeCommitment: base58("--change-commitment", options.changeCommitment),
-			changeViewPubkey: base58(
+			changeCommitment: bytesArg(
+				"--change-commitment",
+				options.changeCommitment,
+			),
+			changeViewPubkey: bytesArg(
 				"--change-view-pubkey",
 				options.changeViewPubkey,
 			),
 			envelopeLen: smallInteger("--envelope-len", options.envelopeLen),
-			envelope: base58("--envelope", options.envelope),
-			shares: base58("--shares", options.shares),
-			proofA: base58("--proof-a", options.proofA),
-			proofB: base58("--proof-b", options.proofB),
-			proofC: base58("--proof-c", options.proofC),
+			envelope: bytesArg("--envelope", options.envelope),
+			shares: bytesArg("--shares", options.shares),
+			proofA: bytesArg("--proof-a", options.proofA),
+			proofB: bytesArg("--proof-b", options.proofB),
+			proofC: bytesArg("--proof-c", options.proofC),
 			payer: context.payer,
 			poolConfig: options.poolConfig === undefined
 				? undefined

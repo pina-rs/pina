@@ -8,9 +8,8 @@ import {
 	PROPOSAL_APPROVE_SIGNED_COMPUTE_UNIT_LIMIT,
 } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -42,8 +41,8 @@ export const proposalApproveSignedCommand = registerGlobals(
 		const context = await CliContext.create(options);
 		const input = {
 			approvalCount: smallInteger("--approval-count", options.approvalCount),
-			memberIndices: base58("--member-indices", options.memberIndices),
-			signatures: base58("--signatures", options.signatures),
+			memberIndices: bytesArg("--member-indices", options.memberIndices),
+			signatures: bytesArg("--signatures", options.signatures),
 			multisig: pubkey("--multisig", options.multisig),
 			proposal: pubkey("--proposal", options.proposal),
 			clock: pubkey("--clock", options.clock),

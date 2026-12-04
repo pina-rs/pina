@@ -202,6 +202,9 @@ fn render_fixed_size_argument(
 		TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::String(_)) => {
 			render_pinapod_string_argument(field, fixed_size.size, prefix, context)
 		}
+		TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::Bytes(_)) => {
+			render_pinapod_bytes_argument(field, fixed_size.size, prefix, context)
+		}
 		TypeNode::Array(array) => {
 			render_pinapod_vec_argument(field, fixed_size.size, array, context)
 		}
@@ -264,6 +267,48 @@ fn render_pinapod_string_argument(
 	Ok(RenderedArgument {
 		field: field.to_string(),
 		rust_type: "&'argument str".to_string(),
+		wire_size,
+		write,
+		borrows: true,
+		docs: Vec::new(),
+		variable: false,
+		planned: false,
+	})
+}
+
+fn render_pinapod_bytes_argument(
+	field: &str,
+	wire_size: usize,
+	prefix: &codama_nodes::SizePrefixTypeNode<TypeNode>,
+	context: &str,
+) -> Result<RenderedArgument> {
+	let prefix_size = number_size(prefix.prefix.get_nested_type_node()).ok_or_else(|| {
+		RenderError::UnsupportedType {
+			context: context.to_string(),
+			kind: "sizePrefixTypeNode",
+			reason: "PinaPod Vec prefixes must be little-endian u8, u16, u32, or u64".to_string(),
+		}
+	})?;
+	let capacity = wire_size.checked_sub(prefix_size).ok_or_else(|| {
+		RenderError::UnsupportedType {
+			context: context.to_string(),
+			kind: "fixedSizeTypeNode",
+			reason: "PinaPod Vec fixed size is smaller than its count prefix".to_string(),
+		}
+	})?;
+	validate_prefix_capacity(prefix.prefix.get_nested_type_node(), capacity, context)?;
+	let prefix_type = unsigned_prefix_type(prefix.prefix.get_nested_type_node(), context)?;
+	let write = format!(
+		"if self.{field}.len() > {capacity} {{\n\t\t\treturn \
+		 Err(ProgramError::InvalidInstructionData);\n\t\t}}\n\t\tdata[{{offset}}..{{offset}} + \
+		 {prefix_size}].copy_from_slice(&(self.{field}.len() as \
+		 {prefix_type}).to_le_bytes());\n\t\tdata[{{offset}} + {prefix_size}..{{offset}} + \
+		 {prefix_size} + self.{field}.len()].copy_from_slice(self.{field});"
+	);
+
+	Ok(RenderedArgument {
+		field: field.to_string(),
+		rust_type: "&'argument [u8]".to_string(),
 		wire_size,
 		write,
 		borrows: true,
@@ -645,6 +690,17 @@ mod tests {
 		assert!(rendered.write.contains("{offset} + 2 + index"));
 		assert!(!rendered.write.contains("index * 1"));
 
+		let prefixed_bytes =
+			SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode {}, NumberTypeNode::le(U16));
+		let prefixed_bytes = codama_nodes::FixedSizeTypeNode::new(prefixed_bytes, 66);
+		let rendered = render_argument("payload", &prefixed_bytes.into(), "test")
+			.unwrap_or_else(|error| panic!("PinaPod size-prefixed bytes should render: {error}"));
+		assert_eq!(rendered.rust_type, "&'argument [u8]");
+		assert_eq!(rendered.wire_size, 66);
+		assert!(rendered.borrows);
+		assert!(rendered.write.contains("self.payload.len() > 64"));
+		assert!(rendered.write.contains("copy_from_slice(self.payload)"));
+
 		let flags = ArrayTypeNode::prefixed(BooleanTypeNode::default(), NumberTypeNode::le(U8));
 		let flags = codama_nodes::FixedSizeTypeNode::new(flags, 6);
 		let rendered = render_argument("flags", &flags.into(), "test")
@@ -665,6 +721,25 @@ mod tests {
 		let error = render_argument("name", &too_small.into(), "test")
 			.expect_err("a fixed string cannot be smaller than its prefix");
 		assert!(error.to_string().contains("smaller than its length prefix"));
+
+		let bytes = SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode {}, NumberTypeNode::le(U16));
+		let too_small_bytes = codama_nodes::FixedSizeTypeNode::new(bytes, 1);
+		let error = render_argument("payload", &too_small_bytes.into(), "test")
+			.expect_err("fixed size-prefixed bytes cannot be smaller than prefix");
+		assert!(error.to_string().contains("smaller than its count prefix"));
+
+		let bad_prefix_bytes = SizePrefixTypeNode::<TypeNode>::new(
+			BytesTypeNode {},
+			NumberTypeNode::le(NumberFormat::ShortU16),
+		);
+		let bad_prefix_bytes = codama_nodes::FixedSizeTypeNode::new(bad_prefix_bytes, 16);
+		let error = render_argument("payload", &bad_prefix_bytes.into(), "test")
+			.expect_err("non-integer byte prefix must fail");
+		assert!(
+			error
+				.to_string()
+				.contains("little-endian u8, u16, u32, or u64")
+		);
 
 		let nested = ArrayTypeNode::prefixed(StringTypeNode::utf8(), NumberTypeNode::le(U8));
 		let nested = codama_nodes::FixedSizeTypeNode::new(nested, 10);

@@ -5,9 +5,8 @@
 import { Command } from "commander";
 import { getInitializeVaultInstruction } from "../client";
 import {
-	base58,
-	base58Vec,
 	bigInteger,
+	bytesArg,
 	CliContext,
 	pubkey,
 	registerGlobals,
@@ -46,7 +45,7 @@ export const initializeVaultCommand = registerGlobals(
 		const input = {
 			bump: smallInteger("--bump", options.bump),
 			scheme: smallInteger("--scheme", options.scheme),
-			identityHash: base58("--identity-hash", options.identityHash),
+			identityHash: bytesArg("--identity-hash", options.identityHash),
 			closeAuthority: pubkey("--close-authority", options.closeAuthority),
 			maxLeaves: smallInteger("--max-leaves", options.maxLeaves),
 			payer: context.payer,

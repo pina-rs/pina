@@ -52,10 +52,7 @@ final class PostPayloadCommand extends Command<void> {
       '--expected-revision',
       results['expected_revision']! as String,
     );
-    final payloadValue = base58Bytes(
-      '--payload',
-      results['payload']! as String,
-    );
+    final payloadValue = bytesArg('--payload', results['payload']! as String);
     final instruction = getPostPayloadInstruction(
       programAddress: context.programAddress,
       authority: authority,

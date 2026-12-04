@@ -84,11 +84,11 @@ final class ApproveDisclosureSignedCommand extends Command<void> {
       '--approval-count',
       results['approval_count']! as String,
     );
-    final custodianIndicesValue = base58Bytes(
+    final custodianIndicesValue = bytesArg(
       '--custodian-indices',
       results['custodian_indices']! as String,
     );
-    final signaturesValue = base58Bytes(
+    final signaturesValue = bytesArg(
       '--signatures',
       results['signatures']! as String,
     );

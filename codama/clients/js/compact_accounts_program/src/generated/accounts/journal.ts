@@ -29,6 +29,8 @@ import {
 	getAddressEncoder,
 	getArrayDecoder,
 	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	type GetMultipleAccountsApi,
 	getOptionDecoder,
 	getOptionEncoder,
@@ -58,6 +60,8 @@ import { findJournalPda, type JournalSeeds } from "../pdas";
 import {
 	getPinaPodBoundedArrayDecoder,
 	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodBoundedStringDecoder,
 	getPinaPodBoundedStringEncoder,
@@ -102,7 +106,7 @@ export type Journal = {
 	/** Active entries. Unused capacity consumes no account bytes. */
 	entries: Array<bigint>;
 	/** Independently sized markers stored as a second compact tail. */
-	markers: Array<number>;
+	markers: ReadonlyUint8Array;
 	/** Optional human-readable status attached to the latest resize. */
 	note: Option<string>;
 };
@@ -121,7 +125,7 @@ export type JournalArgs = {
 	/** Active entries. Unused capacity consumes no account bytes. */
 	entries: Array<number | bigint>;
 	/** Independently sized markers stored as a second compact tail. */
-	markers: Array<number>;
+	markers: ReadonlyUint8Array;
 	/** Optional human-readable status attached to the latest resize. */
 	note: OptionOrNullable<string>;
 };
@@ -169,13 +173,14 @@ export function getJournalEncoder(): Encoder<JournalArgs> {
 			],
 			[
 				"markers",
-				getPinaPodBoundedArrayEncoder(
-					getArrayEncoder(getU8Encoder(), {
-						size: offsetEncoder(
+				getPinaPodBoundedBytesEncoder(
+					addEncoderSizePrefix(
+						getBytesEncoder(),
+						offsetEncoder(
 							offsetEncoder(getU64Encoder(), { preOffset: () => 51 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
-					}),
+					),
 					8,
 				),
 			],
@@ -257,19 +262,16 @@ export function getJournalDecoder(): Decoder<Journal> {
 		],
 		[
 			"markers",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), {
-					size: offsetDecoder(
-						offsetDecoder(getU64Decoder(), { preOffset: () => 51 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(
+						offsetDecoder(
+							offsetDecoder(getU64Decoder(), { preOffset: () => 51 }),
+							{ postOffset: ({ preOffset }) => preOffset + 0 },
+						),
+						8,
 					),
-				}),
-				getPinaPodBoundedCountDecoder(
-					offsetDecoder(
-						offsetDecoder(getU64Decoder(), { preOffset: () => 51 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
-					),
-					8,
 				),
 				8,
 			),

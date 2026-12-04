@@ -8,6 +8,8 @@
 
 import {
 	type Account,
+	addDecoderSizePrefix,
+	addEncoderSizePrefix,
 	type Address,
 	assertAccountExists,
 	assertAccountsExist,
@@ -25,8 +27,8 @@ import {
 	type GetAccountInfoApi,
 	getAddressDecoder,
 	getAddressEncoder,
-	getArrayDecoder,
-	getArrayEncoder,
+	getBytesDecoder,
+	getBytesEncoder,
 	getI64Decoder,
 	getI64Encoder,
 	type GetMultipleAccountsApi,
@@ -50,8 +52,8 @@ import {
 } from "@solana/kit";
 import { findSpendingLimitPda, type SpendingLimitSeeds } from "../pdas";
 import {
-	getPinaPodBoundedArrayDecoder,
-	getPinaPodBoundedArrayEncoder,
+	getPinaPodBoundedBytesDecoder,
+	getPinaPodBoundedBytesEncoder,
 	getPinaPodBoundedCountDecoder,
 	getPinaPodDiscriminatorDecoder,
 	getPinaPodMigrationVersionDecoder,
@@ -101,12 +103,12 @@ export type SpendingLimit = {
 	 */
 	memberGeneration: number;
 	/** Members allowed to draw on this limit, as concatenated addresses. */
-	members: Array<number>;
+	members: ReadonlyUint8Array;
 	/**
 	 * Allowed destinations as concatenated addresses; empty means
 	 * unrestricted.
 	 */
-	destinations: Array<number>;
+	destinations: ReadonlyUint8Array;
 };
 
 export type SpendingLimitArgs = {
@@ -138,12 +140,12 @@ export type SpendingLimitArgs = {
 	 */
 	memberGeneration: number;
 	/** Members allowed to draw on this limit, as concatenated addresses. */
-	members: Array<number>;
+	members: ReadonlyUint8Array;
 	/**
 	 * Allowed destinations as concatenated addresses; empty means
 	 * unrestricted.
 	 */
-	destinations: Array<number>;
+	destinations: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link SpendingLimitArgs} account data. */
@@ -166,13 +168,14 @@ export function getSpendingLimitEncoder(): Encoder<SpendingLimitArgs> {
 			[
 				"members",
 				offsetEncoder(
-					getPinaPodBoundedArrayEncoder(
-						getArrayEncoder(getU8Encoder(), {
-							size: offsetEncoder(
+					getPinaPodBoundedBytesEncoder(
+						addEncoderSizePrefix(
+							getBytesEncoder(),
+							offsetEncoder(
 								offsetEncoder(getU16Encoder(), { preOffset: () => 130 }),
 								{ postOffset: ({ preOffset }) => preOffset + 0 },
 							),
-						}),
+						),
 						512,
 					),
 					{ preOffset: ({ preOffset }) => preOffset + 4 },
@@ -180,13 +183,14 @@ export function getSpendingLimitEncoder(): Encoder<SpendingLimitArgs> {
 			],
 			[
 				"destinations",
-				getPinaPodBoundedArrayEncoder(
-					getArrayEncoder(getU8Encoder(), {
-						size: offsetEncoder(
+				getPinaPodBoundedBytesEncoder(
+					addEncoderSizePrefix(
+						getBytesEncoder(),
+						offsetEncoder(
 							offsetEncoder(getU16Encoder(), { preOffset: () => 132 }),
 							{ postOffset: ({ preOffset }) => preOffset + 0 },
 						),
-					}),
+					),
 					256,
 				),
 			],
@@ -220,19 +224,16 @@ export function getSpendingLimitDecoder(): Decoder<SpendingLimit> {
 		[
 			"members",
 			offsetDecoder(
-				getPinaPodBoundedArrayDecoder(
-					getArrayDecoder(getU8Decoder(), {
-						size: offsetDecoder(
-							offsetDecoder(getU16Decoder(), { preOffset: () => 130 }),
-							{ postOffset: ({ preOffset }) => preOffset + 0 },
+				getPinaPodBoundedBytesDecoder(
+					addDecoderSizePrefix(
+						getBytesDecoder(),
+						getPinaPodBoundedCountDecoder(
+							offsetDecoder(
+								offsetDecoder(getU16Decoder(), { preOffset: () => 130 }),
+								{ postOffset: ({ preOffset }) => preOffset + 0 },
+							),
+							512,
 						),
-					}),
-					getPinaPodBoundedCountDecoder(
-						offsetDecoder(
-							offsetDecoder(getU16Decoder(), { preOffset: () => 130 }),
-							{ postOffset: ({ preOffset }) => preOffset + 0 },
-						),
-						512,
 					),
 					512,
 				),
@@ -241,19 +242,16 @@ export function getSpendingLimitDecoder(): Decoder<SpendingLimit> {
 		],
 		[
 			"destinations",
-			getPinaPodBoundedArrayDecoder(
-				getArrayDecoder(getU8Decoder(), {
-					size: offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 132 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
+			getPinaPodBoundedBytesDecoder(
+				addDecoderSizePrefix(
+					getBytesDecoder(),
+					getPinaPodBoundedCountDecoder(
+						offsetDecoder(
+							offsetDecoder(getU16Decoder(), { preOffset: () => 132 }),
+							{ postOffset: ({ preOffset }) => preOffset + 0 },
+						),
+						256,
 					),
-				}),
-				getPinaPodBoundedCountDecoder(
-					offsetDecoder(
-						offsetDecoder(getU16Decoder(), { preOffset: () => 132 }),
-						{ postOffset: ({ preOffset }) => preOffset + 0 },
-					),
-					256,
 				),
 				256,
 			),
