@@ -5,10 +5,10 @@ packages:
     dependency: transitive
     description:
       name: _fe_analyzer_shared
-      sha256: fdcd9f70f9eb80df3bc5ed0fa67280df2595fd481948df8a9ab082e6a40ad04b
+      sha256: "1c5591cc6f252d5f440d96ab87c03e43504be552a3fa49d7cb7563f04c51fb0a"
       url: "https://pub.dev"
     source: hosted
-    version: "108.0.0"
+    version: "111.0.0"
   adaptive_number:
     dependency: transitive
     description:
@@ -21,10 +21,10 @@ packages:
     dependency: transitive
     description:
       name: analyzer
-      sha256: a51c769bff3b6dfbe9d60199b8606d808290702a296bef0c26a4ca391d414e46
+      sha256: "6c39bd5486a310e56217bed7cb1691377959f31be4227e41750107db7e6dd55c"
       url: "https://pub.dev"
     source: hosted
-    version: "14.4.0"
+    version: "14.7.0"
   args:
     dependency: "direct main"
     description:
@@ -57,6 +57,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.2.0"
+  cli_util:
+    dependency: transitive
+    description:
+      name: cli_util
+      sha256: d074d976edc0137e8730a064b22c8e5ea25c7ef7dde32bd94ab736934fb815f5
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.6.2"
   collection:
     dependency: transitive
     description:
@@ -77,18 +85,18 @@ packages:
     dependency: transitive
     description:
       name: coverage
-      sha256: "956a3de0725ca232ad353565a8290d3357592bf4250f6f298a185e2d949c5d3d"
+      sha256: "8877574b53777c6627f436538eaf4a0485eebb49e19a3cace38474af60584613"
       url: "https://pub.dev"
     source: hosted
-    version: "1.15.1"
+    version: "1.16.2"
   crypto:
     dependency: transitive
     description:
       name: crypto
-      sha256: c8ea0233063ba03258fbcf2ca4d6dadfefe14f02fab57702265467a19f27fadf
+      sha256: e3626ae6270383c9e3a549f34c9e4cd26c09ae6a9adaab2bf4737a00340efdc4
       url: "https://pub.dev"
     source: hosted
-    version: "3.0.7"
+    version: "3.0.8"
   ed25519_edwards:
     dependency: transitive
     description:
@@ -97,6 +105,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.3.2"
+  ffi:
+    dependency: transitive
+    description:
+      name: ffi
+      sha256: "6d7fd89431262d8f3125e81b50d3847a091d846eafcd4fdb88dd06f36d705a45"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.2.0"
   file:
     dependency: transitive
     description:
@@ -117,10 +133,10 @@ packages:
     dependency: transitive
     description:
       name: frontend_server_client
-      sha256: f64a0333a82f30b0cca061bc3d143813a486dc086b574bfb233b7c1372427694
+      sha256: "2b56423afc7651a81da53ed3a4f9f51e92572293f54d0d54e19b759f13714849"
       url: "https://pub.dev"
     source: hosted
-    version: "4.0.0"
+    version: "4.2.0"
   glob:
     dependency: transitive
     description:
@@ -141,10 +157,10 @@ packages:
     dependency: transitive
     description:
       name: http_multi_server
-      sha256: aa6199f908078bb1c5efb8d8638d4ae191aac11b311132c3ef48ce352fb52ef8
+      sha256: "361668bdd71f0ae2dc6d17b75a593520f3c414af6534f9eed1aa72049dd71d18"
       url: "https://pub.dev"
     source: hosted
-    version: "3.2.2"
+    version: "3.2.3"
   http_parser:
     dependency: transitive
     description:
@@ -244,10 +260,10 @@ packages:
     dependency: transitive
     description:
       name: shelf
-      sha256: e7dd780a7ffb623c57850b33f43309312fc863fb6aa3d276a754bb299839ef12
+      sha256: e75e9cf311d7fd712048038cc17c25199c38536c20330d53e7db058b543d5a48
       url: "https://pub.dev"
     source: hosted
-    version: "1.4.2"
+    version: "1.4.3"
   shelf_packages_handler:
     dependency: transitive
     description:
@@ -260,10 +276,10 @@ packages:
     dependency: transitive
     description:
       name: shelf_static
-      sha256: c87c3875f91262785dade62d135760c2c69cb217ac759485334c5857ad89f6e3
+      sha256: "480504af9e5323899c5be26a4f6c2fc4437d50954d39842f0290f4ae733d57b4"
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.3"
+    version: "1.2.0"
   shelf_web_socket:
     dependency: transitive
     description:
@@ -276,186 +292,186 @@ packages:
     dependency: "direct main"
     description:
       name: solana_kit_accounts
-      sha256: "2b13d4c59aa4efdda6c9b710af44939c9edcc9d52287e70306fbcf170a147c1f"
+      sha256: "51a249be4070c42c39cddd9ce3e28f71da042b7499a87bbb8b2eabfa6b0c18e8"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_address:
     dependency: "direct main"
     description:
       name: solana_kit_address
-      sha256: e05873d47a690f6363c778416dbe24530c6c79e3448970401fc788576b1702b3
+      sha256: "5a1f068bb465b096760e191b27ad60f5a2e81dbe2bd8635ee182f1ae598e03ea"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_address_constants:
     dependency: transitive
     description:
       name: solana_kit_address_constants
-      sha256: eb44a4978d910df1a3a20a175de1f62580f2e1da24d8cc614686893b46c0ed5a
+      sha256: "488b22b73bdfd4e65d465773f32dc11a45a9801ee4b078e38c2a6d9ecf52640a"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_addresses:
     dependency: transitive
     description:
       name: solana_kit_addresses
-      sha256: "6b1cd415b0c9e256d6914f900b72163f95d3426a9006443d92b822fa9f430d34"
+      sha256: "0e5ec2b48bd1f6fa0600c575857a5e9603ea70c56e801a40c916541c0fe908d1"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_codecs_core:
     dependency: transitive
     description:
       name: solana_kit_codecs_core
-      sha256: fad5d542b20c5644cbf8a41dc8bb10bb21dbb83932b319fbf63e4ff9ac5490b7
+      sha256: "58a0ee6b951410f8fae06a89d7f84befd9f8ddd6a7b5deb12d6b1640eb008bc1"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_codecs_data_structures:
     dependency: transitive
     description:
       name: solana_kit_codecs_data_structures
-      sha256: e69ad68d1d5a71efacea76df18027eab2f588831c80f5c707ea398e42601b887
+      sha256: f20d9a5be369f9e432e72a3acdf68299bc347918eceb90414d291e7d4c7a08b0
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_codecs_numbers:
     dependency: transitive
     description:
       name: solana_kit_codecs_numbers
-      sha256: "927fa7fc95328483bf22b714015cd69d3556253d92042c52b17fde621f6c18fa"
+      sha256: "44b6419608391e2779d1dd550f241a6e0c9ea9b3a0937d73c49689be0b5985e2"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_codecs_strings:
     dependency: transitive
     description:
       name: solana_kit_codecs_strings
-      sha256: "095d4d3706ae4609a5d6c55aadb5e032d75d24388f21dd1aaf4ff3fc0831566b"
+      sha256: b55c2a0699a2b14c84d57374e068d93a050083aec238ad8243459ed897f0cfa5
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_errors:
     dependency: transitive
     description:
       name: solana_kit_errors
-      sha256: "6223e5a3a4f0f40596c1703a04a61293a320f369424e781fd448ec75d6fd04ae"
+      sha256: b2d49a4c43104b282d49be90e79ec7875cfbe4ffeb1cf21daf247742e3400f2f
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_fast_stable_stringify:
     dependency: transitive
     description:
       name: solana_kit_fast_stable_stringify
-      sha256: "18e04ad8918b41ee24cbb97c87320b8e668358592fd172a9d8001b3915e9c491"
+      sha256: b59d67310c667524cad5ee54f766e9c043b670e7305e366b17a66c94a81eb507
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_instructions:
     dependency: transitive
     description:
       name: solana_kit_instructions
-      sha256: b73c04f28669fc1593c59c4c7b76653f4734751a81f36c2e05cc1c247b684839
+      sha256: "729eeb8b2518b92dff5e195b95650abd81fbd6abe6727f29c9d661ae3c045a35"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_keys:
     dependency: "direct main"
     description:
       name: solana_kit_keys
-      sha256: "26842a082dae515f3557c4e232ff9bb02fab27848cfb001b8ed655f571ea8bbf"
+      sha256: "7efe3810689d8289b211839a593921f91e229d35a5c03befe470ad9ca5720259"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc:
     dependency: "direct main"
     description:
       name: solana_kit_rpc
-      sha256: "8029ada9db55bdb9f4007efa1985e9b6a6cbe78960b0a07c203acb7c0ec58a95"
+      sha256: fdb78fbf21954a54be4edb1c8ac3b954822532243854799d392d85d1fa3d8ef0
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc_api:
     dependency: transitive
     description:
       name: solana_kit_rpc_api
-      sha256: "2c66e996fd39879f7f4f30e83066110128564f618274f6e568f776cf592d4e01"
+      sha256: "1c56f2bbaa2cc5d998596fa33a67d49db9fcd4fdfd889920deba88140a918fec"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc_parsed_types:
     dependency: transitive
     description:
       name: solana_kit_rpc_parsed_types
-      sha256: "4d935c359b33f585b0d3378c5f6c059ce4c1d7b1e9a0fa65ff118e63891c7073"
+      sha256: "808ab933ccb6280c6b11796c7bf63403a23b2144dd962609e5e4cd0754cf2120"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc_spec:
     dependency: transitive
     description:
       name: solana_kit_rpc_spec
-      sha256: "14ca893199de19731ef855d544a6f543c7ddf308b5e57ba9310059e25d2128e5"
+      sha256: abf37652d2e250f6a3bb89a4021f9e28ad31f6fc2f59020ae9df897c9cb5579a
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc_spec_types:
     dependency: transitive
     description:
       name: solana_kit_rpc_spec_types
-      sha256: "63446a0ff64e4a3dfb413dc0dbab6be37f0d9f73f1ecf9bd3208d8d718ccb556"
+      sha256: "6bf6802a933b0e6c79ce32529b04a66d316393a84596837cc987312738601b4f"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc_transformers:
     dependency: transitive
     description:
       name: solana_kit_rpc_transformers
-      sha256: "7384668f1ce59ae83aea27bf3151cea604e25f240b5b4c8e2f487962941b6135"
+      sha256: "1784150c905d177c3df3ca8a9360236ebd72dcd35e9b17021a0df3fa34bc1f7a"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc_transport_http:
     dependency: transitive
     description:
       name: solana_kit_rpc_transport_http
-      sha256: fbe846e151000248c383b2f07f13519b0b389310b65a45d8c7f08941397b6a10
+      sha256: c8b3182656485e257e14ab6e79a757cd2fc4bad8790c9d958a14d3e98de38cbf
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_rpc_types:
     dependency: transitive
     description:
       name: solana_kit_rpc_types
-      sha256: "5354cc1a9af0bf734d692431764820bea0367e12a7d7f7573e48d6b47e599df5"
+      sha256: "064849b6daf3abd0e4fb36a16cd80ec6450e4a57a0be2b901bd2835245b91da3"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_subscribable:
     dependency: transitive
     description:
       name: solana_kit_subscribable
-      sha256: "47408c54bec8b2a1c2d30b82735cd4877b6df74ac2d0a286aadc1794cc62da69"
+      sha256: "7f057cc69c8f39a47d067e40572405e0284a11d5c068f802bb4901a39ad31210"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_transaction_messages:
     dependency: "direct main"
     description:
       name: solana_kit_transaction_messages
-      sha256: "5ab9710d91ac809dbd943d49c22486685117b01420bbad3cf88213751c8df7cf"
+      sha256: e7b57fcaa54e1b1ebc7432c41c0c12547b93291520251d14ce2b0fc017dc0d2a
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   solana_kit_transactions:
     dependency: "direct main"
     description:
       name: solana_kit_transactions
-      sha256: cd9d18dd027111eaa1a4f5e81c854e6a069d0ee0184945ff4ccdb73e16413bb3
+      sha256: abe6c9429c33a35673518eb85d985cc3106df2f97f05c28f6305927e9fed3153
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.2"
   source_map_stack_trace:
     dependency: transitive
     description:
@@ -516,26 +532,26 @@ packages:
     dependency: "direct dev"
     description:
       name: test
-      sha256: de5d145b0afff7921e5e788a880f52d7e5f3ae24068a202f6fd3b58e4ba26323
+      sha256: "44b2fccf4407bcdb5e105c064c5d6b5e2a640c87761f8b03cdce8cf532d98cfa"
       url: "https://pub.dev"
     source: hosted
-    version: "1.32.0"
+    version: "1.33.0"
   test_api:
     dependency: transitive
     description:
       name: test_api
-      sha256: "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f"
+      sha256: "47481c58bb92d0b1d218f0510ff5647e768f8e1256d07077a151fb520923b51d"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.14"
+    version: "0.7.15"
   test_core:
     dependency: transitive
     description:
       name: test_core
-      sha256: "80f3fb49087454e07e7e07c67578cfdd156c8c3a5227d8b3f47c7b2d019c2e93"
+      sha256: "9dec4c178bd61493e1cd2060ffe701fcb61c43da2493e99590fb1b0cc82eb4af"
       url: "https://pub.dev"
     source: hosted
-    version: "0.6.20"
+    version: "0.6.21"
   typed_data:
     dependency: transitive
     description:
@@ -548,10 +564,10 @@ packages:
     dependency: transitive
     description:
       name: vm_service
-      sha256: "5f37239c4851efcef929cea7824e76df7f2f0970aef85d66bbc430afa40e72f0"
+      sha256: "89b11d62e1040ee681af3b4f1c97a803ecbf010c6e8b9c5896ee5b08c3bf7b78"
       url: "https://pub.dev"
     source: hosted
-    version: "15.3.0"
+    version: "15.4.0"
   watcher:
     dependency: transitive
     description:
@@ -564,10 +580,10 @@ packages:
     dependency: transitive
     description:
       name: web
-      sha256: "868d88a33d8a87b18ffc05f9f030ba328ffefba92d6c127917a2ba740f9cfe4a"
+      sha256: e119e82ac4795c7925103b7cf3768191f33941b99e7ccffbd6c645201d9f606b
       url: "https://pub.dev"
     source: hosted
-    version: "1.1.1"
+    version: "1.1.2"
   web_socket:
     dependency: transitive
     description:

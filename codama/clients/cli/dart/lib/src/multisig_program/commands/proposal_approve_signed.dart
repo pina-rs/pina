@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/multisig_program.dart';
 
 final class ProposalApproveSignedCommand extends Command<void> {
@@ -13,8 +14,7 @@ final class ProposalApproveSignedCommand extends Command<void> {
       ..addOption(
         'approval_count',
         mandatory: true,
-        help:
-            "Number of active entries in `member_indices` and `signatures` (`1..=16`).",
+        help: "Number of active entries in `member_indices` and `signatures` (`1..=16`).",
       )
       ..addOption(
         'member_indices',
@@ -24,8 +24,7 @@ final class ProposalApproveSignedCommand extends Command<void> {
       ..addOption(
         'signatures',
         mandatory: true,
-        help:
-            "Concatenated 64-byte Ed25519 signatures, aligned with `member_indices`.",
+        help: "Concatenated 64-byte Ed25519 signatures, aligned with `member_indices`.",
       )
       ..addOption('multisig', mandatory: true, help: "The multisig account")
       ..addOption('proposal', mandatory: true, help: "The proposal account")

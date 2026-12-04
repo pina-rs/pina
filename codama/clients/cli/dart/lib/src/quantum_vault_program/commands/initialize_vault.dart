@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/quantum_vault_program.dart';
 
 final class InitializeVaultCommand extends Command<void> {
@@ -35,8 +36,7 @@ final class InitializeVaultCommand extends Command<void> {
       ..addOption(
         'max_leaves',
         mandatory: true,
-        help:
-            "Leaf upper bound (`1` for Winternitz, `1..=256` for XMSS, `0` for ML-DSA-44).",
+        help: "Leaf upper bound (`1` for Winternitz, `1..=256` for XMSS, `0` for ML-DSA-44).",
       )
       ..addOption('vault', mandatory: true, help: "The vault account");
   }

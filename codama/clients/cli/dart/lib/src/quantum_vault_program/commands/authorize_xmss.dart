@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/quantum_vault_program.dart';
 
 final class AuthorizeXmssCommand extends Command<void> {
@@ -19,14 +20,12 @@ final class AuthorizeXmssCommand extends Command<void> {
       ..addOption(
         'public_key',
         mandatory: true,
-        help:
-            "Raw 41-byte XMSS root verifying key whose hash matches `vault.identity_hash`.",
+        help: "Raw 41-byte XMSS root verifying key whose hash matches `vault.identity_hash`.",
       )
       ..addOption(
         'signature',
         mandatory: true,
-        help:
-            "Compact 1,037-byte XMSS signature (carries its big-endian leaf index).",
+        help: "Compact 1,037-byte XMSS signature (carries its big-endian leaf index).",
       )
       ..addOption('vault', mandatory: true, help: "The vault account");
   }

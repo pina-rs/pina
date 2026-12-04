@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/multisig_program.dart';
 
 final class MultisigCreateCommand extends Command<void> {
@@ -53,8 +54,7 @@ final class MultisigCreateCommand extends Command<void> {
       ..addOption(
         'member_accounts',
         mandatory: true,
-        help:
-            "The founding members, sorted by address; `member_permissions` indexes",
+        help: "The founding members, sorted by address; `member_permissions` indexes",
       );
   }
 
@@ -70,9 +70,8 @@ final class MultisigCreateCommand extends Command<void> {
     final context = await createContext(globalResults!);
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
-        : (await findProgramConfigPda(
-            programAddress: context.programAddress,
-          )).$1;
+        : (await findProgramConfigPda(programAddress: context.programAddress))
+              .$1;
     final createKey = context.payerAddress;
     final multisig = (results['multisig'] as String?) != null
         ? pubkey('--multisig', results['multisig']! as String)

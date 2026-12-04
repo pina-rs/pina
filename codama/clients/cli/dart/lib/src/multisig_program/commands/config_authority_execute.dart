@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/multisig_program.dart';
 
 final class ConfigAuthorityExecuteCommand extends Command<void> {
@@ -19,8 +20,7 @@ final class ConfigAuthorityExecuteCommand extends Command<void> {
       ..addOption(
         'rent_collector',
         mandatory: true,
-        help:
-            "Refund destination for closed spending-limit accounts and member-tail",
+        help: "Refund destination for closed spending-limit accounts and member-tail",
       )
       ..addOption(
         'spending_limit_accounts',

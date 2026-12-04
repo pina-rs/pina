@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/multisig_program.dart';
 
 final class MultisigImportCommand extends Command<void> {
@@ -51,8 +52,7 @@ final class MultisigImportCommand extends Command<void> {
       ..addOption(
         'treasury',
         mandatory: true,
-        help:
-            "Treasury that collects the creation fee; absent when the fee is zero",
+        help: "Treasury that collects the creation fee; absent when the fee is zero",
       );
   }
 
@@ -73,9 +73,8 @@ final class MultisigImportCommand extends Command<void> {
     final legacyCreateKey = context.payerAddress;
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
-        : (await findProgramConfigPda(
-            programAddress: context.programAddress,
-          )).$1;
+        : (await findProgramConfigPda(programAddress: context.programAddress))
+              .$1;
     final createKey = context.payerAddress;
     final multisig = (results['multisig'] as String?) != null
         ? pubkey('--multisig', results['multisig']! as String)

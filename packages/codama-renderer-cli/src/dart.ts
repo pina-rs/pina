@@ -96,21 +96,70 @@ import 'package:solana_kit_address/solana_kit_address.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
 
-/// The legacy message a command sends: one \`SetComputeUnitLimit\` first when
-/// [computeUnitLimit] is set, then [instructions].
+/// Default Transaction v1 compute unit limit when no measurement is recorded.
+const int defaultV1ComputeUnitLimit = 200000;
+
+/// Default Transaction v1 loaded accounts data size limit (64 MiB).
+///
+/// Unset v1 resource limits default to zero on the wire, so every v1 message
+/// must carry an explicit loaded-accounts limit.
+const int defaultV1LoadedAccountsDataSizeLimit = 67108864;
+
+/// The transaction message a command sends.
+///
+/// Defaults to SIMD-0385 Transaction v1 (4,096-byte envelope with inline
+/// compute-unit and loaded-accounts-data-size limits). Pass
+/// \`version: TransactionVersion.v0\` or \`TransactionVersion.legacy\` to use a
+/// legacy \`SetComputeUnitLimit\` instruction instead.
 TransactionMessage budgetedTransactionMessage({
   required Address feePayer,
   required Iterable<Instruction> instructions,
   int? computeUnitLimit,
+  TransactionVersion version = TransactionVersion.v1,
 }) {
+  if (version == TransactionVersion.v1) {
+    final configured = setTransactionMessageConfig(
+      V1TransactionConfig(
+        computeUnitLimit: computeUnitLimit ?? defaultV1ComputeUnitLimit,
+        loadedAccountsDataSizeLimit: defaultV1LoadedAccountsDataSizeLimit,
+      ),
+      TransactionMessage(version: TransactionVersion.v1, feePayer: feePayer),
+    );
+
+    return appendTransactionMessageInstructions(
+      instructions.toList(),
+      configured,
+    );
+  }
+
   final budgeted = setTransactionMessageComputeUnitLimit(
     computeUnitLimit,
-    TransactionMessage(version: TransactionVersion.legacy, feePayer: feePayer),
+    TransactionMessage(version: version, feePayer: feePayer),
   );
 
   return appendTransactionMessageInstructions(
     instructions.toList(),
     budgeted,
+  );
+}
+
+/// Parses \`--tx-version\`: \`v1\` (default), \`v0\`, or \`legacy\`.
+///
+/// Throws a [FormatException] for any other value.
+TransactionVersion parseTransactionVersion(String? value) {
+  if (value == null || value == 'v1' || value == '1') {
+    return TransactionVersion.v1;
+  }
+  if (value == 'v0' || value == '0') {
+    return TransactionVersion.v0;
+  }
+  if (value == 'legacy') {
+    return TransactionVersion.legacy;
+  }
+
+  throw FormatException(
+    '--tx-version must be "v1", "v0", or "legacy"',
+    value,
   );
 }
 
@@ -152,6 +201,8 @@ import 'dart:typed_data';
 import 'package:${packageName}/src/compute_budget.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
+import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
+import 'package:solana_kit_transactions/solana_kit_transactions.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -162,29 +213,123 @@ void main() {
   );
 
   group('budgetedTransactionMessage', () {
-    test('prepends exactly one limit instruction', () {
+    test('defaults to Transaction v1 with inline resource config', () {
       final message = budgetedTransactionMessage(
         feePayer: payer,
         instructions: [instruction],
         computeUnitLimit: 800,
       );
 
-      expect(message.instructions, hasLength(2));
+      expect(message.version, TransactionVersion.v1);
+      expect(message.instructions, [instruction]);
+      expect(message.config?.computeUnitLimit, 800);
       expect(
-        message.instructions.first.programAddress,
-        const Address('ComputeBudget111111111111111111111111111111'),
+        message.config?.loadedAccountsDataSizeLimit,
+        defaultV1LoadedAccountsDataSizeLimit,
       );
-      expect(message.instructions.first.data, [2, 0x20, 0x03, 0, 0]);
-      expect(message.instructions.last, instruction);
     });
 
-    test('sends the instructions alone without a limit', () {
+    test('fills default v1 resource limits when no limit is given', () {
       final message = budgetedTransactionMessage(
         feePayer: payer,
         instructions: [instruction],
       );
 
+      expect(message.version, TransactionVersion.v1);
       expect(message.instructions, [instruction]);
+      expect(message.config?.computeUnitLimit, defaultV1ComputeUnitLimit);
+      expect(
+        message.config?.loadedAccountsDataSizeLimit,
+        defaultV1LoadedAccountsDataSizeLimit,
+      );
+    });
+
+    test('encodes oversized v1 payloads beyond legacy 1,232-byte cap', () {
+      final largeInstruction = Instruction(
+        programAddress: const Address(
+          'So11111111111111111111111111111111111111112',
+        ),
+        data: Uint8List(1600)..fillRange(0, 1600, 0x41),
+      );
+      final message = setTransactionMessageLifetimeUsingBlockhash(
+        BlockhashLifetimeConstraint(
+          blockhash: '11111111111111111111111111111111',
+          lastValidBlockHeight: BigInt.from(100),
+        ),
+        budgetedTransactionMessage(
+          feePayer: payer,
+          instructions: [largeInstruction],
+          computeUnitLimit: 250000,
+        ),
+      );
+      final compiled = compileTransactionMessage(message);
+      final messageBytes = getCompiledTransactionMessageEncoder().encode(
+        compiled,
+      );
+      final wire = getTransactionEncoder().encode(
+        Transaction(messageBytes: messageBytes, signatures: {payer: null}),
+      );
+
+      expect(wire.first, 0x81);
+      expect(wire.length, greaterThan(legacyTransactionSizeLimit));
+      expect(wire.length, lessThanOrEqualTo(v1TransactionSizeLimit));
+
+      final decoded = getTransactionDecoder().decode(wire);
+      expect(decoded.messageBytes, messageBytes);
+    });
+
+    test('prepends exactly one limit instruction on legacy and v0', () {
+      for (final version in [
+        TransactionVersion.v0,
+        TransactionVersion.legacy,
+      ]) {
+        final message = budgetedTransactionMessage(
+          feePayer: payer,
+          instructions: [instruction],
+          computeUnitLimit: 800,
+          version: version,
+        );
+
+        expect(message.version, version);
+        expect(message.instructions, hasLength(2));
+        expect(
+          message.instructions.first.programAddress,
+          const Address('ComputeBudget111111111111111111111111111111'),
+        );
+        expect(message.instructions.first.data, [2, 0x20, 0x03, 0, 0]);
+        expect(message.instructions.last, instruction);
+      }
+    });
+
+    test('sends legacy instructions alone without a limit', () {
+      final message = budgetedTransactionMessage(
+        feePayer: payer,
+        instructions: [instruction],
+        version: TransactionVersion.legacy,
+      );
+
+      expect(message.instructions, [instruction]);
+    });
+  });
+
+  group('parseTransactionVersion', () {
+    test('defaults to v1 and parses supported versions', () {
+      expect(parseTransactionVersion(null), TransactionVersion.v1);
+      expect(parseTransactionVersion('v1'), TransactionVersion.v1);
+      expect(parseTransactionVersion('1'), TransactionVersion.v1);
+      expect(parseTransactionVersion('v0'), TransactionVersion.v0);
+      expect(parseTransactionVersion('0'), TransactionVersion.v0);
+      expect(parseTransactionVersion('legacy'), TransactionVersion.legacy);
+    });
+
+    test('rejects unsupported transaction versions', () {
+      for (final value in ['v2', '2', 'foo', '']) {
+        expect(
+          () => parseTransactionVersion(value),
+          throwsFormatException,
+          reason: value,
+        );
+      }
     });
   });
 
@@ -301,6 +446,7 @@ class CliContext {
     required this.simulate,
     required this.json,
     required this.computeUnitLimit,
+    required this.txVersion,
     required this.cluster,
   });
 
@@ -313,6 +459,9 @@ class CliContext {
   /// \`--compute-unit-limit\`, which replaces every instruction's recorded limit.
   final int? computeUnitLimit;
 
+  /// \`--tx-version\`, defaulting to SIMD-0385 Transaction v1.
+  final TransactionVersion txVersion;
+
   /// Explorer cluster selector for [programAddress]'s endpoint, or empty.
   final String cluster;
 
@@ -322,13 +471,15 @@ class CliContext {
   ///
   /// [recordedLimit] is the compute unit limit the IDL records for the
   /// command's instruction. \`--compute-unit-limit\` replaces it; with
-  /// neither, the transaction requests no limit and the runtime default
-  /// applies.
+  /// neither, v1 transactions use [defaultV1ComputeUnitLimit] and legacy/v0
+  /// transactions request no limit so the runtime default applies.
   Future<void> send(
     Iterable<Instruction> instructions, {
     int? recordedLimit,
   }) async {
-    final requestedLimit = computeUnitLimit ?? recordedLimit;
+    final requestedLimit = computeUnitLimit ??
+        recordedLimit ??
+        (txVersion == TransactionVersion.v1 ? defaultV1ComputeUnitLimit : null);
     final blockhashResponse = await rpc.getLatestBlockhashValue().send();
     final blockhashValue = blockhashResponse.value;
 
@@ -341,6 +492,7 @@ class CliContext {
         feePayer: payerAddress,
         instructions: instructions,
         computeUnitLimit: requestedLimit,
+        version: txVersion,
       ),
     );
     final compiled = compileTransactionMessage(message);
@@ -392,7 +544,12 @@ class CliContext {
       return;
     }
 
-    final signature = await rpc.sendTransaction(wire).send();
+    final signature = await rpc
+        .sendTransaction(
+          wire,
+          const SendTransactionConfig(encoding: WireTransactionEncoding.base64),
+        )
+        .send();
     if (json) {
       stdout.writeln(jsonEncode({'signature': signature}));
     } else {
@@ -535,6 +692,7 @@ Future<CliContext> createContext(ArgResults globals) {
       computeUnitLimit: computeUnitLimitOption(
         globals['compute-unit-limit'] as String?,
       ),
+      txVersion: txVersionOption(globals['tx-version'] as String?),
       cluster: clusterOf(endpoint),
     );
   });
@@ -544,6 +702,15 @@ Future<CliContext> createContext(ArgResults globals) {
 int? computeUnitLimitOption(String? value) {
   try {
     return parseComputeUnitLimit(value);
+  } on FormatException catch (error) {
+    throw CliError(error.message);
+  }
+}
+
+/// The \`--tx-version\` selector, reported as a [CliError] when invalid.
+TransactionVersion txVersionOption(String? value) {
+  try {
+    return parseTransactionVersion(value);
   } on FormatException catch (error) {
     throw CliError(error.message);
   }
@@ -962,6 +1129,12 @@ CommandRunner<void> buildRunner() {
         'compute-unit-limit',
         valueHelp: 'units',
         help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+      )
+    ..argParser.addOption(
+        'tx-version',
+        valueHelp: 'version',
+        defaultsTo: 'v1',
+        help: 'Transaction wire format: v1 (default, 4,096-byte SIMD-0385 envelope), v0, or legacy.',
       )
 ${registrations};
 }

@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/privacy_pool_program.dart';
 
 final class ApproveDisclosureSignedCommand extends Command<void> {
@@ -13,20 +14,17 @@ final class ApproveDisclosureSignedCommand extends Command<void> {
       ..addOption(
         'approval_count',
         mandatory: true,
-        help:
-            "Number of active entries in `custodian_indices` and `signatures` (`1..=3`).",
+        help: "Number of active entries in `custodian_indices` and `signatures` (`1..=3`).",
       )
       ..addOption(
         'custodian_indices',
         mandatory: true,
-        help:
-            "Positional indices into [`CustodianRegistry::custodians`] (`0..3`).",
+        help: "Positional indices into [`CustodianRegistry::custodians`] (`0..3`).",
       )
       ..addOption(
         'signatures',
         mandatory: true,
-        help:
-            "Concatenated 64-byte Ed25519 signatures, aligned with `custodian_indices`.",
+        help: "Concatenated 64-byte Ed25519 signatures, aligned with `custodian_indices`.",
       )
       ..addOption(
         'pool_config',
@@ -79,9 +77,8 @@ final class ApproveDisclosureSignedCommand extends Command<void> {
     );
     final disclosureLog = (results['disclosure_log'] as String?) != null
         ? pubkey('--disclosure-log', results['disclosure_log']! as String)
-        : (await findDisclosureLogPda(
-            programAddress: context.programAddress,
-          )).$1;
+        : (await findDisclosureLogPda(programAddress: context.programAddress))
+              .$1;
     final clock = pubkey('--clock', results['clock']! as String);
     final approvalCountValue = integer(
       '--approval-count',

@@ -19,6 +19,7 @@ import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.
 
 import '../compute_budget.dart';
 import '../endpoint_guard.dart';
+
 import 'package:solana_kit_transactions/solana_kit_transactions.dart';
 
 const clusters = <String, String>{
@@ -47,6 +48,7 @@ class CliContext {
     required this.simulate,
     required this.json,
     required this.computeUnitLimit,
+    required this.txVersion,
     required this.cluster,
   });
 
@@ -59,6 +61,9 @@ class CliContext {
   /// `--compute-unit-limit`, which replaces every instruction's recorded limit.
   final int? computeUnitLimit;
 
+  /// `--tx-version`, defaulting to SIMD-0385 Transaction v1.
+  final TransactionVersion txVersion;
+
   /// Explorer cluster selector for [programAddress]'s endpoint, or empty.
   final String cluster;
 
@@ -68,13 +73,16 @@ class CliContext {
   ///
   /// [recordedLimit] is the compute unit limit the IDL records for the
   /// command's instruction. `--compute-unit-limit` replaces it; with
-  /// neither, the transaction requests no limit and the runtime default
-  /// applies.
+  /// neither, v1 transactions use [defaultV1ComputeUnitLimit] and legacy/v0
+  /// transactions request no limit so the runtime default applies.
   Future<void> send(
     Iterable<Instruction> instructions, {
     int? recordedLimit,
   }) async {
-    final requestedLimit = computeUnitLimit ?? recordedLimit;
+    final requestedLimit =
+        computeUnitLimit ??
+        recordedLimit ??
+        (txVersion == TransactionVersion.v1 ? defaultV1ComputeUnitLimit : null);
     final blockhashResponse = await rpc.getLatestBlockhashValue().send();
     final blockhashValue = blockhashResponse.value;
 
@@ -87,6 +95,7 @@ class CliContext {
         feePayer: payerAddress,
         instructions: instructions,
         computeUnitLimit: requestedLimit,
+        version: txVersion,
       ),
     );
     final compiled = compileTransactionMessage(message);
@@ -139,7 +148,12 @@ class CliContext {
       return;
     }
 
-    final signature = await rpc.sendTransaction(wire).send();
+    final signature = await rpc
+        .sendTransaction(
+          wire,
+          const SendTransactionConfig(encoding: WireTransactionEncoding.base64),
+        )
+        .send();
     if (json) {
       stdout.writeln(jsonEncode({'signature': signature}));
     } else {
@@ -283,6 +297,7 @@ Future<CliContext> createContext(ArgResults globals) {
       computeUnitLimit: computeUnitLimitOption(
         globals['compute-unit-limit'] as String?,
       ),
+      txVersion: txVersionOption(globals['tx-version'] as String?),
       cluster: clusterOf(endpoint),
     );
   });
@@ -292,6 +307,15 @@ Future<CliContext> createContext(ArgResults globals) {
 int? computeUnitLimitOption(String? value) {
   try {
     return parseComputeUnitLimit(value);
+  } on FormatException catch (error) {
+    throw CliError(error.message);
+  }
+}
+
+/// The `--tx-version` selector, reported as a [CliError] when invalid.
+TransactionVersion txVersionOption(String? value) {
+  try {
+    return parseTransactionVersion(value);
   } on FormatException catch (error) {
     throw CliError(error.message);
   }

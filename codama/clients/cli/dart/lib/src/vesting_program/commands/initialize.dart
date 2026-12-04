@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/vesting_program.dart';
 
 final class InitializeCommand extends Command<void> {
@@ -32,8 +33,7 @@ final class InitializeCommand extends Command<void> {
       ..addOption(
         'admin_ata',
         mandatory: true,
-        help:
-            "The admin's source ATA: a schedule becomes active only by moving its",
+        help: "The admin's source ATA: a schedule becomes active only by moving its",
       )
       ..addOption(
         'token_program',

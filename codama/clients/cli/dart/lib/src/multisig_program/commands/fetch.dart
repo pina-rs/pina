@@ -10,6 +10,7 @@ import 'package:solana_kit_rpc_types/solana_kit_rpc_types.dart'
     hide TransactionVersion;
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/multisig_program.dart';
 
 final class FetchProgramConfigCommand extends Command<void> {
@@ -33,9 +34,8 @@ final class FetchProgramConfigCommand extends Command<void> {
     final context = await createContext(globalResults!);
     final address = (results['address'] as String?) != null
         ? pubkey('--address', results['address']! as String)
-        : (await findProgramConfigPda(
-            programAddress: context.programAddress,
-          )).$1;
+        : (await findProgramConfigPda(programAddress: context.programAddress))
+              .$1;
     final data = await context.fetchAccount(address);
     final encoded = Account<Uint8List>(
       address: address,

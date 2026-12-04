@@ -40,8 +40,13 @@ CommandRunner<void> buildRunner() {
     ..argParser.addOption(
       'compute-unit-limit',
       valueHelp: 'units',
-      help:
-          'Compute unit limit to request instead of the one recorded for the instruction.',
+      help: 'Compute unit limit to request instead of the one recorded for the instruction.',
+    )
+    ..argParser.addOption(
+      'tx-version',
+      valueHelp: 'version',
+      defaultsTo: 'v1',
+      help: 'Transaction wire format: v1 (default, 4,096-byte SIMD-0385 envelope), v0, or legacy.',
     )
     ..addCommand(InitializeCommand())
     ..addCommand(PostMemoCommand())

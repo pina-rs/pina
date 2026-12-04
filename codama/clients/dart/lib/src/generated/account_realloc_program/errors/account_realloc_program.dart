@@ -21,8 +21,7 @@ const int accountReallocProgramErrorAuthorityMismatch = 0xbcb; // 3019
 
 /// Map of error codes to human-readable messages.
 const Map<int, String> _accountReallocProgramErrorMessages = {
-  accountReallocProgramErrorAccountReallocExceedsLimit:
-      'The requested growth exceeds the runtime\'s per-instruction realloc limit.',
+  accountReallocProgramErrorAccountReallocExceedsLimit: 'The requested growth exceeds the runtime\'s per-instruction realloc limit.',
   accountReallocProgramErrorAccountDuplicateReallocs:
       'The same account was passed to more than one realloc slot.',
   accountReallocProgramErrorAccountDataTooSmall:

@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/validation_program.dart';
 
 final class CheckPolicyCommand extends Command<void> {
@@ -23,8 +24,7 @@ final class CheckPolicyCommand extends Command<void> {
       ..addOption(
         'audit',
         mandatory: true,
-        help:
-            "A shared account may still require the transaction's writable flag",
+        help: "A shared account may still require the transaction's writable flag",
       );
   }
 

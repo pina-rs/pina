@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/quantum_vault_program.dart';
 
 final class AuthorizeWinternitzCommand extends Command<void> {
@@ -19,8 +20,7 @@ final class AuthorizeWinternitzCommand extends Command<void> {
       ..addOption(
         'public_key',
         mandatory: true,
-        help:
-            "Raw 41-byte Winternitz verifying key whose hash matches `vault.identity_hash`.",
+        help: "Raw 41-byte Winternitz verifying key whose hash matches `vault.identity_hash`.",
       )
       ..addOption(
         'signature',

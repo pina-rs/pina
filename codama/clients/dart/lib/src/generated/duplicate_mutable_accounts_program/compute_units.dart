@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:solana_kit_addresses/solana_kit_addresses.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
+import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
 
 import 'programs/programs.dart';
 
@@ -38,6 +39,12 @@ const int allowsDuplicateReadonlyComputeUnitLimit = 400;
 
 /// The most compute units a transaction may request.
 const int _maxComputeUnitLimit = 1400000;
+
+/// Default Transaction v1 compute unit limit when no measurement is recorded.
+const int _defaultV1ComputeUnitLimit = 200000;
+
+/// Default Transaction v1 loaded accounts data size limit (64 MiB).
+const int _defaultV1LoadedAccountsDataSizeLimit = 67108864;
 
 /// Each measured instruction's discriminator and its recorded limit.
 const List<(List<int>, int)> _computeUnitLimits = [
@@ -83,6 +90,35 @@ int? getDuplicateMutableAccountsProgramComputeUnitLimit(
   }
 
   return total < _maxComputeUnitLimit ? total : _maxComputeUnitLimit;
+}
+
+/// Build a SIMD-0385 Transaction v1 [V1TransactionConfig] for [instructions],
+/// ready to pass to `setTransactionMessageConfig`.
+///
+/// Uses the recorded compute unit limit when every instruction for this program
+/// has a measurement, falling back to `200000`, and defaults
+/// `loadedAccountsDataSizeLimit` to 64 MiB so v1 transactions never default to
+/// zero.
+V1TransactionConfig getDuplicateMutableAccountsProgramV1TransactionConfig(
+  Iterable<Instruction> instructions, {
+  Address programAddress = duplicateMutableAccountsProgramProgramAddress,
+  int loadedAccountsDataSizeLimit = _defaultV1LoadedAccountsDataSizeLimit,
+  int? heapSize,
+  BigInt? priorityFeeLamports,
+}) {
+  final computeUnitLimit =
+      getDuplicateMutableAccountsProgramComputeUnitLimit(
+        instructions,
+        programAddress: programAddress,
+      ) ??
+      _defaultV1ComputeUnitLimit;
+
+  return V1TransactionConfig(
+    computeUnitLimit: computeUnitLimit,
+    loadedAccountsDataSizeLimit: loadedAccountsDataSizeLimit,
+    heapSize: heapSize,
+    priorityFeeLamports: priorityFeeLamports,
+  );
 }
 
 int? _recordedLimit(Uint8List? data) {

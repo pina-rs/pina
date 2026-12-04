@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/staking_rewards_program.dart';
 
 final class SetRewardIndexCommand extends Command<void> {
@@ -13,8 +14,7 @@ final class SetRewardIndexCommand extends Command<void> {
       ..addOption(
         'new_index',
         mandatory: true,
-        help:
-            "The new rewards-per-token index, scaled by [`REWARD_INDEX_SCALE`].",
+        help: "The new rewards-per-token index, scaled by [`REWARD_INDEX_SCALE`].",
       )
       ..addOption('pool_state', mandatory: true, help: "The pool_state account")
       ..addOption(
@@ -30,8 +30,7 @@ final class SetRewardIndexCommand extends Command<void> {
       ..addOption(
         'reward_vault',
         mandatory: true,
-        help:
-            "The pool's canonical reward vault. An index update is a promise to pay:",
+        help: "The pool's canonical reward vault. An index update is a promise to pay:",
       );
   }
 

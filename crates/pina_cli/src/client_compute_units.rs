@@ -293,6 +293,7 @@ import 'dart:typed_data';
 
 import 'package:solana_kit_addresses/solana_kit_addresses.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
+import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
 
 import 'programs/programs.dart';
 "
@@ -333,6 +334,12 @@ const int {name}ComputeUnitLimit = {limit};
 		r"
 /// The most compute units a transaction may request.
 const int _maxComputeUnitLimit = {MAX_COMPUTE_UNIT_LIMIT};
+
+/// Default Transaction v1 compute unit limit when no measurement is recorded.
+const int _defaultV1ComputeUnitLimit = 200000;
+
+/// Default Transaction v1 loaded accounts data size limit (64 MiB).
+const int _defaultV1LoadedAccountsDataSizeLimit = 67108864;
 
 /// Each measured instruction's discriminator and its recorded limit.
 const List<(List<int>, int)> _computeUnitLimits = [
@@ -376,6 +383,35 @@ int? get{program_pascal}ComputeUnitLimit(
   }}
 
   return total < _maxComputeUnitLimit ? total : _maxComputeUnitLimit;
+}}
+
+/// Build a SIMD-0385 Transaction v1 [V1TransactionConfig] for [instructions],
+/// ready to pass to `setTransactionMessageConfig`.
+///
+/// Uses the recorded compute unit limit when every instruction for this program
+/// has a measurement, falling back to `200000`, and defaults
+/// `loadedAccountsDataSizeLimit` to 64 MiB so v1 transactions never default to
+/// zero.
+V1TransactionConfig get{program_pascal}V1TransactionConfig(
+  Iterable<Instruction> instructions, {{
+  Address programAddress = {program}ProgramAddress,
+  int loadedAccountsDataSizeLimit = _defaultV1LoadedAccountsDataSizeLimit,
+  int? heapSize,
+  BigInt? priorityFeeLamports,
+}}) {{
+  final computeUnitLimit =
+      get{program_pascal}ComputeUnitLimit(
+        instructions,
+        programAddress: programAddress,
+      ) ??
+      _defaultV1ComputeUnitLimit;
+
+  return V1TransactionConfig(
+    computeUnitLimit: computeUnitLimit,
+    loadedAccountsDataSizeLimit: loadedAccountsDataSizeLimit,
+    heapSize: heapSize,
+    priorityFeeLamports: priorityFeeLamports,
+  );
 }}
 
 int? _recordedLimit(Uint8List? data) {{
@@ -717,7 +753,9 @@ mod tests {
 		emit_dart_compute_units_module(&generated, "counter_program", &counter())?;
 		emit_dart_compute_units_module(&generated, "counter_program", &counter())?;
 
-		assert!(generated.join("compute_units.dart").is_file());
+		let compute_units = fs::read_to_string(generated.join("compute_units.dart"))?;
+		assert!(compute_units.contains("solana_kit_transaction_messages"));
+		assert!(compute_units.contains("V1TransactionConfig getCounterProgramV1TransactionConfig"));
 		assert_eq!(
 			fs::read_to_string(&barrel)?,
 			"export 'accounts/accounts.dart';\nexport 'compute_units.dart';\n"

@@ -6,19 +6,65 @@ import 'package:solana_kit_address/solana_kit_address.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
 
-/// The legacy message a command sends: one `SetComputeUnitLimit` first when
-/// [computeUnitLimit] is set, then [instructions].
+/// Default Transaction v1 compute unit limit when no measurement is recorded.
+const int defaultV1ComputeUnitLimit = 200000;
+
+/// Default Transaction v1 loaded accounts data size limit (64 MiB).
+///
+/// Unset v1 resource limits default to zero on the wire, so every v1 message
+/// must carry an explicit loaded-accounts limit.
+const int defaultV1LoadedAccountsDataSizeLimit = 67108864;
+
+/// The transaction message a command sends.
+///
+/// Defaults to SIMD-0385 Transaction v1 (4,096-byte envelope with inline
+/// compute-unit and loaded-accounts-data-size limits). Pass
+/// `version: TransactionVersion.v0` or `TransactionVersion.legacy` to use a
+/// legacy `SetComputeUnitLimit` instruction instead.
 TransactionMessage budgetedTransactionMessage({
   required Address feePayer,
   required Iterable<Instruction> instructions,
   int? computeUnitLimit,
+  TransactionVersion version = TransactionVersion.v1,
 }) {
+  if (version == TransactionVersion.v1) {
+    final configured = setTransactionMessageConfig(
+      V1TransactionConfig(
+        computeUnitLimit: computeUnitLimit ?? defaultV1ComputeUnitLimit,
+        loadedAccountsDataSizeLimit: defaultV1LoadedAccountsDataSizeLimit,
+      ),
+      TransactionMessage(version: TransactionVersion.v1, feePayer: feePayer),
+    );
+
+    return appendTransactionMessageInstructions(
+      instructions.toList(),
+      configured,
+    );
+  }
+
   final budgeted = setTransactionMessageComputeUnitLimit(
     computeUnitLimit,
-    TransactionMessage(version: TransactionVersion.legacy, feePayer: feePayer),
+    TransactionMessage(version: version, feePayer: feePayer),
   );
 
   return appendTransactionMessageInstructions(instructions.toList(), budgeted);
+}
+
+/// Parses `--tx-version`: `v1` (default), `v0`, or `legacy`.
+///
+/// Throws a [FormatException] for any other value.
+TransactionVersion parseTransactionVersion(String? value) {
+  if (value == null || value == 'v1' || value == '1') {
+    return TransactionVersion.v1;
+  }
+  if (value == 'v0' || value == '0') {
+    return TransactionVersion.v0;
+  }
+  if (value == 'legacy') {
+    return TransactionVersion.legacy;
+  }
+
+  throw FormatException('--tx-version must be "v1", "v0", or "legacy"', value);
 }
 
 /// Parses `--compute-unit-limit`: a whole number of compute units from 1 to
