@@ -1,0 +1,26 @@
+[package]
+name = "quantum-vault-surfpool-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+bpf-entrypoint = []
+
+[dev-dependencies]
+pina = { workspace = true, features = [
+	"account-resize",
+	"compact",
+	"derive",
+	"logs",
+	"quantum",
+	"quantum-mldsa",
+	"quantum-winternitz",
+	"quantum-xmss",
+] }
+pina_test = { workspace = true }
+solana-winternitz = { workspace = true, features = ["sign"] }
+solana-xmss = { workspace = true, features = ["sign"] }
+
+[lints]
+workspace = true

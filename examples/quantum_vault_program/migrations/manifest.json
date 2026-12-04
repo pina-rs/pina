@@ -1,0 +1,341 @@
+{
+	"abiVersion": "0.21",
+	"programId": "3K2o269QaN1NVe9LKqr7HLqspB9AWwzhi9F5HEFzJSva",
+	"versionType": "u8",
+	"auto": [
+		"accounts",
+		"instructions",
+		"events"
+	],
+	"contracts": {
+		"account:1:01": {
+			"rustName": "Vault",
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "scheme",
+								"rustType": "u8"
+							},
+							{
+								"name": "identity_hash",
+								"rustType": "[u8; 32]"
+							},
+							{
+								"name": "close_authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "next_used_leaf",
+								"rustType": "u32"
+							},
+							{
+								"name": "max_leaves",
+								"rustType": "u32"
+							},
+							{
+								"name": "action_count",
+								"rustType": "u64"
+							},
+							{
+								"name": "last_digest",
+								"rustType": "[u8; 32]"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:00": {
+			"rustName": "InitializeVaultIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "scheme",
+								"rustType": "u8"
+							},
+							{
+								"name": "identity_hash",
+								"rustType": "[u8; 32]"
+							},
+							{
+								"name": "close_authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "max_leaves",
+								"rustType": "u32"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "payer",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:01": {
+			"rustName": "AuthorizeWinternitzIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "action_tag",
+								"rustType": "u64"
+							},
+							{
+								"name": "public_key",
+								"rustType": "[u8; 41]"
+							},
+							{
+								"name": "signature",
+								"rustType": "Vec<u8, 849>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:02": {
+			"rustName": "AuthorizeXmssIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "action_tag",
+								"rustType": "u64"
+							},
+							{
+								"name": "public_key",
+								"rustType": "[u8; 41]"
+							},
+							{
+								"name": "signature",
+								"rustType": "Vec<u8, 1037>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:03": {
+			"rustName": "InitStagedKeyIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "identity_hash",
+								"rustType": "[u8; 32]"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "payer",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "staged_key",
+								"writable": true
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:04": {
+			"rustName": "GrowStagedKeyIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "identity_hash",
+								"rustType": "[u8; 32]"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "payer",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "staged_key",
+								"writable": true,
+								"pda": "staged_key"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:05": {
+			"rustName": "FinalizeStagedKeyIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "identity_hash",
+								"rustType": "[u8; 32]"
+							},
+							{
+								"name": "raw_public_key",
+								"rustType": "Vec<u8, 1312>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "staged_key",
+								"writable": true,
+								"pda": "staged_key"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:06": {
+			"rustName": "AuthorizeMlDsa44Ix",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "action_tag",
+								"rustType": "u64"
+							},
+							{
+								"name": "signature",
+								"rustType": "Vec<u8, 2420>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							},
+							{
+								"name": "staged_key",
+								"pda": "staged_key"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:07": {
+			"rustName": "CloseVaultIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": []
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"signer": true
+							},
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							},
+							{
+								"name": "recipient",
+								"writable": true
+							}
+						]
+					}
+				}
+			]
+		}
+	}
+}

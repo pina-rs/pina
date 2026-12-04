@@ -36,19 +36,24 @@ Feature flags:
 
 <!-- {=pinaFeatureFlags} -->
 
-| Feature                        | Default | Description                                                  |
-| ------------------------------ | ------- | ------------------------------------------------------------ |
-| `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, etc.)   |
-| `logs`                         | Yes     | Enables static on-chain logging via `solana-program-log`     |
-| `verbose-logs`                 | No      | Adds formatted diagnostics and caller locations              |
-| `compact`                      | No      | Enables compact schemas, checked loaders, and typed APIs     |
-| `floats`                       | No      | Enables `f32`/`f64` schema fields                            |
-| `fixed`                        | No      | Enables fixed-point `FixedI*`/`FixedU*` schema fields        |
-| `validation`                   | No      | Enables declarative, allocation-free application validation  |
-| `token`                        | No      | Enables SPL token / token-2022 helpers and ATA utilities     |
-| `memo`                         | No      | Enables memo program helpers via `pina::memo`                |
-| `account-resize`               | No      | Enables raw account reallocation and safe Pinocchio resizing |
-| `create-account-allow-prefund` | No      | Uses a smaller creation sequence requiring SIMD-0312         |
+| Feature                        | Default | Description                                                                         |
+| ------------------------------ | ------- | ----------------------------------------------------------------------------------- |
+| `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, etc.)                          |
+| `logs`                         | Yes     | Enables static on-chain logging via `solana-program-log`                            |
+| `verbose-logs`                 | No      | Adds formatted diagnostics and caller locations                                     |
+| `compact`                      | No      | Enables compact schemas, checked loaders, and typed APIs                            |
+| `floats`                       | No      | Enables `f32`/`f64` schema fields                                                   |
+| `fixed`                        | No      | Enables fixed-point `FixedI*`/`FixedU*` schema fields                               |
+| `validation`                   | No      | Enables declarative, allocation-free application validation                         |
+| `token`                        | No      | Enables SPL token / token-2022 helpers and ATA utilities                            |
+| `memo`                         | No      | Enables memo program helpers via `pina::memo`                                       |
+| `account-resize`               | No      | Enables raw account reallocation and safe Pinocchio resizing                        |
+| `create-account-allow-prefund` | No      | Uses a smaller creation sequence requiring SIMD-0312                                |
+| `quantum`                      | No      | Enables `pina::quantum` post-quantum identity, staging, and Keccak-p1600 primitives |
+| `quantum-winternitz`           | No      | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`)        |
+| `quantum-xmss`                 | No      | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`)       |
+| `quantum-falcon`               | No      | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`)     |
+| `quantum-mldsa`                | No      | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`)         |
 
 <!-- {/pinaFeatureFlags} -->
 
@@ -57,7 +62,7 @@ Feature flags:
 <!-- {=pinaFeatureSelectionTips} -->
 
 - `derive` is the normal choice for program crates; disable it only when you want the low-level runtime traits without the proc macros.
-- `compact` enables `#[account(compact)]`, `PinaCompactAccount`, generated patch types, checked compact loaders, and `pina::String` and `pina::Vec`. It also enables `derive`.
+- `compact` enables `#[account(compact)]`, `#[instruction(..., compact)]`, `PinaCompactAccount`, `PinaCompactInstruction`, generated patch types, checked compact loaders, and `pina::String` and `pina::Vec`. It also enables `derive`.
 - `floats` enables IEEE-754 `f32` and `f64` schema fields, stored as their bit pattern through the `pina::PodF32` and `pina::PodF64` pods from `pinapod`. It also enables `derive`.
 - `fixed` enables fixed-point `FixedI*<Frac>` and `FixedU*<Frac>` schema fields from the pinned `fixed` crate, which Pina re-exports as `pina::fixed`. It also enables `derive`.
 - `validation` enables `PinaValidate` and `#[pina(validate(...))]` rules on accounts, instructions, events, and derived account lists. It also enables `derive`.
@@ -67,6 +72,7 @@ Feature flags:
 - `memo` is separate from `token`, so memo CPI support can be enabled without pulling in the token helper surface.
 - `account-resize` enables `ReallocAccount` and `ReallocAccountZeroed`. Enable it together with `compact` for `UpdateResizableAccount`, `ReallocCompactAccount`, and the compact creation builders. Close helpers still do not implicitly resize or zero account data.
 - `create-account-allow-prefund` enables one-CPI PDA creation for empty and pre-funded targets. Enable it only on clusters with SIMD-0312 activated. It reduces deployed size at a small initialization CU cost; default builds retain the legacy creation sequence. Explicit `invoke_fresh_with` methods always use `CreateAccount` and reject pre-funded targets.
+- `quantum` is strictly opt-in so non-quantum programs pay zero binary size or compute cost. Enable only the verifier sub-features (`quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, `quantum-mldsa`) your program verifies on-chain; pair with `account-resize` when staging `> 10 KiB` prepared verifying keys via `CreateStagedProgramAccount` and `GrowStagedProgramAccount`.
 
 <!-- {/pinaFeatureSelectionTips} -->
 

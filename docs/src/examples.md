@@ -23,10 +23,12 @@ The `examples/` workspace members demonstrate focused usage patterns. They are n
 - `sysvar_checks_program`: clock/rent/stake-history sysvar validation parity.
 - `account_realloc_program`: authority-bound PDA realloc lifecycle, growth limits, and duplicate-target safety checks.
 - `compact_accounts_program`: generated compact patches across create, grow, same-size update, shrink, clear, rent adjustment, and rejected boundary cases.
+- `compact_instructions_program`: compact instruction data (`#[instruction(..., compact)]`) paired with a compact PDA account over Transaction v1, transmitting only active bytes with zero trailing padding.
 - `optional_accounts_program`: optional-account slots with explicit presence handling and count tracking.
 - `heap_alloc_program`: opt-in heap allocation through `nostd_entrypoint_alloc!`, with the bump allocator, heap-frame sizing, and allocation-failure behavior.
 - `validation_program`: end-to-end declarative validation for instructions, instruction accounts, stored account state, and events.
 - `multisig_program`: production-shaped multisig consensus — bitmask voting, timelocked vault execution of compiled messages, governed config action streams, spending limits, legacy-account import, and the migration envelope.
+- `quantum_vault_program`: opt-in `pina::quantum` showcase verifying Winternitz OTS, stateful 256-leaf XMSS (monotonic leaf tracking, non-closable vaults), and stateless FIPS 204 ML-DSA-44 with `> 10 KiB` staged prepared-key PDAs over Transaction v1.
 - `upstream_bpf_program`: upstream-toolchain showcase — the same program built with nightly Rust and the pinned `sbpf-linker` for `bpfel-unknown-none` with static syscalls; see the [sbpf-linker evaluation](../sbpf-linker-evaluation.md) for the measured caveats and the toolchain comparison matrix.
 
 Use examples as references for the specific framework behavior each one demonstrates. Do not infer unimplemented economic behavior from an instruction name. Read [Production Readiness](./production-readiness.md) before adapting an example for an asset-bearing program.

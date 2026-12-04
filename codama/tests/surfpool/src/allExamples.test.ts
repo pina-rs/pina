@@ -53,6 +53,7 @@ const EXAMPLE_PROGRAMS = [
 	"privacy_pool_program",
 	"profile_program",
 	"prop_amm_program",
+	"quantum_vault_program",
 	"role_registry_program",
 	"staking_rewards_program",
 	"system_accounts_program",
@@ -538,6 +539,11 @@ const EXPECTED_ENTRYPOINT_CASES: Record<
 		accounts: "none",
 		programError: "NotEnoughAccountKeys",
 	},
+	quantum_vault_program: {
+		instruction: "initializeVault",
+		accounts: "none",
+		programError: "NotEnoughAccountKeys",
+	},
 	role_registry_program: {
 		instruction: "initialize",
 		accounts: "none",
@@ -588,6 +594,7 @@ const ACCESS_GUARD_PROGRAMS: Partial<
 	optional_accounts_program: "MissingRequiredSignature",
 	profile_program: "InvalidAccountData",
 	prop_amm_program: "InvalidAccountData",
+	quantum_vault_program: "MissingRequiredSignature",
 	role_registry_program: "InvalidAccountData",
 	staking_rewards_program: "InvalidAccountData",
 	todo_program: "InvalidAccountData",

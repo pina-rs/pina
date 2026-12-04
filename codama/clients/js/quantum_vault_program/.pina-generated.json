@@ -1,0 +1,31 @@
+{
+	"paths": [
+		"package.json",
+		"src/generated/accounts/index.ts",
+		"src/generated/accounts/vault.ts",
+		"src/generated/errors/index.ts",
+		"src/generated/errors/quantumVaultProgram.ts",
+		"src/generated/index.ts",
+		"src/generated/instructions/authorizeMlDsa44.ts",
+		"src/generated/instructions/authorizeWinternitz.ts",
+		"src/generated/instructions/authorizeXmss.ts",
+		"src/generated/instructions/closeVault.ts",
+		"src/generated/instructions/finalizeStagedKey.ts",
+		"src/generated/instructions/growStagedKey.ts",
+		"src/generated/instructions/index.ts",
+		"src/generated/instructions/initStagedKey.ts",
+		"src/generated/instructions/initializeVault.ts",
+		"src/generated/instructions/migrate.ts",
+		"src/generated/pdas/index.ts",
+		"src/generated/pdas/stagedKey.ts",
+		"src/generated/pdas/vault.ts",
+		"src/generated/pinaPodCodecs.ts",
+		"src/generated/programs/index.ts",
+		"src/generated/programs/quantumVaultProgram.ts",
+		"src/generated/types/index.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI13AuthorizeXmssF9Signature.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI16AuthorizeMlDsa44F9Signature.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI17FinalizeStagedKeyF12RawPublicKey.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI19AuthorizeWinternitzF9Signature.ts"
+	]
+}

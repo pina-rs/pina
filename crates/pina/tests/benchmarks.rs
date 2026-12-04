@@ -750,6 +750,23 @@ fn benchmark_compact_instruction_decode() {
 	});
 }
 
+#[cfg(feature = "quantum")]
+#[test]
+fn benchmark_quantum_primitives() {
+	let key = [0xABu8; 897];
+	bench("quantum::hash_identity (897 B Falcon-512 pk)", || {
+		let _ = black_box(pina::quantum::hash_identity(
+			pina::quantum::SignatureScheme::Falcon512,
+			black_box(&key),
+		));
+	});
+
+	let mut state = [0u64; pina::quantum::KECCAK_P1600_LANES];
+	bench("quantum::keccak_f1600 (24 rounds)", || {
+		pina::quantum::keccak_f1600(black_box(&mut state));
+	});
+}
+
 // ---------------------------------------------------------------------------
 // SIMD-0449 direct account pointer entrypoint benchmarks
 // ---------------------------------------------------------------------------
