@@ -1,0 +1,26 @@
+{
+	"paths": [
+		"package.json",
+		"src/generated/accounts/index.ts",
+		"src/generated/accounts/vault.ts",
+		"src/generated/errors/falconVaultProgram.ts",
+		"src/generated/errors/index.ts",
+		"src/generated/index.ts",
+		"src/generated/instructions/authorizeDomain.ts",
+		"src/generated/instructions/authorizeIntrospected.ts",
+		"src/generated/instructions/closeVault.ts",
+		"src/generated/instructions/index.ts",
+		"src/generated/instructions/initializeVault.ts",
+		"src/generated/instructions/migrate.ts",
+		"src/generated/instructions/rotateProofScheme.ts",
+		"src/generated/pdas/index.ts",
+		"src/generated/pdas/vault.ts",
+		"src/generated/pinaPodCodecs.ts",
+		"src/generated/programs/falconVaultProgram.ts",
+		"src/generated/programs/index.ts",
+		"src/generated/types/index.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI15AuthorizeDomainF9Signature.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI15InitializeVaultF12RawPublicKey.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI21AuthorizeIntrospectedF9Signature.ts"
+	]
+}

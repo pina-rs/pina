@@ -1,0 +1,19 @@
+{
+	"paths": [
+		"Cargo.toml",
+		"src/generated/accounts/mod.rs",
+		"src/generated/accounts/vault.rs",
+		"src/generated/errors/falcon_vault_program.rs",
+		"src/generated/errors/mod.rs",
+		"src/generated/instructions/authorize_domain.rs",
+		"src/generated/instructions/authorize_introspected.rs",
+		"src/generated/instructions/close_vault.rs",
+		"src/generated/instructions/initialize_vault.rs",
+		"src/generated/instructions/migrate.rs",
+		"src/generated/instructions/mod.rs",
+		"src/generated/instructions/rotate_proof_scheme.rs",
+		"src/generated/mod.rs",
+		"src/generated/programs.rs",
+		"src/lib.rs"
+	]
+}

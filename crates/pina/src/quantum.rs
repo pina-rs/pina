@@ -334,6 +334,7 @@ pub fn verify_by_scheme(
 	message: &[u8],
 	signature: &[u8],
 ) -> ProgramResult {
+	let _ = (public_key, message, signature);
 	match scheme {
 		#[cfg(feature = "quantum-winternitz")]
 		SignatureScheme::Winternitz => WinternitzVerifier::verify(public_key, message, signature),

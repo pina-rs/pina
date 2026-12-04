@@ -1,0 +1,33 @@
+[package]
+name = "falcon_vault_program"
+version = "0.0.0"
+edition.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+license.workspace = true
+publish = false
+readme = "readme.md"
+repository.workspace = true
+
+[lib]
+# cdylib only: a `lib` output in the same rustc invocation blocks `-C lto`,
+# which costs 20-30% of the deployed size. Tests include the real source
+# with `#[path = "../../../src/lib.rs"]` from `tests/surfpool` instead of
+# depending on an rlib.
+crate-type = ["cdylib"]
+
+[features]
+bpf-entrypoint = []
+
+[dependencies]
+pina = { workspace = true, features = [
+	"account-resize",
+	"compact",
+	"derive",
+	"logs",
+	"quantum",
+	"quantum-falcon",
+] }
+
+[lints]
+workspace = true

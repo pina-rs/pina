@@ -1,0 +1,16 @@
+{
+	"paths": [
+		".pina-generated",
+		"Cargo.toml",
+		"README.md",
+		"src/commands/authorize_domain.rs",
+		"src/commands/authorize_introspected.rs",
+		"src/commands/close_vault.rs",
+		"src/commands/initialize_vault.rs",
+		"src/commands/mod.rs",
+		"src/commands/rotate_proof_scheme.rs",
+		"src/context.rs",
+		"src/fetch.rs",
+		"src/main.rs"
+	]
+}

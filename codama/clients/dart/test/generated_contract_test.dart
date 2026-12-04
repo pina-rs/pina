@@ -716,6 +716,7 @@ const expectedPrograms = <String>[
   'duplicate_mutable_accounts_program',
   'escrow_program',
   'events_program',
+  'falcon_vault_program',
   'float_accounts_program',
   'heap_alloc_program',
   'hello_solana_program',
