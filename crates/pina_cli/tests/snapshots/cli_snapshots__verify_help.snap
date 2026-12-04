@@ -19,11 +19,11 @@ Commands:
   check
           Compare a local SBF executable with a deployed program or buffer
   record
-          Build from an immutable repository revision and record verification metadata
+          Anchor a verified build record on-chain (or export an unsigned transaction)
   submit
-          Submit an existing on-chain verification record to the mainnet remote verifier
+          Submit an existing on-chain verification PDA to a remote verification API
   status
-          Read the mainnet remote-verifier status for a program
+          Read the remote-verifier status for a program
   schema
           Print or list versioned JSON Schemas (Draft 2020-12) for verification documents
   audit-build

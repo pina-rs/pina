@@ -1152,40 +1152,107 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 			cluster,
 			build_record,
 			authority,
+			payer,
+			priority_fee,
+			non_canonical,
+			compat,
 			export,
 			output,
 			export_encoding,
 			yes,
 			acknowledge_mainnet,
+			json,
 		} => {
-			let executor = legacy_verify_executor(solana_verify);
-			run_verify_record(
-				&executor,
-				program_id,
-				&cluster,
-				build_record,
-				authority,
-				export,
-				output,
-				export_encoding,
-				yes,
-				acknowledge_mainnet,
-			);
+			if let Some(executable) = solana_verify {
+				if let Err(msg) = validate_legacy_record_flags(
+					payer.is_some(),
+					priority_fee,
+					non_canonical,
+					compat.is_some(),
+					json,
+				) {
+					eprintln!("{} {msg}", "Error".red().bold());
+					std::process::exit(1);
+				}
+				let executor = pina_cli::verification::SystemVerifyExecutor::new(executable);
+				run_verify_record(
+					&executor,
+					program_id,
+					&cluster,
+					build_record,
+					authority,
+					export,
+					output,
+					export_encoding,
+					yes,
+					acknowledge_mainnet,
+				);
+			} else {
+				run_verify_record_native(
+					program_id,
+					&cluster,
+					build_record,
+					authority,
+					payer,
+					priority_fee,
+					non_canonical,
+					compat.as_deref(),
+					export,
+					output,
+					export_encoding,
+					yes,
+					acknowledge_mainnet,
+					json,
+				);
+			}
 		}
 		VerifyCommands::Submit {
 			program_id,
 			uploader,
+			cluster,
+			remote_url,
+			json,
 		} => {
-			let executor = legacy_verify_executor(solana_verify);
-			let output = pina_cli::verification::submit_program(&executor, &program_id, &uploader)
-				.unwrap_or_else(|error| exit_verify_error(error));
-			write_process_output(&output, true);
+			if let Some(executable) = solana_verify {
+				if let Err(msg) = validate_legacy_remote_flags(&cluster, remote_url.is_some(), json)
+				{
+					eprintln!("{} {msg}", "Error".red().bold());
+					std::process::exit(1);
+				}
+				let executor = pina_cli::verification::SystemVerifyExecutor::new(executable);
+				let output =
+					pina_cli::verification::submit_program(&executor, &program_id, &uploader)
+						.unwrap_or_else(|error| exit_verify_error(error));
+				write_process_output(&output, true);
+			} else {
+				run_verify_submit_native(
+					&cluster,
+					remote_url.as_deref(),
+					&program_id,
+					&uploader,
+					json,
+				);
+			}
 		}
-		VerifyCommands::Status { program_id } => {
-			let executor = legacy_verify_executor(solana_verify);
-			let output = pina_cli::verification::status_program(&executor, &program_id)
-				.unwrap_or_else(|error| exit_verify_error(error));
-			write_process_output(&output, true);
+		VerifyCommands::Status {
+			program_id,
+			cluster,
+			remote_url,
+			json,
+		} => {
+			if let Some(executable) = solana_verify {
+				if let Err(msg) = validate_legacy_remote_flags(&cluster, remote_url.is_some(), json)
+				{
+					eprintln!("{} {msg}", "Error".red().bold());
+					std::process::exit(1);
+				}
+				let executor = pina_cli::verification::SystemVerifyExecutor::new(executable);
+				let output = pina_cli::verification::status_program(&executor, &program_id)
+					.unwrap_or_else(|error| exit_verify_error(error));
+				write_process_output(&output, true);
+			} else {
+				run_verify_status_native(&cluster, remote_url.as_deref(), &program_id, json);
+			}
 		}
 		VerifyCommands::Schema {
 			document,
@@ -1201,6 +1268,191 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 			run_verify_toolchains(catalog.as_deref(), json);
 		}
 	}
+}
+
+#[allow(clippy::fn_params_excessive_bools)]
+fn validate_legacy_record_flags(
+	has_payer: bool,
+	priority_fee: u64,
+	non_canonical: bool,
+	has_compat: bool,
+	json: bool,
+) -> Result<(), &'static str> {
+	if has_payer || priority_fee != 0 || non_canonical || has_compat || json {
+		return Err(
+			"--payer, --priority-fee, --non-canonical, --compat, and --json require Pina's native \
+			 verifier; omit --solana-verify",
+		);
+	}
+	Ok(())
+}
+
+fn validate_legacy_remote_flags(
+	cluster: &str,
+	has_remote_url: bool,
+	json: bool,
+) -> Result<(), &'static str> {
+	if !matches!(cluster, "mainnet" | "mainnet-beta") || has_remote_url || json {
+		return Err(
+			"--cluster (other than mainnet), --remote-url, and --json require Pina's native \
+			 verifier; omit --solana-verify",
+		);
+	}
+	Ok(())
+}
+
+#[allow(clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
+fn run_verify_record_native(
+	program_id: String,
+	cluster: &str,
+	build_record: PathBuf,
+	authority: Option<PathBuf>,
+	payer: Option<PathBuf>,
+	priority_fee: u64,
+	non_canonical: bool,
+	compat: Option<&str>,
+	export: Option<String>,
+	output: Option<PathBuf>,
+	export_encoding: Option<ExportEncodingArg>,
+	yes: bool,
+	acknowledge_mainnet: bool,
+	json: bool,
+) {
+	let cluster = cluster
+		.parse::<pina_cli::verification::Cluster>()
+		.unwrap_or_else(|error| exit_verify_error(error));
+	let backend = match compat {
+		Some(raw) => {
+			raw.parse::<pina_cli::verify_anchor::AnchorBackend>()
+				.unwrap_or_else(|error| exit_anchor_error(&error))
+		}
+		None => pina_cli::verify_anchor::AnchorBackend::Pmp,
+	};
+	let export_encoding = match export_encoding.unwrap_or(ExportEncodingArg::Base64) {
+		ExportEncodingArg::Base64 => pina_cli::verification::ExportEncoding::Base64,
+		ExportEncodingArg::Base58 => pina_cli::verification::ExportEncoding::Base58,
+	};
+	let mut options =
+		pina_cli::verify_anchor::NativeRecordOptions::new(program_id, cluster, build_record);
+	options.authority = authority;
+	options.payer = payer;
+	options.export_authority = export;
+	options.export_output = output;
+	options.export_encoding = export_encoding;
+	options.priority_fee = priority_fee;
+	options.non_canonical = non_canonical;
+	options.backend = backend;
+	options.confirmed = yes;
+	options.mainnet_acknowledged = acknowledge_mainnet;
+	let mut input = std::io::stdin().lock();
+	let mut diagnostics = std::io::stderr().lock();
+	let plan = prepare_and_confirm_native_record(
+		&options,
+		std::io::stdin().is_terminal(),
+		&mut input,
+		&mut diagnostics,
+	)
+	.unwrap_or_else(|error| exit_anchor_error(&error));
+	drop(input);
+	drop(diagnostics);
+
+	let outcome = pina_cli::verify_anchor::execute_native_record(&plan)
+		.unwrap_or_else(|error| exit_anchor_error(&error));
+	if json {
+		let encoded = serde_json::to_string_pretty(&outcome).unwrap_or_default();
+		println!("{encoded}");
+		return;
+	}
+	print!(
+		"{}",
+		pina_cli::verify_anchor::render_native_record_text(&outcome)
+	);
+}
+
+fn prepare_and_confirm_native_record(
+	options: &pina_cli::verify_anchor::NativeRecordOptions,
+	is_terminal: bool,
+	input: &mut impl std::io::BufRead,
+	diagnostics: &mut impl Write,
+) -> Result<pina_cli::verify_anchor::NativeRecordPlan, pina_cli::verify_anchor::AnchorError> {
+	let is_export = options.export_authority.is_some();
+	if !options.confirmed && !is_export && !is_terminal {
+		return Err(pina_cli::verify_anchor::AnchorError::Verify(
+			pina_cli::verification::VerifyError::ConfirmationRequired,
+		));
+	}
+
+	let mut plan = pina_cli::verify_anchor::prepare_native_record(options)?;
+	if options.confirmed || is_export {
+		return Ok(plan);
+	}
+
+	let _ = write!(diagnostics, "{}", plan.render_plan_text());
+	let _ = write!(
+		diagnostics,
+		"Type `record` to submit the on-chain verification transaction: "
+	);
+	let _ = diagnostics.flush();
+	let mut line = String::new();
+	if input.read_line(&mut line).is_err() || line.trim() != "record" {
+		return Err(pina_cli::verify_anchor::AnchorError::Verify(
+			pina_cli::verification::VerifyError::ConfirmationRequired,
+		));
+	}
+	plan.confirm();
+	Ok(plan)
+}
+
+fn run_verify_submit_native(
+	cluster: &str,
+	remote_url: Option<&str>,
+	program_id: &str,
+	uploader: &str,
+	json: bool,
+) {
+	let cluster = cluster
+		.parse::<pina_cli::verification::Cluster>()
+		.unwrap_or_else(|error| exit_verify_error(error));
+	let resp = pina_cli::verify_anchor::submit_remote_verification(
+		&cluster, remote_url, program_id, uploader,
+	)
+	.unwrap_or_else(|error| exit_anchor_error(&error));
+	if json {
+		let encoded = serde_json::to_string_pretty(&resp).unwrap_or_default();
+		println!("{encoded}");
+		return;
+	}
+	print!(
+		"{}",
+		pina_cli::verify_anchor::render_remote_submit_text(&resp)
+	);
+}
+
+fn run_verify_status_native(cluster: &str, remote_url: Option<&str>, program_id: &str, json: bool) {
+	let cluster = cluster
+		.parse::<pina_cli::verification::Cluster>()
+		.unwrap_or_else(|error| exit_verify_error(error));
+	let resp =
+		pina_cli::verify_anchor::fetch_remote_verification_status(&cluster, remote_url, program_id)
+			.unwrap_or_else(|error| exit_anchor_error(&error));
+	if json {
+		let encoded = serde_json::to_string_pretty(&resp).unwrap_or_default();
+		println!("{encoded}");
+		return;
+	}
+	print!(
+		"{}",
+		pina_cli::verify_anchor::render_remote_status_text(&resp)
+	);
+}
+
+fn exit_anchor_error(error: &pina_cli::verify_anchor::AnchorError) -> ! {
+	eprintln!(
+		"{} {}",
+		"Error".red().bold(),
+		escaped_text(&error.to_string())
+	);
+	std::process::exit(error.exit_code());
 }
 
 fn run_verify_toolchains(catalog: Option<&Path>, json: bool) {
@@ -1253,14 +1505,6 @@ fn run_verify_audit_build(project: &Path, json: bool) {
 		"{}",
 		pina_cli::verify_audit::render_audit_report_text(&report)
 	);
-}
-
-fn legacy_verify_executor(
-	solana_verify: Option<std::ffi::OsString>,
-) -> pina_cli::verification::SystemVerifyExecutor {
-	pina_cli::verification::SystemVerifyExecutor::new(
-		solana_verify.unwrap_or_else(|| std::ffi::OsString::from("solana-verify")),
-	)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2750,7 +2994,6 @@ fn print_comparison_status(report: &pina_profile::ComparisonReport) {
 mod tests {
 	use std::fs;
 	use std::io::Cursor;
-	use std::path::Path;
 
 	use ed25519_dalek::SigningKey;
 	use sha2::Digest;
@@ -3089,6 +3332,157 @@ mod tests {
 			pina_cli::verification::VerifyError::UnsupportedRecordHost { .. }
 		));
 	}
+
+	#[test]
+	fn prepare_and_confirm_native_record_displays_plan_and_guards_legacy_flags() {
+		// 1. Legacy flag guards reject native-only options and allow plain legacy calls.
+		assert!(super::validate_legacy_record_flags(false, 0, false, false, false).is_ok());
+		assert!(super::validate_legacy_record_flags(true, 0, false, false, false).is_err());
+		assert!(super::validate_legacy_record_flags(false, 1, false, false, false).is_err());
+		assert!(super::validate_legacy_record_flags(false, 0, true, false, false).is_err());
+		assert!(super::validate_legacy_record_flags(false, 0, false, true, false).is_err());
+		assert!(super::validate_legacy_record_flags(false, 0, false, false, true).is_err());
+
+		assert!(super::validate_legacy_remote_flags("mainnet", false, false).is_ok());
+		assert!(super::validate_legacy_remote_flags("mainnet-beta", false, false).is_ok());
+		assert!(super::validate_legacy_remote_flags("devnet", false, false).is_err());
+		assert!(super::validate_legacy_remote_flags("mainnet", true, false).is_err());
+		assert!(super::validate_legacy_remote_flags("mainnet", false, true).is_err());
+
+		// 2. prepare_and_confirm_native_record displays validated plan before prompting.
+		let tmp = TempDir::new().unwrap();
+		let mut elf = vec![0_u8; 96];
+		elf[0..4].copy_from_slice(b"\x7fELF");
+		elf[4] = 2;
+		elf[5] = 1;
+		elf[18..20].copy_from_slice(&263_u16.to_le_bytes());
+		elf[64] = 0x55;
+		let hash: String = {
+			use std::fmt::Write as _;
+			let trimmed_len = elf.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+			let digest = Sha256::digest(&elf[..trimmed_len]);
+			let mut out = String::with_capacity(64);
+			for byte in digest {
+				let _ = write!(out, "{byte:02x}");
+			}
+			out
+		};
+		let so_path = tmp.path().join(format!("demo-{hash}.so"));
+		fs::write(&so_path, &elf).unwrap();
+		let record_path = tmp.path().join(format!("demo-{hash}.json"));
+		let rec = serde_json::json!({
+			"schemaVersion": 1,
+			"packageName": "demo",
+			"libraryName": "demo",
+			"executableHash": hash,
+			"solanaVerifyVersion": "0.5.2",
+			"build": {
+				"mountPath": ".",
+				"workspacePath": ".",
+				"programPath": ".",
+				"libraryName": "demo",
+				"features": ["bpf-entrypoint"],
+				"defaultFeatures": true,
+				"cargoLockSha256": "a".repeat(64)
+			},
+			"source": {
+				"repository": "https://github.com/pina-rs/pina",
+				"revision": "0123456789abcdef0123456789abcdef01234567",
+				"dirty": false
+			},
+			"diagnostics": []
+		});
+		fs::write(&record_path, serde_json::to_vec(&rec).unwrap()).unwrap();
+
+		let sk = SigningKey::from_bytes(&[7_u8; 32]);
+		let pk = sk.verifying_key().to_bytes();
+		let mut kp = Vec::with_capacity(64);
+		kp.extend_from_slice(&sk.to_bytes());
+		kp.extend_from_slice(&pk);
+		let kp_path = tmp.path().join("auth.json");
+		fs::write(&kp_path, serde_json::to_vec(&kp).unwrap()).unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt as _;
+			fs::set_permissions(&kp_path, fs::Permissions::from_mode(0o600)).unwrap();
+		}
+
+		let prog_id = solana_address::Address::new_from_array([1_u8; 32]).to_string();
+		let mut opts = pina_cli::verify_anchor::NativeRecordOptions::new(
+			prog_id,
+			"devnet".parse().unwrap(),
+			record_path,
+		);
+		opts.authority = Some(kp_path);
+
+		let mut diag = Vec::new();
+		// Non-terminal without --yes fails immediately before prompting, even if stdin has `record\n`.
+		assert!(matches!(
+			super::prepare_and_confirm_native_record(
+				&opts,
+				false,
+				&mut Cursor::new(b"record\n"),
+				&mut diag
+			),
+			Err(pina_cli::verify_anchor::AnchorError::Verify(
+				pina_cli::verification::VerifyError::ConfirmationRequired
+			))
+		));
+		assert!(diag.is_empty());
+		// Terminal with wrong reply prints plan and returns ConfirmationRequired.
+		diag.clear();
+		assert!(matches!(
+			super::prepare_and_confirm_native_record(
+				&opts,
+				true,
+				&mut Cursor::new(b"no\n"),
+				&mut diag
+			),
+			Err(pina_cli::verify_anchor::AnchorError::Verify(
+				pina_cli::verification::VerifyError::ConfirmationRequired
+			))
+		));
+		let denied_text = String::from_utf8_lossy(&diag);
+		assert!(denied_text.contains("Verification record plan:"));
+		assert!(denied_text.contains("https://github.com/pina-rs/pina"));
+		assert!(denied_text.contains("Type `record`"));
+
+		// Terminal with `record` succeeds and returns confirmed plan.
+		diag.clear();
+		let confirmed_plan = super::prepare_and_confirm_native_record(
+			&opts,
+			true,
+			&mut Cursor::new(b"record\n"),
+			&mut diag,
+		)
+		.unwrap();
+		assert!(!confirmed_plan.is_export());
+
+		// --yes bypasses interactive prompt even without terminal.
+		opts.confirmed = true;
+		let yes_plan = super::prepare_and_confirm_native_record(
+			&opts,
+			false,
+			&mut Cursor::new(b""),
+			&mut diag,
+		)
+		.unwrap();
+		assert!(!yes_plan.is_export());
+
+		// --export bypasses interactive prompt even without --yes or terminal.
+		opts.confirmed = false;
+		opts.export_authority = Some(String::new());
+		opts.export_output = Some(tmp.path().join("out.tx"));
+		let export_plan = super::prepare_and_confirm_native_record(
+			&opts,
+			false,
+			&mut Cursor::new(b""),
+			&mut diag,
+		)
+		.unwrap();
+		assert!(export_plan.is_export());
+	}
+
 	#[test]
 	fn snapshot_printing_emits_the_captured_surface() {
 		for view in [
@@ -3773,9 +4167,6 @@ mod native_verify_command_render_tests {
 
 	#[test]
 	fn formats_native_check_reports_for_text_and_json() {
-		let _default_executor = legacy_verify_executor(None);
-		let _custom_executor = legacy_verify_executor(Some(std::ffi::OsString::from("custom")));
-
 		let matched = sample_report(true, false);
 		let rendered_match = format_native_check_report(&matched, false);
 		assert!(rendered_match.contains("Program executable matches"));

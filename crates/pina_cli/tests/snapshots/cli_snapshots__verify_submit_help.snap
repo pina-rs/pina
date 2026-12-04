@@ -10,21 +10,37 @@ info:
 success: true
 exit_code: 0
 ----- stdout -----
-Submit an existing on-chain verification record to the mainnet remote verifier
+Submit an existing on-chain verification PDA to a remote verification API.
 
-Usage: pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
+Calls the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). The default endpoints look up an `otter-verify` PDA, so programs submitted there must first be recorded with `pina verify record --compat otter-verify`; custom endpoints via `--remote-url` may accept other witness formats. Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+
+Usage: pina verify submit [OPTIONS] --program-id <ADDRESS> --uploader <ADDRESS>
 
 Options:
       --program-id <ADDRESS>
           Program address whose recorded build should be verified
+
       --uploader <ADDRESS>
           Public address that uploaded the verification record
+
+      --cluster <CLUSTER>
+          Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`
+          
+          [default: mainnet]
+
+      --remote-url <URL>
+          Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL
+
+      --json
+          Emit the remote verifier response as structured JSON
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 
-Example:
+Examples:
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
+  pina verify submit --program-id <ADDRESS> --uploader <ADDRESS> --cluster devnet --json
 
-This command always targets the official mainnet remote verifier. UPLOADER is the public address that created the on-chain verification record; it is not a keypair.
+UPLOADER is the public address that created the on-chain verification record; it is not a keypair.
 
 ----- stderr -----

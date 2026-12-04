@@ -40,6 +40,7 @@ pub mod tools;
 #[doc(hidden)]
 pub mod ui;
 pub mod verification;
+pub mod verify_anchor;
 pub mod verify_audit;
 pub mod verify_builder;
 pub mod verify_schema;
