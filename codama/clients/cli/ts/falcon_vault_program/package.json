@@ -1,0 +1,21 @@
+{
+	"name": "falcon-vault-program-cli",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Post-quantum Falcon-512 (FN-DSA) prepared-key vault and proof-scheme agility",
+	"type": "module",
+	"bin": {
+		"falcon-vault-program-cli": "./src/main.ts"
+	},
+	"scripts": {
+		"start": "tsx src/main.ts"
+	},
+	"dependencies": {
+		"@solana/kit": "^8.6.0",
+		"commander": "^15.0.0"
+	},
+	"devDependencies": {
+		"tsx": "^4.20.0",
+		"typescript": "^5.9.0"
+	}
+}

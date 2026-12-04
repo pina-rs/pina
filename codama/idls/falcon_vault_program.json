@@ -1,0 +1,751 @@
+{
+	"kind": "rootNode",
+	"standard": "codama",
+	"version": "1.8.0",
+	"program": {
+		"kind": "programNode",
+		"name": "falconVaultProgram",
+		"publicKey": "51T5ZJJd816Xi3M3yf81j9AAXsRWJBNTmKystogP5jw9",
+		"version": "0.0.0",
+		"docs": [
+			"Post-quantum Falcon-512 (FN-DSA) prepared-key vault and proof-scheme agility",
+			"showcase built on Pina's opt-in `quantum-falcon`, `compact`, and",
+			"`introspection` modules over SIMD-0385 Transaction v1.",
+			"",
+			"Demonstrates:",
+			"",
+			"- **Single-allocation Falcon-512 prepared key** — prepares an 897-byte wire",
+			"public key into a 1,024-byte NTT [`falcon512::Falcon512PreparedPubkey`]",
+			"stored at an 8-byte-aligned offset directly inside the 1,136-byte [`Vault`]",
+			"PDA (`<= 10 KiB`, no staged growth required) and borrows it zero-copy via",
+			"[`Falcon512PreparedVerifier`].",
+			"- **Compact byte-buffer instructions** — transmits 897-byte public keys and",
+			"666-byte Falcon-512 signatures via `#[instruction(..., compact)]` with zero",
+			"trailing padding (`Vec<u8, N>` lowered to `Uint8Array` / `Uint8List` /",
+			"`Vec<u8>`).",
+			"- **Instructions-sysvar SHA-256 exclusion hashing** — `AuthorizeIntrospected`",
+			"enforces [`assert_top_level_instruction`] and hashes the entire",
+			"Instructions sysvar in one `sol_sha256` syscall via",
+			"[`hash_instructions_sysvar_excluding_current_ix_data`], excluding the",
+			"compact signature bytes.",
+			"- **Proof-scheme agility** — `RotateProofScheme` rotates the vault's",
+			"zero-knowledge proof scheme tag (`Groth16Bn254` -> `HashStark` ->",
+			"`LatticeZk`) under an EOA or off-curve PDA authority without migrating PDA",
+			"identities."
+		],
+		"accounts": [
+			{
+				"kind": "accountNode",
+				"name": "vault",
+				"docs": [
+					"On-chain Falcon-512 vault storing an 8-byte-aligned 1,024-byte NTT-prepared",
+					"verifying key alongside its crypto-agile `scheme` and `proof_scheme` tags."
+				],
+				"data": {
+					"kind": "structTypeNode",
+					"fields": [
+						{
+							"kind": "structFieldTypeNode",
+							"name": "discriminator",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "migrationVersion",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "bump",
+							"docs": [
+								"Canonical PDA bump."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "scheme",
+							"docs": [
+								"Active [`SignatureScheme`] wire tag (`SignatureScheme::Falcon512`)."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "proofScheme",
+							"docs": [
+								"Active zero-knowledge proof scheme tag (`0 = Groth16Bn254`,",
+								"`1 = HashStark`, `2 = LatticeZk`)."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "reserved",
+							"docs": [
+								"Zero padding aligning `identity_hash` and `prepared_key` on an 8-byte",
+								"boundary (after 1-byte discriminator + 1-byte migration version)."
+							],
+							"type": {
+								"kind": "fixedSizeTypeNode",
+								"size": 3,
+								"type": {
+									"kind": "bytesTypeNode"
+								}
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "identityHash",
+							"docs": [
+								"32-byte `hash_identity(SignatureScheme::Falcon512, raw_public_key)` commitment."
+							],
+							"type": {
+								"kind": "fixedSizeTypeNode",
+								"size": 32,
+								"type": {
+									"kind": "bytesTypeNode"
+								}
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "closeAuthority",
+							"docs": [
+								"Authority permitted to rotate `proof_scheme` or close the stateless vault",
+								"(EOA or off-curve PDA)."
+							],
+							"type": {
+								"kind": "publicKeyTypeNode"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "actionCount",
+							"docs": [
+								"Total verified Falcon-512 authorizations executed by this vault."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u64",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "lastDigest",
+							"docs": [
+								"Most recently authorized 32-byte message or transaction digest."
+							],
+							"type": {
+								"kind": "fixedSizeTypeNode",
+								"size": 32,
+								"type": {
+									"kind": "bytesTypeNode"
+								}
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "preparedKey",
+							"docs": [
+								"1,024-byte NTT-prepared Falcon-512 public key borrowed zero-copy in place."
+							],
+							"type": {
+								"kind": "fixedSizeTypeNode",
+								"size": 1024,
+								"type": {
+									"kind": "bytesTypeNode"
+								}
+							}
+						}
+					]
+				},
+				"pda": {
+					"kind": "pdaLinkNode",
+					"name": "vault"
+				},
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						}
+					},
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 1,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			}
+		],
+		"instructions": [
+			{
+				"kind": "instructionNode",
+				"name": "initializeVault",
+				"docs": [
+					"Initialize a Falcon-512 vault PDA and prepare its 897-byte public key into",
+					"the 8-byte-aligned 1,024-byte NTT buffer in a single transaction."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "payer",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "systemProgram",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"defaultValue": {
+							"kind": "publicKeyValueNode",
+							"publicKey": "11111111111111111111111111111111"
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 0
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "bump",
+						"docs": [
+							"Canonical PDA bump for `[b\"falcon-vault\", &identity_hash]`."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "proofScheme",
+						"docs": [
+							"Initial proof-scheme agility tag (`0..=2`)."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "closeAuthority",
+						"docs": [
+							"Authority permitted to rotate `proof_scheme` and close the vault."
+						],
+						"type": {
+							"kind": "publicKeyTypeNode"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "rawPublicKey",
+						"docs": [
+							"Raw 897-byte Falcon-512 wire public key."
+						],
+						"type": {
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
+							},
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "authorizeDomain",
+				"docs": [
+					"Authorize a vault action using a 666-byte Falcon-512 signature over a",
+					"domain-separated action digest."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 1
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "actionTag",
+						"docs": [
+							"Application-level action identifier bound into the signed digest."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u64",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "signature",
+						"docs": [
+							"Compact 666-byte compressed Falcon-512 signature (`0x39` header)."
+						],
+						"type": {
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
+							},
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "authorizeIntrospected",
+				"docs": [
+					"Authorize a vault action by verifying a 666-byte Falcon-512 signature over",
+					"the single-syscall SHA-256 exclusion digest of the Instructions sysvar."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "instructionsSysvar",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 2
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "actionTag",
+						"docs": [
+							"Application-level action identifier included inside the hashed sysvar."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u64",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "signature",
+						"docs": [
+							"Compact 666-byte compressed Falcon-512 signature excluded from the digest."
+						],
+						"type": {
+							"kind": "sizePrefixTypeNode",
+							"type": {
+								"kind": "bytesTypeNode"
+							},
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 2
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "rotateProofScheme",
+				"docs": [
+					"Rotate the vault's zero-knowledge proof-scheme tag without migrating its",
+					"PDA identity or post-quantum verifying key."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "authority",
+						"isWritable": false,
+						"isSigner": true,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 3
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "proofScheme",
+						"docs": [
+							"Next proof-scheme tag (`0 = Groth16Bn254`, `1 = HashStark`, `2 = LatticeZk`)."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 3
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "closeVault",
+				"docs": [
+					"Close a stateless Falcon-512 vault and reclaim its rent."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "authority",
+						"isWritable": false,
+						"isSigner": true,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "vault",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "recipient",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 4
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 4
+							}
+						}
+					}
+				]
+			}
+		],
+		"definedTypes": [
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI15InitializeVaultF12RawPublicKey",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 897,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI15AuthorizeDomainF9Signature",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 666,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI21AuthorizeIntrospectedF9Signature",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 666,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			}
+		],
+		"pdas": [
+			{
+				"kind": "pdaNode",
+				"name": "vault",
+				"seeds": [
+					{
+						"kind": "constantPdaSeedNode",
+						"type": {
+							"kind": "stringTypeNode",
+							"encoding": "utf8"
+						},
+						"value": {
+							"kind": "stringValueNode",
+							"string": "falcon-vault"
+						}
+					},
+					{
+						"kind": "variablePdaSeedNode",
+						"name": "identityHash",
+						"type": {
+							"kind": "publicKeyTypeNode"
+						}
+					}
+				]
+			}
+		],
+		"errors": [
+			{
+				"kind": "errorNode",
+				"name": "invalidProofScheme",
+				"code": 7300,
+				"message": "Provided proof scheme tag is unknown.",
+				"docs": [
+					"Provided proof scheme tag is unknown."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "invalidPublicKey",
+				"code": 7301,
+				"message": "Provided Falcon-512 public key failed wire decoding or NTT preparation.",
+				"docs": [
+					"Provided Falcon-512 public key failed wire decoding or NTT preparation."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "unauthorized",
+				"code": 7302,
+				"message": "Signer does not match `vault.close_authority`.",
+				"docs": [
+					"Signer does not match `vault.close_authority`."
+				]
+			}
+		]
+	}
+}

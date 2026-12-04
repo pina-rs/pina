@@ -50,6 +50,7 @@ const EXAMPLE_PROGRAMS = [
 	"duplicate_mutable_accounts_program",
 	"escrow_program",
 	"events_program",
+	"falcon_vault_program",
 	"float_accounts_program",
 	"heap_alloc_program",
 	"hello_solana_program",
@@ -557,6 +558,11 @@ const EXPECTED_ENTRYPOINT_CASES: Record<
 		accounts: "none",
 		programError: "NotEnoughAccountKeys",
 	},
+	falcon_vault_program: {
+		instruction: "rotateProofScheme",
+		accounts: "none",
+		programError: "NotEnoughAccountKeys",
+	},
 	role_registry_program: {
 		instruction: "initialize",
 		accounts: "none",
@@ -594,6 +600,7 @@ const ACCESS_GUARD_PROGRAMS: Partial<
 	Record<ExampleProgram, ExpectedProgramError>
 > = {
 	declare_program: "MissingRequiredSignature",
+	falcon_vault_program: "InvalidAccountData",
 	float_accounts_program: "InvalidAccountData",
 	account_realloc_program: "InvalidAccountData",
 	compact_accounts_program: "InvalidAccountData",

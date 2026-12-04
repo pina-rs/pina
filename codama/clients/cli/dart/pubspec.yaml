@@ -16,6 +16,7 @@ executables:
   duplicate-mutable-accounts-program: duplicate_mutable_accounts_program
   escrow-program: escrow_program
   events-program: events_program
+  falcon-vault-program: falcon_vault_program
   float-accounts-program: float_accounts_program
   heap-alloc-program: heap_alloc_program
   hello-solana-program: hello_solana_program

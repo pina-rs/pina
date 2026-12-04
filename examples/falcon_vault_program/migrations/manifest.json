@@ -1,0 +1,229 @@
+{
+	"abiVersion": "0.21",
+	"programId": "51T5ZJJd816Xi3M3yf81j9AAXsRWJBNTmKystogP5jw9",
+	"versionType": "u8",
+	"auto": [
+		"accounts",
+		"instructions",
+		"events"
+	],
+	"contracts": {
+		"account:1:01": {
+			"rustName": "Vault",
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "scheme",
+								"rustType": "u8"
+							},
+							{
+								"name": "proof_scheme",
+								"rustType": "u8"
+							},
+							{
+								"name": "reserved",
+								"rustType": "[u8; 3]"
+							},
+							{
+								"name": "identity_hash",
+								"rustType": "[u8; 32]"
+							},
+							{
+								"name": "close_authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "action_count",
+								"rustType": "u64"
+							},
+							{
+								"name": "last_digest",
+								"rustType": "[u8; 32]"
+							},
+							{
+								"name": "prepared_key",
+								"rustType": "[u8; 1024]"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:00": {
+			"rustName": "InitializeVaultIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "proof_scheme",
+								"rustType": "u8"
+							},
+							{
+								"name": "close_authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "raw_public_key",
+								"rustType": "Vec<u8, 897>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "payer",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:01": {
+			"rustName": "AuthorizeDomainIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "action_tag",
+								"rustType": "u64"
+							},
+							{
+								"name": "signature",
+								"rustType": "Vec<u8, 666>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:02": {
+			"rustName": "AuthorizeIntrospectedIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "action_tag",
+								"rustType": "u64"
+							},
+							{
+								"name": "signature",
+								"rustType": "Vec<u8, 666>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							},
+							{
+								"name": "instructions_sysvar"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:03": {
+			"rustName": "RotateProofSchemeIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "proof_scheme",
+								"rustType": "u8"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"signer": true
+							},
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:04": {
+			"rustName": "CloseVaultIx",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": []
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"signer": true
+							},
+							{
+								"name": "vault",
+								"writable": true,
+								"pda": "vault"
+							},
+							{
+								"name": "recipient",
+								"writable": true
+							}
+						]
+					}
+				}
+			]
+		}
+	}
+}

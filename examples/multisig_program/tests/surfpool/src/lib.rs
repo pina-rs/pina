@@ -4220,3 +4220,408 @@ fn transaction_v1_atomic_proposal_and_pda_vault_execute() {
 			.unwrap_or_else(|error| panic!("stop program test: {error:?}"));
 	});
 }
+
+/// Demonstrates crypto-agile off-curve PDA signers over SIMD-0385 Transaction
+/// v1:
+/// 1. Registers an off-curve PDA (`!is_on_curve()`) as a multisig member and
+///    config authority without any Ed25519 on-curve assumption, while verifying
+///    that `VaultExecute` rejects self-CPI mutation of another proposal with
+///    `MultisigError::ProtectedAccount`.
+/// 2. Atomically creates, activates, approves, and executes a vault proposal
+///    signed by BOTH the off-curve `vault` PDA and an off-curve
+///    `ephemeral_signer` PDA in a single SIMD-0385 Transaction v1.
+#[test]
+#[ignore = "run with pina test"]
+fn transaction_v1_off_curve_pda_signers_and_protected_self_cpi() {
+	pina_test::run(async {
+		let pid = program_id();
+		let mut program = ProgramTest::start(pid)
+			.await
+			.unwrap_or_else(|error| panic!("start program test: {error:?}"));
+
+		let authority = config_authority();
+		program
+			.fund(&authority.pubkey(), FUND)
+			.unwrap_or_else(|error| panic!("fund authority: {error:?}"));
+		install_program_config(&program, &authority.pubkey());
+
+		let outer_create = Keypair::new_from_array([0x6E; 32]);
+		let inner_create = Keypair::new_from_array([0x7E; 32]);
+		let funder = Keypair::new_from_array([0xF2; 32]);
+		let a = member_a();
+		let b = member_b();
+		for key in [
+			outer_create.pubkey(),
+			inner_create.pubkey(),
+			funder.pubkey(),
+			a.pubkey(),
+			b.pubkey(),
+		] {
+			program
+				.fund(&key, FUND)
+				.unwrap_or_else(|error| panic!("fund key: {error:?}"));
+		}
+
+		let (config_key, _) = program_config_pda();
+
+		// 1. Create the outer 1-of-1 multisig controlled by `member_b`.
+		let (outer_multisig, outer_bump) = multisig_pda(&outer_create.pubkey());
+		let (outer_vault, _) = vault_pda(&outer_multisig, 0);
+		assert!(
+			!outer_vault.is_on_curve(),
+			"outer vault signer must be an off-curve PDA"
+		);
+		program
+			.fund(&outer_vault, FUND)
+			.unwrap_or_else(|error| panic!("fund outer vault: {error:?}"));
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&audit_create_multisig_ix(outer_bump, 1, 1, 0, 0, None),
+					vec![
+						AccountMeta::new_readonly(config_key, false),
+						AccountMeta::new_readonly(outer_create.pubkey(), true),
+						AccountMeta::new(outer_multisig, false),
+						AccountMeta::new(funder.pubkey(), true),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(pid, false),
+						AccountMeta::new_readonly(b.pubkey(), false),
+					],
+				),
+				&[&outer_create, &funder],
+			)
+			.unwrap_or_else(|error| panic!("create outer multisig: {error:?}"));
+
+		// 2. Register the off-curve `outer_vault` PDA both as a member AND as
+		//    `config_authority` of an inner multisig (zero on-curve assumption).
+		let (inner_multisig, inner_bump) = multisig_pda(&inner_create.pubkey());
+		let (inner_vault, _) = vault_pda(&inner_multisig, 0);
+		assert!(
+			!inner_vault.is_on_curve(),
+			"inner vault must be an off-curve PDA"
+		);
+		let mut inner_members = [a.pubkey(), outer_vault];
+		inner_members.sort_unstable();
+		let mut inner_create_wire = vec![0_u8; MultisigCreateIx::SIZE];
+		MultisigCreateIx::initialize(&mut inner_create_wire, |ix| {
+			ix.bump = inner_bump;
+			ix.threshold.set(2);
+			ix.timelock.set(0);
+			ix.ttl.set(0);
+			for slot in ix.member_permissions.iter_mut().take(inner_members.len()) {
+				*slot = PERMISSIONS_ALL;
+			}
+			ix.config_authority = pina_address(&outer_vault);
+			ix.rent_collector = pina_address(&outer_vault);
+			Ok(())
+		})
+		.unwrap_or_else(|error| panic!("encode inner MultisigCreateIx: {error:?}"));
+		program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&inner_create_wire,
+					vec![
+						AccountMeta::new_readonly(config_key, false),
+						AccountMeta::new_readonly(inner_create.pubkey(), true),
+						AccountMeta::new(inner_multisig, false),
+						AccountMeta::new(funder.pubkey(), true),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(pid, false),
+						AccountMeta::new_readonly(inner_members[0], false),
+						AccountMeta::new_readonly(inner_members[1], false),
+					],
+				),
+				&[&inner_create, &funder],
+			)
+			.unwrap_or_else(|error| {
+				panic!(
+					"create inner multisig with off-curve PDA member + config_authority: {error:?}"
+				)
+			});
+
+		let inner_account = program
+			.account(&inner_multisig)
+			.unwrap_or_else(|error| panic!("fetch inner multisig: {error:?}"));
+		let inner_state = Multisig::try_from_bytes(&inner_account.data)
+			.unwrap_or_else(|error| panic!("decode inner multisig: {error:?}"));
+		assert_eq!(
+			inner_state.config_authority.as_ref(),
+			outer_vault.as_ref(),
+			"off-curve PDA config_authority must be stored verbatim"
+		);
+
+		// 3. Create an inner proposal, then verify that attempting self-CPI
+		//    from `outer_multisig` into the program-owned `inner_proposal` is
+		//    cleanly rejected with `MultisigError::ProtectedAccount`.
+		let payee_a = Pubkey::new_from_array([0xDD; 32]);
+		let inner_message = encode_message_fixture(
+			&[inner_vault, payee_a, system()],
+			&[(2, &[0, 1], &system_transfer_data(TRANSFER))],
+		);
+		let (inner_proposal, inner_proposal_bump) = proposal_pda(&inner_multisig, 1);
+		let budget = pina_test::default_budget().with_compute_unit_limit(400_000);
+		program
+			.send_instructions_v1(
+				&[
+					Instruction::new_with_bytes(
+						pid,
+						&proposal_create_ix(
+							&inner_multisig,
+							inner_proposal_bump,
+							KIND_VAULT,
+							&inner_message,
+							&[],
+						),
+						vec![
+							AccountMeta::new(inner_multisig, false),
+							AccountMeta::new(inner_proposal, false),
+							AccountMeta::new_readonly(a.pubkey(), true),
+							AccountMeta::new(a.pubkey(), true),
+							AccountMeta::new_readonly(system(), false),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalActivate as u8),
+						vec![
+							AccountMeta::new_readonly(inner_multisig, false),
+							AccountMeta::new(inner_proposal, false),
+							AccountMeta::new_readonly(a.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+				],
+				&[&a],
+				budget,
+			)
+			.unwrap_or_else(|error| panic!("create & activate inner proposal: {error:?}"));
+
+		let approve_data = bare_ix(MultisigInstruction::ProposalApprove as u8);
+		let mut self_cpi_buf = [0_u8; MAX_MESSAGE_BYTES];
+		let self_cpi_keys = [
+			pina_address(&outer_vault),
+			pina_address(&inner_proposal),
+			pina_address(&inner_multisig),
+			pina_address(&clock()),
+			pina_address(&pid),
+		];
+		let self_cpi_len = program::encode_message(
+			1,
+			0,
+			1,
+			&self_cpi_keys,
+			&[(4, &[2, 1, 0, 3], &approve_data)],
+			&mut self_cpi_buf,
+		)
+		.unwrap_or_else(|error| panic!("encode self-CPI message: {error:?}"));
+		let (blocked_proposal, blocked_bump) = proposal_pda(&outer_multisig, 1);
+		let self_cpi_err = program
+			.send_instructions_v1(
+				&[
+					Instruction::new_with_bytes(
+						pid,
+						&proposal_create_ix(
+							&outer_multisig,
+							blocked_bump,
+							KIND_VAULT,
+							&self_cpi_buf[..self_cpi_len],
+							&[],
+						),
+						vec![
+							AccountMeta::new(outer_multisig, false),
+							AccountMeta::new(blocked_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new(b.pubkey(), true),
+							AccountMeta::new_readonly(system(), false),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalActivate as u8),
+						vec![
+							AccountMeta::new_readonly(outer_multisig, false),
+							AccountMeta::new(blocked_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalApprove as u8),
+						vec![
+							AccountMeta::new_readonly(outer_multisig, false),
+							AccountMeta::new(blocked_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::VaultExecute as u8),
+						vec![
+							AccountMeta::new_readonly(outer_multisig, false),
+							AccountMeta::new(blocked_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+							AccountMeta::new_readonly(outer_vault, false),
+							AccountMeta::new(inner_proposal, false),
+							AccountMeta::new_readonly(inner_multisig, false),
+							AccountMeta::new_readonly(clock(), false),
+							AccountMeta::new_readonly(pid, false),
+						],
+					),
+				],
+				&[&b],
+				budget,
+			)
+			.expect_err("self-CPI writing another program-owned proposal must be rejected");
+		assert!(
+			self_cpi_err
+				.message()
+				.contains(&format!("0x{:x}", MultisigError::ProtectedAccount as u32)),
+			"expected ProtectedAccount error, got: {}",
+			self_cpi_err.message()
+		);
+
+		// 4. Execute a multi-PDA-signer Transaction v1 where BOTH the off-curve
+		//    `outer_vault` PDA AND an off-curve `ephemeral_signer` PDA sign two
+		//    CPI System transfers atomically in one Transaction v1.
+		let (dual_proposal, dual_bump) = proposal_pda(&outer_multisig, 1);
+		let (ephemeral_pda, ephemeral_bump) = Pubkey::find_program_address(
+			&[b"ephemeral-signer", dual_proposal.as_ref(), &[0u8]],
+			&pid,
+		);
+		assert!(
+			!ephemeral_pda.is_on_curve(),
+			"ephemeral signer must be an off-curve PDA"
+		);
+		program
+			.fund(&ephemeral_pda, FUND)
+			.unwrap_or_else(|error| panic!("fund ephemeral signer PDA: {error:?}"));
+
+		let payee_b = Pubkey::new_from_array([0xEE; 32]);
+		let mut dual_msg_buf = [0_u8; MAX_MESSAGE_BYTES];
+		let dual_keys = [
+			pina_address(&outer_vault),
+			pina_address(&ephemeral_pda),
+			pina_address(&payee_a),
+			pina_address(&payee_b),
+			pina_address(&system()),
+		];
+		let transfer_a = system_transfer_data(TRANSFER);
+		let transfer_b = system_transfer_data(TRANSFER * 2);
+		let dual_msg_len = program::encode_message(
+			2, // 2 writable signers: `outer_vault` + `ephemeral_pda`
+			2, // both writable
+			2, // 2 writable non-signers: `payee_a` + `payee_b`
+			&dual_keys,
+			&[(4, &[0, 2], &transfer_a), (4, &[1, 3], &transfer_b)],
+			&mut dual_msg_buf,
+		)
+		.unwrap_or_else(|error| panic!("encode dual-PDA CPI message: {error:?}"));
+		let dual_msg = &dual_msg_buf[..dual_msg_len];
+
+		let (_, outer_vault_bump) = vault_pda(&outer_multisig, 0);
+		let mut create_dual_wire = vec![0_u8; ProposalCreateIx::SIZE];
+		ProposalCreateIx::initialize(&mut create_dual_wire, |ix| {
+			ix.bump = dual_bump;
+			ix.kind = KIND_VAULT;
+			ix.vault_index = 0;
+			ix.vault_bump = outer_vault_bump;
+			ix.ephemeral_signers = 1;
+			ix.ephemeral_bumps[0] = ephemeral_bump;
+			ix.message_len.set(dual_msg.len() as u16);
+			ix.message[..dual_msg.len()].copy_from_slice(dual_msg);
+			ix.actions_len.set(0);
+			Ok(())
+		})
+		.unwrap_or_else(|error| panic!("encode dual-PDA ProposalCreateIx: {error:?}"));
+
+		let sig = program
+			.send_instructions_v1(
+				&[
+					Instruction::new_with_bytes(
+						pid,
+						&create_dual_wire,
+						vec![
+							AccountMeta::new(outer_multisig, false),
+							AccountMeta::new(dual_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new(b.pubkey(), true),
+							AccountMeta::new_readonly(system(), false),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalActivate as u8),
+						vec![
+							AccountMeta::new_readonly(outer_multisig, false),
+							AccountMeta::new(dual_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::ProposalApprove as u8),
+						vec![
+							AccountMeta::new_readonly(outer_multisig, false),
+							AccountMeta::new(dual_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+						],
+					),
+					Instruction::new_with_bytes(
+						pid,
+						&bare_ix(MultisigInstruction::VaultExecute as u8),
+						vec![
+							AccountMeta::new_readonly(outer_multisig, false),
+							AccountMeta::new(dual_proposal, false),
+							AccountMeta::new_readonly(b.pubkey(), true),
+							AccountMeta::new_readonly(clock(), false),
+							AccountMeta::new(outer_vault, false),
+							AccountMeta::new(ephemeral_pda, false),
+							AccountMeta::new(payee_a, false),
+							AccountMeta::new(payee_b, false),
+							AccountMeta::new_readonly(system(), false),
+						],
+					),
+				],
+				&[&b],
+				budget,
+			)
+			.unwrap_or_else(|error| panic!("atomic dual-PDA Transaction v1 execute: {error:?}"));
+		assert_ne!(sig, pina_test::Signature::default());
+
+		assert_eq!(
+			program
+				.account(&payee_a)
+				.unwrap_or_else(|error| panic!("payee_a funded: {error:?}"))
+				.lamports,
+			TRANSFER
+		);
+		assert_eq!(
+			program
+				.account(&payee_b)
+				.unwrap_or_else(|error| panic!("payee_b funded: {error:?}"))
+				.lamports,
+			TRANSFER * 2
+		);
+
+		let dual_account = program
+			.account(&dual_proposal)
+			.unwrap_or_else(|error| panic!("dual proposal exists: {error:?}"));
+		let dual_state = Proposal::try_from_bytes(&dual_account.data)
+			.unwrap_or_else(|error| panic!("decode dual proposal: {error:?}"));
+		assert_eq!(dual_state.status, STATUS_EXECUTED);
+
+		program
+			.stop()
+			.unwrap_or_else(|error| panic!("stop program test: {error:?}"));
+	});
+}

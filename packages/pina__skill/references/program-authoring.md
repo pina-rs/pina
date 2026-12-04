@@ -33,13 +33,15 @@ UpdateResizableAccount {
 .invoke::<Journal>()?;
 ```
 
-Compact instructions (`#[instruction(..., compact)]`, requiring the `compact` feature) use the same fixed-header + dynamic-tail wire format for instruction payloads so variable-length memos or post-quantum signatures transmit only their active bytes with exact wire-length validation (`try_from_bytes`) and zero trailing padding.
+Compact instructions (`#[instruction(..., compact)]`, requiring the `compact` feature) use the same fixed-header + dynamic-tail wire format for instruction payloads so variable-length memos or post-quantum signatures transmit only their active bytes with exact wire-length validation (`try_from_bytes`) and zero trailing padding. `Vec<u8, N>` and `PodVec<u8, N, PFX>` fields lower to native byte buffers (`Uint8Array` in TypeScript, `Uint8List` in Dart, `Vec<u8>` in Rust) instead of per-element byte arrays.
 
 ### Post-quantum readiness (`pina::quantum` & stack-height introspection)
 
-- Pair Instructions-sysvar authorization checks (`assert_current_instruction_program_id`, `assert_preceding_instruction_program_id`) with `pina::introspection::assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level precompile or companion verifier instructions.
+- Pair Instructions-sysvar authorization checks (`assert_current_instruction_program_id`, `assert_preceding_instruction_program_id`, `with_instruction_at`, `with_preceding_instruction`, `get_instruction_program_id`, `get_preceding_instruction_program_id`, `hash_instructions_sysvar_excluding`, `hash_instructions_sysvar_excluding_ix_data`, and `hash_instructions_sysvar_excluding_current_ix_data`) with `pina::introspection::assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level precompile or companion verifier instructions.
+- Use `hash_instructions_sysvar_excluding_current_ix_data` for single-syscall SHA-256 transaction-digest signing over the Instructions sysvar while excluding the current instruction's signature slice.
 - Avoid assuming every `is_signer` account is an Ed25519 on-curve keypair (`is_on_curve`); PDA authorities and future post-quantum account-abstraction wallets sign off-curve.
 - Enable the opt-in `quantum` feature (plus `quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, or `quantum-mldsa` as needed) for domain-separated identity commitments (`SignatureScheme`, `hash_identity`, `assert_identity_commitment`, `domain_digest`), `> 10 KiB` staged prepared-key accounts (`CreateStagedProgramAccount`, `GrowStagedProgramAccount`, `aligned_subslice_mut`, `assert_staged_ready`), and stateful OTS/XMSS replay guards (`assert_monotonic_leaf`, `assert_stateful_account_non_closable`).
+- `pina lint` enforces post-quantum safety across handlers via `require_stack_height_for_sysvar_auth`, `deny_closing_stateful_pq_account`, `warn_large_zc_stack_copy`, `warn_on_curve_signer_assumption`, and `warn_unversioned_ec_signature_verify` (see `security/13-quantum-key-exposure/` for insecure/secure patterns).
 
 ## Account validation
 

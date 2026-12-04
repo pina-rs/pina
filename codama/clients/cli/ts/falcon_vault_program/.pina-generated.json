@@ -1,0 +1,18 @@
+{
+	"paths": [
+		"README.md",
+		"package.json",
+		"src/bytes.ts",
+		"src/client.ts",
+		"src/commands/authorize_domain.ts",
+		"src/commands/authorize_introspected.ts",
+		"src/commands/close_vault.ts",
+		"src/commands/initialize_vault.ts",
+		"src/commands/rotate_proof_scheme.ts",
+		"src/context.ts",
+		"src/endpoint.ts",
+		"src/fetch.ts",
+		"src/main.ts",
+		"tsconfig.json"
+	]
+}
