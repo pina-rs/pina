@@ -589,20 +589,8 @@ function makeDryRunJobs(
 	];
 }
 
-/** Run an actual shell step from release-pr.yml with mocked gh, git, and monochange. */
-function runReleasePrStep(
-	step: string,
-	options: ReleasePrStepOptions = {},
-) {
-	const source = readFileSync(
-		new URL("../workflows/release-pr.yml", import.meta.url),
-		"utf8",
-	);
-	const section = source.split(`- name: ${step}\n`)[1];
-	assert.ok(section, `Missing workflow step: ${step}`);
-	const script = section.match(/run: \|\n((?: {10}.*\n|\n)+)/)?.[1];
-	assert.ok(script, `Missing shell script: ${step}`);
-
+/** Build the mocked gh, git, monochange, and sleep environment shared by release-pr.yml tests. */
+function createReleasePrMockHarness(options: ReleasePrStepOptions = {}) {
 	const root = mkdtempSync(join(tmpdir(), "pina-release-pr-step-"));
 	const fixturesDir = join(root, "fixtures");
 	const writeFixture = (name: string, value: unknown) => {
@@ -685,6 +673,7 @@ function runReleasePrStep(
 		"releases.json",
 		options.releasesByTag ?? {},
 	);
+	const dispatchedRunsFixture = writeFixture("dispatched-runs.json", []);
 	const compareStatusFixture = writeFixture(
 		"compare-status.json",
 		options.compareStatusByBase ?? {},
@@ -705,7 +694,10 @@ const recordGh = (entry) => {
   appendFileSync(process.env.GH_LOG, JSON.stringify(entry) + "\\n");
 };
 
-if (args[0] === "api") {
+if (args[0] === "auth" && args[1] === "setup-git") {
+  recordGh({ cmd: "auth setup-git", args: args.slice(2) });
+  process.exit(0);
+} else if (args[0] === "api") {
   let endpoint = "";
   let jqExpr = "";
   let paginate = false;
@@ -812,6 +804,13 @@ if (args[0] === "api") {
   } else {
     throw new Error("Unexpected API request: " + endpoint);
   }
+} else if (args[0] === "run" && args[1] === "list") {
+  recordGh({ cmd: "run list", args: args.slice(2) });
+  if (process.env.API_FAILURE === "true") process.exit(1);
+  process.stdout.write(readFileSync(process.env.DISPATCHED_RUNS_FIXTURE, "utf8"));
+} else if (args[0] === "run" && args[1] === "watch") {
+  recordGh({ cmd: "run watch", args: args.slice(2) });
+  if (process.env.API_FAILURE === "true") process.exit(1);
 } else if (args[0] === "run" && args[1] === "view") {
   recordGh({ cmd: "run view", args: args.slice(2) });
   if (process.env.API_FAILURE === "true") process.exit(1);
@@ -842,11 +841,35 @@ if (args[0] === "api") {
   if (notesIdx !== -1 && args[notesIdx + 1]) {
     notes = readFileSync(args[notesIdx + 1], "utf8");
   }
+  const tag = args[2];
+  const releases = JSON.parse(readFileSync(process.env.RELEASES_FIXTURE, "utf8"));
+  releases[tag] = { isDraft: true, assets: [] };
+  writeFileSync(process.env.RELEASES_FIXTURE, JSON.stringify(releases));
   recordGh({ cmd: "release create", args: args.slice(2), notes });
 } else if (args[0] === "release" && args[1] === "edit") {
   recordGh({ cmd: "release edit", args: args.slice(2) });
 } else if (args[0] === "workflow" && args[1] === "run") {
   recordGh({ cmd: "workflow run", args: args.slice(2) });
+  const fields = {};
+  for (let i = 2; i < args.length; i += 1) {
+    if ((args[i] === "-f" || args[i] === "--field") && args[i + 1]) {
+      const pair = args[i + 1];
+      const eq = pair.indexOf("=");
+      if (eq !== -1) {
+        fields[pair.slice(0, eq)] = pair.slice(eq + 1);
+      }
+      i += 1;
+    }
+  }
+  if (fields.dry_run === "true" && fields.tag && fields.checkout_ref) {
+    const runs = JSON.parse(readFileSync(process.env.DISPATCHED_RUNS_FIXTURE, "utf8"));
+    runs.push({
+      databaseId: 90000000000 + runs.length + 1,
+      createdAt: "2026-12-04T18:30:00Z",
+      displayTitle: "publish " + fields.tag + " @ " + fields.checkout_ref + " (dry-run=true)",
+    });
+    writeFileSync(process.env.DISPATCHED_RUNS_FIXTURE, JSON.stringify(runs));
+  }
 } else {
   throw new Error("Unexpected gh command: " + args.join(" "));
 }
@@ -856,6 +879,9 @@ if (args[0] === "api") {
 import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(process.env.GIT_LOG, JSON.stringify(args) + "\\n");
+if (args[0] === "config") {
+  process.exit(0);
+}
 if (args[0] === "fetch") {
   const exitCode = Number(process.env.GIT_FETCH_EXIT_CODE ?? "0");
   if (exitCode !== 0) {
@@ -885,7 +911,7 @@ throw new Error("Unexpected git command: " + args.join(" "));
 `;
 
 	const mockMonochange = `#!${process.execPath}
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(process.env.MONOCHANGE_LOG, JSON.stringify(args) + "\\n");
 const exitCode = Number(process.env.MONOCHANGE_EXIT_CODE ?? "0");
@@ -909,7 +935,19 @@ if (args.includes("publish-release")) {
     throw new Error("Non-dry-run monochange publish-release must not be invoked");
   }
 } else if (args.includes("tag-release")) {
-  process.stdout.write(JSON.stringify({ tagged: true, from: getFlag("--from") }) + "\\n");
+  const fromRef = getFlag("--from");
+  if (fromRef) {
+    const tagCommits = JSON.parse(readFileSync(process.env.TAG_COMMITS_FIXTURE, "utf8"));
+    for (const tag of ["${ABI_TAG}", "${RELEASE_TAG}"]) {
+      if (!(tag in tagCommits)) {
+        tagCommits[tag] = fromRef;
+      }
+    }
+    writeFileSync(process.env.TAG_COMMITS_FIXTURE, JSON.stringify(tagCommits));
+  }
+  process.stdout.write(JSON.stringify({ tagged: true, from: fromRef }) + "\\n");
+} else if (args.includes("comment-released-issues")) {
+  process.stdout.write(JSON.stringify({ commented: true, fromRef: getFlag("--from-ref") }) + "\\n");
 } else {
   const fromRef = getFlag("--from");
   const jqExpr = getFlag("--jq");
@@ -938,75 +976,68 @@ if (args.includes("publish-release")) {
 exit 0
 `;
 
-	try {
-		writeFileSync(join(root, "gh"), mockGh, { mode: 0o755 });
-		writeFileSync(join(root, "git"), mockGit, { mode: 0o755 });
-		writeFileSync(join(root, "monochange"), mockMonochange, { mode: 0o755 });
-		writeFileSync(join(root, "sleep"), mockSleep, { mode: 0o755 });
-		writeFileSync(join(root, "output"), "");
-		writeFileSync(join(root, "calls"), "");
-		writeFileSync(join(root, "gh-calls"), "");
-		writeFileSync(join(root, "git-calls"), "");
-		writeFileSync(join(root, "monochange-calls"), "");
+	writeFileSync(join(root, "gh"), mockGh, { mode: 0o755 });
+	writeFileSync(join(root, "git"), mockGit, { mode: 0o755 });
+	writeFileSync(join(root, "monochange"), mockMonochange, { mode: 0o755 });
+	writeFileSync(join(root, "sleep"), mockSleep, { mode: 0o755 });
+	writeFileSync(join(root, "output"), "");
+	writeFileSync(join(root, "calls"), "");
+	writeFileSync(join(root, "gh-calls"), "");
+	writeFileSync(join(root, "git-calls"), "");
+	writeFileSync(join(root, "monochange-calls"), "");
 
-		const result = spawnSync("bash", [
-			"-euo",
-			"pipefail",
-			"-c",
-			script.replace(/^ {10}/gm, ""),
-		], {
-			cwd: REPO_ROOT,
-			encoding: "utf8",
-			env: {
-				...process.env,
-				PATH: `${root}:${process.env.PATH}`,
-				GITHUB_REPOSITORY: "pina-rs/pina",
-				EVENT_NAME: "workflow_dispatch",
-				AUTHORIZED_SHA: MAIN,
-				APPROVED_MAIN_SHA: MAIN,
-				INPUT_RELEASE_SHA: "",
-				INPUT_DRY_RUN_ID: "",
-				RELEASE_SHA: RELEASE,
-				RELEASE_TAG,
-				DRY_RUN_ID,
-				...options.env,
-				RUNNER_TEMP: fixturesDir,
-				GITHUB_OUTPUT: join(root, "output"),
-				API_LOG: join(root, "calls"),
-				GH_LOG: join(root, "gh-calls"),
-				GIT_LOG: join(root, "git-calls"),
-				MONOCHANGE_LOG: join(root, "monochange-calls"),
-				LIVE_MAIN_BRANCH_FIXTURE: liveMainBranchFixture,
-				GIT_FETCH_EXIT_CODE: String(options.gitFetchExitCode ?? 0),
-				WORKFLOW_FIXTURE: workflowFixture,
-				RUN_FIXTURE: runFixture,
-				JOB_PAGES_FIXTURE: jobPagesFixture,
-				JOB_PAGES_BY_ATTEMPT_FIXTURE: jobPagesByAttemptFixture,
-				RESOLVE_JOB_LOG_FIXTURE: resolveJobLogFixture,
-				RESOLVE_JOB_LOG_EXIT_CODE: String(options.resolveJobLogExitCode ?? 0),
-				RELEASE_RECORD_FIXTURE: releaseRecordFixture,
-				RELEASE_RECORDS_BY_FROM_FIXTURE: releaseRecordsByFromFixture,
-				PUBLISH_RELEASE_PLAN_FIXTURE: publishReleasePlanFixture,
-				TAG_COMMITS_FIXTURE: tagCommitsFixture,
-				TAG_COMMIT_COUNTERS_FIXTURE: tagCommitCountersFixture,
-				RELEASES_FIXTURE: releasesFixture,
-				COMPARE_STATUS_FIXTURE: compareStatusFixture,
-				GIT_ANCESTORS_FIXTURE: gitAncestorsFixture,
-				GIT_LOG_SUBJECT: options.gitLogSubject ?? "feat: normal commit",
-				GIT_LOG_BODY: options.gitLogBody ?? "feat: normal commit",
-				MONOCHANGE_EXIT_CODE: String(options.monochangeExitCode ?? 0),
-				MONOCHANGE_STDERR: options.monochangeStderr ?? "",
-			},
-		});
+	const baseEnv: NodeJS.ProcessEnv = {
+		...process.env,
+		PATH: `${root}:${process.env.PATH}`,
+		GITHUB_REPOSITORY: "pina-rs/pina",
+		EVENT_NAME: "workflow_dispatch",
+		AUTHORIZED_SHA: MAIN,
+		APPROVED_MAIN_SHA: MAIN,
+		INPUT_RELEASE_SHA: "",
+		INPUT_DRY_RUN_ID: "",
+		RELEASE_SHA: RELEASE,
+		RELEASE_TAG,
+		DRY_RUN_ID,
+		...options.env,
+		RUNNER_TEMP: fixturesDir,
+		GITHUB_OUTPUT: join(root, "output"),
+		API_LOG: join(root, "calls"),
+		GH_LOG: join(root, "gh-calls"),
+		GIT_LOG: join(root, "git-calls"),
+		MONOCHANGE_LOG: join(root, "monochange-calls"),
+		LIVE_MAIN_BRANCH_FIXTURE: liveMainBranchFixture,
+		GIT_FETCH_EXIT_CODE: String(options.gitFetchExitCode ?? 0),
+		WORKFLOW_FIXTURE: workflowFixture,
+		RUN_FIXTURE: runFixture,
+		JOB_PAGES_FIXTURE: jobPagesFixture,
+		JOB_PAGES_BY_ATTEMPT_FIXTURE: jobPagesByAttemptFixture,
+		RESOLVE_JOB_LOG_FIXTURE: resolveJobLogFixture,
+		RESOLVE_JOB_LOG_EXIT_CODE: String(options.resolveJobLogExitCode ?? 0),
+		RELEASE_RECORD_FIXTURE: releaseRecordFixture,
+		RELEASE_RECORDS_BY_FROM_FIXTURE: releaseRecordsByFromFixture,
+		PUBLISH_RELEASE_PLAN_FIXTURE: publishReleasePlanFixture,
+		TAG_COMMITS_FIXTURE: tagCommitsFixture,
+		TAG_COMMIT_COUNTERS_FIXTURE: tagCommitCountersFixture,
+		RELEASES_FIXTURE: releasesFixture,
+		DISPATCHED_RUNS_FIXTURE: dispatchedRunsFixture,
+		COMPARE_STATUS_FIXTURE: compareStatusFixture,
+		GIT_ANCESTORS_FIXTURE: gitAncestorsFixture,
+		GIT_LOG_SUBJECT: options.gitLogSubject ?? "feat: normal commit",
+		GIT_LOG_BODY: options.gitLogBody ?? "feat: normal commit",
+		MONOCHANGE_EXIT_CODE: String(options.monochangeExitCode ?? 0),
+		MONOCHANGE_STDERR: options.monochangeStderr ?? "",
+	};
 
-		const readJsonLines = (filePath: string) =>
-			readFileSync(filePath, "utf8")
-				.split("\n")
-				.filter((line) => line.length > 0)
-				.map((line) => JSON.parse(line) as GhCallRecord);
+	const readJsonLines = (filePath: string) =>
+		readFileSync(filePath, "utf8")
+			.split("\n")
+			.filter((line) => line.length > 0)
+			.map((line) => JSON.parse(line) as GhCallRecord);
 
-		return {
-			...result,
+	return {
+		root,
+		baseEnv,
+		readState: () => ({
 			output: readFileSync(join(root, "output"), "utf8"),
 			calls: readFileSync(join(root, "calls"), "utf8"),
 			ghCalls: readJsonLines(join(root, "gh-calls")),
@@ -1018,9 +1049,233 @@ exit 0
 				.split("\n")
 				.filter((line) => line.length > 0)
 				.map((line) => JSON.parse(line) as string[]),
+		}),
+		cleanup: () => rmSync(root, { recursive: true, force: true }),
+	};
+}
+
+/** Run an actual shell step from release-pr.yml with mocked gh, git, and monochange. */
+function runReleasePrStep(
+	step: string,
+	options: ReleasePrStepOptions = {},
+) {
+	const source = readFileSync(
+		new URL("../workflows/release-pr.yml", import.meta.url),
+		"utf8",
+	);
+	const section = source.split(`- name: ${step}\n`)[1];
+	assert.ok(section, `Missing workflow step: ${step}`);
+	const script = section.match(/run: \|\n((?: {10}.*\n|\n)+)/)?.[1];
+	assert.ok(script, `Missing shell script: ${step}`);
+
+	const harness = createReleasePrMockHarness(options);
+	try {
+		const result = spawnSync("bash", [
+			"-euo",
+			"pipefail",
+			"-c",
+			script.replace(/^ {10}/gm, ""),
+		], {
+			cwd: REPO_ROOT,
+			encoding: "utf8",
+			env: harness.baseEnv,
+		});
+
+		return {
+			...result,
+			...harness.readState(),
 		};
 	} finally {
-		rmSync(root, { recursive: true, force: true });
+		harness.cleanup();
+	}
+}
+
+type ParsedWorkflowStep = {
+	name: string;
+	id?: string;
+	ifExpr?: string;
+	env: Record<string, string>;
+	run?: string;
+};
+
+/** Extract the real tag job step definitions from .github/workflows/release-pr.yml. */
+function parseReleasePrTagSteps(): ParsedWorkflowStep[] {
+	const source = readFileSync(
+		new URL("../workflows/release-pr.yml", import.meta.url),
+		"utf8",
+	);
+	const tagJob = source.split("\n  tag:\n")[1];
+	assert.ok(tagJob, "Missing tag job in release-pr.yml");
+	const stepsBlock = tagJob.split("\n    steps:\n")[1];
+	assert.ok(stepsBlock, "Missing steps in tag job");
+
+	return stepsBlock
+		.split(/(?=^ {6}- name: )/m)
+		.filter((chunk) => chunk.startsWith("      - name: "))
+		.map((rawChunk) => {
+			const chunk = rawChunk.endsWith("\n") ? rawChunk : `${rawChunk}\n`;
+			const name = chunk.match(/^ {6}- name: (.+)$/m)?.[1];
+			assert.ok(name, "Missing step name");
+			const id = chunk.match(/^ {8}id: (.+)$/m)?.[1];
+			const ifExpr = chunk.match(/^ {8}if: (.+)$/m)?.[1];
+			const env: Record<string, string> = {};
+			const envBlock = chunk.match(
+				/^ {8}env:\n((?: {10}.*\n|\n)+?)(?=^ {8}[a-z-]+:|\n*$)/m,
+			)?.[1];
+			if (envBlock) {
+				for (const line of envBlock.split("\n")) {
+					const trimmed = line.trim();
+					if (!trimmed || trimmed.startsWith("#")) continue;
+					const match = /^([A-Z0-9_]+):\s*(.+)$/.exec(trimmed);
+					assert.ok(match, `Unexpected env line in ${name}: ${line}`);
+					env[match[1]] = match[2];
+				}
+			}
+			let run: string | undefined;
+			const blockRun = chunk.match(/^ {8}run: \|\n((?: {10}.*\n|\n)+)/m)?.[1];
+			if (blockRun) {
+				run = blockRun.replace(/^ {10}/gm, "");
+			} else {
+				const inlineRun = chunk.match(/^ {8}run: ([^\n]+)$/m)?.[1];
+				if (inlineRun && inlineRun !== "|") {
+					run = inlineRun;
+				}
+			}
+			return { name, id, ifExpr, env, run };
+		});
+}
+
+/** Run the real tag job step sequence end-to-end, evaluating if: conditions and wiring step outputs. */
+function runReleasePrTagJob(
+	options: ReleasePrStepOptions & {
+		dryRunId: string;
+		headSha?: string;
+		releaseSha?: string;
+	},
+) {
+	const headSha = options.headSha ?? MAIN;
+	const releaseSha = options.releaseSha ?? RELEASE;
+	const steps = parseReleasePrTagSteps();
+	const harness = createReleasePrMockHarness({
+		...options,
+		tagCommits: options.tagCommits ?? {},
+		releasesByTag: options.releasesByTag ?? {
+			[ABI_TAG]: "missing",
+			[RELEASE_TAG]: "missing",
+		},
+		env: {
+			GITHUB_SHA: headSha,
+			AUTHORIZED_SHA: headSha,
+			APPROVED_MAIN_SHA: headSha,
+			RELEASE_SHA: releaseSha,
+			...options.env,
+		},
+	});
+
+	const stepOutputs: Record<string, Record<string, string>> = {};
+	const executedSteps: string[] = [];
+	const skippedSteps: string[] = [];
+	let failedStep: string | undefined;
+	let status = 0;
+	let stderr = "";
+
+	const resolveExpr = (raw: string): string =>
+		raw.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_, expr: string) => {
+			if (expr === "github.event_name") return "workflow_dispatch";
+			if (
+				expr === "github.token" ||
+				expr === "secrets.GITHUB_TOKEN" ||
+				expr === "secrets.RELEASE_TOKEN"
+			) {
+				return "mock-token";
+			}
+			if (expr === "inputs.dry_run_id") return options.dryRunId;
+			if (expr === "needs.authorize.outputs.sha") return headSha;
+			if (expr === "needs.authorize.outputs.main_sha") return headSha;
+			if (expr === "needs.create.outputs.release_sha") return releaseSha;
+			const stepOut = /^steps\.([a-zA-Z0-9_-]+)\.outputs\.([a-zA-Z0-9_-]+)$/
+				.exec(expr);
+			if (stepOut) {
+				return stepOutputs[stepOut[1]]?.[stepOut[2]] ?? "";
+			}
+			throw new Error(
+				`Unsupported workflow expression in test runner: ${expr}`,
+			);
+		});
+
+	const shouldRun = (ifExpr?: string): boolean => {
+		if (!ifExpr) return true;
+		if (ifExpr === "inputs.dry_run_id != ''") return options.dryRunId !== "";
+		if (ifExpr === "inputs.dry_run_id == ''") return options.dryRunId === "";
+		throw new Error(
+			`Unsupported step if: expression in test runner: ${ifExpr}`,
+		);
+	};
+
+	try {
+		for (const step of steps) {
+			if (!step.run) continue;
+			if (!shouldRun(step.ifExpr)) {
+				skippedSteps.push(step.name);
+				continue;
+			}
+			executedSteps.push(step.name);
+			const stepOutputFile = join(
+				harness.root,
+				`output-${executedSteps.length}`,
+			);
+			writeFileSync(stepOutputFile, "");
+			const stepEnv: NodeJS.ProcessEnv = {
+				...harness.baseEnv,
+				GITHUB_OUTPUT: stepOutputFile,
+			};
+			// Clear step-scoped env keys unless explicitly declared on this step so
+			// missing env wiring cannot accidentally leak from defaults.
+			delete stepEnv.RELEASE_SHA;
+			delete stepEnv.RELEASE_TAG;
+			delete stepEnv.DRY_RUN_ID;
+			delete stepEnv.APPROVED_MAIN_SHA;
+			delete stepEnv.EVENT_NAME;
+			for (const [key, value] of Object.entries(step.env)) {
+				stepEnv[key] = resolveExpr(value);
+			}
+			// Mock gh compare checks APPROVED_MAIN_SHA from process.env; keep it
+			// available to the mock harness only via a separate env var if needed,
+			// while every step that calls compare declares APPROVED_MAIN_SHA itself.
+			const res = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], {
+				cwd: REPO_ROOT,
+				encoding: "utf8",
+				env: stepEnv,
+			});
+			if (res.status !== 0) {
+				status = res.status ?? 1;
+				failedStep = step.name;
+				stderr = res.stderr;
+				break;
+			}
+			if (step.id) {
+				const outputs: Record<string, string> = {};
+				for (const line of readFileSync(stepOutputFile, "utf8").split("\n")) {
+					const eq = line.indexOf("=");
+					if (eq !== -1) {
+						outputs[line.slice(0, eq)] = line.slice(eq + 1);
+					}
+				}
+				stepOutputs[step.id] = outputs;
+			}
+		}
+
+		return {
+			status,
+			stderr,
+			failedStep,
+			executedSteps,
+			skippedSteps,
+			stepOutputs,
+			...harness.readState(),
+		};
+	} finally {
+		harness.cleanup();
 	}
 }
 
@@ -2971,5 +3226,237 @@ test("publish draft release passes validated LATEST_FLAG to gh release edit and 
 			0,
 			`must fail closed before any gh release mutation (${label})`,
 		);
+	}
+});
+
+test("release-pr tag job exercises dry-run selection and verified release_sha handoff end-to-end when release_sha != HEAD", () => {
+	assert.notEqual(RELEASE, MAIN, "test requires verified release_sha != HEAD");
+
+	const attempt1FailedJobs = makeDryRunJobs({ attempt: 1, headSha: RELEASE })
+		.map((job, idx) => (idx === 2 ? { ...job, conclusion: "failure" } : job));
+	const attempt2Jobs = makeDryRunJobs({ attempt: 2, headSha: RELEASE });
+	const baseOptions: ReleasePrStepOptions = {
+		liveMainBranch: { protected: true, commit: { sha: MAIN } },
+		releaseRecordsByFrom: {
+			[RELEASE]: makeReleaseRecord({
+				resolved_commit: RELEASE,
+				record_commit: RELEASE,
+				distance: 0,
+			}),
+			[MAIN]: makeReleaseRecord({
+				resolved_commit: MAIN,
+				record_commit: RELEASE,
+				distance: 1,
+			}),
+		},
+		runJson: makeDryRunMetadata({ head_sha: RELEASE, run_attempt: 2 }),
+		jobPagesByAttempt: {
+			1: [{ jobs: attempt1FailedJobs }],
+			2: [{ jobs: attempt2Jobs }],
+		},
+	};
+
+	const cases: Array<{
+		label: string;
+		dryRunId: string;
+		resolveJobLog?: string;
+		expectSuccess: boolean;
+		expectFreshPreview: boolean;
+	}> = [
+		{
+			label:
+				"absent dry_run_id dispatches one fresh preview and hands off verified RELEASE_SHA",
+			dryRunId: "",
+			expectSuccess: true,
+			expectFreshPreview: true,
+		},
+		{
+			label:
+				"valid dry_run_id skips fresh preview and hands off verified RELEASE_SHA",
+			dryRunId: DRY_RUN_ID,
+			resolveJobLog: makeResolveJobLog(RELEASE_TAG, RELEASE),
+			expectSuccess: true,
+			expectFreshPreview: false,
+		},
+		{
+			label:
+				"rejected dry_run_id fails closed before any preview dispatch or write step",
+			dryRunId: DRY_RUN_ID,
+			resolveJobLog: makeResolveJobLog(RELEASE_TAG, MAIN),
+			expectSuccess: false,
+			expectFreshPreview: false,
+		},
+	];
+
+	for (const tc of cases) {
+		const result = runReleasePrTagJob({
+			...baseOptions,
+			dryRunId: tc.dryRunId,
+			headSha: MAIN,
+			releaseSha: RELEASE,
+			resolveJobLog: tc.resolveJobLog,
+		});
+
+		const previewDispatches = result.ghCalls.filter((call) =>
+			call.cmd === "workflow run" &&
+			Array.isArray(call.args) &&
+			call.args.includes("dry_run=true")
+		);
+		const realDispatches = result.ghCalls.filter((call) =>
+			call.cmd === "workflow run" &&
+			Array.isArray(call.args) &&
+			!call.args.includes("dry_run=true")
+		);
+		const runWatches = result.ghCalls.filter((call) =>
+			call.cmd === "run watch"
+		);
+		const releaseCreates = result.ghCalls.filter((call) =>
+			call.cmd === "release create"
+		);
+		const releaseEdits = result.ghCalls.filter((call) =>
+			call.cmd === "release edit"
+		);
+		const tagReleaseCalls = result.monochangeCalls.filter((args) =>
+			args.includes("tag-release")
+		);
+		const commentCalls = result.monochangeCalls.filter((args) =>
+			args.includes("comment-released-issues")
+		);
+
+		if (!tc.expectSuccess) {
+			assert.notEqual(result.status, 0, `${tc.label}: expected failure`);
+			assert.equal(result.failedStep, "verify existing publish dry run");
+			assert.ok(
+				!result.executedSteps.includes(
+					"dispatch publish dry run for the release tree",
+				),
+				`${tc.label}: must not reach dispatch preview step`,
+			);
+			assert.equal(previewDispatches.length, 0, `${tc.label}: 0 previews`);
+			assert.equal(realDispatches.length, 0, `${tc.label}: 0 real dispatches`);
+			assert.equal(tagReleaseCalls.length, 0, `${tc.label}: 0 tag-release`);
+			assert.equal(releaseCreates.length, 0, `${tc.label}: 0 release create`);
+			assert.equal(releaseEdits.length, 0, `${tc.label}: 0 release edit`);
+			assert.equal(commentCalls.length, 0, `${tc.label}: 0 issue comments`);
+			continue;
+		}
+
+		assert.equal(result.status, 0, `${tc.label}: ${result.stderr}`);
+		assert.deepEqual(result.stepOutputs.release_target, {
+			sha: RELEASE,
+			tag: RELEASE_TAG,
+		});
+
+		if (tc.expectFreshPreview) {
+			assert.ok(
+				result.skippedSteps.includes("verify existing publish dry run"),
+				`${tc.label}: verify existing publish dry run must be skipped`,
+			);
+			assert.ok(
+				result.executedSteps.includes(
+					"dispatch publish dry run for the release tree",
+				),
+				`${tc.label}: dispatch publish dry run must run`,
+			);
+			assert.equal(previewDispatches.length, 1, `${tc.label}: 1 preview`);
+			assert.deepEqual(previewDispatches[0]?.args, [
+				"publish.yml",
+				"--repo",
+				"pina-rs/pina",
+				"--ref",
+				"main",
+				"-f",
+				`tag=${RELEASE_TAG}`,
+				"-f",
+				`checkout_ref=${RELEASE}`,
+				"-f",
+				"dry_run=true",
+			]);
+			assert.equal(runWatches.length, 1, `${tc.label}: gh run watch must run`);
+		} else {
+			assert.ok(
+				result.executedSteps.includes("verify existing publish dry run"),
+				`${tc.label}: verify existing publish dry run must run`,
+			);
+			assert.ok(
+				result.skippedSteps.includes(
+					"dispatch publish dry run for the release tree",
+				),
+				`${tc.label}: dispatch publish dry run must be skipped`,
+			);
+			assert.equal(previewDispatches.length, 0, `${tc.label}: 0 previews`);
+			assert.equal(runWatches.length, 0, `${tc.label}: 0 run watches`);
+		}
+
+		// Every downstream write command must carry verified RELEASE (never HEAD/MAIN).
+		assert.equal(tagReleaseCalls.length, 1, `${tc.label}: 1 tag-release`);
+		assert.deepEqual(tagReleaseCalls[0], [
+			"--log-level=debug",
+			"step",
+			"tag-release",
+			"--from",
+			RELEASE,
+			"--push=true",
+			"--format",
+			"json",
+		]);
+
+		assert.equal(releaseCreates.length, 2, `${tc.label}: 2 draft creates`);
+		for (const [idx, expectedTag] of [ABI_TAG, RELEASE_TAG].entries()) {
+			const args = releaseCreates[idx]?.args ?? [];
+			assert.equal(args[0], expectedTag);
+			assert.ok(args.includes("--draft"));
+			assert.equal(args[args.indexOf("--target") + 1], RELEASE);
+			assert.ok(!args.includes(MAIN) && !args.includes("HEAD"));
+		}
+
+		assert.equal(releaseEdits.length, 1, `${tc.label}: 1 abi edit`);
+		assert.deepEqual(releaseEdits[0]?.args, [
+			ABI_TAG,
+			"--draft=false",
+			"--latest=false",
+			"--repo",
+			"pina-rs/pina",
+		]);
+
+		assert.equal(realDispatches.length, 1, `${tc.label}: 1 real dispatch`);
+		assert.deepEqual(realDispatches[0]?.args, [
+			"publish.yml",
+			"--repo",
+			"pina-rs/pina",
+			"--ref",
+			"main",
+			"--field",
+			`tag=${RELEASE_TAG}`,
+			"--field",
+			`checkout_ref=${RELEASE}`,
+		]);
+
+		assert.equal(commentCalls.length, 1, `${tc.label}: 1 issue comment call`);
+		assert.deepEqual(commentCalls[0], [
+			"--log-level=debug",
+			"step",
+			"comment-released-issues",
+			`--from-ref=${RELEASE}`,
+			"--auto-close-issues",
+		]);
+
+		// Belt-and-suspenders check: no downstream write command passed MAIN or HEAD.
+		for (
+			const args of [
+				...previewDispatches.map((c) => c.args ?? []),
+				...realDispatches.map((c) => c.args ?? []),
+				...releaseCreates.map((c) => c.args ?? []),
+				...tagReleaseCalls,
+				...commentCalls,
+			]
+		) {
+			assert.ok(
+				!args.some((arg) => arg.includes(MAIN) || arg.includes("HEAD")),
+				`${tc.label}: downstream command must never pass HEAD/MAIN: ${
+					JSON.stringify(args)
+				}`,
+			);
+		}
 	}
 });
