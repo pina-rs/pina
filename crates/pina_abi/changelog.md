@@ -4,6 +4,26 @@ All notable changes to the `pina_abi` ABI document contract are documented in th
 
 This crate owns its own release line. The version recorded in `crates/pina_abi/ABI_VERSION` is the ABI document version, pinned to this package's `major.minor`: it advances with a `breaking` changeset here and with nothing else, so the ABI version moves if and only if the document contract moved.
 
+## [0.21.1](https://github.com/pina-rs/pina/releases/tag/abi/v0.21.1) (2026-12-04)
+
+Grouped release for `abi`.
+
+### Features
+
+#### Support compact instruction data end-to-end
+
+_Packages:_ 🟠 _pina_abi_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #773](https://github.com/pina-rs/pina/pull/773)
+
+Add `#[instruction(..., compact)]` across the macro, runtime trait, ABI snapshot, IDL generator, and client/CLI renderers so variable-length instruction payloads (`String<N>`, `Vec<T, N>`) transmit only active bytes with strict exact-length wire validation:
+
+- **`pina` & `pina_macros`**: Add `PinaCompactInstruction` and `#[instruction(..., compact)]` codegen (`HEADER_SIZE`, `MIN_SIZE`, `MAX_SIZE`, `TAIL_ALIGNMENT`, `<FIELD>_CAPACITY`, `projected_bytes`, `try_from_bytes`, `initialize`, `__initialize_zeroed`, `PinaValidate`), rejecting trailing unreferenced wire bytes.
+- **`pina_abi`**: Permit `LayoutKind::Compact` on non-enveloped snapshot instruction contracts (`envelope: false`) while continuing to require fixed layouts on enveloped instruction migrations.
+- **`pina_cli`**: Parse `#[instruction(..., compact)]`, lower single-tail and multi-tail compact layouts into Codama IDL nodes with capacity markers, record compact layout in migration scans, and harden JS/Dart generated codecs.
+- **`pina_codama_renderer`, `pina_cli_renderer`, `@pina-rs/codama-renderer-cli`**: Generate compact `{Ix}InstructionWire`, `{Ix}InstructionPatch`, `{Ix}InstructionRef`, exact-length `from_bytes`, and patch-builder CLI commands.
+- **Examples**: Add `examples/compact_instructions_program` with live Surfpool tests over Transaction v1.
+
 ## [0.21.0](https://github.com/pina-rs/pina/releases/tag/abi/v0.21.0) (2026-10-05)
 
 Grouped release for `abi`.

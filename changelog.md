@@ -4,6 +4,272 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.26.0](https://github.com/pina-rs/pina/releases/tag/v0.26.0) (2026-12-04)
+
+Grouped release for `core`.
+
+### Breaking Changes
+
+#### Decouple `pina_test` and upgrade Pinocchio to 0.12
+
+_Packages:_ 🔴 _pina_, 🔴 _pina_test_, 🟠 _pina_cli_, ⚪ _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #739](https://github.com/pina-rs/pina/pull/739)
+
+Decouple `pina_test` from in-process `surfpool-sdk` / `litesvm` by driving the `surfpool` CLI as a subprocess over JSON-RPC, add explicit managed Surfpool installation via `pina tools`, and upgrade the Pinocchio crate suite to `0.12.0` (`pinocchio 0.12.0`, `pinocchio-system 0.7.1`, `pinocchio-token 0.8.0`, `pinocchio-token-2022 0.5.1`, `pinocchio-associated-token-account 0.5.0`, `pinocchio-memo 0.5.0`, unified `solana-address 2.9.1`).
+
+##### User impact
+
+- **`pina_test`** no longer pulls `surfpool-sdk`, `surfpool-core`, or `litesvm` into Rust dependency graphs, unblocking `solana-address >= 2.9` and removing 10 transitive RUSTSEC advisories from `deny.toml`. Surfpool is resolved in order: `PINA_SURFPOOL`, Pina's managed per-user cache, then `PATH` (with a warning), and fails with CLI install instructions when absent everywhere.
+- **`pina_cli`** adds `pina tools install [surfpool|--all]`, `pina tools status [--json]`, and `pina tools path surfpool` to explicitly download, SHA-256-verify, and install Surfpool `v1.7.0` into Pina's managed per-user cache (off `PATH`), and shares the 3-step Surfpool lookup across `pina dev`, `pina rehearse`, and `pina doctor`.
+- **`pina`** re-exports `pinocchio 0.12.0` (`solana-account-view 3.0.0`, where `AccountView::owner()` returns `Address` by value; prefer `AccountView::owned_by(&owner)`). Token account and mint loaders backed by `pinocchio-token 0.8.0` and `pinocchio-token-2022 0.5.1` now consistently return `ProgramError::IncorrectProgramId` on wrong program owner.
+- **Docs and skill references** document `pina tools install surfpool` and the Surfpool resolution order.
+
+#### Identify the cluster behind a loopback deploy target
+
+_Packages:_ 🔴 _pina_cli_, ⚪ _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #732](https://github.com/pina-rs/pina/pull/732) · _Related issues:_ [#504](https://github.com/pina-rs/pina/issues/504)
+
+`pina deploy` used to treat every loopback target, `localnet` included, as local. A local target skips confirmation, `--allow-mainnet`, and the publication receipt. A loopback port can be an SSH tunnel or a proxy to a live cluster, so a deploy through a forwarded `127.0.0.1:8899` reached that cluster with none of those safeguards (SEC-13).
+
+Before planning, Pina now asks a loopback endpoint for its genesis hash and version. A devnet, testnet, or mainnet-beta genesis hash gets that cluster's safeguards. Surfpool reports the genesis hash of the cluster it forks, but its `getVersion` answer names Surfpool and every transaction it accepts stays local, so it remains local. Any other genesis hash is a local validator. When the initial probe obtains an identity, the plan pins it: Pina asks again just before the deploy starts and stops if the genesis hash or Surfpool answer changed (an unidentified endpoint already requires confirmation and `--allow-mainnet`, without a stored identity to recheck), and publication verification requires the same genesis hash and Surfpool answer after the deploy.
+
+##### User impact
+
+Deploys to `solana-test-validator` or Surfpool work as before. Start the validator before you plan a deploy to it: an endpoint that does not answer is now treated as an unknown cluster, so the plan reports `requires_mainnet_acknowledgement: true` with a warning, and execution needs `--allow-mainnet`. A loopback port that forwards to devnet or testnet now asks for confirmation, and one that forwards to mainnet-beta also needs `--allow-mainnet`.
+
+Add `DeployError::TargetChanged` for a loopback endpoint that answers differently at launch than at planning, and `DeploymentPlan::verify_target_unchanged` to check it. Rust callers that exhaustively match `DeployError` must handle the new variant.
+
+The agent skill's CLI reference describes the new loopback rule.
+
+### Features
+
+#### Support compact instruction data end-to-end
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_cli_, 🟠 _pina_macros_, 🟠 _pina_cli_renderer_, 🟠 _pina_codama_renderer_, 🟠 _pina_codama_renderer_cli_, 🟢 _pina_cpi_renderer_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #773](https://github.com/pina-rs/pina/pull/773)
+
+Add `#[instruction(..., compact)]` across the macro, runtime trait, ABI snapshot, IDL generator, and client/CLI renderers so variable-length instruction payloads (`String<N>`, `Vec<T, N>`) transmit only active bytes with strict exact-length wire validation:
+
+- **`pina` & `pina_macros`**: Add `PinaCompactInstruction` and `#[instruction(..., compact)]` codegen (`HEADER_SIZE`, `MIN_SIZE`, `MAX_SIZE`, `TAIL_ALIGNMENT`, `<FIELD>_CAPACITY`, `projected_bytes`, `try_from_bytes`, `initialize`, `__initialize_zeroed`, `PinaValidate`), rejecting trailing unreferenced wire bytes.
+- **`pina_abi`**: Permit `LayoutKind::Compact` on non-enveloped snapshot instruction contracts (`envelope: false`) while continuing to require fixed layouts on enveloped instruction migrations.
+- **`pina_cli`**: Parse `#[instruction(..., compact)]`, lower single-tail and multi-tail compact layouts into Codama IDL nodes with capacity markers, record compact layout in migration scans, and harden JS/Dart generated codecs.
+- **`pina_codama_renderer`, `pina_cli_renderer`, `@pina-rs/codama-renderer-cli`**: Generate compact `{Ix}InstructionWire`, `{Ix}InstructionPatch`, `{Ix}InstructionRef`, exact-length `from_bytes`, and patch-builder CLI commands.
+- **Examples**: Add `examples/compact_instructions_program` with live Surfpool tests over Transaction v1.
+
+- **Add zero-copy Instructions-sysvar inspection helpers (`with_instruction_at`, `with_preceding_instruction`, `get_instruction_program_id`, `get_preceding_instruction_program_id`) and single-syscall SHA-256 exclusion-hashing helpers (`hash_bytes_excluding`, `hash_instructions_sysvar_excluding`, `hash_instructions_sysvar_excluding_ix_data`, `hash_instructions_sysvar_excluding_current_ix_data`) to `pina::introspection` for companion precompile checks and transaction-wide post-quantum digest binding.** _Packages:_ 🟠 _pina_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #779](https://github.com/pina-rs/pina/pull/779)
+
+#### Add stack-height guards, PDA deploy, and PQ lints
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_cli_, 🟠 _pina_lints_, 🟠 _pina_profile_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #768](https://github.com/pina-rs/pina/pull/768)
+
+Prepare Pina's runtime introspection, profiler, deployment workflow, and static analysis for post-quantum smart accounts and larger cryptographic primitives:
+
+- **`pina`**: Add `TRANSACTION_LEVEL_STACK_HEIGHT`, `get_stack_height()`, `is_top_level_instruction()`, `assert_top_level_instruction()`, and `assert_preceding_instruction_program_id()` to guard Instructions-sysvar authorization against CPI spoofing.
+- **`pina_profile`**: Register `sol_keccak_p1600` (SIMD-0579) in `KNOWN_SYSCALLS` and add `known_syscall_base_cu()` modeling hash and Keccak-p1600 syscall base CU costs.
+- **`pina_cli`**: Support bare base58 public key upgrade authorities (such as off-curve PDA multisigs) with `--buffer-only` staging (`solana program write-buffer` + `set-buffer-authority` handoff) and warn on mainnet/unknown targets when the upgrade authority is an on-curve Ed25519 key.
+- **`pina_lints` & `pina_cli` catalog**: Add `require_stack_height_for_sysvar_auth`, `warn_large_zc_stack_copy`, and `warn_on_curve_signer_assumption` with UI tests and synchronized lint catalog/reference entries.
+
+#### Add opt-in quantum primitives and PQ vault example
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_skill_, 🟢 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #771](https://github.com/pina-rs/pina/pull/771)
+
+Add strictly opt-in post-quantum primitives behind feature flags with zero overhead for non-quantum builds, plus flagship examples and updated documentation:
+
+- **`pina`**: Add opt-in `pina::quantum` module behind the `quantum` feature and verifier sub-features (`quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, `quantum-mldsa`) covering domain-separated identity commitments (`SignatureScheme`, `hash_identity`, `assert_identity_commitment`, `domain_digest`), `> 10 KiB` staged account allocation/growth (`CreateStagedProgramAccount`, `GrowStagedProgramAccount`, `aligned_subslice`/`aligned_subslice_mut`, `assert_staged_ready`), stateful OTS/XMSS monotonic leaf & non-closable guards, and `keccak_p1600`/`keccak_f1600`.
+- **`examples/quantum_vault_program`**: Showcase Winternitz OTS, stateful 256-leaf XMSS, and stateless FIPS 204 ML-DSA-44 with staged `> 20 KiB` prepared verifying keys over Transaction v1, with generated clients and live Surfpool tests.
+- **`examples/privacy_pool_program`**: Add host-only (`prover` feature) hybrid X25519 + NIST FIPS 203 ML-KEM-768 note encryption with zero SBF binary impact.
+- **`pina_skill` & `pina_cli` docs**: Document Transaction v1 defaults, compact instructions, opt-in `quantum` features, and PDA upgrade authority / `--buffer-only` deployment workflows.
+
+#### Adopt SIMD-0449 direct pointers and Surfpool v1.8.0
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_cli_, 🟠 _pina_macros_, 🟠 _pina_test_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #759](https://github.com/pina-rs/pina/pull/759)
+
+Switch Pina's default entrypoint macros (`nostd_entrypoint!`, `nostd_entrypoint_alloc!`, and `dispatch_entrypoint!`) to consume the SIMD-0321 `r2` instruction-data pointer and the SIMD-0449 trailing account-pointer table (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`), eliminating serialized account-record walking and stack account arrays across all examples and newly initialized projects, while providing legacy fallbacks (`nostd_entrypoint_legacy!`, `nostd_entrypoint_alloc_legacy!`, and `dispatch_entrypoint_legacy!`) for pre-SIMD-0449 runtimes.
+
+- `nostd_entrypoint!` and `nostd_entrypoint_alloc!` slice `&mut [AccountView]` directly from the aligned pointer table after `program_id` (peeling the common 1–2 account `RuntimeAccount::padding` initialization when `account-resize` is enabled, and keeping the 2-argument `(process, max)` form accepted for source compatibility), freeing up to 2,040 bytes of SBF stack space compared with the legacy 255-slot array.
+- `#[discriminator(entrypoint)]` generates `__dispatch_direct` backing `dispatch_entrypoint!`, with specialized `SLOTS == 0` / `SLOTS == 1` fast paths, hoisted `ResolvedDirectInput` for multi-route routers, fused inline resize + writability/monotonicity validation for `SLOTS <= 4` (or `!account-resize`), and `scan_direct_dup_flags` separating read-only duplicates from writable duplicates so omitted optional-account sentinels stay on the linear fast path while preserving exact writability-before-duplicate and account-count error precedence.
+- Add `nostd_entrypoint_legacy!`, `nostd_entrypoint_alloc_legacy!`, and `dispatch_entrypoint_legacy!` preserving the pre-SIMD-0449 record-walking entrypoints for programs targeting runtimes where SIMD-0449 is inactive.
+- Update Surfpool to `v1.8.0` across `devenv.lock`, `pina_test`, `pina_cli`, CI tool installation, and Surfpool test harnesses, automatically enabling `--feature ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK` across Surfpool runs (`pina_test`, `pina dev`, `pina rehearse`, and JS/TS Surfpool suites) and configuring ephemeral `--tpu-quic-port 0` on Surfpool 1.8+ forks.
+- Add unit, property, 3-way adversarial aliasing parity, Miri Tree Borrows, Kani bit-precise equivalence proofs, and Mollusk SBPF v3 integration tests covering all six default and legacy entrypoint macros.
+
+#### Add SIMD-0512 SHA-512, Ed25519, and CLI V1 Support
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_cli_, 🟠 _pina_test_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #765](https://github.com/pina-rs/pina/pull/765)
+
+- Add opt-in `sha512` (SIMD-0512 `sol_sha512`) and strict `ed25519` (`sol_sha512` + `sol_curve_multiscalar_mul`) modules to `pina` with zero extra SBF dependencies and zero heap allocation.
+- Activate SIMD-0512 (`s512oDwgx8hjMnaQjXfqqrZroVj4HvC6TkN3iSSWXCh`) by default in `pina_test`, `pina dev`, and `pina rehearse`, and add Transaction V1 (SIMD-0385) decoding and RPC support to `pina rehearse` and `pina explain`.
+- Add off-chain Ed25519 batch approval instructions (`ProposalApproveSigned` in `multisig_program` and `ApproveDisclosureSigned` in `privacy_pool_program`) exercised over Transaction V1 against Surfpool 1.8.0.
+
+- **Add `pina spec` for Spec Cards and verifier skeletons.** Add `pina spec` (`markdown`, `kani`, `qedoverlay`, `cvlr`, `json`) to generate reviewable Spec Cards and verifier skeletons with exact PinaPod field offsets, PDA seeds, constraints, and write-lock hotspots while leaving economic invariants as explicit `TODO(human)` markers. _Packages:_ 🟠 _pina_cli_, ⚪ _pina_skill_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #756](https://github.com/pina-rs/pina/pull/756)
+- **Add governance `BPFLoaderUpgradeable::Upgrade` proposal payload output (`upgrade_proposal`) to `pina deploy --buffer-only`, add `pina deploy --immutable` (`--final` authority revocation with publication verification), surface on-curve Ed25519 upgrade-authority and Ed25519-PoKoS seedless/MPC custody advisories in `pina verify` and `pina deploy`, and add post-build and `pina doctor` ELF inspection warning on unresolved dynamic `sol_*` syscall relocations under SBPF v3 (SIMD-0178).** _Packages:_ 🟠 _pina_cli_, 🟠 _pina_profile_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #781](https://github.com/pina-rs/pina/pull/781)
+- **Lower `PodVec<u8, N, PFX>` / `Vec<u8, N>` fields to `sizePrefixTypeNode(bytesTypeNode)` so generated TypeScript and Dart clients emit native `ReadonlyUint8Array` / `Uint8List` codecs instead of per-element `Array<number>` / `List<int>` codecs, and support `@<path>`, `base64:`, `hex:`/`0x`, and base58 byte argument inputs across generated Rust, TypeScript, and Dart CLIs.** _Packages:_ 🟠 _pina_cli_, 🟠 _pina_cli_renderer_, 🟠 _pina_codama_renderer_, 🟠 _pina_cpi_renderer_, 🟠 _pina_codama_renderer_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #778](https://github.com/pina-rs/pina/pull/778)
+- **Default generated Dart CLIs and clients to Transaction v1.** Upgrade generated Dart clients and CLIs to require `solana_kit_* >=0.11.2 <1.0.0`, default generated Dart CLI commands to SIMD-0385 Transaction v1 (4,096-byte wire envelope with inline `V1TransactionConfig` resource limits and explicit `base64` submission), add `--tx-version v1|v0|legacy` fallback, and emit `get<Program>V1TransactionConfig` helpers in Dart `compute_units.dart` modules. _Packages:_ 🟠 _pina_cli_, 🟠 _pina_codama_renderer_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #777](https://github.com/pina-rs/pina/pull/777)
+
+#### Export logical PC traces for sBPF bytecode verifiers
+
+_Packages:_ 🟠 _pina_cli_, 🟠 _pina_profile_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #755](https://github.com/pina-rs/pina/pull/755)
+
+- Add `LogicalPcMap`, `logical_pcs`, and `format_pcs` to `pina_profile::trace` to convert raw Mollusk 8-byte slot PCs into logical instruction indices (collapsing two-slot `lddw` instructions) and emit `.pcs` trace files.
+- Add `--export-pcs <DIR>` to `pina profile trace`, writing `<program>_<path>.pcs` files and a versioned `manifest.json` compatible with external sBPF v3 bytecode verifiers such as `qedsvm`.
+- Add `scripts/verify-bytecode-proofs.ts`, Mollusk register-tracing tests for `transfer_sol_program`, and Spec Card documentation for verified Lean 4 sBPF v3 bytecode proofs on `transfer_sol_program::DirectTransfer` and `prop_amm_program::{Update, RotateAuthority}`.
+
+#### Add native RPC verify check and shrink CLI binary
+
+_Packages:_ 🟠 _pina_cli_, 🟢 _pina_codama_renderer_, 🟢 _pina_cpi_renderer_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #761](https://github.com/pina-rs/pina/pull/761)
+
+- Route `pina verify check` natively over JSON-RPC without requiring an external `solana-verify` binary, supporting BPF Loader v2, Upgradeable BPF Loader v3 (`Program`/`ProgramData` and pre-deploy `--buffer` accounts), Loader v4, SBPF ELF64 inspection, and structured `--json` output (keeping `--solana-verify` as an explicit legacy escape hatch).
+- Adopt Solana's canonical `mainnet` cluster name and `https://api.mainnet.solana.com` endpoint across `pina_cli` while continuing to accept `mainnet-beta` as a backwards-compatible alias.
+- Shrink the `pina` CLI release binary by over 1.5 MiB (-7.2% unstripped / -6.3% stripped) by replacing heavy `comfy-table`, `termimad`, `http`, and `solana-pubkey` dependencies in the CLI/renderers with lightweight helpers and eliminating duplicate Codama `RootNode` serde monomorphizations.
+
+- **Add `deny_closing_stateful_pq_account` and `warn_unversioned_ec_signature_verify` post-quantum security lints, extend `require_stack_height_for_sysvar_auth` to cover the new `pina::introspection` inspection and exclusion-hashing helpers, and add Security Lesson 13 (`security/13-quantum-key-exposure/`) covering stateful PQ leaf replay and off-curve authority readiness.** _Packages:_ 🟠 _pina_cli_, 🟠 _pina_lints_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #780](https://github.com/pina-rs/pina/pull/780)
+
+#### Default clients, CLIs, and pina_test to Transaction v1
+
+_Packages:_ 🟠 _pina_cli_, 🟠 _pina_cli_renderer_, 🟠 _pina_codama_renderer_, 🟠 _pina_test_, 🟠 _pina_codama_renderer_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #766](https://github.com/pina-rs/pina/pull/766)
+
+Adopt SIMD-0385 Transaction v1 (4,096-byte packet envelope with inline transaction config headers) as the default across the client, CLI, and test ecosystem:
+
+- **`pina_test`**: Default `ProgramTest` to `TransactionFormat::V1` (`V1TransactionBudget::default()`), adding `with_transaction_format`, `send_instructions_v1`, and `simulate_instructions` while keeping legacy fallback available.
+- **`pina_cli`**: Validate SIMD-0385 Transaction v1 wire headers (`0x81`, 4,096 B cap, config mask, packed instruction headers) in `verification.rs` and emit `get<Program>V1TransactionConfig` plus Transaction v1 budget constants in generated TypeScript `computeUnits.ts`.
+- **`pina_codama_renderer`**: Emit `DEFAULT_V1_COMPUTE_UNIT_LIMIT`, `DEFAULT_V1_LOADED_ACCOUNTS_DATA_SIZE_LIMIT`, `V1TransactionBudget`, and `v1_transaction_budget` in generated Rust client root modules.
+- **`pina_cli_renderer`**: Default generated Rust CLIs to Transaction v1 (`--tx-version v1|legacy`) with a zero-extra-dependency v1 wire encoder and inline compute budget configuration.
+- **`@pina-rs/codama-renderer-cli`**: Default generated TypeScript CLIs to Transaction v1 (`version: 1`, `setTransactionMessageConfig`, `--tx-version v1|v0`, `@solana/kit ^8.6.0`).
+
+#### Add native hermetic SBF verified builder
+
+_Packages:_ 🟠 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #763](https://github.com/pina-rs/pina/pull/763)
+
+`pina build --verify` now uses Pina's native two-phase air-gapped container builder by default (with `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, content-addressed host `cargo vendor --locked` caching, and SHA-256-pinned `anza-xyz/platform-tools` releases up to `v1.58` / Rust `1.95.0` / Agave `4.4.2`), emitting in-toto v1 / v2 verified build records with Pina-free reproduction steps (`requiresPina: false`). Legacy `solana-verify 0.5.2` remains available via `--solana-verify`.
+
+Added `pina verify toolchains` to inspect the built-in or Day-0 `--catalog` SBF toolchain catalog, and `[verify]` configuration support in `pina.toml`.
+
+- **Add native on-chain verification anchoring and HTTP client.** Make native Rust on-chain verification anchoring and direct HTTP remote verification the default for `pina verify record` (writing compact zlib-compressed `pina-verify` witnesses to Solana's Program Metadata Program with separate `--payer`, `--priority-fee`, `--non-canonical`, Squads `--export`, and `--compat otter-verify` support), `pina verify submit`, and `pina verify status`. Operators can still opt into the legacy external `solana-verify` 0.5.2 workflow with `--solana-verify <COMMAND>`. _Packages:_ 🟠 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #764](https://github.com/pina-rs/pina/pull/764)
+- **Add multidimensional `pina verify program` engine.** Add `pina verify program` to independently evaluate bytecode, upgrade authority, on-chain and external provenance, decoupled toolchain pins, static build-time attack surface, and hermetic reproducibility. Emits strict `SemVer` `verdict.v1` JSON with Pina-free reproduction steps and optional Ed25519 DSSE-signed SLSA v1.0 Verification Summary Attestations (`--emit-vsa` / `--sign-vsa`). _Packages:_ 🟠 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #772](https://github.com/pina-rs/pina/pull/772)
+- **Add versioned verification schemas and build-time audit.** Add `pina verify schema` with embedded Draft 2020-12 JSON Schemas and strict `SemVer` fail-closed major compatibility for `verdict` (`1.0.0`), `build-record` (`2.0.0`), `toolchain-catalog` (`1.0.0`), and `build-audit` (`1.0.0`). Add `pina verify audit-build` to statically inventory `build.rs` scripts (with SHA-256 digests), `proc-macro` crates, non-registry dependencies, and workspace `[patch]` overrides without executing any build code. _Packages:_ 🟠 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #762](https://github.com/pina-rs/pina/pull/762)
+
+### Fixes
+
+- **Silence `unused_variables` in `pina::quantum::verify_by_scheme` when `--no-default-features --features quantum` is built without verifier sub-features, add `examples/falcon_vault_program` showcasing single-allocation Falcon-512 prepared keys, `hash_instructions_sysvar_excluding_current_ix_data`, and proof-scheme agility over Transaction v1, add off-curve PDA-signer and `ProtectedAccount` self-CPI coverage in `examples/multisig_program`'s Surfpool suite, and refresh `packages/pina__skill` and `crates/pina_cli/skill` for all post-quantum CLI, codegen, introspection, and lint features.** _Packages:_ 🟢 _pina_, 🟢 _pina_cli_, 🟢 _pina_skill_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #782](https://github.com/pina-rs/pina/pull/782)
+- **Escape Keccak-p[1600] and Keccak-f[1600] brackets in rustdoc.** Wrap `Keccak-p[1600]` and `Keccak-f[1600]` notation in backticks in `pina::quantum` doc comments so `cargo doc` with `-D warnings` succeeds without unresolved intra-doc link errors. _Packages:_ 🟢 _pina_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #776](https://github.com/pina-rs/pina/pull/776)
+
+#### Optimize SBF codegen and refresh framework benchmarks
+
+_Packages:_ 🟢 _pina_, 🟢 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #750](https://github.com/pina-rs/pina/pull/750)
+
+- Optimize `pina` and `pina_macros` SBF codegen across all program sizes without weakening default security checks:
+  - Return `u64` SVM status codes directly from `#[discriminator(entrypoint)]` routers (`DispatchReturn`, `__result_to_u64`, `__error_to_u64`, `program_error_to_u64_outlined`, and `parse_exact_accounts_shared`) with inline constant-folded error codes for `<= 4`-route programs and a single cold shared converter for larger routers.
+  - Peel slot 0 in `walk_accounts`, eliminate redundant register copies in `deserialize_input`, coalesce `[Immutable+, Mutable]` cursor length checks via `AccountsCursor::__require_len`, and add inlined PDA account loaders (`__load_account_inlined`, `__load_account_mut_inlined`) so LLVM folds redundant checks after prechecked dispatch routes without regressing large non-PDA handlers.
+  - Skip the redundant pre-CPI `sol_sha256` syscall during `create_program_account` when the SVM runtime enforces off-curve PDA derivation (`!account.is_signer()` and no extra signers) while falling back to pre-CPI `is_derived_address` whenever `account.is_signer()` is true so attacker-signed keypairs are rejected with `ProgramError::InvalidSeeds` and pre-signed test fixtures remain compatible.
+  - Tighten `invoke_system_cpi` to a register-only 5-argument ABI, share SIMD-0312 (`CreateAccountAllowPrefund`) CPI setup across multi-PDA creation sites, inline builtin `ProgramError` encoding, and specialize compact SBF PDA prefix verification (`pda_sbf`) for 2- and 3-seed PDA shapes.
+- Expand the framework comparison benchmark suite to 4 program sizes (`hello`, `counter`, `vault`, `treasury`) across 5 frameworks (Pina, Pinocchio `0.12.0`, Quasar `5d6adbb`, Anchor v2 `2.0.0-rc.4`, Anchor v1 `1.2.2`) and refresh the published comparison tables and size documentation.
+
+#### Upgrade pinapod to 0.4.11
+
+_Packages:_ 🟢 _pina_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #742](https://github.com/pina-rs/pina/pull/742)
+
+Bump the workspace `pinapod` dependency from 0.4.10 to 0.4.11 and refresh the root, `pina_fuzz`, `pina_fuzz/fuzz`, and framework-comparison lock files.
+
+`validate_storage_len` now derives the compact tail length with wrapping arithmetic and rejects a layout whose `MAX_SIZE` is below its `MIN_SIZE` instead of subtracting past zero, so an adversarial or buggy layout reports `InvalidLength` rather than wrapping. The derive emits a single-pass `validate_with_len` (and a matching `preflight_lens` for patches) that returns the encoded length it validated, replacing the second header decode that `current_encoded_len` performed. The generated internal helper traits are named `__PinaPodRefInternal` and `__PinaPodPatchInternal`, so a schema field called `preflight_lens` or `validate_with_len` can no longer collide with them, and the unchecked writer constructor became `new_unchecked_with_len` so a writer cannot re-derive a length it was already given.
+
+The hot validation, commit, and accessor methods are now `#[inline]`/`#[inline(always)]`, and commit copies staged edits with `copy_nonoverlapping` and zeroes only the retired tail. No wire format, feature set, or public Pina API changes: the only source-visible difference is the refreshed `tests/expand/pda.expanded.rs`, which shows the new generated shape. Generated validation does one pass instead of two, so CI's compute-unit benchmarks measure the actual cost of the release rather than reporting a stale baseline.
+
+#### Emit SBPF v3 programs explicitly
+
+_Packages:_ ⚪ _pina_, ⚪ _pina_profile_, 🟢 _pina_cli_, ⚪ _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #751](https://github.com/pina-rs/pina/pull/751)
+
+`pina build`, the example aliases, and the CI build scripts pass `--arch v3` to `cargo-build-sbf`. Drivers older than 4.4 otherwise default to SBPF v0, which SIMD-0500 rejects for new deploys and upgrades. `pina doctor` requires cargo-build-sbf 4.4 or newer, warns when an older driver still accepts `--arch v3`, and fails when it does not. Profiling looks for the unstripped linker output under `sbpfv3-solana-solana`, which is the target directory `--arch v3` uses.
+
+`pina build --verify` and `pina verify` pin `solana-verify` 0.5.2 and pass `--cargo-build-sbf-args=--arch v3`. 0.5.2 is the first release whose Docker image map includes Solana 4.3.0. The workspace pin is `[workspace.metadata.cli] solana = "4.3.0"` on the Git root Solana Verify mounts. New scaffolds record the same version under `[package.metadata.cli]` and do not add a `[workspace]` table; that package table does not select the image.
+
+#### Unify transfer math with Kani proofs and add Spec Cards
+
+_Packages:_ 🟢 _pina_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #753](https://github.com/pina-rs/pina/pull/753)
+
+Route `LamportTransfer::send_owned` (`send_lamports_after_owner_check`) directly through `checked_send_balances` so the Kani-proved balance arithmetic is the exact code compiled on-chain instead of a test/kani-only duplicate.
+
+Add structured Spec Cards under `docs/src/specs/` for core framework invariants and the `counter_program`, `transfer_sol_program`, and `escrow_program` examples, update ADR 0006 to codify Kani, fuzzing, mutation testing, Spec Cards, and bytecode verification layers, and expand `test:kani:quick` (with `token` and `validation` features enabled) to prove if-and-only-if predicates for every `AccountInfoValidation` guard, full `send_owned` / `close_with_recipient` / `close_account_zeroed` conservation and zeroing, `token::verified` reconciliation, PDA seed limits, and declarative `#[pina(validate(...))]` rules.
+
+- **Preserve event discriminator guard boundaries.** Rewrite each generated event discriminator guard independently so that an incomplete guard cannot consume the next guard. Preserve guard offsets and already encoded discriminators. _Packages:_ 🟢 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #748](https://github.com/pina-rs/pina/pull/748)
+- **Fix SBF builder Rust base image and cache symlink.** Bump the SBF builder stage-1 Rust image to `rust:1.100-slim-bookworm` so `cargo-build-sbf v4.5.0` compiles cleanly, symlink `/opt/solana/platform-tools` into `$HOME/.cache/solana` for `cargo-build-sbf <= 4.4.0` offline compatibility, and add `Cargo.lock` plus host UID mapping to the `sbf-builder` determinism workflow. _Packages:_ 🟢 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #774](https://github.com/pina-rs/pina/pull/774)
+- **Fix JS program plugin brace offset and mutant coverage.** Fix an off-by-one slice offset in `patch_js_program_plugin` that swallowed the character immediately following `instructions: {`, and add focused unit tests covering single- and double-quoted generated imports, retained instructions, empty instruction maps, and repeat-call idempotency. _Packages:_ 🟢 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #735](https://github.com/pina-rs/pina/pull/735)
+
+#### Harden CLI containment, verification, and mutation coverage
+
+_Packages:_ 🟢 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #733](https://github.com/pina-rs/pina/pull/733)
+
+Fix containment escapes in `pina_cli` where repository-controlled Cargo configurations in enclosing Git superprojects/submodules, enclosing Cargo workspaces (including under `git init ~`), unpacked non-Git archives, in-tree `include` directives on the fast discovery path, and symlinked or aliased in-tree `CARGO_HOME` directories could redirect build outputs outside the repository. Match Cargo's `config`-before-`config.toml` precedence for out-of-tree operator configs, fix a wire-offset bug in `validate_transaction_wire` that skipped advancing past instruction `program_id_index`, share regular-file/reparse-point validation across CLI modules via `path_security::is_plain_file`, replace `verification::read_bounded`'s manual read loop with `Read::take` + `io::copy`, add focused behavioral tests covering all remaining nightly mutation survivors across `migrations`, `path_security`, `profile_trace`, `project`, `verification`, and `workflow`, and make `mutants-pr` fail when PR diffs introduce surviving mutants or timeouts.
+
+- **Refine `pina spec` sizing, PDA checks, and Unix stdout paths.** Preserve raw non-UTF-8 Unix `--output` path bytes on stdout in `pina spec`, resolve `PinaPod` enum sizes recursively inside fixed-size containers such as `[Status; 4]`, treat compact account dynamic tails as variable-size rather than full capacity, and require `is_pda` before asserting enforced PDA seed checks. _Packages:_ 🟢 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #757](https://github.com/pina-rs/pina/pull/757)
+- **Keep the Surfnet supervisor out of Surfpool's log.** Send the supervisor's own output to `/dev/null` once Surfpool owns the log and reap the lifeline watcher, so a shell `Killed:` job notice can no longer be appended to an early-exit diagnostic. _Packages:_ 🟢 _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #744](https://github.com/pina-rs/pina/pull/744)
+- **Update verified-build docs, agent skill, and CI tooling.** Update the bundled CLI templates, `pina_skill` agent reference, mdBook CLI guides, and open `pina-verify/v1` specification for Pina's native air-gapped verified builds, Program Metadata Program anchoring, multidimensional trust verdicts, and canonical `mainnet` naming, alongside the GHCR SBF builder workflow and reusable `verify-program` GitHub Action. _Packages:_ 🟢 _pina_cli_, 🟢 _pina_skill_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #770](https://github.com/pina-rs/pina/pull/770)
+- **Clamp SBF instruction ranges.** The profiler clamps each byte range to the available `.text` section before counting complete SBF instructions, even when the requested end offset overflows. _Packages:_ 🟢 _pina_profile_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #737](https://github.com/pina-rs/pina/pull/737) · _Related issues:_ [#641](https://github.com/pina-rs/pina/issues/641)
+
+### Notes
+
+#### Add entrypoint Kani proofs and stateful property tests
+
+_Packages:_ ⚪ _pina_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #754](https://github.com/pina-rs/pina/pull/754)
+
+Add LEMMA-style `entrypoint_checks` Kani harnesses in `crates/pina/src/verification/entrypoint.rs` proving end-to-end instruction dispatch, account validation, checked state updates, lamport conservation, and zeroed close across symbolic inputs.
+
+Add stateful property-based tests in `crates/pina/tests/prop_stateful.rs` covering multi-step lamport transfer/close sequences, `token::verified` reconciliation, and declarative validation lifecycles. Verification-only; no runtime behavior or version bump.
+
+- **Pin the 64-slot clamp in opt-mut aliasing tests.** Add adversarial regression tests and host benchmark coverage pinning the 64-slot clamp in `validate_opt_mut_aliasing_64` against `wrapping_shl` wrap-around on slices with 65 or more accounts. Test-only; no version bump. _Packages:_ ⚪ _pina_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #731](https://github.com/pina-rs/pina/pull/731)
+
+#### Exercise generated TypeScript migration checks
+
+_Packages:_ ⚪ _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #748](https://github.com/pina-rs/pina/pull/748)
+
+Run the generated account migration predicates against supported discriminator and version widths, including sliced byte arrays, truncated headers, and versions with high bytes set.
+
+- **Cover generated JavaScript event decoder selection.** Verify that generated event decoders use the encoder width from their matching IDL event and that the pass skips other files. _Packages:_ ⚪ _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #748](https://github.com/pina-rs/pina/pull/748)
+
+#### Exercise generated TypeScript client contracts
+
+_Packages:_ ⚪ _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #736](https://github.com/pina-rs/pina/pull/736) · _Related issues:_ [#641](https://github.com/pina-rs/pina/issues/641)
+
+Check the reserved migration instruction's account types, roles, and optional slots, and verify event parsing at the boundary between a multibyte discriminator and the version field.
+
+- **Verify Dart fixed-layout sizing.** Cover fixed collection strides, enum links, and the cases where a Dart client must omit a fixed validation layout. _Packages:_ ⚪ _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #738](https://github.com/pina-rs/pina/pull/738)
+- **Cover capacity marker cleanup in TypeScript clients.** Verify that the generated client removes capacity marker modules and re-exports, preserves public exports and unrelated files, and keeps an empty barrel importable. _Packages:_ ⚪ _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #741](https://github.com/pina-rs/pina/pull/741) · _Related issues:_ [#641](https://github.com/pina-rs/pina/issues/641)
+- **Cover generated JavaScript codec source selection.** Test source selection for generated account, instruction, type, and event modules, including directory and TypeScript extension boundaries. _Packages:_ ⚪ _pina_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #736](https://github.com/pina-rs/pina/pull/736) · _Related issues:_ [#641](https://github.com/pina-rs/pina/issues/641)
+- **Keep comparison and caller-chain traversal finite.** The comparison parser consumes tokens from its input iterator, and the profiler records each new caller link’s index before insertion. Mutation tests can exercise both paths without stalling on a token or following a link back to itself. _Packages:_ ⚪ _pina_macros_, ⚪ _pina_profile_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #749](https://github.com/pina-rs/pina/pull/749)
+
 ## [0.25.1](https://github.com/pina-rs/pina/releases/tag/v0.25.1) (2026-11-27)
 
 Grouped release for `core`.
