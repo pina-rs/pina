@@ -162,8 +162,7 @@ const Map<int, String> _privacyPoolProgramErrorMessages = {
       'The required Custom Ring policy co-signer did not sign.',
   privacyPoolProgramErrorInvalidAssetVault:
       'The token account or mint does not match the registered asset vault.',
-  privacyPoolProgramErrorInvalidSignature:
-      'An off-chain Ed25519 custodian approval signature is missing, malformed,',
+  privacyPoolProgramErrorInvalidSignature: 'An off-chain Ed25519 custodian approval signature is missing, malformed,',
 };
 
 /// Get the error message for a PrivacyPoolProgram program error code.

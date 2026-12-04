@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/compact_accounts_program.dart';
 
 final class ResizeCommand extends Command<void> {
@@ -15,8 +16,7 @@ final class ResizeCommand extends Command<void> {
       ..addOption(
         'entry_count',
         mandatory: true,
-        help:
-            "New logical length. Growth appends each new entry's index as its value.",
+        help: "New logical length. Growth appends each new entry's index as its value.",
       )
       ..addOption(
         'marker_count',

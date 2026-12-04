@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/profile_program.dart';
 
 final class InitializeCommand extends Command<void> {
@@ -22,8 +23,7 @@ final class InitializeCommand extends Command<void> {
       ..addOption(
         'profile',
         mandatory: false,
-        help:
-            "The profile PDA account (must be empty — not yet created) [default: derived]",
+        help: "The profile PDA account (must be empty — not yet created) [default: derived]",
       );
   }
 

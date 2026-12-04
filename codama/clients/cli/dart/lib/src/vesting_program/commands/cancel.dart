@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/vesting_program.dart';
 
 final class CancelCommand extends Command<void> {
@@ -28,14 +29,12 @@ final class CancelCommand extends Command<void> {
       ..addOption(
         'clock',
         mandatory: true,
-        help:
-            "Clock for the vested-entitlement settlement: cancellation must not",
+        help: "Clock for the vested-entitlement settlement: cancellation must not",
       )
       ..addOption(
         'beneficiary_ata',
         mandatory: true,
-        help:
-            "The beneficiary's ATA: the vested-but-unclaimed amount settles here",
+        help: "The beneficiary's ATA: the vested-but-unclaimed amount settles here",
       );
   }
 

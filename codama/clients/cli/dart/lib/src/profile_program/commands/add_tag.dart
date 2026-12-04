@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/profile_program.dart';
 
 final class AddTagCommand extends Command<void> {
@@ -14,8 +15,7 @@ final class AddTagCommand extends Command<void> {
       ..addOption(
         'profile',
         mandatory: false,
-        help:
-            "The profile PDA account (must already exist and be writable) [default: derived]",
+        help: "The profile PDA account (must already exist and be writable) [default: derived]",
       );
   }
 

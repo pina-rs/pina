@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:pina_cli_apps/src/compute_budget.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
+import 'package:solana_kit_transaction_messages/solana_kit_transaction_messages.dart';
+import 'package:solana_kit_transactions/solana_kit_transactions.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -19,29 +21,123 @@ void main() {
   );
 
   group('budgetedTransactionMessage', () {
-    test('prepends exactly one limit instruction', () {
+    test('defaults to Transaction v1 with inline resource config', () {
       final message = budgetedTransactionMessage(
         feePayer: payer,
         instructions: [instruction],
         computeUnitLimit: 800,
       );
 
-      expect(message.instructions, hasLength(2));
+      expect(message.version, TransactionVersion.v1);
+      expect(message.instructions, [instruction]);
+      expect(message.config?.computeUnitLimit, 800);
       expect(
-        message.instructions.first.programAddress,
-        const Address('ComputeBudget111111111111111111111111111111'),
+        message.config?.loadedAccountsDataSizeLimit,
+        defaultV1LoadedAccountsDataSizeLimit,
       );
-      expect(message.instructions.first.data, [2, 0x20, 0x03, 0, 0]);
-      expect(message.instructions.last, instruction);
     });
 
-    test('sends the instructions alone without a limit', () {
+    test('fills default v1 resource limits when no limit is given', () {
       final message = budgetedTransactionMessage(
         feePayer: payer,
         instructions: [instruction],
       );
 
+      expect(message.version, TransactionVersion.v1);
       expect(message.instructions, [instruction]);
+      expect(message.config?.computeUnitLimit, defaultV1ComputeUnitLimit);
+      expect(
+        message.config?.loadedAccountsDataSizeLimit,
+        defaultV1LoadedAccountsDataSizeLimit,
+      );
+    });
+
+    test('encodes oversized v1 payloads beyond legacy 1,232-byte cap', () {
+      final largeInstruction = Instruction(
+        programAddress: const Address(
+          'So11111111111111111111111111111111111111112',
+        ),
+        data: Uint8List(1600)..fillRange(0, 1600, 0x41),
+      );
+      final message = setTransactionMessageLifetimeUsingBlockhash(
+        BlockhashLifetimeConstraint(
+          blockhash: '11111111111111111111111111111111',
+          lastValidBlockHeight: BigInt.from(100),
+        ),
+        budgetedTransactionMessage(
+          feePayer: payer,
+          instructions: [largeInstruction],
+          computeUnitLimit: 250000,
+        ),
+      );
+      final compiled = compileTransactionMessage(message);
+      final messageBytes = getCompiledTransactionMessageEncoder().encode(
+        compiled,
+      );
+      final wire = getTransactionEncoder().encode(
+        Transaction(messageBytes: messageBytes, signatures: {payer: null}),
+      );
+
+      expect(wire.first, 0x81);
+      expect(wire.length, greaterThan(legacyTransactionSizeLimit));
+      expect(wire.length, lessThanOrEqualTo(v1TransactionSizeLimit));
+
+      final decoded = getTransactionDecoder().decode(wire);
+      expect(decoded.messageBytes, messageBytes);
+    });
+
+    test('prepends exactly one limit instruction on legacy and v0', () {
+      for (final version in [
+        TransactionVersion.v0,
+        TransactionVersion.legacy,
+      ]) {
+        final message = budgetedTransactionMessage(
+          feePayer: payer,
+          instructions: [instruction],
+          computeUnitLimit: 800,
+          version: version,
+        );
+
+        expect(message.version, version);
+        expect(message.instructions, hasLength(2));
+        expect(
+          message.instructions.first.programAddress,
+          const Address('ComputeBudget111111111111111111111111111111'),
+        );
+        expect(message.instructions.first.data, [2, 0x20, 0x03, 0, 0]);
+        expect(message.instructions.last, instruction);
+      }
+    });
+
+    test('sends legacy instructions alone without a limit', () {
+      final message = budgetedTransactionMessage(
+        feePayer: payer,
+        instructions: [instruction],
+        version: TransactionVersion.legacy,
+      );
+
+      expect(message.instructions, [instruction]);
+    });
+  });
+
+  group('parseTransactionVersion', () {
+    test('defaults to v1 and parses supported versions', () {
+      expect(parseTransactionVersion(null), TransactionVersion.v1);
+      expect(parseTransactionVersion('v1'), TransactionVersion.v1);
+      expect(parseTransactionVersion('1'), TransactionVersion.v1);
+      expect(parseTransactionVersion('v0'), TransactionVersion.v0);
+      expect(parseTransactionVersion('0'), TransactionVersion.v0);
+      expect(parseTransactionVersion('legacy'), TransactionVersion.legacy);
+    });
+
+    test('rejects unsupported transaction versions', () {
+      for (final value in ['v2', '2', 'foo', '']) {
+        expect(
+          () => parseTransactionVersion(value),
+          throwsFormatException,
+          reason: value,
+        );
+      }
     });
   });
 

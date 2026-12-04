@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/counter_program.dart';
 
 final class IncrementCommand extends Command<void> {
@@ -12,8 +13,7 @@ final class IncrementCommand extends Command<void> {
     argParser..addOption(
       'counter',
       mandatory: false,
-      help:
-          "The counter PDA account (must already exist and be writable) [default: derived]",
+      help: "The counter PDA account (must already exist and be writable) [default: derived]",
     );
   }
 

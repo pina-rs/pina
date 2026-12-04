@@ -15,8 +15,7 @@ const int compactInstructionsProgramErrorStaleRevision = 0x1bbd; // 7101
 const Map<int, String> _compactInstructionsProgramErrorMessages = {
   compactInstructionsProgramErrorAuthorityMismatch:
       'The signer does not match the board\'s recorded authority.',
-  compactInstructionsProgramErrorStaleRevision:
-      'The instruction\'s expected revision did not match the board\'s revision.',
+  compactInstructionsProgramErrorStaleRevision: 'The instruction\'s expected revision did not match the board\'s revision.',
 };
 
 /// Get the error message for a CompactInstructionsProgram program error code.

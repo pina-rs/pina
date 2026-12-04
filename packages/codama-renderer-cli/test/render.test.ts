@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
+import { renderDart } from "../src/dart.ts";
 import { extractCliModel } from "../src/model.ts";
 import { renderTypeScript } from "../src/typescript.ts";
 
@@ -234,5 +235,38 @@ describe("renderTypeScript", () => {
 		const context = files.get("src/context.ts")!;
 		expect(context).toContain("endpointIsSecure");
 		expect(context).toContain('pubkey("--program-id", options.programId)');
+	});
+});
+
+describe("renderDart", () => {
+	it("defaults generated Dart CLIs to Transaction v1 with --tx-version fallback", () => {
+		const root = JSON.parse(
+			readFileSync(join(idls, "counter_program.json"), "utf8"),
+		);
+		const files = renderDart(extractCliModel(root), {
+			packageName: "pina_cli_apps",
+			clientBarrel: "package:pina_codama_clients/counter_program.dart",
+		});
+
+		const budget = files.get("lib/src/compute_budget.dart")!;
+		expect(budget).toContain(
+			"TransactionVersion version = TransactionVersion.v1",
+		);
+		expect(budget).toContain("setTransactionMessageConfig");
+		expect(budget).toContain("V1TransactionConfig");
+		expect(budget).toContain("parseTransactionVersion");
+
+		const context = files.get("lib/src/counter_program/context.dart")!;
+		expect(context).toContain("final TransactionVersion txVersion;");
+		expect(context).toContain(
+			"SendTransactionConfig(encoding: WireTransactionEncoding.base64)",
+		);
+		expect(context).toContain(
+			"txVersion == TransactionVersion.v1 ? defaultV1ComputeUnitLimit : null",
+		);
+
+		const main = files.get("lib/src/counter_program/main.dart")!;
+		expect(main).toContain("'tx-version'");
+		expect(main).toContain("defaultsTo: 'v1'");
 	});
 });

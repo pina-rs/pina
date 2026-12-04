@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/multisig_program.dart';
 
 final class ConfigUpdateCommand extends Command<void> {
@@ -40,9 +41,8 @@ final class ConfigUpdateCommand extends Command<void> {
     final authority = context.payerAddress;
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
-        : (await findProgramConfigPda(
-            programAddress: context.programAddress,
-          )).$1;
+        : (await findProgramConfigPda(programAddress: context.programAddress))
+              .$1;
     final setTreasuryValue = results['set_treasury'] as bool? ?? false;
     final treasuryValue = pubkey('--treasury', results['treasury']! as String);
     final setCreationFeeValue = results['set_creation_fee'] as bool? ?? false;

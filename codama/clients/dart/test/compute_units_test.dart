@@ -95,4 +95,29 @@ void main() {
       );
     });
   });
+
+  group('getCounterProgramV1TransactionConfig', () {
+    final increment = counterInstruction([1]);
+
+    test('uses recorded limit and 64 MiB loaded accounts limit', () {
+      final config = getCounterProgramV1TransactionConfig([increment]);
+      expect(config.computeUnitLimit, incrementComputeUnitLimit);
+      expect(config.loadedAccountsDataSizeLimit, 67108864);
+      expect(config.heapSize, isNull);
+      expect(config.priorityFeeLamports, isNull);
+    });
+
+    test('falls back to 200000 CU when unmeasured and forwards overrides', () {
+      final config = getCounterProgramV1TransactionConfig(
+        const [],
+        loadedAccountsDataSizeLimit: 262144,
+        heapSize: 65536,
+        priorityFeeLamports: BigInt.from(5000),
+      );
+      expect(config.computeUnitLimit, 200000);
+      expect(config.loadedAccountsDataSizeLimit, 262144);
+      expect(config.heapSize, 65536);
+      expect(config.priorityFeeLamports, BigInt.from(5000));
+    });
+  });
 }

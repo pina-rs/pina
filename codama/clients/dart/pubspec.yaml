@@ -3,19 +3,20 @@ description: Generated Dart clients and byte-level contracts for Pina examples.
 publish_to: none
 
 environment:
-  sdk: ">=3.10.0 <4.0.0"
+  sdk: ">=3.13.0 <4.0.0"
 
 dependencies:
   meta: ^1.16.0
-  solana_kit_accounts: ">=0.10.0 <1.0.0"
-  solana_kit_addresses: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_core: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_data_structures: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_numbers: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_strings: ">=0.10.0 <1.0.0"
-  solana_kit_errors: ">=0.10.0 <1.0.0"
-  solana_kit_instructions: ">=0.10.0 <1.0.0"
-  solana_kit_rpc_types: ">=0.10.0 <1.0.0"
+  solana_kit_accounts: ">=0.11.2 <1.0.0"
+  solana_kit_addresses: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_core: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_data_structures: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_numbers: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_strings: ">=0.11.2 <1.0.0"
+  solana_kit_errors: ">=0.11.2 <1.0.0"
+  solana_kit_instructions: ">=0.11.2 <1.0.0"
+  solana_kit_rpc_types: ">=0.11.2 <1.0.0"
+  solana_kit_transaction_messages: ">=0.11.2 <1.0.0"
 
 dev_dependencies:
   lints: ^6.0.0

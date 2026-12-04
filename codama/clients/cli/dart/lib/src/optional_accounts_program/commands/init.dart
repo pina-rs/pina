@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/optional_accounts_program.dart';
 
 final class InitCommand extends Command<void> {
@@ -20,8 +21,7 @@ final class InitCommand extends Command<void> {
       ..addOption(
         'store',
         mandatory: false,
-        help:
-            "The store PDA account (must be empty — not yet created) [default: derived]",
+        help: "The store PDA account (must be empty — not yet created) [default: derived]",
       );
   }
 

@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/multisig_program.dart';
 
 final class ConfigInitializeCommand extends Command<void> {
@@ -23,8 +24,7 @@ final class ConfigInitializeCommand extends Command<void> {
       ..addOption(
         'program_data',
         mandatory: true,
-        help:
-            "Canonical loader-owned `ProgramData` authenticating the initial authority",
+        help: "Canonical loader-owned `ProgramData` authenticating the initial authority",
       );
   }
 
@@ -41,9 +41,8 @@ final class ConfigInitializeCommand extends Command<void> {
     final authority = context.payerAddress;
     final programConfig = (results['program_config'] as String?) != null
         ? pubkey('--program-config', results['program_config']! as String)
-        : (await findProgramConfigPda(
-            programAddress: context.programAddress,
-          )).$1;
+        : (await findProgramConfigPda(programAddress: context.programAddress))
+              .$1;
     final programData = pubkey(
       '--program-data',
       results['program_data']! as String,

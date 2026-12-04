@@ -710,12 +710,12 @@ dependencies:
   args: ^2.7.0
   ${clientPackage}:
     path: ${clientPath}
-  solana_kit_accounts: ">=0.10.0 <1.0.0"
-  solana_kit_address: ">=0.10.0 <1.0.0"
-  solana_kit_keys: ">=0.10.0 <1.0.0"
-  solana_kit_rpc: ">=0.10.0 <1.0.0"
-  solana_kit_transaction_messages: ">=0.10.0 <1.0.0"
-  solana_kit_transactions: ">=0.10.0 <1.0.0"
+  solana_kit_accounts: ">=0.11.2 <1.0.0"
+  solana_kit_address: ">=0.11.2 <1.0.0"
+  solana_kit_keys: ">=0.11.2 <1.0.0"
+  solana_kit_rpc: ">=0.11.2 <1.0.0"
+  solana_kit_transaction_messages: ">=0.11.2 <1.0.0"
+  solana_kit_transactions: ">=0.11.2 <1.0.0"
 
 dev_dependencies:
   test: ^1.25.0
@@ -762,15 +762,16 @@ environment:
 
 dependencies:
   meta: ^1.16.0
-  solana_kit_accounts: ">=0.10.0 <1.0.0"
-  solana_kit_addresses: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_core: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_data_structures: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_numbers: ">=0.10.0 <1.0.0"
-  solana_kit_codecs_strings: ">=0.10.0 <1.0.0"
-  solana_kit_errors: ">=0.10.0 <1.0.0"
-  solana_kit_instructions: ">=0.10.0 <1.0.0"
-  solana_kit_rpc_types: ">=0.10.0 <1.0.0"
+  solana_kit_accounts: ">=0.11.2 <1.0.0"
+  solana_kit_addresses: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_core: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_data_structures: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_numbers: ">=0.11.2 <1.0.0"
+  solana_kit_codecs_strings: ">=0.11.2 <1.0.0"
+  solana_kit_errors: ">=0.11.2 <1.0.0"
+  solana_kit_instructions: ">=0.11.2 <1.0.0"
+  solana_kit_rpc_types: ">=0.11.2 <1.0.0"
+  solana_kit_transaction_messages: ">=0.11.2 <1.0.0"
 `;
 }
 "#;
@@ -1635,8 +1636,9 @@ fn dart_kit_ranges(pubspec: &str) -> Vec<(&str, &str)> {
 }
 
 /// The minimum Solana Kit Dart minor the generated Dart sources compile
-/// against, matching the ranges the `dartManifest` scaffold writes.
-const MINIMUM_GENERATED_KIT_DART: (u16, u16) = (0, 10);
+/// against, matching the ranges the `dartManifest` scaffold writes (0.11.2+
+/// provides SIMD-0385 Transaction v1 support).
+const MINIMUM_GENERATED_KIT_DART: (u16, u16) = (0, 11);
 
 /// Refuse to regenerate a rust-kit client whose scaffold still pins an older
 /// `solana_kit_core` than the generated sources need.
@@ -2770,7 +2772,7 @@ mod tests {
 					ref range,
 					ref minimum,
 					..
-				} if range == "solana_kit_accounts: ^0.8.0" && minimum == "0.10"
+				} if range == "solana_kit_accounts: ^0.8.0" && minimum == "0.11"
 			),
 			"unexpected error: {error}"
 		);
@@ -2797,7 +2799,7 @@ mod tests {
 		);
 
 		let client = temp.path().join("dart");
-		write_dart_pubspec(&client, "  solana_kit_accounts: \">=0.10.0 <1.0.0\"");
+		write_dart_pubspec(&client, "  solana_kit_accounts: \">=0.11.2 <1.0.0\"");
 		assert!(
 			verify_dart_scaffold_kit_range(&client.join("pubspec.yaml"), settings).is_ok(),
 			"current pubspec must pass"
@@ -2805,7 +2807,7 @@ mod tests {
 
 		// A user-raised floor is respected, never rewritten or rejected.
 		let raised = temp.path().join("raised_dart");
-		write_dart_pubspec(&raised, "  solana_kit_accounts: \">=0.11.0 <1.0.0\"");
+		write_dart_pubspec(&raised, "  solana_kit_accounts: \">=0.12.0 <1.0.0\"");
 		assert!(
 			verify_dart_scaffold_kit_range(&raised.join("pubspec.yaml"), settings).is_ok(),
 			"raised pubspec must pass"
@@ -3058,12 +3060,12 @@ mod tests {
 
 		// A capped range that excludes every release at the floor, even
 		// though its own bound sits just below it.
-		assert_eq!(range_reaches_floor(">0.9.0 <0.10.0", floor), Some(false));
-		assert_eq!(range_reaches_floor("^0.8.0", floor), Some(false));
+		assert_eq!(range_reaches_floor(">0.10.0 <0.11.0", floor), Some(false));
+		assert_eq!(range_reaches_floor("^0.10.0", floor), Some(false));
 
 		// Ranges that reach the floor, and rangeless constraints.
-		assert_eq!(range_reaches_floor(">=0.10.0 <1.0.0", floor), Some(true));
-		assert_eq!(range_reaches_floor(">0.9.0", floor), Some(true));
+		assert_eq!(range_reaches_floor(">=0.11.2 <1.0.0", floor), Some(true));
+		assert_eq!(range_reaches_floor(">0.10.0", floor), Some(true));
 		assert_eq!(range_reaches_floor("any", floor), None);
 	}
 	#[test]
@@ -3086,7 +3088,7 @@ mod tests {
 		);
 
 		// The same shape on the current range passes.
-		write_nested_pubspec(&client, "\">=0.10.0 <1.0.0\"");
+		write_nested_pubspec(&client, "\">=0.11.2 <1.0.0\"");
 		assert!(
 			verify_dart_scaffold_kit_range(&client.join("pubspec.yaml"), settings).is_ok(),
 			"a nested current dependency must pass"

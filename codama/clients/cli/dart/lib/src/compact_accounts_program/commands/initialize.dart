@@ -7,6 +7,7 @@ import 'package:args/command_runner.dart';
 import 'package:solana_kit_address/solana_kit_address.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/compact_accounts_program.dart';
 
 final class InitializeCommand extends Command<void> {
@@ -16,14 +17,12 @@ final class InitializeCommand extends Command<void> {
       ..addOption(
         'entry_count',
         mandatory: true,
-        help:
-            "Initial number of active entries. They are filled with `0..entry_count`.",
+        help: "Initial number of active entries. They are filled with `0..entry_count`.",
       )
       ..addOption(
         'marker_count',
         mandatory: true,
-        help:
-            "Initial number of active markers. They are filled with `0..marker_count`.",
+        help: "Initial number of active markers. They are filled with `0..marker_count`.",
       )
       ..addOption(
         'journal',

@@ -5,6 +5,7 @@
 import 'package:args/command_runner.dart';
 
 import '../context.dart';
+
 import 'package:pina_codama_clients/quantum_vault_program.dart';
 
 final class CloseVaultCommand extends Command<void> {
