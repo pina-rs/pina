@@ -9,7 +9,7 @@
 #     -f docker/sbf-builder/sbpf-linker.Dockerfile \
 #     -t pina-sbf-builder:sbpf-linker-nightly .
 
-ARG BUILDER_RUST_IMAGE=rust:1.95-slim-bookworm
+ARG BUILDER_RUST_IMAGE=rust:1.100-slim-bookworm
 ARG RUNTIME_BASE_IMAGE=debian:bookworm-slim
 ARG RUST_NIGHTLY=nightly-2026-09-15
 ARG SBPF_LINKER_VERSION=0.1.18

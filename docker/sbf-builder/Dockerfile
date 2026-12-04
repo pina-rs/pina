@@ -10,7 +10,7 @@
 #     -f docker/sbf-builder/Dockerfile \
 #     -t pina-sbf-builder:v1.58-cbf4.6.0 .
 
-ARG BUILDER_RUST_IMAGE=rust:1.95-slim-bookworm
+ARG BUILDER_RUST_IMAGE=rust:1.100-slim-bookworm
 ARG RUNTIME_BASE_IMAGE=debian:bookworm-slim
 ARG DRIVER_VERSION=4.6.0
 ARG PLATFORM_TOOLS_VERSION=v1.58
