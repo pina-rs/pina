@@ -61,22 +61,135 @@ export function verifyManifest(
 	}
 }
 
-/** Expose the same inventory checks to attestation and publication jobs. */
-function main(): void {
-	const [command, directory, manifest, digest] = process.argv.slice(2);
+const SEMVER_RE =
+	/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-((?:[0-9]*[A-Za-z-][0-9A-Za-z-]*|0|[1-9][0-9]*)(?:\.(?:[0-9]*[A-Za-z-][0-9A-Za-z-]*|0|[1-9][0-9]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const NUMERIC_RE = /^(0|[1-9][0-9]*)$/;
 
-	if (command === "create" && directory && manifest && !digest) {
-		process.stdout.write(`${createManifest(directory, manifest)}\n`);
+type ParsedSemVer = {
+	core: readonly [bigint, bigint, bigint];
+	pre: readonly string[];
+};
+
+function parseSemVerTag(tag: string): ParsedSemVer | null {
+	const match = SEMVER_RE.exec(tag);
+	if (!match) return null;
+	return {
+		core: [BigInt(match[1]), BigInt(match[2]), BigInt(match[3])],
+		pre: match[4] ? match[4].split(".") : [],
+	};
+}
+
+function compareSemVer(a: ParsedSemVer, b: ParsedSemVer): number {
+	for (let i = 0; i < 3; i += 1) {
+		if (a.core[i] !== b.core[i]) return a.core[i] < b.core[i] ? -1 : 1;
+	}
+	if (a.pre.length === 0 && b.pre.length === 0) return 0;
+	if (a.pre.length === 0) return 1;
+	if (b.pre.length === 0) return -1;
+	const len = Math.min(a.pre.length, b.pre.length);
+	for (let i = 0; i < len; i += 1) {
+		const x = a.pre[i];
+		const y = b.pre[i];
+		if (x === y) continue;
+		const xn = NUMERIC_RE.test(x);
+		const yn = NUMERIC_RE.test(y);
+		if (xn && yn) {
+			const bx = BigInt(x);
+			const by = BigInt(y);
+			return bx < by ? -1 : bx > by ? 1 : 0;
+		}
+		if (xn) return -1;
+		if (yn) return 1;
+		return x < y ? -1 : 1;
+	}
+	if (a.pre.length !== b.pre.length) {
+		return a.pre.length < b.pre.length ? -1 : 1;
+	}
+	return 0;
+}
+
+/**
+ * Decide `--latest` vs `--latest=false` for a primary `v*` release using strict
+ * SemVer 2.0.0 with `BigInt` precedence over slurped `releases?per_page=100` pages.
+ */
+export function selectLatestFlag(
+	releaseTag: string,
+	releasesPages: unknown,
+): "--latest" | "--latest=false" {
+	const release = parseSemVerTag(releaseTag);
+	if (!release) {
+		throw new Error(`Invalid SemVer 2.0.0 release tag: ${releaseTag}`);
+	}
+	if (
+		!Array.isArray(releasesPages) ||
+		releasesPages.length === 0 ||
+		!releasesPages.every((page) => Array.isArray(page))
+	) {
+		throw new Error(
+			"Expected slurped releases response to be a non-empty array of arrays.",
+		);
+	}
+
+	let hasNewer = false;
+	for (const page of releasesPages as unknown[][]) {
+		for (const entry of page) {
+			if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+				throw new Error("Expected each release entry to be an object.");
+			}
+			const record = entry as Record<string, unknown>;
+			if (
+				typeof record.draft !== "boolean" ||
+				typeof record.prerelease !== "boolean"
+			) {
+				throw new Error(
+					"Expected release entry to have boolean draft and prerelease fields.",
+				);
+			}
+			if (record.draft === false && record.prerelease === false) {
+				if (typeof record.tag_name !== "string") {
+					throw new Error(
+						"Expected published release entry to have a string tag_name.",
+					);
+				}
+				if (!record.tag_name.startsWith("v")) continue;
+				const existing = parseSemVerTag(record.tag_name);
+				if (!existing) {
+					throw new Error(
+						`Invalid SemVer 2.0.0 published primary release tag: ${record.tag_name}`,
+					);
+				}
+				if (compareSemVer(existing, release) > 0) {
+					hasNewer = true;
+				}
+			}
+		}
+	}
+
+	return hasNewer ? "--latest=false" : "--latest";
+}
+
+/** Expose the same inventory and release-precedence checks to attestation and publication jobs. */
+function main(): void {
+	const [command, arg1, arg2, arg3] = process.argv.slice(2);
+
+	if (command === "create" && arg1 && arg2 && !arg3) {
+		process.stdout.write(`${createManifest(arg1, arg2)}\n`);
 		return;
 	}
 
-	if (command === "verify" && directory && manifest && digest) {
-		verifyManifest(directory, manifest, digest);
+	if (command === "verify" && arg1 && arg2 && arg3) {
+		verifyManifest(arg1, arg2, arg3);
+		return;
+	}
+
+	if (command === "latest-flag" && arg1 && !arg2 && !arg3) {
+		const pages: unknown = JSON.parse(readFileSync(0, "utf8"));
+		process.stdout.write(`${selectLatestFlag(arg1, pages)}\n`);
 		return;
 	}
 
 	throw new Error(
-		"Usage: release-assets.ts create|verify ASSET_DIR MANIFEST [EXPECTED_SHA256]",
+		"Usage: release-assets.ts create|verify ASSET_DIR MANIFEST [EXPECTED_SHA256] | latest-flag RELEASE_TAG",
 	);
 }
 

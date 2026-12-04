@@ -416,6 +416,10 @@ type GhCallRecord = {
 	notes?: string | null;
 };
 
+type MockBranchState =
+	| { protected: boolean; commit: { sha: string } }
+	| "error";
+
 type ReleasePrStepOptions = {
 	env?: NodeJS.ProcessEnv;
 	workflowJson?: unknown;
@@ -433,21 +437,21 @@ type ReleasePrStepOptions = {
 	>;
 	rawJobPagesJson?: unknown;
 	resolveJobLog?: string;
+	resolveJobLogsByJobId?: Record<string, string>;
 	resolveJobLogExitCode?: number;
+	runWatchExitCode?: number;
 	releaseRecordJson?: unknown;
 	releaseRecordsByFrom?: Record<string, unknown>;
 	publishReleasePlanJson?: unknown;
 	tagCommits?: Record<string, string | string[]>;
-	releasesByTag?: Record<string, MockReleaseState>;
+	releasesByTag?: Record<string, MockReleaseState | MockReleaseState[]>;
 	monochangeExitCode?: number;
 	monochangeStderr?: string;
 	gitAncestors?: string[];
 	gitLogSubject?: string;
 	gitLogBody?: string;
 	compareStatusByBase?: Record<string, string>;
-	liveMainBranch?:
-		| { protected: boolean; commit: { sha: string } }
-		| "error";
+	liveMainBranch?: MockBranchState | MockBranchState[];
 	gitFetchExitCode?: number;
 };
 
@@ -649,6 +653,10 @@ function createReleasePrMockHarness(options: ReleasePrStepOptions = {}) {
 				options.env?.RELEASE_SHA ?? RELEASE,
 			),
 	);
+	const resolveJobLogsByIdFixture = writeFixture(
+		"resolve-job-logs-by-id.json",
+		options.resolveJobLogsByJobId ?? {},
+	);
 	const releaseRecordFixture = writeFixture(
 		"release-record.json",
 		options.releaseRecordJson ?? makeReleaseRecord(),
@@ -673,6 +681,10 @@ function createReleasePrMockHarness(options: ReleasePrStepOptions = {}) {
 		"releases.json",
 		options.releasesByTag ?? {},
 	);
+	const releaseViewCountersFixture = writeFixture(
+		"release-view-counters.json",
+		{},
+	);
 	const dispatchedRunsFixture = writeFixture("dispatched-runs.json", []);
 	const compareStatusFixture = writeFixture(
 		"compare-status.json",
@@ -686,6 +698,9 @@ function createReleasePrMockHarness(options: ReleasePrStepOptions = {}) {
 		"live-main-branch.json",
 		options.liveMainBranch ?? { protected: true, commit: { sha: MAIN } },
 	);
+	const liveMainCounterFixture = writeFixture("live-main-counter.json", {
+		count: 0,
+	});
 
 	const mockGh = `#!${process.execPath}
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -726,7 +741,14 @@ if (args[0] === "auth" && args[1] === "setup-git") {
   if (process.env.API_FAILURE === "true") process.exit(1);
 
   if (endpoint === "repos/pina-rs/pina/branches/main") {
-    const branch = JSON.parse(readFileSync(process.env.LIVE_MAIN_BRANCH_FIXTURE, "utf8"));
+    const rawBranch = JSON.parse(readFileSync(process.env.LIVE_MAIN_BRANCH_FIXTURE, "utf8"));
+    const counter = JSON.parse(readFileSync(process.env.LIVE_MAIN_COUNTER_FIXTURE, "utf8"));
+    const idx = counter.count ?? 0;
+    counter.count = idx + 1;
+    writeFileSync(process.env.LIVE_MAIN_COUNTER_FIXTURE, JSON.stringify(counter));
+    const branch = Array.isArray(rawBranch)
+      ? rawBranch[Math.min(idx, rawBranch.length - 1)]
+      : rawBranch;
     if (branch === "error") {
       process.stderr.write("HTTP 503: Service Unavailable\\n");
       process.exit(1);
@@ -811,6 +833,11 @@ if (args[0] === "auth" && args[1] === "setup-git") {
 } else if (args[0] === "run" && args[1] === "watch") {
   recordGh({ cmd: "run watch", args: args.slice(2) });
   if (process.env.API_FAILURE === "true") process.exit(1);
+  const watchExit = Number(process.env.RUN_WATCH_EXIT_CODE ?? "0");
+  if (watchExit !== 0 && args.includes("--exit-status")) {
+    process.stderr.write("dry run failed\\n");
+    process.exit(watchExit);
+  }
 } else if (args[0] === "run" && args[1] === "view") {
   recordGh({ cmd: "run view", args: args.slice(2) });
   if (process.env.API_FAILURE === "true") process.exit(1);
@@ -819,13 +846,44 @@ if (args[0] === "auth" && args[1] === "setup-git") {
     process.stderr.write("failed to fetch job log\\n");
     process.exit(exitCode);
   }
-  process.stdout.write(readFileSync(process.env.RESOLVE_JOB_LOG_FIXTURE, "utf8"));
+  const jobIdx = args.indexOf("--job");
+  const requestedJobId = jobIdx !== -1 ? args[jobIdx + 1] : undefined;
+  if (!requestedJobId || !/^[1-9][0-9]*$/.test(requestedJobId)) {
+    process.stderr.write("missing or invalid --job argument\\n");
+    process.exit(1);
+  }
+  const logsById = JSON.parse(readFileSync(process.env.RESOLVE_JOB_LOGS_BY_ID_FIXTURE, "utf8"));
+  if (requestedJobId in logsById) {
+    process.stdout.write(logsById[requestedJobId]);
+  } else {
+    const run = JSON.parse(readFileSync(process.env.RUN_FIXTURE, "utf8"));
+    const jobPagesByAttempt = JSON.parse(readFileSync(process.env.JOB_PAGES_BY_ATTEMPT_FIXTURE, "utf8"));
+    const activePages = Object.keys(jobPagesByAttempt).length > 0
+      ? (jobPagesByAttempt[String(run.run_attempt)] ?? [])
+      : JSON.parse(readFileSync(process.env.JOB_PAGES_FIXTURE, "utf8"));
+    const allJobs = Array.isArray(activePages)
+      ? activePages.flatMap((page) => (Array.isArray(page?.jobs) ? page.jobs : []))
+      : [];
+    const resolveJob = allJobs.find((job) => job?.name === "resolve release revision");
+    if (resolveJob && String(resolveJob.id) === requestedJobId) {
+      process.stdout.write(readFileSync(process.env.RESOLVE_JOB_LOG_FIXTURE, "utf8"));
+    } else {
+      process.stdout.write("other job\\tUNKNOWN STEP\\t2026-12-04T16:52:08.0000000Z decoy log for non-resolver job " + requestedJobId + "\\n");
+    }
+  }
 } else if (args[0] === "release" && args[1] === "view") {
   const tag = args[2];
   recordGh({ cmd: "release view", tag, args: args.slice(2) });
   if (process.env.API_FAILURE === "true") process.exit(1);
   const releases = JSON.parse(readFileSync(process.env.RELEASES_FIXTURE, "utf8"));
-  const state = releases[tag] ?? "missing";
+  const counters = JSON.parse(readFileSync(process.env.RELEASE_VIEW_COUNTERS_FIXTURE, "utf8"));
+  const count = counters[tag] ?? 0;
+  counters[tag] = count + 1;
+  writeFileSync(process.env.RELEASE_VIEW_COUNTERS_FIXTURE, JSON.stringify(counters));
+  const entry = releases[tag] ?? "missing";
+  const state = Array.isArray(entry)
+    ? entry[Math.min(count, entry.length - 1)]
+    : entry;
   if (state === "missing") {
     process.stderr.write("release not found\\n");
     process.exit(1);
@@ -1006,19 +1064,23 @@ exit 0
 		GIT_LOG: join(root, "git-calls"),
 		MONOCHANGE_LOG: join(root, "monochange-calls"),
 		LIVE_MAIN_BRANCH_FIXTURE: liveMainBranchFixture,
+		LIVE_MAIN_COUNTER_FIXTURE: liveMainCounterFixture,
 		GIT_FETCH_EXIT_CODE: String(options.gitFetchExitCode ?? 0),
 		WORKFLOW_FIXTURE: workflowFixture,
 		RUN_FIXTURE: runFixture,
 		JOB_PAGES_FIXTURE: jobPagesFixture,
 		JOB_PAGES_BY_ATTEMPT_FIXTURE: jobPagesByAttemptFixture,
 		RESOLVE_JOB_LOG_FIXTURE: resolveJobLogFixture,
+		RESOLVE_JOB_LOGS_BY_ID_FIXTURE: resolveJobLogsByIdFixture,
 		RESOLVE_JOB_LOG_EXIT_CODE: String(options.resolveJobLogExitCode ?? 0),
+		RUN_WATCH_EXIT_CODE: String(options.runWatchExitCode ?? 0),
 		RELEASE_RECORD_FIXTURE: releaseRecordFixture,
 		RELEASE_RECORDS_BY_FROM_FIXTURE: releaseRecordsByFromFixture,
 		PUBLISH_RELEASE_PLAN_FIXTURE: publishReleasePlanFixture,
 		TAG_COMMITS_FIXTURE: tagCommitsFixture,
 		TAG_COMMIT_COUNTERS_FIXTURE: tagCommitCountersFixture,
 		RELEASES_FIXTURE: releasesFixture,
+		RELEASE_VIEW_COUNTERS_FIXTURE: releaseViewCountersFixture,
 		DISPATCHED_RUNS_FIXTURE: dispatchedRunsFixture,
 		COMPARE_STATUS_FIXTURE: compareStatusFixture,
 		GIT_ANCESTORS_FIXTURE: gitAncestorsFixture,
@@ -2049,13 +2111,65 @@ test("verify existing publish dry run validates the exact resolved SHA emitted b
 	});
 	assert.equal(rawLogValid.status, 0, rawLogValid.stderr);
 	assert.ok(
-		rawLogValid.ghCalls.some((call) =>
-			call.cmd === "run view" &&
-			Array.isArray(call.args) &&
-			call.args.includes(String(RESOLVE_JOB_ID)) &&
-			call.args.includes("--log")
-		),
-		"expected gh run view to query the resolve release revision job ID",
+		rawLogValid.ghCalls.some((call) => {
+			if (call.cmd !== "run view" || !Array.isArray(call.args)) return false;
+			const jobIdx = call.args.indexOf("--job");
+			return (
+				jobIdx !== -1 &&
+				call.args[jobIdx + 1] === String(RESOLVE_JOB_ID) &&
+				call.args.includes("--log")
+			);
+		}),
+		"expected gh run view to pass --job <resolve_job_id> --log",
+	);
+
+	// Verify --job dynamically selects the actual "resolve release revision" job
+	// ID from the jobs list rather than a hardcoded ID or decoy sibling job.
+	const customResolveJobId = 987654321001;
+	const decoySiblingJobId = RESOLVE_JOB_ID;
+	const customJobs = makeDryRunJobs({ resolveJobId: customResolveJobId }).map(
+		(job) =>
+			job.name === "authorize / authorize"
+				? { ...job, id: decoySiblingJobId }
+				: job,
+	);
+	const customIdValid = runReleasePrStep("verify existing publish dry run", {
+		jobPages: [{ jobs: customJobs }],
+		resolveJobLogsByJobId: {
+			[String(customResolveJobId)]: makeResolveJobLog(RELEASE_TAG, RELEASE),
+			[String(decoySiblingJobId)]: makeResolveJobLog(RELEASE_TAG, MAIN),
+		},
+	});
+	assert.equal(customIdValid.status, 0, customIdValid.stderr);
+	assert.ok(
+		customIdValid.ghCalls.some((call) => {
+			if (call.cmd !== "run view" || !Array.isArray(call.args)) return false;
+			const jobIdx = call.args.indexOf("--job");
+			return (
+				jobIdx !== -1 &&
+				call.args[jobIdx + 1] === String(customResolveJobId) &&
+				call.args.includes("--log")
+			);
+		}),
+		"expected gh run view to pass the dynamic resolver --job ID",
+	);
+
+	// If the valid log only lives on a non-resolver job ID, verification fails.
+	const nonResolverLogOnly = runReleasePrStep(
+		"verify existing publish dry run",
+		{
+			jobPages: [{ jobs: customJobs }],
+			resolveJobLogsByJobId: {
+				[String(customResolveJobId)]:
+					"resolve release revision\tUNKNOWN STEP\t2026-12-04T16:52:08Z no release line\n",
+				[String(decoySiblingJobId)]: makeResolveJobLog(RELEASE_TAG, RELEASE),
+			},
+		},
+	);
+	assert.equal(
+		nonResolverLogOnly.status,
+		1,
+		"expected failure when valid Releasing line is only on a non-resolver job ID",
 	);
 
 	const cases: Array<[string, ReleasePrStepOptions]> = [
@@ -2286,6 +2400,49 @@ test("create draft releases verifies remote tag commits and handles clean runs a
 		0,
 	);
 
+	// Prerelease dry-run plan entry -> passes --prerelease ONLY for entries with prerelease: true.
+	const prereleasePlan = {
+		issue_comments: [],
+		releases: [
+			{
+				tag_name: ABI_TAG,
+				name: "abi v0.21.1 (2026-12-04)",
+				body: "Grouped release for `abi`.\n",
+				draft: true,
+				prerelease: false,
+			},
+			{
+				tag_name: RELEASE_TAG,
+				name: "v0.26.0 (2026-12-04)",
+				body: "Prerelease notes.\n",
+				draft: true,
+				prerelease: true,
+			},
+		],
+	};
+	const prereleaseRun = runReleasePrStep("create draft releases", {
+		releasesByTag: {
+			[ABI_TAG]: "missing",
+			[RELEASE_TAG]: "missing",
+		},
+		publishReleasePlanJson: prereleasePlan,
+	});
+	assert.equal(prereleaseRun.status, 0, prereleaseRun.stderr);
+	const prereleaseCreated = prereleaseRun.ghCalls.filter((call) =>
+		call.cmd === "release create"
+	);
+	assert.equal(prereleaseCreated.length, 2);
+	assert.equal(
+		prereleaseCreated[0]?.args?.includes("--prerelease"),
+		false,
+		"non-prerelease entry must not pass --prerelease",
+	);
+	assert.equal(
+		prereleaseCreated[1]?.args?.includes("--prerelease"),
+		true,
+		"prerelease: true entry must pass --prerelease to gh release create",
+	);
+
 	// Failure modes: non-empty primary draft, non-empty abi draft, moved remote tag, unexpected release view error.
 	const failureCases: Array<[string, ReleasePrStepOptions]> = [
 		[
@@ -2503,6 +2660,18 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 				},
 			},
 		],
+		[
+			"ABI draft gains an asset after preflight before gh release edit",
+			{
+				releasesByTag: {
+					[ABI_TAG]: [
+						{ isDraft: true, assets: [] },
+						{ isDraft: true, assets: [{ name: "tampered.bin" }] },
+					],
+					[RELEASE_TAG]: { isDraft: true, assets: [] },
+				},
+			},
+		],
 	];
 
 	for (const [label, opts] of failureCases) {
@@ -2519,6 +2688,40 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 			`must not dispatch publish.yml on failure (${label})`,
 		);
 	}
+
+	// ABI draft becomes already-published between preflight and promotion ->
+	// skips `gh release edit` for ABI and still dispatches `publish.yml` for v*.
+	const abiPublishedAfterPreflight = runReleasePrStep(
+		"dispatch release publishing",
+		{
+			releasesByTag: {
+				[ABI_TAG]: [
+					{ isDraft: true, assets: [] },
+					{ isDraft: false, assets: [] },
+				],
+				[RELEASE_TAG]: { isDraft: true, assets: [] },
+			},
+		},
+	);
+	assert.equal(
+		abiPublishedAfterPreflight.status,
+		0,
+		abiPublishedAfterPreflight.stderr,
+	);
+	assert.equal(
+		abiPublishedAfterPreflight.ghCalls.filter((call) =>
+			call.cmd === "release edit"
+		).length,
+		0,
+		"ABI release published after preflight must not be edited",
+	);
+	assert.equal(
+		abiPublishedAfterPreflight.ghCalls.filter((call) =>
+			call.cmd === "workflow run"
+		).length,
+		1,
+		"primary v* draft must still be dispatched when ABI was already published",
+	);
 });
 
 test("publish job serializes across tags with queue: max and computes latest flag before writes", () => {
@@ -2571,6 +2774,11 @@ test("publish job serializes across tags with queue: max and computes latest fla
 		.slice(latestIdx)
 		.split("\n      - name: ")[0];
 	assert.match(latestStep, /^ {8}id: release_latest$/m);
+	assert.match(
+		latestStep,
+		/node \.release-tools\/scripts\/release-assets\.ts latest-flag "\$RELEASE_TAG"/,
+		"determine release latest flag must invoke shared release-assets.ts latest-flag helper",
+	);
 
 	const publishDraftStep = publishJob.slice(publishDraftIdx);
 	assert.match(
@@ -2578,11 +2786,15 @@ test("publish job serializes across tags with queue: max and computes latest fla
 		/LATEST_FLAG: \$\{\{ steps\.release_latest\.outputs\.flag \}\}/,
 		"publish draft release must receive LATEST_FLAG from steps.release_latest.outputs.flag",
 	);
+	assert.match(
+		publishDraftStep,
+		/node \.release-tools\/scripts\/release-assets\.ts latest-flag "\$RELEASE_TAG"/,
+		"publish draft release must recheck live releases via shared release-assets.ts latest-flag helper",
+	);
 });
 
-test("create release tags re-verifies live protected main supersession before pushing tags", () => {
-	// Live main advanced with a non-release commit whose latest release record
-	// is still RELEASE -> fetch live main, verify record_commit == RELEASE, tag!
+test("create release tags re-verifies live protected main supersession with bounded re-read before pushing tags", () => {
+	// 1. Stable live main -> succeeds on attempt 1 (read + confirm).
 	const valid = runReleasePrStep("create release tags", {
 		env: { RELEASE_SHA: RELEASE },
 		liveMainBranch: { protected: true, commit: { sha: NEWER_MAIN } },
@@ -2595,13 +2807,14 @@ test("create release tags re-verifies live protected main supersession before pu
 		},
 	});
 	assert.equal(valid.status, 0, valid.stderr);
-	assert.ok(
-		valid.ghCalls.some((call) =>
+	assert.equal(
+		valid.ghCalls.filter((call) =>
 			call.cmd === "api" &&
 			call.endpoint === "repos/pina-rs/pina/branches/main" &&
 			call.jqExpr === "select(.protected == true) | .commit.sha"
-		),
-		"create release tags must query live protected main via GitHub API",
+		).length,
+		2,
+		"create release tags must read and re-confirm live protected main",
 	);
 	assert.ok(
 		valid.gitCalls.some((args) =>
@@ -2629,7 +2842,46 @@ test("create release tags re-verifies live protected main supersession before pu
 		"create release tags must run monochange step tag-release after verification passes",
 	);
 
+	// 2. Ordinary non-release advancement between read and re-read -> retries
+	// and succeeds once main stabilizes with record_commit == RELEASE.
+	const nonReleaseAdvance = runReleasePrStep("create release tags", {
+		env: { RELEASE_SHA: RELEASE },
+		liveMainBranch: [
+			{ protected: true, commit: { sha: MAIN } },
+			{ protected: true, commit: { sha: NEWER_MAIN } },
+			{ protected: true, commit: { sha: NEWER_MAIN } },
+			{ protected: true, commit: { sha: NEWER_MAIN } },
+		],
+		releaseRecordsByFrom: {
+			[MAIN]: makeReleaseRecord({
+				resolved_commit: MAIN,
+				record_commit: RELEASE,
+				distance: 1,
+			}),
+			[NEWER_MAIN]: makeReleaseRecord({
+				resolved_commit: NEWER_MAIN,
+				record_commit: RELEASE,
+				distance: 2,
+			}),
+		},
+	});
+	assert.equal(nonReleaseAdvance.status, 0, nonReleaseAdvance.stderr);
+	assert.ok(
+		nonReleaseAdvance.monochangeCalls.some((args) =>
+			args.includes("tag-release") && args.includes(RELEASE)
+		),
+		"ordinary non-release advancement on main should succeed on retry",
+	);
+
 	// Failure cases must fail closed and NEVER invoke monochange tag-release.
+	const movingMainShas = [
+		"1".repeat(40),
+		"2".repeat(40),
+		"3".repeat(40),
+		"4".repeat(40),
+		"5".repeat(40),
+		"6".repeat(40),
+	];
 	const failureCases: Array<[string, ReleasePrStepOptions]> = [
 		[
 			"newer release landed on live main after authorization",
@@ -2643,6 +2895,49 @@ test("create release tags re-verifies live protected main supersession before pu
 						distance: 0,
 					}),
 				},
+			},
+		],
+		[
+			"newer release landed on live main between read and re-read",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: [
+					{ protected: true, commit: { sha: MAIN } },
+					{ protected: true, commit: { sha: NEWER_MAIN } },
+					{ protected: true, commit: { sha: NEWER_MAIN } },
+				],
+				releaseRecordsByFrom: {
+					[MAIN]: makeReleaseRecord({
+						resolved_commit: MAIN,
+						record_commit: RELEASE,
+						distance: 1,
+					}),
+					[NEWER_MAIN]: makeReleaseRecord({
+						resolved_commit: NEWER_MAIN,
+						record_commit: NEWER_RELEASE,
+						distance: 0,
+					}),
+				},
+			},
+		],
+		[
+			"live main kept moving across all 3 bounded re-read attempts",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: movingMainShas.map((sha) => ({
+					protected: true,
+					commit: { sha },
+				})),
+				releaseRecordsByFrom: Object.fromEntries(
+					movingMainShas.map((sha) => [
+						sha,
+						makeReleaseRecord({
+							resolved_commit: sha,
+							record_commit: RELEASE,
+							distance: 1,
+						}),
+					]),
+				),
 			},
 		],
 		[
@@ -2735,10 +3030,16 @@ function runDetermineReleaseLatestFlagStep(options: {
 
 	const root = mkdtempSync(join(tmpdir(), "pina-determine-latest-flag-"));
 	const bin = join(root, "bin");
+	const tools = join(root, ".release-tools/scripts");
 	const ghLog = join(root, "gh-calls");
 	const outputFile = join(root, "output");
 	const releasesPagesFixture = join(root, "releases-pages.json");
 	mkdirSync(bin, { recursive: true });
+	mkdirSync(tools, { recursive: true });
+	copyFileSync(
+		new URL("../../scripts/release-assets.ts", import.meta.url),
+		join(tools, "release-assets.ts"),
+	);
 	writeFileSync(ghLog, "");
 	writeFileSync(outputFile, "");
 	writeFileSync(
@@ -2818,6 +3119,8 @@ throw new Error("Unexpected gh command: " + args.join(" "));
 function runPublishDraftReleaseStep(options: {
 	releaseTag: string;
 	latestFlag?: string;
+	releasesPages?: unknown;
+	apiFailure?: boolean;
 }) {
 	const source = readFileSync(
 		new URL("../workflows/publish.yml", import.meta.url),
@@ -2837,6 +3140,7 @@ function runPublishDraftReleaseStep(options: {
 	const manifest = join(root, "sealed-release/manifest.sha256");
 	const tools = join(root, ".release-tools/scripts");
 	const ghLog = join(root, "gh-calls");
+	const releasesPagesFixture = join(root, "releases-pages.json");
 	mkdirSync(bin, { recursive: true });
 	mkdirSync(assets, { recursive: true });
 	mkdirSync(tools, { recursive: true });
@@ -2847,13 +3151,48 @@ function runPublishDraftReleaseStep(options: {
 		join(tools, "release-assets.ts"),
 	);
 	writeFileSync(ghLog, "");
+	writeFileSync(
+		releasesPagesFixture,
+		JSON.stringify(options.releasesPages ?? [[]]),
+	);
 
 	const mockGh = `#!${process.execPath}
-import { appendFileSync, cpSync, mkdirSync, readdirSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2);
 const root = process.env.RUNNER_TEMP;
 appendFileSync(process.env.GH_LOG, JSON.stringify(args) + "\\n");
+if (args[0] === "api") {
+  let endpoint = "";
+  let paginate = false;
+  let slurp = false;
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--paginate") {
+      paginate = true;
+      continue;
+    }
+    if (arg === "--slurp") {
+      slurp = true;
+      continue;
+    }
+    if (!arg.startsWith("-") && !endpoint) {
+      endpoint = arg;
+    }
+  }
+  if (endpoint === "repos/pina-rs/pina/releases?per_page=100") {
+    if (!paginate || !slurp) {
+      throw new Error("Expected --paginate --slurp on releases endpoint");
+    }
+    if (process.env.API_FAILURE === "true") {
+      process.stderr.write("HTTP 503: Service Unavailable\\n");
+      process.exit(1);
+    }
+    process.stdout.write(readFileSync(process.env.RELEASES_PAGES_FIXTURE, "utf8"));
+    process.exit(0);
+  }
+  throw new Error("Unexpected api endpoint: " + endpoint);
+}
 if (args[0] === "release" && args[1] === "view") {
   process.exit(0);
 }
@@ -2887,6 +3226,8 @@ throw new Error("Unexpected gh command: " + args.join(" "));
 			MANIFEST_SHA256: digest,
 			GITHUB_REPOSITORY: "pina-rs/pina",
 			RELEASE_TAG: options.releaseTag,
+			RELEASES_PAGES_FIXTURE: releasesPagesFixture,
+			API_FAILURE: options.apiFailure ? "true" : "false",
 			GH_LOG: ghLog,
 		};
 		if (options.latestFlag !== undefined) {
@@ -3181,13 +3522,54 @@ test("determine release latest flag uses paginated primary release lookup with B
 	}
 });
 
-test("publish draft release passes validated LATEST_FLAG to gh release edit and fails closed when missing or invalid", () => {
-	for (const latestFlag of ["--latest", "--latest=false"]) {
+test("publish draft release validates LATEST_FLAG, rechecks live releases before edit, and fails closed on errors", () => {
+	const cases: Array<{
+		label: string;
+		latestFlag: string;
+		releasesPages: unknown;
+		expectedFinalFlag: "--latest" | "--latest=false";
+	}> = [
+		{
+			label: "preflight --latest stays --latest when no newer release landed",
+			latestFlag: "--latest",
+			releasesPages: [[]],
+			expectedFinalFlag: "--latest",
+		},
+		{
+			label: "preflight --latest=false stays --latest=false",
+			latestFlag: "--latest=false",
+			releasesPages: [[]],
+			expectedFinalFlag: "--latest=false",
+		},
+		{
+			label:
+				"external newer primary release published before edit demotes preflight --latest to --latest=false",
+			latestFlag: "--latest",
+			releasesPages: [[{
+				draft: false,
+				prerelease: false,
+				tag_name: "v0.27.0",
+			}]],
+			expectedFinalFlag: "--latest=false",
+		},
+	];
+
+	for (const tc of cases) {
 		const result = runPublishDraftReleaseStep({
 			releaseTag: "v0.26.0",
-			latestFlag,
+			latestFlag: tc.latestFlag,
+			releasesPages: tc.releasesPages,
 		});
-		assert.equal(result.status, 0, `${latestFlag}: ${result.stderr}`);
+		assert.equal(result.status, 0, `${tc.label}: ${result.stderr}`);
+		assert.ok(
+			result.ghCalls.some((args) =>
+				args[0] === "api" &&
+				args.includes("--paginate") &&
+				args.includes("--slurp") &&
+				args.includes("repos/pina-rs/pina/releases?per_page=100")
+			),
+			`expected pre-edit paginated releases recheck (${tc.label})`,
+		);
 		const editCall = result.ghCalls.find((args) =>
 			args[0] === "release" && args[1] === "edit"
 		);
@@ -3196,16 +3578,26 @@ test("publish draft release passes validated LATEST_FLAG to gh release edit and 
 			"edit",
 			"v0.26.0",
 			"--draft=false",
-			latestFlag,
+			tc.expectedFinalFlag,
 			"--repo",
 			"pina-rs/pina",
 		]);
-		assert.equal(
-			result.ghCalls.some((args) => args[0] === "api"),
-			false,
-			"publish draft release should not make a post-publish gh api call",
-		);
 	}
+
+	// Transient 5xx during pre-edit recheck must fail closed before gh release edit.
+	const recheckFailure = runPublishDraftReleaseStep({
+		releaseTag: "v0.26.0",
+		latestFlag: "--latest",
+		apiFailure: true,
+	});
+	assert.notEqual(recheckFailure.status, 0, "expected 5xx recheck failure");
+	assert.equal(
+		recheckFailure.ghCalls.some((args) =>
+			args[0] === "release" && args[1] === "edit"
+		),
+		false,
+		"must not call gh release edit when pre-edit recheck fails",
+	);
 
 	const invalidFlags: Array<[string, string | undefined]> = [
 		["unset LATEST_FLAG", undefined],
@@ -3260,7 +3652,9 @@ test("release-pr tag job exercises dry-run selection and verified release_sha ha
 		label: string;
 		dryRunId: string;
 		resolveJobLog?: string;
+		runWatchExitCode?: number;
 		expectSuccess: boolean;
+		expectedFailedStep?: string;
 		expectFreshPreview: boolean;
 	}> = [
 		{
@@ -3268,6 +3662,15 @@ test("release-pr tag job exercises dry-run selection and verified release_sha ha
 				"absent dry_run_id dispatches one fresh preview and hands off verified RELEASE_SHA",
 			dryRunId: "",
 			expectSuccess: true,
+			expectFreshPreview: true,
+		},
+		{
+			label:
+				"absent dry_run_id with failing fresh preview halts via gh run watch --exit-status with 0 downstream writes",
+			dryRunId: "",
+			runWatchExitCode: 1,
+			expectSuccess: false,
+			expectedFailedStep: "dispatch publish dry run for the release tree",
 			expectFreshPreview: true,
 		},
 		{
@@ -3284,6 +3687,7 @@ test("release-pr tag job exercises dry-run selection and verified release_sha ha
 			dryRunId: DRY_RUN_ID,
 			resolveJobLog: makeResolveJobLog(RELEASE_TAG, MAIN),
 			expectSuccess: false,
+			expectedFailedStep: "verify existing publish dry run",
 			expectFreshPreview: false,
 		},
 	];
@@ -3295,6 +3699,7 @@ test("release-pr tag job exercises dry-run selection and verified release_sha ha
 			headSha: MAIN,
 			releaseSha: RELEASE,
 			resolveJobLog: tc.resolveJobLog,
+			runWatchExitCode: tc.runWatchExitCode,
 		});
 
 		const previewDispatches = result.ghCalls.filter((call) =>
@@ -3325,14 +3730,24 @@ test("release-pr tag job exercises dry-run selection and verified release_sha ha
 
 		if (!tc.expectSuccess) {
 			assert.notEqual(result.status, 0, `${tc.label}: expected failure`);
-			assert.equal(result.failedStep, "verify existing publish dry run");
-			assert.ok(
-				!result.executedSteps.includes(
-					"dispatch publish dry run for the release tree",
-				),
-				`${tc.label}: must not reach dispatch preview step`,
-			);
-			assert.equal(previewDispatches.length, 0, `${tc.label}: 0 previews`);
+			assert.equal(result.failedStep, tc.expectedFailedStep);
+			if (tc.expectFreshPreview) {
+				assert.equal(previewDispatches.length, 1, `${tc.label}: 1 preview`);
+				assert.equal(runWatches.length, 1, `${tc.label}: 1 run watch`);
+				assert.ok(
+					runWatches[0]?.args?.includes("--exit-status"),
+					`${tc.label}: gh run watch must pass --exit-status`,
+				);
+			} else {
+				assert.ok(
+					!result.executedSteps.includes(
+						"dispatch publish dry run for the release tree",
+					),
+					`${tc.label}: must not reach dispatch preview step`,
+				);
+				assert.equal(previewDispatches.length, 0, `${tc.label}: 0 previews`);
+				assert.equal(runWatches.length, 0, `${tc.label}: 0 run watches`);
+			}
 			assert.equal(realDispatches.length, 0, `${tc.label}: 0 real dispatches`);
 			assert.equal(tagReleaseCalls.length, 0, `${tc.label}: 0 tag-release`);
 			assert.equal(releaseCreates.length, 0, `${tc.label}: 0 release create`);
@@ -3373,6 +3788,10 @@ test("release-pr tag job exercises dry-run selection and verified release_sha ha
 				"dry_run=true",
 			]);
 			assert.equal(runWatches.length, 1, `${tc.label}: gh run watch must run`);
+			assert.ok(
+				runWatches[0]?.args?.includes("--exit-status"),
+				`${tc.label}: gh run watch must pass --exit-status`,
+			);
 		} else {
 			assert.ok(
 				result.executedSteps.includes("verify existing publish dry run"),

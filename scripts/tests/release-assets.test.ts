@@ -14,7 +14,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createManifest, sha256, verifyManifest } from "../release-assets.ts";
+import {
+	createManifest,
+	selectLatestFlag,
+	sha256,
+	verifyManifest,
+} from "../release-assets.ts";
 
 /** Exercise the real filesystem inventory and clean up even when verification fails. */
 function fixture(t: test.TestContext) {
@@ -171,6 +176,17 @@ const root = process.env.RUNNER_TEMP;
 const failure = process.env.GH_FAILURE;
 appendFileSync(process.env.GH_CALLS, args.join("\\t") + "\\n");
 if (args[0] === "attestation") process.exit(failure === "attestation" ? 1 : 0);
+if (args[0] === "api") {
+  if (args.includes("--paginate") && args.includes("--slurp") && args.some((arg) => arg.endsWith("/releases?per_page=100"))) {
+    if (failure === "releases-api") {
+      process.stderr.write("HTTP 503: Service Unavailable\\n");
+      process.exit(1);
+    }
+    console.log(process.env.RELEASES_PAGES ?? "[[]]");
+    process.exit(0);
+  }
+  process.exit(1);
+}
 if (args[1] === "view") process.exit(failure === "existing" ? 1 : 0);
 if (args[1] === "upload") {
   mkdirSync(join(root, "draft"));
@@ -195,7 +211,15 @@ if (args[1] === "download") {
 
 	return {
 		...setup,
-		run(name: string, failure = "") {
+		run(
+			name: string,
+			failure = "",
+			overrides: {
+				releaseTag?: string;
+				latestFlag?: string;
+				releasesPages?: unknown;
+			} = {},
+		) {
 			return spawnSync("bash", ["-c", workflowStep(name)], {
 				cwd: setup.root,
 				encoding: "utf8",
@@ -207,8 +231,9 @@ if (args[1] === "download") {
 					GITHUB_REPOSITORY: "example/project",
 					GITHUB_SHA: "a".repeat(40),
 					WORKFLOW_SHA: "b".repeat(40),
-					RELEASE_TAG: "v1",
-					LATEST_FLAG: "--latest",
+					RELEASE_TAG: overrides.releaseTag ?? "v1.0.0",
+					LATEST_FLAG: overrides.latestFlag ?? "--latest",
+					RELEASES_PAGES: JSON.stringify(overrides.releasesPages ?? [[]]),
 					GH_CALLS: calls,
 					GH_FAILURE: failure,
 				},
@@ -279,7 +304,15 @@ for (const failure of ["attestation", "existing"]) {
 }
 
 for (
-	const failure of ["", "replace", "missing", "extra", "manifest", "existing"]
+	const failure of [
+		"",
+		"replace",
+		"missing",
+		"extra",
+		"manifest",
+		"existing",
+		"releases-api",
+	]
 ) {
 	test(`release promotion ${failure ? `rejects ${failure}` : "accepts the sealed inventory"}`, (t) => {
 		const fixture = publisherFixture(t);
@@ -289,3 +322,72 @@ for (
 		assert.doesNotMatch(fixture.calls(), /--clobber/);
 	});
 }
+
+test("selectLatestFlag and latest-flag CLI enforce strict BigInt SemVer 2.0.0 precedence", () => {
+	const published = (tagName: string) => ({
+		draft: false,
+		prerelease: false,
+		tag_name: tagName,
+	});
+	assert.equal(selectLatestFlag("v1.0.0", [[]]), "--latest");
+	assert.equal(
+		selectLatestFlag("v1.0.0", [[
+			published("abi/v99.0.0"),
+			{ draft: true, prerelease: false, tag_name: "v99.0.0" },
+			{ draft: false, prerelease: true, tag_name: "v99.0.0-rc.1" },
+			published("v0.9.0"),
+		]]),
+		"--latest",
+	);
+	assert.equal(
+		selectLatestFlag("v1.9007199254740992.0", [[
+			published("v1.9007199254740993.0"),
+		]]),
+		"--latest=false",
+	);
+	assert.equal(
+		selectLatestFlag("v1.0.0-rc.9007199254740992", [[
+			published("v1.0.0-rc.9007199254740993"),
+		]]),
+		"--latest=false",
+	);
+	assert.throws(() => selectLatestFlag("v1", [[]]), /Invalid SemVer/);
+	assert.throws(
+		() => selectLatestFlag("v1.0.0", []),
+		/non-empty array of arrays/,
+	);
+	assert.throws(
+		() => selectLatestFlag("v1.0.0", [[published("vnot-semver")]]),
+		/Invalid SemVer/,
+	);
+
+	const script = new URL("../release-assets.ts", import.meta.url);
+	const cliResult = spawnSync(
+		process.execPath,
+		[script.pathname, "latest-flag", "v1.0.0"],
+		{
+			input: JSON.stringify([[published("v1.1.0")]]),
+			encoding: "utf8",
+		},
+	);
+	assert.equal(cliResult.status, 0, cliResult.stderr);
+	assert.equal(cliResult.stdout.trim(), "--latest=false");
+});
+
+test("release promotion rechecks live releases before edit and demotes if an external newer release landed", (t) => {
+	const fixture = publisherFixture(t);
+	const result = fixture.run("publish draft release", "", {
+		releaseTag: "v1.0.0",
+		latestFlag: "--latest",
+		releasesPages: [[{
+			draft: false,
+			prerelease: false,
+			tag_name: "v1.1.0",
+		}]],
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(
+		fixture.calls(),
+		/release\tedit\tv1\.0\.0\t--draft=false\t--latest=false\t--repo\texample\/project/,
+	);
+});

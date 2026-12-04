@@ -615,23 +615,45 @@ jobs:
             exit 1
           fi
 
-          # Re-verify live protected main right before mutating git tags so a
-          # newer release commit landing while the dry run executed cannot be
-          # overtaken by an older release.
-          live_main_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')"
-          if [[ ! "$live_main_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Could not resolve protected main branch SHA before tagging." >&2
-            exit 1
-          fi
+          # Re-verify live protected main right before mutating git tags, with a
+          # bounded re-read after validating the release record so a newer
+          # release landing during fetch/verification cannot be overtaken while
+          # ordinary non-release commits on main can settle cleanly.
+          main_verified=false
+          for attempt in 1 2 3; do
+            live_main_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')"
+            if [[ ! "$live_main_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Could not resolve protected main branch SHA before tagging." >&2
+              exit 1
+            fi
 
-          git fetch --no-tags origin "$live_main_sha"
+            git fetch --no-tags origin "$live_main_sha"
 
-          if ! latest_release_commit="$(monochange step release-record --from "$live_main_sha" --format json --jq '.record_commit')"; then
-            echo "::error::Could not determine the latest release record on live protected main ($live_main_sha)." >&2
-            exit 1
-          fi
-          if [[ ! "$latest_release_commit" =~ ^[0-9a-f]{40}$ || "$latest_release_commit" != "$RELEASE_SHA" ]]; then
-            echo "::error::Commit $RELEASE_SHA is not the latest release record on live protected main ($live_main_sha; latest is ${latest_release_commit:-unknown}); refusing to tag a superseded release." >&2
+            if ! latest_release_commit="$(monochange step release-record --from "$live_main_sha" --format json --jq '.record_commit')"; then
+              echo "::error::Could not determine the latest release record on live protected main ($live_main_sha)." >&2
+              exit 1
+            fi
+            if [[ ! "$latest_release_commit" =~ ^[0-9a-f]{40}$ || "$latest_release_commit" != "$RELEASE_SHA" ]]; then
+              echo "::error::Commit $RELEASE_SHA is not the latest release record on live protected main ($live_main_sha; latest is ${latest_release_commit:-unknown}); refusing to tag a superseded release." >&2
+              exit 1
+            fi
+
+            confirmed_main_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')"
+            if [[ ! "$confirmed_main_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Could not re-confirm protected main branch SHA before tagging." >&2
+              exit 1
+            fi
+
+            if [[ "$confirmed_main_sha" == "$live_main_sha" ]]; then
+              main_verified=true
+              break
+            fi
+
+            echo "Protected main moved from $live_main_sha to $confirmed_main_sha during release verification (attempt $attempt/3); retrying..." >&2
+          done
+
+          if [[ "$main_verified" != "true" ]]; then
+            echo "::error::Protected main did not stabilize after 3 verification attempts; refusing to tag $RELEASE_SHA." >&2
             exit 1
           fi
 
@@ -851,21 +873,13 @@ jobs:
             done
           }
 
-          # Pre-flight validate every tag's release state and remote commit
-          # before mutating or dispatching any release.
-          declare -A release_is_draft=()
-          for tag in "${release_tags[@]}"; do
-            if [[ ! "$tag" =~ ^(abi/)?v[0-9A-Za-z._+-]+$ || "$tag" == *..* ]]; then
-              echo "::error::Refusing to dispatch unexpected release tag '$tag'." >&2
-              exit 1
-            fi
-
-            verify_remote_tag_commit "$tag"
-
-            release_view_out="$work_dir/release-view.json"
+          inspect_release_state() {
+            local tag="$1"
+            local release_view_out="$work_dir/release-view.json"
+            local is_draft asset_count
             if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets >"$release_view_out"; then
               echo "::error::Expected GitHub release for '$tag' to exist before publishing." >&2
-              exit 1
+              return 1
             fi
             if ! is_draft="$(
               jq -er '
@@ -874,25 +888,50 @@ jobs:
               ' "$release_view_out"
             )"; then
               echo "::error::Unexpected gh release view response for '$tag'." >&2
-              exit 1
+              return 1
             fi
             asset_count="$(jq -r '.assets | length' "$release_view_out")"
-            if [[ "$is_draft" == "true" && "$asset_count" -ne 0 ]]; then
-              echo "::error::Draft release '$tag' already contains $asset_count asset(s); refusing to promote or dispatch a non-empty draft." >&2
+            if [[ "$is_draft" == "true" ]]; then
+              if [[ "$asset_count" -ne 0 ]]; then
+                echo "::error::Draft release '$tag' already contains $asset_count asset(s); refusing to promote or dispatch a non-empty draft." >&2
+                return 1
+              fi
+              printf '%s\n' "draft"
+            else
+              printf '%s\n' "published"
+            fi
+          }
+
+          # Pre-flight validate every tag's release state and remote commit
+          # before mutating or dispatching any release.
+          declare -A release_state=()
+          for tag in "${release_tags[@]}"; do
+            if [[ ! "$tag" =~ ^(abi/)?v[0-9A-Za-z._+-]+$ || "$tag" == *..* ]]; then
+              echo "::error::Refusing to dispatch unexpected release tag '$tag'." >&2
               exit 1
             fi
-            release_is_draft["$tag"]="$is_draft"
+
+            verify_remote_tag_commit "$tag"
+            release_state["$tag"]="$(inspect_release_state "$tag")"
           done
 
           for tag in "${release_tags[@]}"; do
             verify_remote_tag_commit "$tag"
 
-            if [[ "${release_is_draft[$tag]}" != "true" ]]; then
+            if [[ "${release_state[$tag]}" != "draft" ]]; then
               echo "Release '$tag' is already published for $RELEASE_SHA; skipping publish dispatch."
               continue
             fi
 
             if [[ "$tag" == abi/* ]]; then
+              # Re-read ABI release state immediately before promotion so a
+              # draft that gained assets or was published after preflight
+              # cannot be promoted unexpectedly.
+              live_state="$(inspect_release_state "$tag")"
+              if [[ "$live_state" != "draft" ]]; then
+                echo "Release '$tag' is already published for $RELEASE_SHA; skipping ABI promotion."
+                continue
+              fi
               # Namespaced lines publish through the primary dispatch, whose
               # `publish-packages --all` covers every package in the record.
               # Their releases carry no binaries, so publishing them only
