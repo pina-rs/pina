@@ -609,6 +609,32 @@ jobs:
           RELEASE_SHA: ${{ steps.release_target.outputs.sha }}
         run: |
           set -euo pipefail
+
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full commit SHA for RELEASE_SHA." >&2
+            exit 1
+          fi
+
+          # Re-verify live protected main right before mutating git tags so a
+          # newer release commit landing while the dry run executed cannot be
+          # overtaken by an older release.
+          live_main_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq 'select(.protected == true) | .commit.sha')"
+          if [[ ! "$live_main_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve protected main branch SHA before tagging." >&2
+            exit 1
+          fi
+
+          git fetch --no-tags origin "$live_main_sha"
+
+          if ! latest_release_commit="$(monochange step release-record --from "$live_main_sha" --format json --jq '.record_commit')"; then
+            echo "::error::Could not determine the latest release record on live protected main ($live_main_sha)." >&2
+            exit 1
+          fi
+          if [[ ! "$latest_release_commit" =~ ^[0-9a-f]{40}$ || "$latest_release_commit" != "$RELEASE_SHA" ]]; then
+            echo "::error::Commit $RELEASE_SHA is not the latest release record on live protected main ($live_main_sha; latest is ${latest_release_commit:-unknown}); refusing to tag a superseded release." >&2
+            exit 1
+          fi
+
           monochange --log-level=debug step tag-release --from "$RELEASE_SHA" --push=true --format json | tee /tmp/tag-report.json
         shell: bash
 
@@ -871,8 +897,10 @@ jobs:
               # `publish-packages --all` covers every package in the record.
               # Their releases carry no binaries, so publishing them only
               # flips the draft; the archive action cannot build a tag
-              # containing a slash.
-              gh release edit "$tag" --draft=false --repo "$GITHUB_REPOSITORY"
+              # containing a slash. Pass --latest=false so a namespaced ABI
+              # release never steals GitHub's `Latest` badge from primary `v*`
+              # releases.
+              gh release edit "$tag" --draft=false --latest=false --repo "$GITHUB_REPOSITORY"
             else
               gh workflow run publish.yml \
                 --repo "$GITHUB_REPOSITORY" \

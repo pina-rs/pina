@@ -19,6 +19,8 @@ const MAIN = "a".repeat(40);
 const RELEASE = "b".repeat(40);
 const UNMERGED = "c".repeat(40);
 const OLDER_RELEASE = "d".repeat(40);
+const NEWER_MAIN = "e".repeat(40);
+const NEWER_RELEASE = "f".repeat(40);
 
 /** Run the actual checkout-free workflow scripts with only GitHub's API replaced. */
 function runStep(
@@ -443,6 +445,10 @@ type ReleasePrStepOptions = {
 	gitLogSubject?: string;
 	gitLogBody?: string;
 	compareStatusByBase?: Record<string, string>;
+	liveMainBranch?:
+		| { protected: boolean; commit: { sha: string } }
+		| "error";
+	gitFetchExitCode?: number;
 };
 
 function makeResolveJobLog(
@@ -687,6 +693,10 @@ function runReleasePrStep(
 		"git-ancestors.json",
 		options.gitAncestors ?? [MAIN, RELEASE],
 	);
+	const liveMainBranchFixture = writeFixture(
+		"live-main-branch.json",
+		options.liveMainBranch ?? { protected: true, commit: { sha: MAIN } },
+	);
 
 	const mockGh = `#!${process.execPath}
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -723,7 +733,20 @@ if (args[0] === "api") {
   recordGh({ cmd: "api", endpoint, paginate, slurp, jqExpr });
   if (process.env.API_FAILURE === "true") process.exit(1);
 
-  if (endpoint.includes("/compare/")) {
+  if (endpoint === "repos/pina-rs/pina/branches/main") {
+    const branch = JSON.parse(readFileSync(process.env.LIVE_MAIN_BRANCH_FIXTURE, "utf8"));
+    if (branch === "error") {
+      process.stderr.write("HTTP 503: Service Unavailable\\n");
+      process.exit(1);
+    }
+    if (jqExpr === "select(.protected == true) | .commit.sha") {
+      if (branch?.protected === true && typeof branch?.commit?.sha === "string") {
+        console.log(branch.commit.sha);
+      }
+    } else {
+      console.log(JSON.stringify(branch));
+    }
+  } else if (endpoint.includes("/compare/")) {
     const [base, head] = endpoint.split("/compare/")[1].split("...");
     if (head !== process.env.APPROVED_MAIN_SHA) {
       throw new Error("Comparison must pin APPROVED_MAIN_SHA");
@@ -830,8 +853,16 @@ if (args[0] === "api") {
 `;
 
 	const mockGit = `#!${process.execPath}
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 const args = process.argv.slice(2);
+appendFileSync(process.env.GIT_LOG, JSON.stringify(args) + "\\n");
+if (args[0] === "fetch") {
+  const exitCode = Number(process.env.GIT_FETCH_EXIT_CODE ?? "0");
+  if (exitCode !== 0) {
+    process.stderr.write("fatal: fetch failed\\n");
+  }
+  process.exit(exitCode);
+}
 if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
   const [ancestor, descendant] = [args[2], args[3]];
   const allowed = JSON.parse(readFileSync(process.env.GIT_ANCESTORS_FIXTURE, "utf8"));
@@ -877,6 +908,8 @@ if (args.includes("publish-release")) {
   } else {
     throw new Error("Non-dry-run monochange publish-release must not be invoked");
   }
+} else if (args.includes("tag-release")) {
+  process.stdout.write(JSON.stringify({ tagged: true, from: getFlag("--from") }) + "\\n");
 } else {
   const fromRef = getFlag("--from");
   const jqExpr = getFlag("--jq");
@@ -913,6 +946,7 @@ exit 0
 		writeFileSync(join(root, "output"), "");
 		writeFileSync(join(root, "calls"), "");
 		writeFileSync(join(root, "gh-calls"), "");
+		writeFileSync(join(root, "git-calls"), "");
 		writeFileSync(join(root, "monochange-calls"), "");
 
 		const result = spawnSync("bash", [
@@ -940,7 +974,10 @@ exit 0
 				GITHUB_OUTPUT: join(root, "output"),
 				API_LOG: join(root, "calls"),
 				GH_LOG: join(root, "gh-calls"),
+				GIT_LOG: join(root, "git-calls"),
 				MONOCHANGE_LOG: join(root, "monochange-calls"),
+				LIVE_MAIN_BRANCH_FIXTURE: liveMainBranchFixture,
+				GIT_FETCH_EXIT_CODE: String(options.gitFetchExitCode ?? 0),
 				WORKFLOW_FIXTURE: workflowFixture,
 				RUN_FIXTURE: runFixture,
 				JOB_PAGES_FIXTURE: jobPagesFixture,
@@ -973,6 +1010,10 @@ exit 0
 			output: readFileSync(join(root, "output"), "utf8"),
 			calls: readFileSync(join(root, "calls"), "utf8"),
 			ghCalls: readJsonLines(join(root, "gh-calls")),
+			gitCalls: readFileSync(join(root, "git-calls"), "utf8")
+				.split("\n")
+				.filter((line) => line.length > 0)
+				.map((line) => JSON.parse(line) as string[]),
 			monochangeCalls: readFileSync(join(root, "monochange-calls"), "utf8")
 				.split("\n")
 				.filter((line) => line.length > 0)
@@ -2084,6 +2125,7 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 	assert.deepEqual(edits[0]?.args, [
 		ABI_TAG,
 		"--draft=false",
+		"--latest=false",
 		"--repo",
 		"pina-rs/pina",
 	]);
@@ -2224,10 +2266,163 @@ test("dispatch release publishing verifies remote tag commits, skips published r
 	}
 });
 
+test("publish job serializes across tags while top-level workflow concurrency remains per-tag", () => {
+	const publish = readFileSync(
+		new URL("../workflows/publish.yml", import.meta.url),
+		"utf8",
+	);
+	assert.match(
+		publish,
+		/^concurrency:\n {2}group: \$\{\{ github\.workflow \}\}-\$\{\{ inputs\.tag \|\| github\.ref_name \}\}\n(?:\s+#.*\n)* {2}cancel-in-progress: false$/m,
+		"top-level workflow concurrency must remain per-tag with cancel-in-progress: false",
+	);
+	const publishJob = publish.split("\n  publish:\n")[1];
+	assert.ok(publishJob, "Missing publish job");
+	assert.match(
+		publishJob,
+		/^ {4}concurrency:\n {6}group: \$\{\{ github\.workflow \}\}-publish\n {6}cancel-in-progress: false$/m,
+		"publish job must serialize across tags with cancel-in-progress: false",
+	);
+});
+
+test("create release tags re-verifies live protected main supersession before pushing tags", () => {
+	// Live main advanced with a non-release commit whose latest release record
+	// is still RELEASE -> fetch live main, verify record_commit == RELEASE, tag!
+	const valid = runReleasePrStep("create release tags", {
+		env: { RELEASE_SHA: RELEASE },
+		liveMainBranch: { protected: true, commit: { sha: NEWER_MAIN } },
+		releaseRecordsByFrom: {
+			[NEWER_MAIN]: makeReleaseRecord({
+				resolved_commit: NEWER_MAIN,
+				record_commit: RELEASE,
+				distance: 2,
+			}),
+		},
+	});
+	assert.equal(valid.status, 0, valid.stderr);
+	assert.ok(
+		valid.ghCalls.some((call) =>
+			call.cmd === "api" &&
+			call.endpoint === "repos/pina-rs/pina/branches/main" &&
+			call.jqExpr === "select(.protected == true) | .commit.sha"
+		),
+		"create release tags must query live protected main via GitHub API",
+	);
+	assert.ok(
+		valid.gitCalls.some((args) =>
+			args[0] === "fetch" &&
+			args[1] === "--no-tags" &&
+			args[2] === "origin" &&
+			args[3] === NEWER_MAIN
+		),
+		"create release tags must fetch live_main_sha before reading its release record",
+	);
+	assert.ok(
+		valid.monochangeCalls.some((args) =>
+			args.includes("release-record") &&
+			args.includes(NEWER_MAIN) &&
+			args.includes(".record_commit")
+		),
+		"create release tags must check release-record from live_main_sha",
+	);
+	assert.ok(
+		valid.monochangeCalls.some((args) =>
+			args.includes("tag-release") &&
+			args.includes(RELEASE) &&
+			args.includes("--push=true")
+		),
+		"create release tags must run monochange step tag-release after verification passes",
+	);
+
+	// Failure cases must fail closed and NEVER invoke monochange tag-release.
+	const failureCases: Array<[string, ReleasePrStepOptions]> = [
+		[
+			"newer release landed on live main after authorization",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: { protected: true, commit: { sha: NEWER_MAIN } },
+				releaseRecordsByFrom: {
+					[NEWER_MAIN]: makeReleaseRecord({
+						resolved_commit: NEWER_MAIN,
+						record_commit: NEWER_RELEASE,
+						distance: 0,
+					}),
+				},
+			},
+		],
+		[
+			"live main branch is unprotected",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: { protected: false, commit: { sha: NEWER_MAIN } },
+			},
+		],
+		[
+			"live main branch returned non-SHA",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: { protected: true, commit: { sha: "not-a-sha" } },
+			},
+		],
+		[
+			"GitHub API failure querying live main",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: "error",
+			},
+		],
+		[
+			"git fetch failure for live main SHA",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: { protected: true, commit: { sha: NEWER_MAIN } },
+				gitFetchExitCode: 1,
+			},
+		],
+		[
+			"monochange release-record failure on live main",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: { protected: true, commit: { sha: NEWER_MAIN } },
+				releaseRecordsByFrom: {
+					[NEWER_MAIN]: "error",
+				},
+			},
+		],
+		[
+			"monochange release-record returns invalid SHA on live main",
+			{
+				env: { RELEASE_SHA: RELEASE },
+				liveMainBranch: { protected: true, commit: { sha: NEWER_MAIN } },
+				releaseRecordsByFrom: {
+					[NEWER_MAIN]: { record_commit: "invalid-sha" },
+				},
+			},
+		],
+		[
+			"invalid RELEASE_SHA",
+			{
+				env: { RELEASE_SHA: "not-a-sha" },
+			},
+		],
+	];
+
+	for (const [label, opts] of failureCases) {
+		const result = runReleasePrStep("create release tags", opts);
+		assert.equal(result.status, 1, `expected failure for ${label}`);
+		assert.equal(
+			result.monochangeCalls.some((args) => args.includes("tag-release")),
+			false,
+			`must not run tag-release on failure (${label})`,
+		);
+	}
+});
+
 /** Run the actual `publish draft release` step from publish.yml with mocked GitHub API/CLI. */
 function runPublishDraftReleaseStep(options: {
 	releaseTag: string;
-	currentLatestTag: string | "missing";
+	releasesPages?: unknown;
+	apiFailure?: boolean;
 }) {
 	const source = readFileSync(
 		new URL("../workflows/publish.yml", import.meta.url),
@@ -2247,6 +2442,7 @@ function runPublishDraftReleaseStep(options: {
 	const manifest = join(root, "sealed-release/manifest.sha256");
 	const tools = join(root, ".release-tools/scripts");
 	const ghLog = join(root, "gh-calls");
+	const releasesPagesFixture = join(root, "releases-pages.json");
 	mkdirSync(bin, { recursive: true });
 	mkdirSync(assets, { recursive: true });
 	mkdirSync(tools, { recursive: true });
@@ -2257,27 +2453,44 @@ function runPublishDraftReleaseStep(options: {
 		join(tools, "release-assets.ts"),
 	);
 	writeFileSync(ghLog, "");
+	writeFileSync(
+		releasesPagesFixture,
+		JSON.stringify(options.releasesPages ?? [[]]),
+	);
 
 	const mockGh = `#!${process.execPath}
-import { appendFileSync, cpSync, mkdirSync, readdirSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 const args = process.argv.slice(2);
 const root = process.env.RUNNER_TEMP;
 appendFileSync(process.env.GH_LOG, JSON.stringify(args) + "\\n");
 if (args[0] === "api") {
-  const endpoint = args[1];
-  if (endpoint === "repos/pina-rs/pina/releases/latest") {
-    if (process.env.CURRENT_LATEST_TAG === "missing") {
-      process.stderr.write("HTTP 404: Not Found\\n");
+  let endpoint = "";
+  let paginate = false;
+  let slurp = false;
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--paginate") {
+      paginate = true;
+      continue;
+    }
+    if (arg === "--slurp") {
+      slurp = true;
+      continue;
+    }
+    if (!arg.startsWith("-") && !endpoint) {
+      endpoint = arg;
+    }
+  }
+  if (endpoint === "repos/pina-rs/pina/releases?per_page=100") {
+    if (!paginate || !slurp) {
+      throw new Error("Expected --paginate --slurp on releases endpoint");
+    }
+    if (process.env.API_FAILURE === "true") {
+      process.stderr.write("HTTP 503: Service Unavailable\\n");
       process.exit(1);
     }
-    const jqIdx = args.indexOf("--jq");
-    const jqExpr = jqIdx !== -1 ? args[jqIdx + 1] : "";
-    console.log(
-      jqExpr === ".tag_name"
-        ? process.env.CURRENT_LATEST_TAG
-        : JSON.stringify({ tag_name: process.env.CURRENT_LATEST_TAG }),
-    );
+    process.stdout.write(readFileSync(process.env.RELEASES_PAGES_FIXTURE, "utf8"));
     process.exit(0);
   }
   throw new Error("Unexpected api endpoint: " + endpoint);
@@ -2318,7 +2531,8 @@ throw new Error("Unexpected gh command: " + args.join(" "));
 				MANIFEST_SHA256: digest,
 				GITHUB_REPOSITORY: "pina-rs/pina",
 				RELEASE_TAG: options.releaseTag,
-				CURRENT_LATEST_TAG: options.currentLatestTag,
+				RELEASES_PAGES_FIXTURE: releasesPagesFixture,
+				API_FAILURE: options.apiFailure ? "true" : "false",
 				GH_LOG: ghLog,
 			},
 		});
@@ -2332,81 +2546,182 @@ throw new Error("Unexpected gh command: " + args.join(" "));
 	}
 }
 
-test("publish draft release guards --latest against newer already-published releases", () => {
+test("publish draft release guards --latest via paginated primary release lookup with BigInt SemVer 2.0.0", () => {
+	const published = (tagName: string) => ({
+		draft: false,
+		prerelease: false,
+		tag_name: tagName,
+	});
+	const draft = (tagName: string | null) => ({
+		draft: true,
+		prerelease: false,
+		tag_name: tagName,
+	});
+	const prerelease = (tagName: string) => ({
+		draft: false,
+		prerelease: true,
+		tag_name: tagName,
+	});
+
 	const cases: Array<{
 		label: string;
 		releaseTag: string;
-		currentLatestTag: string | "missing";
+		releasesPages: unknown;
 		expectedLatestFlag: "--latest" | "--latest=false";
 	}> = [
 		{
-			label: "no existing latest release",
+			label: "empty paginated releases [[]]",
 			releaseTag: "v0.26.0",
-			currentLatestTag: "missing",
+			releasesPages: [[]],
 			expectedLatestFlag: "--latest",
 		},
 		{
-			label: "release newer than current latest",
+			label:
+				"ignores abi/v*, draft (including null tag), and prerelease entries when none are newer published primary releases",
 			releaseTag: "v0.26.0",
-			currentLatestTag: "v0.25.0",
+			releasesPages: [
+				[
+					published("abi/v99.0.0"),
+					draft("v99.0.0"),
+					draft(null),
+					prerelease("v99.0.0-rc.1"),
+					published("v0.25.0"),
+				],
+			],
 			expectedLatestFlag: "--latest",
 		},
 		{
-			label: "release newer than current latest across multi-digit minor",
+			label:
+				"ignores abi/v*, draft, and prerelease entries while still detecting a strictly newer published primary v* release on a later page",
+			releaseTag: "v0.26.0",
+			releasesPages: [
+				[
+					published("abi/v99.0.0"),
+					draft("v99.0.0"),
+					prerelease("v99.0.0-rc.1"),
+					published("v0.25.0"),
+				],
+				[
+					published("v0.27.0"),
+				],
+			],
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label: "release newer than existing primary across multi-digit minor",
 			releaseTag: "v0.10.0",
-			currentLatestTag: "v0.9.0",
+			releasesPages: [[published("v0.9.0")]],
 			expectedLatestFlag: "--latest",
 		},
 		{
-			label: "release equal to current latest",
-			releaseTag: "v0.26.0",
-			currentLatestTag: "v0.26.0",
+			label: "release equal to existing primary (build metadata ignored)",
+			releaseTag: "v0.26.0+build.1",
+			releasesPages: [[published("v0.26.0+build.99")]],
 			expectedLatestFlag: "--latest",
 		},
 		{
-			label: "non-v* current latest tag",
+			label: "strictly newer patch already published",
 			releaseTag: "v0.26.0",
-			currentLatestTag: "abi/v0.99.0",
-			expectedLatestFlag: "--latest",
-		},
-		{
-			label: "strictly newer minor already latest",
-			releaseTag: "v0.26.0",
-			currentLatestTag: "v0.27.0",
+			releasesPages: [[published("v0.26.1")]],
 			expectedLatestFlag: "--latest=false",
 		},
 		{
-			label: "strictly newer patch already latest",
+			label: "strictly newer major already published",
 			releaseTag: "v0.26.0",
-			currentLatestTag: "v0.26.1",
+			releasesPages: [[published("v1.0.0")]],
 			expectedLatestFlag: "--latest=false",
 		},
 		{
-			label: "strictly newer major already latest",
-			releaseTag: "v0.26.0",
-			currentLatestTag: "v1.0.0",
-			expectedLatestFlag: "--latest=false",
-		},
-		{
-			label: "strictly newer multi-digit minor already latest",
+			label: "strictly newer multi-digit minor already published",
 			releaseTag: "v0.9.0",
-			currentLatestTag: "v0.10.0",
+			releasesPages: [[published("v0.10.0")]],
 			expectedLatestFlag: "--latest=false",
 		},
 		{
 			label: "stable release strictly newer than prerelease of same version",
 			releaseTag: "v0.26.0-rc.1",
-			currentLatestTag: "v0.26.0",
+			releasesPages: [[published("v0.26.0")]],
 			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label:
+				"BigInt core precision detects strictly newer minor above MAX_SAFE_INTEGER",
+			releaseTag: "v1.9007199254740992.0",
+			releasesPages: [[published("v1.9007199254740993.0")]],
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label:
+				"BigInt core precision promotes when release is newer above MAX_SAFE_INTEGER",
+			releaseTag: "v1.9007199254740993.0",
+			releasesPages: [[published("v1.9007199254740992.0")]],
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label:
+				"BigInt numeric prerelease identifier detects strictly newer prerelease above MAX_SAFE_INTEGER",
+			releaseTag: "v1.0.0-rc.9007199254740992",
+			releasesPages: [[published("v1.0.0-rc.9007199254740993")]],
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label:
+				"BigInt numeric prerelease identifier promotes when release is newer above MAX_SAFE_INTEGER",
+			releaseTag: "v1.0.0-rc.9007199254740993",
+			releasesPages: [[published("v1.0.0-rc.9007199254740992")]],
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label:
+				"SemVer §11 numeric prerelease has lower precedence than alphanumeric",
+			releaseTag: "v1.0.0-1",
+			releasesPages: [[published("v1.0.0-alpha")]],
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label:
+				"SemVer §11 alphanumeric prerelease has higher precedence than numeric",
+			releaseTag: "v1.0.0-alpha",
+			releasesPages: [[published("v1.0.0-1")]],
+			expectedLatestFlag: "--latest",
+		},
+		{
+			label:
+				"SemVer §11 lexical ASCII ordering for alphanumeric prerelease identifiers",
+			releaseTag: "v1.0.0-A",
+			releasesPages: [[published("v1.0.0-a")]],
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label:
+				"SemVer §11 longer prerelease identifier list has higher precedence than shorter prefix",
+			releaseTag: "v1.0.0-alpha",
+			releasesPages: [[published("v1.0.0-alpha.1")]],
+			expectedLatestFlag: "--latest=false",
+		},
+		{
+			label: "SemVer §11 longer prerelease promotes over shorter prefix",
+			releaseTag: "v1.0.0-alpha.1",
+			releasesPages: [[published("v1.0.0-alpha")]],
+			expectedLatestFlag: "--latest",
 		},
 	];
 
 	for (const tc of cases) {
 		const result = runPublishDraftReleaseStep({
 			releaseTag: tc.releaseTag,
-			currentLatestTag: tc.currentLatestTag,
+			releasesPages: tc.releasesPages,
 		});
 		assert.equal(result.status, 0, `${tc.label}: ${result.stderr}`);
+		assert.ok(
+			result.ghCalls.some((args) =>
+				args[0] === "api" &&
+				args.includes("--paginate") &&
+				args.includes("--slurp") &&
+				args.includes("repos/pina-rs/pina/releases?per_page=100")
+			),
+			`expected paginated slurped releases lookup for ${tc.label}`,
+		);
 		const editCall = result.ghCalls.find((args) =>
 			args[0] === "release" && args[1] === "edit"
 		);
@@ -2422,6 +2737,96 @@ test("publish draft release guards --latest against newer already-published rele
 				"pina-rs/pina",
 			],
 			`unexpected gh release edit args for ${tc.label}`,
+		);
+	}
+
+	// Fail-closed error cases: must exit non-zero and never call `gh release edit`.
+	const failureCases: Array<{
+		label: string;
+		releaseTag: string;
+		releasesPages?: unknown;
+		apiFailure?: boolean;
+	}> = [
+		{
+			label: "HTTP 503 API failure from releases?per_page=100",
+			releaseTag: "v0.26.0",
+			apiFailure: true,
+		},
+		{
+			label: "invalid RELEASE_TAG with leading zero",
+			releaseTag: "v01.0.0",
+			releasesPages: [[]],
+		},
+		{
+			label: "invalid RELEASE_TAG with leading zero numeric prerelease",
+			releaseTag: "v1.0.0-01",
+			releasesPages: [[]],
+		},
+		{
+			label: "non-v* RELEASE_TAG",
+			releaseTag: "abi/v0.21.1",
+			releasesPages: [[]],
+		},
+		{
+			label: "empty outer slurped array",
+			releaseTag: "v0.26.0",
+			releasesPages: [],
+		},
+		{
+			label: "non-array slurped payload",
+			releaseTag: "v0.26.0",
+			releasesPages: { releases: [] },
+		},
+		{
+			label: "non-array page element",
+			releaseTag: "v0.26.0",
+			releasesPages: [{}],
+		},
+		{
+			label: "non-object release entry",
+			releaseTag: "v0.26.0",
+			releasesPages: [[null]],
+		},
+		{
+			label: "non-boolean draft flag",
+			releaseTag: "v0.26.0",
+			releasesPages: [[{
+				draft: "false",
+				prerelease: false,
+				tag_name: "v0.25.0",
+			}]],
+		},
+		{
+			label: "non-string published tag_name",
+			releaseTag: "v0.26.0",
+			releasesPages: [[{ draft: false, prerelease: false, tag_name: null }]],
+		},
+		{
+			label: "unparseable published primary v* release tag",
+			releaseTag: "v0.26.0",
+			releasesPages: [[published("v0.27.0"), published("vnot-semver")]],
+		},
+		{
+			label:
+				"published primary v* tag with invalid leading-zero numeric prerelease",
+			releaseTag: "v0.26.0",
+			releasesPages: [[published("v0.27.0-01")]],
+		},
+	];
+
+	for (const tc of failureCases) {
+		const result = runPublishDraftReleaseStep({
+			releaseTag: tc.releaseTag,
+			releasesPages: tc.releasesPages,
+			apiFailure: tc.apiFailure,
+		});
+		assert.notEqual(result.status, 0, `expected failure for ${tc.label}`);
+		assert.equal(
+			result.ghCalls.some((args) =>
+				args[0] === "release" && args[1] === "edit"
+			),
+			false,
+			`must not call gh release edit on failure (${tc.label})`,
 		);
 	}
 });
