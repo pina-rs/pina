@@ -26,7 +26,7 @@
 //! - **Stateful OTS/XMSS safety guards** ([`assert_monotonic_leaf`],
 //!   [`assert_stateful_account_non_closable`]) preventing catastrophic key or
 //!   leaf reuse via replay or close-and-recreate attacks.
-//! - **Keccak-p[1600] permutation** ([`keccak_p1600`], [`keccak_f1600`]) matching
+//! - **`Keccak-p[1600]` permutation** ([`keccak_p1600`], [`keccak_f1600`]) matching
 //!   the SIMD-0579 round-parameterized state shape (`[u64; 25]`).
 
 use pinocchio::Address;
@@ -56,10 +56,10 @@ pub const ACCOUNT_DATA_ALIGN: usize = 8;
 /// runtime (`10 KiB`).
 pub const MAX_PERMITTED_DATA_INCREASE: usize = 10_240;
 
-/// Number of 64-bit lanes in a Keccak-p[1600] state (`5 * 5 = 25`, 200 bytes).
+/// Number of 64-bit lanes in a `Keccak-p[1600]` state (`5 * 5 = 25`, 200 bytes).
 pub const KECCAK_P1600_LANES: usize = 25;
 
-/// Total number of standard FIPS 202 Keccak-f[1600] rounds.
+/// Total number of standard FIPS 202 `Keccak-f[1600]` rounds.
 pub const KECCAK_F1600_ROUNDS: usize = 24;
 
 /// Number of rounds used by reduced-round Keccak constructions (`TurboSHAKE` /
@@ -776,7 +776,7 @@ pub const fn assert_stateful_account_non_closable(is_stateful: bool) -> ProgramR
 	Ok(())
 }
 
-/// FIPS 202 Keccak-p[1600] round constants (24 rounds).
+/// FIPS 202 `Keccak-p[1600]` round constants (24 rounds).
 const KECCAK_RC: [u64; KECCAK_F1600_ROUNDS] = [
 	0x0000_0000_0000_0001,
 	0x0000_0000_0000_8082,
@@ -812,7 +812,7 @@ const KECCAK_PI: [usize; 24] = [
 	10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
 ];
 
-/// Execute the Keccak-p[1600, `rounds`] permutation in place on a 25-lane
+/// Execute the `Keccak-p[1600, rounds]` permutation in place on a 25-lane
 /// little-endian state, matching the SIMD-0579 `sol_keccak_p1600` interface.
 ///
 /// Standard FIPS 202 (SHA3 / SHAKE) uses `rounds = 24` ([`keccak_f1600`]);
@@ -886,7 +886,7 @@ pub fn keccak_p1600(state: &mut [u64; KECCAK_P1600_LANES], rounds: usize) -> Pro
 	Ok(())
 }
 
-/// Execute the full 24-round FIPS 202 Keccak-f[1600] permutation in place.
+/// Execute the full 24-round FIPS 202 `Keccak-f[1600]` permutation in place.
 #[inline]
 pub fn keccak_f1600(state: &mut [u64; KECCAK_P1600_LANES]) {
 	let _ = keccak_p1600(state, KECCAK_F1600_ROUNDS);
