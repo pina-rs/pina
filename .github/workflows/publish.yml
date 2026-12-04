@@ -326,6 +326,14 @@ jobs:
 
   publish:
     name: publish packages and release
+    # `queue: max` with `cancel-in-progress: false` serializes `publish.yml`
+    # runs across tags in FIFO order. External/manual release edits outside
+    # `publish.yml` are not globally locked; `publish draft release` narrows
+    # that window by rechecking live releases right before `gh release edit`.
+    concurrency:
+      group: ${{ github.workflow }}-publish
+      cancel-in-progress: false
+      queue: max
     needs:
       - resolve_revision
       - attest_assets
@@ -421,6 +429,23 @@ jobs:
           done
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
             --jq 'if .isDraft and (.assets | length == 0) then true else error("release must be an empty draft") end'
+      - name: determine release latest flag
+        id: release_latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Preflight `--latest` vs `--latest=false` before packaging, registry
+          # publishing, or uploading draft assets so transient GitHub API errors
+          # fail cleanly while the draft is still empty and retryable.
+          releases_pages="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+          latest_flag="$(node .release-tools/scripts/release-assets.ts latest-flag "$RELEASE_TAG" <<<"$releases_pages")"
+          if [[ "$latest_flag" != "--latest" && "$latest_flag" != "--latest=false" ]]; then
+            echo "::error::Unexpected release latest flag '$latest_flag'." >&2
+            exit 1
+          fi
+          echo "flag=$latest_flag" >> "$GITHUB_OUTPUT"
       - name: prepare npm packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -545,6 +570,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "${LATEST_FLAG:-}" != "--latest" && "${LATEST_FLAG:-}" != "--latest=false" ]]; then
+            echo "::error::Expected LATEST_FLAG to be '--latest' or '--latest=false', got '${LATEST_FLAG:-<empty>}'." >&2
+            exit 1
+          fi
           node .release-tools/scripts/release-assets.ts verify "$RUNNER_TEMP/sealed-release/assets" \
             "$RUNNER_TEMP/sealed-release/manifest.sha256" "$MANIFEST_SHA256"
           # Fail closed on pre-existing assets. Only this job can write release
@@ -560,7 +589,21 @@ jobs:
           mv "$RUNNER_TEMP/final-release/assets/manifest.sha256" "$RUNNER_TEMP/final-release/manifest.sha256"
           node .release-tools/scripts/release-assets.ts verify "$RUNNER_TEMP/final-release/assets" \
             "$RUNNER_TEMP/final-release/manifest.sha256" "$MANIFEST_SHA256"
-          gh release edit "$RELEASE_TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+          # Recheck live primary releases immediately before promotion so an
+          # external/manual release published during the upload window demotes
+          # this release to `--latest=false` instead of stealing `Latest`.
+          releases_pages="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+          rechecked_latest_flag="$(node .release-tools/scripts/release-assets.ts latest-flag "$RELEASE_TAG" <<<"$releases_pages")"
+          if [[ "$rechecked_latest_flag" != "--latest" && "$rechecked_latest_flag" != "--latest=false" ]]; then
+            echo "::error::Unexpected rechecked release latest flag '$rechecked_latest_flag'." >&2
+            exit 1
+          fi
+          final_latest_flag="--latest"
+          if [[ "$LATEST_FLAG" == "--latest=false" || "$rechecked_latest_flag" == "--latest=false" ]]; then
+            final_latest_flag="--latest=false"
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false "$final_latest_flag" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
           MANIFEST_SHA256: ${{ needs.attest_assets.outputs.manifest_sha256 }}
+          LATEST_FLAG: ${{ steps.release_latest.outputs.flag }}
