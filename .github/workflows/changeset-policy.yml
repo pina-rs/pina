@@ -96,7 +96,7 @@ jobs:
         # ("0.2"), so this pin and the CLI must move together: 0.9.2 parses the
         # integer `schemaVersion` that 0.13 emitted, and 0.9.4 rejects it with
         # "did not return a supported change-classification report".
-        uses: monochange/actions/change-classification@ccd95cf2e01389dfd19a8d59c8c09edaaf0cc5ef # v0.12.3
+        uses: monochange/actions/change-classification@447e7c81cc9c86724eebc9f4cee128f0b66ccda7 # v0.12.4
         with:
           setup-monochange: false
           # Compare with the branch this pull request targets, not `main`, so a
