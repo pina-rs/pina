@@ -96,6 +96,21 @@ let
       runHook postInstall
     '';
 
+    # Runs when the derivation is built. GitHub Actions does not evaluate
+    # devenv, so this is the check that locks the installed version and the
+    # pn / pnpx / pnx entry points.
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      test "$($out/bin/pnpm --version)" = "${pnpmVersion}"
+      test "$($out/bin/pn --version)" = "${pnpmVersion}"
+      grep -F 'dlx "$@"' "$out/bin/pnpx"
+      grep -F 'dlx "$@"' "$out/bin/pnx"
+      $out/bin/pnpx --help | grep -F "Usage: pnpm dlx"
+      $out/bin/pnx --help | grep -F "Usage: pnpm dlx"
+      runHook postInstallCheck
+    '';
+
     meta = {
       description = "Fast, disk space efficient package manager for JavaScript";
       homepage = "https://pnpm.io/";
