@@ -31,6 +31,99 @@ let
   cargo-llvm-cov = pkgs.cargo-llvm-cov.overrideAttrs (_: {
     doCheck = false;
   });
+  # nixpkgs pins `pkgs.pnpm` to 12.9.0. That release is CVE-2026-145650: a
+  # dependency manifest version can write outside the store (for example a git
+  # hook) when `enable-global-virtual-store` is on, including a fresh install.
+  # 12.10.0 fixes it. 12.26.0 is the latest stable 12.x (npm `latest-12`;
+  # 12.27.0 is only `next-12`) and matches `package.json`'s `packageManager`.
+  # The repo does not set `enable-global-virtual-store` (pnpm's default is the
+  # project store). These are the official `@pnpm/exe` binaries CI's
+  # `packageManager` field installs, not the vulnerable nixpkgs build.
+  pnpmVersion = "12.26.0";
+  pnpmExe =
+    let
+      bySystem = {
+        x86_64-linux = {
+          platform = "linux-x64";
+          hash = "sha256-Zy9oQsxn8hQbHUUvRW2NyyYtCR5Gca+qPGEmZ4BuVM4=";
+        };
+        aarch64-linux = {
+          platform = "linux-arm64";
+          hash = "sha256-fwd3lUwCJvFoecBaHU477BZN6aOGE90DiTUXdoqO7Sg=";
+        };
+        x86_64-darwin = {
+          platform = "darwin-x64";
+          hash = "sha256-Eg7A4D4MaP0gLvS1tWDxaVvsKbN3VCtjdZO+5HcO9Vg=";
+        };
+        aarch64-darwin = {
+          platform = "darwin-arm64";
+          hash = "sha256-5M85mVHWFm6YQ79QwHqROcW1968CPfzxgbaJgJwPjDo=";
+        };
+      };
+    in
+    if pkgs.stdenv.hostPlatform.isMusl then
+      throw "pnpm ${pnpmVersion} is pinned from glibc @pnpm/exe builds; musl is unsupported"
+    else
+      bySystem.${pkgs.stdenv.hostPlatform.system}
+        or (throw "pnpm ${pnpmVersion} has no @pnpm/exe binary for ${pkgs.stdenv.hostPlatform.system}");
+  pnpm = pkgs.stdenv.mkDerivation {
+    pname = "pnpm";
+    version = pnpmVersion;
+    src = pkgs.fetchurl {
+      url = "https://registry.npmjs.org/@pnpm/exe.${pnpmExe.platform}/-/exe.${pnpmExe.platform}-${pnpmVersion}.tgz";
+      hash = pnpmExe.hash;
+    };
+
+    sourceRoot = "package";
+    dontConfigure = true;
+    dontBuild = true;
+    dontStrip = true;
+
+    nativeBuildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
+    buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.stdenv.cc.cc.lib ];
+
+    # Quoted heredoc: the builder would otherwise expand "$@" while writing the wrapper.
+    installPhase = ''
+      runHook preInstall
+      install -m755 -D pnpm "$out/bin/pnpm"
+      ln -s pnpm "$out/bin/pn"
+      cat > "$out/bin/pnpx" <<'EOF'
+      #!${pkgs.runtimeShell}
+      exec ${builtins.placeholder "out"}/bin/pnpm dlx "$@"
+      EOF
+      chmod 755 "$out/bin/pnpx"
+      cp "$out/bin/pnpx" "$out/bin/pnx"
+      runHook postInstall
+    '';
+
+    # Runs when the derivation is built. GitHub Actions does not evaluate
+    # devenv, so this is the check that locks the installed version and the
+    # pn / pnpx / pnx entry points.
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      test "$($out/bin/pnpm --version)" = "${pnpmVersion}"
+      test "$($out/bin/pn --version)" = "${pnpmVersion}"
+      grep -F 'dlx "$@"' "$out/bin/pnpx"
+      grep -F 'dlx "$@"' "$out/bin/pnx"
+      $out/bin/pnpx --help | grep -F "Usage: pnpm dlx"
+      $out/bin/pnx --help | grep -F "Usage: pnpm dlx"
+      runHook postInstallCheck
+    '';
+
+    meta = {
+      description = "Fast, disk space efficient package manager for JavaScript";
+      homepage = "https://pnpm.io/";
+      license = lib.licenses.mit;
+      mainProgram = "pnpm";
+      platforms = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+    };
+  };
 in
 
 {
@@ -63,6 +156,7 @@ in
       mdbook
       custom.monochange
       nodejs_24
+      # The 12.26.0 derivation from the `let` above. `let` outranks `with`.
       pnpm
       llvm.bintools
       llvm.clang
@@ -1007,7 +1101,7 @@ in
     "security:npm-audit" = {
       exec = ''
         set -euo pipefail
-        ${pkgs.pnpm}/bin/pnpm --dir ${lib.escapeShellArg currentDir} audit
+        ${pnpm}/bin/pnpm --dir ${lib.escapeShellArg currentDir} audit
       '';
       description = "Fail on moderate-or-higher advisories in the pnpm lockfile.";
       binary = "bash";
