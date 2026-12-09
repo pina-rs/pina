@@ -1,3 +1,6 @@
+//! Minimal BPF entrypoint and generated CPI consumption example built with
+//! Pina.
+
 #![allow(missing_docs)]
 #![allow(clippy::inline_always)]
 #![no_std]

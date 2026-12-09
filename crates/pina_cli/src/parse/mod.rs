@@ -351,7 +351,6 @@ fn assemble_from_extracted(
 ) -> Result<ProgramIr, IdlError> {
 	let discriminator_map = build_discriminator_map(disc_enums);
 
-	// Step 2: Build accounts IR.
 	let accounts: Vec<AccountIr> = account_structs
 		.iter()
 		.map(|acct| {
@@ -385,7 +384,6 @@ fn assemble_from_extracted(
 		})
 		.collect::<Result<_, _>>()?;
 
-	// Step 2b: Build events IR.
 	let events: Vec<crate::ir::EventIr> = event_structs
 		.iter()
 		.map(|event| {

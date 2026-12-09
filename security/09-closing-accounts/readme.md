@@ -36,7 +36,7 @@ See [`secure/src/lib.rs`](secure/src/lib.rs). The program invalidates the accoun
 
 <!-- {=pinaCloseAccountGuidance} -->
 
-Closing guidance under Pinocchio 0.11:
+Closing accounts safely:
 
 - `close_with_recipient(&ID, recipient)` verifies that `ID` owns the account, transfers its lamports, and closes the account handle. It does not zero or resize account data.
 - When stale bytes must be invalidated, use `close_account_zeroed(&ID, recipient)` or `CloseAccountZeroed { account, recipient, program_id: &ID }.invoke()`. When the close must stay separate, clear the whole data buffer with `account.try_borrow_mut()?.fill(0);` before `close_with_recipient(&ID, recipient)`.

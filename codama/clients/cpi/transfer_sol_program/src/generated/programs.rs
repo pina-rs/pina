@@ -28,7 +28,7 @@ use pina::Program;
 /// ## Key pina features demonstrated
 ///
 /// - **Instruction data payloads** — the `#[instruction]` macro creates
-/// zero-copy structs with a discriminator and typed fields (`PodU64`).
+/// zero-copy structs with a discriminator and typed fields (`u64`).
 /// - **`system::instructions::Transfer`** — pina re-exports pinocchio-system's
 /// struct-based CPI helpers.
 /// - **`LamportTransfer` trait** — `account.send_owned(&ID, lamports, recipient)` for

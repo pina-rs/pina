@@ -1,10 +1,8 @@
-//! Codama Rust renderer that generates Pinocchio CPI clients.
+//! <!-- {=cratePinaCpiRendererOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_cpi_renderer` renders standalone, `no_std`, allocation-free Pina CPI client crates from Codama JSON IDLs. Each generated crate exposes typed account structs, instruction builders with `.invoke()` and `.invoke_signed()`, and checked account decoders so on-chain programs can compose without pulling in each other's full dependency graphs.<!-- {/cratePinaCpiRendererOverview} -->
 //!
 //! Point the renderer at a Codama root node — the output of `@codama/nodes-from-anchor`
-//! for Anchor IDLs, or `pina generate` for Pina programs — and it renders a
-//! standalone, `no_std` CPI crate: one call struct per instruction with direct
-//! account references and a typed instruction-data struct. Generated builders
-//! expose Pina-native `invoke` and `invoke_signed` methods.
+//! for Anchor IDLs, or `pina generate` / `pina idl` for Pina programs.
 //!
 //! Program-ID placeholder optional accounts and runtime-selected signers are
 //! represented directly in the generated API. The renderer refuses rather

@@ -26,8 +26,8 @@ pina generate
 
 ## Optional SBF build
 
-<br>
-
 ```bash
-cargo build --release --target bpfel-unknown-none -p counter_program -Z build-std -F bpf-entrypoint
+pina build
+# Or directly with Agave platform-tools:
+cargo build-sbf --manifest-path Cargo.toml --arch v3 -- --features bpf-entrypoint
 ```

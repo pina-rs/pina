@@ -8,9 +8,13 @@
 	>
 </p>
 
-`pina_lints` is Pina's self-contained replacement for the previous [Dylint](https://github.com/trailofbits/dylint) setup: every security, performance, and IDL lint that Pina ships lives in this one importable crate, so the lints are built into Pina instead of being distributed as separate Dylint libraries. They turn repository security conventions into compiler diagnostics and are intended to run during normal development and CI.
+<!-- {=cratePinaLintsOverview} -->
 
-The crate keeps the Dylint authoring shape — each lint lives in its own module under `lints` and declares itself with `declare_late_lint!` or `declare_pre_expansion_lint!` — but no lint registers itself; registration is centralized in `register_all_lints`. The crate builds as both a library and a cdylib that exports the Dylint-compatible `register_lints` symbol, so a Dylint driver can still load it as a single library. It also ships the bundled `pina_lint_driver` binary, a `rustc` wrapper with every lint statically linked; `pina lint` runs it as `RUSTC_WORKSPACE_WRAPPER`, so it needs no external lint tooling.
+`pina_lints` implements Pina's 27 compiler security lints and the `pina_lint_driver` binary executed by `pina lint`. The driver links the complete catalog directly into one rustc wrapper so programs are audited at compile time for missing signer/owner checks, unsafe account closes, borrow-guard leaks across CPIs, unverified program/sysvar handles, post-quantum replay hazards, and IDL-extraction pitfalls.
+
+<!-- {/cratePinaLintsOverview} -->
+
+Each lint lives in its own module under `lints`, declares itself with `declare_late_lint!` or `declare_pre_expansion_lint!`, and registers centrally in `register_all_lints`. The crate builds as both a library and a `cdylib` exporting `register_lints`, and ships the bundled `pina_lint_driver` binary executed as `RUSTC_WORKSPACE_WRAPPER`.
 
 The lints complement tests and audits; they do not prove that a program's economic design is safe. Every path-sensitive lint documents the approximation it uses so findings can be reviewed with the right expectations.
 
@@ -26,6 +30,8 @@ The lints complement tests and audits; they do not prove that a program's econom
 
 <!-- {/crateReadmeBadgeRow} -->
 
+<!-- {=pinaLintsGuide} -->
+
 ## Installation and execution
 
 Run the catalog shipped with your installed Pina CLI:
@@ -34,19 +40,30 @@ Run the catalog shipped with your installed Pina CLI:
 pina lint
 # Apply machine-applicable suggestions, then inspect the diff.
 pina lint --fix
+# Print the contract, rationale, and blessing guidance for one lint.
+pina lint --explain require_post_cpi_balance_reload
 ```
 
-`pina lint` resolves a `pina_lint_driver` built for the project's active toolchain — bundled next to the CLI, cached from a previous run, or downloaded from the Pina release matching the CLI — then invokes cargo with the driver as `RUSTC_WORKSPACE_WRAPPER`. Cargo calls the driver with the arguments it would have passed to `rustc`; the driver registers every lint compiled into this crate, and compilation continues normally. Cargo preserves and nests an existing `RUSTC_WRAPPER`, such as `sccache`, outside the lint driver. Because the lints are statically linked into the driver, no external lint tooling is downloaded or installed. The driver reads a few environment variables: `PINA_LINT_NO_DEPS` skips dependency crates, `PINA_LINT_LEVELS` forwards configured lint levels to `rustc` (see [Configuring lint levels](#configuring-lint-levels)), `PINA_LINT_ONLY` restricts linting to a single lint, and `PINA_LINT_LIST` prints the lint catalog instead of compiling. `PINA_LINT_NO_DEPS`, `PINA_LINT_LEVELS`, and `PINA_LINT_ONLY` are recorded in dep-info, so changing them invalidates cargo's cached check results.
+`pina lint` resolves a `pina_lint_driver` built for the project's active toolchain — bundled next to the CLI, cached from a previous run, or downloaded from the Pina release matching the CLI — then invokes Cargo with the driver as `RUSTC_WORKSPACE_WRAPPER`. Cargo calls the driver with the arguments it would have passed to `rustc`; the driver registers every lint compiled into this crate, and compilation continues normally. Cargo preserves and nests an existing `RUSTC_WRAPPER`, such as `sccache`, outside the lint driver. Because the lints are statically linked into the driver, no external lint tooling is downloaded or installed.
 
-The crate itself is nightly-only: the lint passes and the driver link against the Rust compiler's unstable `rustc_private` crates. Because those crates are not compatible across nightlies, a driver only loads against the exact compiler revision it was built with, so `pina lint` negotiates a driver for whatever toolchain the project activates rather than requiring one pinned nightly. The crate is published to crates.io; the CLI builds the driver from that release only when `pina lint --build-driver` is requested for a nightly Pina publishes no prebuilt driver for. Run `pina doctor` to see the active toolchain, the resolved driver, and the remedy when none resolved.
+The driver reads four environment variables:
 
-Pina contributors still run the in-workspace driver when changing a lint:
+- `PINA_LINT_NO_DEPS`: skip dependency crates.
+- `PINA_LINT_LEVELS`: forward configured lint levels to `rustc` (see [Configuring lint levels](#configuring-lint-levels)).
+- `PINA_LINT_ONLY`: restrict linting to a single lint.
+- `PINA_LINT_LIST`: print the lint catalog instead of compiling.
+
+`PINA_LINT_NO_DEPS`, `PINA_LINT_LEVELS`, and `PINA_LINT_ONLY` are recorded in dep-info, so changing them invalidates Cargo's cached check results.
+
+`pina_lints` itself is nightly-only because the lint passes and driver link against the Rust compiler's unstable `rustc_private` crates. Because those crates are not ABI-compatible across nightlies, a driver loads only against the exact compiler revision it was built with, so `pina lint` negotiates a driver for whatever toolchain the project activates rather than requiring one pinned nightly. Pass `pina lint --build-driver` to build the driver locally from crates.io for a nightly without a prebuilt driver. Run `pina doctor` to inspect the active toolchain, the resolved driver, and the remedy when none resolved.
+
+Pina contributors run the in-workspace driver when changing a lint:
 
 ```sh
 devenv shell -- security:pina-lint
 ```
 
-`security:pina-lint` is the authoritative gate. It builds the workspace's `pina_lint_driver` binary and runs cargo with `RUSTC_WORKSPACE_WRAPPER` pointing at it, discovering every package under `examples/` and every `security/*/secure` fixture, then checks each one in the driver's no-deps mode with `--locked`. Insecure fixtures are intentionally excluded because they preserve examples of unsafe patterns.
+`security:pina-lint` builds the workspace's `pina_lint_driver` binary and runs Cargo with `RUSTC_WORKSPACE_WRAPPER` pointing at it, discovering every package under `examples/` and every `security/*/secure` fixture, then checks each one in the driver's no-deps mode with `--locked`. Insecure fixtures are intentionally excluded because they preserve examples of unsafe patterns.
 
 Both gates pin `PINA_LINT_LIST=0`, `PINA_LINT_ONLY=""`, and the effective `PINA_LINT_LEVELS` through Cargo command-line configuration. Cargo's project `[env]` entries can override a parent environment with `force=true`, so setting these variables in the parent process alone does not protect a custom gate. Custom Cargo invocations must also set `env.<name>.value`, `env.<name>.force=true`, and `env.<name>.relative=false` with `--config` for each of these three controls. Direct driver invocations retain catalog and single-lint modes for tooling and UI tests.
 
@@ -134,7 +151,7 @@ state.assert_writable()?;
 state.resize(new_len)?;
 ```
 
-The lint tracks lexical call order and receiver identity. It does not infer writability from comments, IDL metadata, or helper functions.
+The lint tracks lexical call order and receiver identity. It does not infer writability from comments, IDL metadata, or helper functions. Mutable fixed fields parsed through `AccountsCursor::next_mut` (including `&mut AccountView` in `#[derive(Accounts)]`) already validate writability.
 
 ### `require_zeroed_before_close`
 
@@ -275,6 +292,14 @@ transfer.invoke()?;
 ```
 
 An explicit `drop(guard)` or the end of a nested block releases the guard. The analysis follows block scope, locally bound closure calls, match guards, nested binding patterns, guard-returning aliases, and calls to the real `std::mem::drop`. Closure bodies are evaluated with the borrow state at each visible invocation, so defining a callback before a borrow or dropping a borrow before invoking it is modeled in execution order. It resolves method and guard types before classifying a borrow or CPI, so unrelated same-named operations do not create or discharge a proof. Account borrows hidden inside custom wrapper constructors, closures invoked through opaque higher-order helpers, and CPIs hidden behind opaque helpers are outside its current model.
+
+### `deny_colliding_account_discriminators`
+
+Detects two or more account types in the same crate whose `HasDiscriminator::VALUE` resolves to the same numeric discriminator at the same byte width.
+
+Because Pina discriminators are author-chosen integers, `rustc` prevents duplicates within a single enum, but two account types backed by separate enums can silently share a numeric value and serialized width. Both would pass owner, discriminator, and size checks in typed loaders — enabling account type cosplay.
+
+There is no sound exception: assign a unique discriminator value (as a migration if the wire format is already live) or consolidate all account types behind a single `#[discriminator]` enum so `rustc` enforces uniqueness at compile time.
 
 ### `deny_unused_account_borrow_guards`
 
@@ -485,6 +510,40 @@ Known limits:
 
   Propagate the guard's result directly with `?` to satisfy the lint.
 
+### `require_stack_height_for_sysvar_auth`
+
+Warns when an instruction handler inspects the `Instructions` sysvar without calling `pina::introspection::assert_top_level_instruction()` (or checking `get_stack_height()`).
+
+```rust
+pina::introspection::assert_top_level_instruction()?;
+let instructions = pina::introspection::InstructionsView::try_from_account(ix_sysvar)?;
+```
+
+Because the `Instructions` sysvar records only top-level transaction instructions and not CPI nesting depth, a nested or self-CPI call observes its parent's transaction instructions and can otherwise spoof companion precompile or post-quantum verifier authorization. Scope `#[allow]` only when a handler legitimately runs under CPI and reads the sysvar strictly for non-authorization telemetry.
+
+### `deny_closing_stateful_pq_account`
+
+Denies account-closing calls (`close_account_zeroed()`, `close_with_recipient()`, or `close()`) in programs that use stateful post-quantum signatures (Winternitz or XMSS) unless the handler first guards with `pina::quantum::assert_stateful_account_non_closable(...)`.
+
+```rust
+pina::quantum::assert_stateful_account_non_closable(scheme.is_stateful())?;
+account.close_account_zeroed(&ID, recipient)?;
+```
+
+Stateful hash-based signature schemes rely on a strictly monotonic on-chain leaf counter. Closing and recreating the account resets the counter to zero, enabling signature replay or leaf reuse that can leak private key material. Scope `#[allow]` only on handlers that exclusively close stateless auxiliary accounts (such as temporary staged-key buffers).
+
+### `warn_on_curve_signer_assumption`
+
+Warns when an instruction handler gates signers or authorities on `is_on_curve()` or `bytes_are_curve_point()`.
+
+Requiring an authority address to lie on the Ed25519 curve locks out off-curve PDA smart accounts, multisig vaults, and post-quantum wallets. Verify authority via `assert_signer()` or explicit post-quantum signature verification instead. Scope `#[allow]` only when validating an explicit PDA-derivation invariant (for example rejecting an attacker-chosen on-curve address where an off-curve PDA is required).
+
+### `warn_unversioned_ec_signature_verify`
+
+Warns when elliptic-curve signature verification (`ed25519_program`, `secp256k1_program`, `secp256r1_program`, `secp256k1_recover`, or `ed25519_verify`) is called without dispatching on an explicit signature-scheme or version tag.
+
+Dispatching on a persisted or instruction-carried scheme tag (such as `pina::quantum::SignatureScheme`) lets programs add post-quantum verifiers additively without breaking account or instruction layouts. Scope `#[allow]` only for fixed-format external bridges that cannot carry a scheme byte.
+
 ## Performance reference
 
 ### `deny_heap_allocations_in_onchain_instruction_handlers`
@@ -498,6 +557,12 @@ bytes[..input.len()].copy_from_slice(input);
 
 The lint is a performance warning rather than a correctness denial because some off-chain or bounded on-chain designs may intentionally allocate. It uses method and function-name heuristics and does not estimate actual heap size.
 
+### `warn_large_zc_stack_copy`
+
+Warns on by-value stack bindings of byte arrays or `*Zc` structs larger than 768 bytes inside on-chain instruction handlers.
+
+Solana's SBF per-frame stack limit is 4,096 bytes, while post-quantum public keys, signatures, and prepared keys range from 897 to 20,544 bytes. Borrow account and instruction bytes in place via `as_account()`, `as_account_mut()`, or `pina::quantum::aligned_subslice`. Scope `#[allow]` only on bounded scratch buffers verified under SBF stack profiling.
+
 ## IDL and example-structure reference
 
 ### `require_idl_root_to_define_one_program_id`
@@ -508,7 +573,7 @@ Warns when an IDL-oriented example or security crate does not expose exactly one
 declare_id!("Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS");
 ```
 
-The check is repository-scoped by source file: `declare_id!` expansions are inspected in crates whose sources live under an `examples` or `security` directory. The crate-root program id is the contract, and every additional declaration is reported at its own call site, so module-scoped `#[allow(...)]` suppresses only the extra declarations (as `examples/declare_program` demonstrates). Library crates that intentionally define no program are ignored.
+The check is repository-scoped by source file: `declare_id!` expansions are inspected in crates whose sources live under an `examples` or `security` directory. The crate-root program ID is the contract, and every additional declaration is reported at its own call site, so module-scoped `#[allow(...)]` suppresses only the extra declarations (as `examples/declare_id_program` demonstrates). Library crates that intentionally define no program are ignored.
 
 ### `require_canonical_instruction_dispatch_for_idl`
 
@@ -540,7 +605,7 @@ Prefer making validation and bounds explicit instead of suppressing a finding. W
 
 ## Testing
 
-UI fixtures live under `tests/ui/<lint>/`. Each fixture is compiled with the bundled `pina_lint_driver` — the lints are statically linked into the driver — and the emitted diagnostics are compared with the committed `.stderr` file next to the fixture. `PINA_LINT_ONLY` restricts the driver to the lint under test, so each fixture observes the same single-lint behavior the previous one-library-per-lint Dylint setup had.
+UI fixtures live under `tests/ui/<lint>/`. Each fixture is compiled with the bundled `pina_lint_driver` — the lints are statically linked into the driver — and the emitted diagnostics are compared with the committed `.stderr` file next to the fixture. `PINA_LINT_ONLY` restricts the driver to the lint under test so each fixture exercises one lint in isolation.
 
 Fixtures support two directives:
 
@@ -548,3 +613,5 @@ Fixtures support two directives:
 - `// normalize-stderr-test: "<regex>" -> "<replacement>"` — rewrite the actual stderr before comparing it with the expectation. Paths under the fixture directory are replaced with `$DIR` first, mirroring the convention of the Rust repository's UI tests.
 
 To update a `.stderr` expectation, run the test, copy the saved actual stderr over the `.stderr` file, and re-run. On a mismatch the harness saves the actual stderr to a `pina-lints-ui` directory under the system temp directory and prints the saved path in its failure report.
+
+<!-- {/pinaLintsGuide} -->

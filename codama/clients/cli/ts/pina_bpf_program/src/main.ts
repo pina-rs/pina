@@ -13,7 +13,9 @@ import { fetchCommand } from "./fetch.ts";
 const program = registerGlobals(new Command())
 	.name("pina-bpf-program-cli")
 	.version("0.1.0")
-	.description("Command-line interface for pinaBpfProgram");
+	.description(
+		"Minimal BPF entrypoint and generated CPI consumption example built with\nPina.",
+	);
 program.addCommand(helloCommand);
 program.addCommand(forwardRotateWithSignerCommand);
 program.addCommand(forwardRotateWithPdaCommand);

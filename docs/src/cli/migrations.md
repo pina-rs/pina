@@ -24,7 +24,7 @@ pina migrations create --auto true # or --auto accounts,events,instructions
 
 `--auto` accepts `true` (or `all`) for every kind, `false` (or `none`) to clear the policy, or a comma-separated list of `accounts`, `events`, and `instructions`; any other name, or a name listed twice, is rejected. The policy envelopes accounts and events. It records instructions as snapshots without an envelope, so covering them does not change a payload byte; see [Instructions without an envelope](#instructions-without-an-envelope).
 
-`pina migrations create` records the policy as `auto` in `migrations/manifest.json` and snapshots every contract of the listed kinds. A later run without `--auto` keeps the recorded policy, and a first run without it records no policy. The manifest is the only home of the policy and the single source of truth for macros: `pina.toml` holds no copy, because a proc macro does not re-expand when an unrelated toml file changes and a second copy could disagree with the first. The retired `[migrations].auto` and `[migrations].version_type` keys fail every command that reads `pina.toml` with an error naming the flag that replaces them. A struct that is not yet snapshotted still fails the build with the existing "run `pina migrations create`" error, so the workflow is unchanged.
+`pina migrations create` records the policy as `auto` in `migrations/manifest.json` and snapshots every contract of the listed kinds. A later run without `--auto` keeps the recorded policy, and a first run without it records no policy. The manifest is the only home of the policy and the single source of truth for macros: `pina.toml` holds no copy, because a proc macro does not re-expand when an unrelated TOML file changes and a second copy could disagree with the first. A struct that is not yet snapshotted fails the build with "run `pina migrations create`".
 
 Because the policy lives in the manifest, flipping it re-expands every contract without a source edit. When a policy is recorded, `create` scaffolds a `build.rs` containing:
 
@@ -312,6 +312,6 @@ An ABI document upgrade does not consume an on-chain migration version.
 | `pina migrations sync`                   | Run `create`, `pina build`, and `pina generate` for unambiguous changes |
 | `pina migrations inspect <ADDRESS>`      | Compare one on-chain account's envelope with the manifest               |
 | `pina migrations reconcile [--abandon]`  | Explain or abandon an ambiguous pending deployment                      |
-| `pina migrations reconcile --pin-legacy` | Pin an ABI `0.20` ledger's unpinned receipts from the verified manifest |
+| `pina migrations reconcile --pin-legacy` | Pin legacy unpinned publication receipts from the verified manifest     |
 
 Add `--json` for machine-readable output. Add `--project <DIR>` to select a program from another directory.

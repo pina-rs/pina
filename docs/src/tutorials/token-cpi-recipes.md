@@ -1,6 +1,6 @@
 # Token CPI Recipes
 
-This page collects the token-program CPI patterns that changed or became more important with the Pinocchio 0.11 upgrade:
+This page collects common SPL Token and Token-2022 CPI patterns supported by Pina:
 
 - token `Batch`
 - token `UnwrapLamports`
@@ -18,12 +18,12 @@ pina = { version = "...", features = ["derive", "logs", "token"] }
 Keep the same runtime rules explicit in Pina:
 
 - validate the token program account explicitly when it is passed in
-- call `assert_writable()` on every account your instruction expects to mutate
+- declare writable accounts as `&'a mut AccountView` or call `assert_writable()` on every shared account your instruction expects to mutate
 - call `assert_signer()` on every authority that must authorize the CPI
 - load existing canonical ATAs with `as_associated_token_account()`, which validates the token-program owner, derived address, stored current authority, and stored mint together
 - if you loaded account state with `.as_account()` or `.as_account_mut()`, copy out the fields you need and drop the guard before the CPI
 
-That last point matters more now that `as_account()` and `as_account_mut()` return borrow guards instead of bare references.
+Because `as_account()` and `as_account_mut()` return borrow guards that hold the runtime borrow open until dropped, always end their scope before invoking a CPI that touches the same account.
 
 ## Token `Batch`
 
@@ -162,13 +162,12 @@ fn enable_token_extensions(
 
 Use this before initializing or relying on token-2022 extensions that require additional account space.
 
-## Practical migration notes
+## Practical token CPI rules
 
-When porting older code to the current Pina API, keep these patterns in mind:
+Keep these patterns in mind whenever invoking SPL Token or Token-2022 instructions:
 
-- `&mut [AccountView]` entrypoints do **not** make writability checks implicit
-- mutable account fields in `#[derive(Accounts)]` help the type system and IDL, but `assert_writable()` should still appear in the runtime validation chain
-- borrow guards should stay short-lived around token CPIs
+- `&'a mut AccountView` fields in `#[derive(Accounts)]` enforce writability and non-aliasing at parse time; shared `&'a AccountView` fields that your instruction mutates must call `assert_writable()` explicitly
+- keep borrow guards (`as_account`, `as_account_mut`, `load_pda*`, `as_token_*`) short-lived and drop them before any token CPI that touches the same account
 - `as_token_mint()` and `as_token_account()` require the original SPL Token owner
 - `as_token_2022_mint()` and `as_token_2022_account()` require the Token-2022 owner
 - use `*_for_program()` when the instruction accepts either canonical token program at runtime

@@ -129,7 +129,7 @@
     <span class="t">CounterState</span> = <span class="n">1</span>,
 }
 
-<span class="c">// 11 bytes on-chain: discriminator, version, bump, count.</span>
+<span class="c">// 10 bytes on-chain: 1-byte discriminator, bump, count.</span>
 <span class="a">#[account(discriminator = CounterAccountType)]</span>
 <span class="a">#[pda(seeds = [SEED_COUNTER, authority: Address], bump = bump)]</span>
 <span class="k">pub struct</span> <span class="t">CounterState</span> {
@@ -164,13 +164,13 @@
 <span class="m">dispatch_entrypoint!</span>(<span class="t">CounterInstruction</span>);</code></pre></div>
 <div class="window-body" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" tabindex="0" hidden><pre><code><span class="p">$</span> npm install --global @pina-rs/cli
 <span class="p">$</span> pina init my_program &amp;&amp; <span class="k">cd</span> my_program
-<span class="p">$</span> pina doctor              <span class="c"># check every prerequisite</span>
-<span class="p">$</span> pina build               <span class="c"># SBF binary and Codama IDL</span>
-<span class="p">$</span> pina test                <span class="c"># Mollusk and Surfpool suites</span>
-<span class="p">$</span> pina lint                <span class="c"># security lints on your source</span>
-<span class="p">$</span> pina profile             <span class="c"># static compute-unit estimate</span>
-<span class="p">$</span> pina generate            <span class="c"># Rust, TypeScript and Dart clients</span>
-<span class="p">$</span> pina deploy --rehearse   <span class="c"># replay real traffic first</span></code></pre></div>
+<span class="p">$</span> pina doctor                      <span class="c"># check every prerequisite</span>
+<span class="p">$</span> pina build                       <span class="c"># SBF binary and Codama IDL</span>
+<span class="p">$</span> pina test                        <span class="c"># Mollusk and Surfpool suites</span>
+<span class="p">$</span> pina lint                        <span class="c"># 27 security lints on your source</span>
+<span class="p">$</span> pina profile                     <span class="c"># static and trace CU estimates</span>
+<span class="p">$</span> pina generate                    <span class="c"># Rust, TS, Dart, CPI, and CLI clients</span>
+<span class="p">$</span> pina rehearse --network devnet   <span class="c"># replay real traffic first</span></code></pre></div>
 						<div class="window-foot">
 							<span><b>{{counterIncrementCu}}</b> CU per increment</span>
 							<span><b>1-byte</b> discriminators</span>
@@ -207,14 +207,14 @@
 						<ol class="ledger" aria-label="An account moving through three schema versions">
 							<li><span class="ledger-v">v0</span><span class="ledger-body"><b>CounterState</b><i>bump · count</i></span><span class="ledger-tag">published</span></li>
 							<li><span class="ledger-v">v1</span><span class="ledger-body"><b>+ authority</b><i>generated transition</i></span><span class="ledger-tag">published</span></li>
-							<li class="is-current"><span class="ledger-v">v2</span><span class="ledger-body"><b>+ last_updated</b><i>clients decode every version</i></span><span class="ledger-tag">current</span></li>
+							<li class="is-current"><span class="ledger-v">v2</span><span class="ledger-body"><b>+ last_updated</b><i>in-place on-chain upgrade</i></span><span class="ledger-tag">current</span></li>
 						</ol>
 					</article>
 
 					<article class="card">
 						<div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h6"/><circle cx="18" cy="16" r="3"/></svg></div>
 						<h3><code>no_std</code>, allocation-free</h3>
-						<p>Every on-chain crate compiles to the <code>bpfel-unknown-none</code> SBF target with no heap and no allocator.</p>
+						<p>Every on-chain crate compiles cleanly to Solana SBF targets with no heap and no allocator.</p>
 					</article>
 
 					<article class="card">
@@ -241,13 +241,15 @@
 						<div class="card-copy">
 							<div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/></svg></div>
 							<h3>Typed clients in every language you ship</h3>
-							<p>Extract a Codama IDL with <code>pina idl</code> and generate Rust, TypeScript, and Dart clients, or a CPI crate for other programs to call yours.</p>
+							<p>Extract a Codama IDL with <code>pina idl</code> and generate Rust, Solana Kit, TypeScript, and Dart clients, on-chain CPI crates, or standalone program CLIs.</p>
 						</div>
 						<ul class="chips" aria-label="Generated client targets">
 							<li>Rust</li>
+							<li>Solana Kit</li>
 							<li>TypeScript</li>
 							<li>Dart</li>
 							<li>CPI crates</li>
+							<li>Program CLIs</li>
 						</ul>
 					</article>
 				</div>
@@ -259,7 +261,7 @@
 				<header class="section-head">
 					<p class="kicker">Benchmarks</p>
 					<h2 id="bench-title">Measured, not claimed.</h2>
-					<p class="section-lede">The same hello-world and counter programs, written in five frameworks, built under one release profile, and executed in a Mollusk VM. Hand-written Pinocchio is the floor a framework has to justify. Lower is better.</p>
+					<p class="section-lede">Four programs from tiny (hello world) to large (10-instruction, 3-PDA treasury), written in five frameworks, built under one release profile, and executed in a Mollusk VM. Hand-written Pinocchio is the floor a framework has to justify. Lower is better.</p>
 				</header>
 				<!-- pina:benchmarks -->
 			</div>
@@ -281,16 +283,18 @@
 				<div>
 					<p class="kicker">Tooling</p>
 					<h2 id="cli-title">One CLI from <code>init</code> to mainnet.</h2>
-					<p class="section-lede">Scaffold, build, test, lint, profile, and deploy without leaving <code>pina</code>. Commands follow documented output contracts, with JSON where it matters, so scripts and coding agents can drive <code>pina</code> as reliably as you can.</p>
+					<p class="section-lede">Scaffold, build, test, lint, profile, prove, and deploy without leaving <code>pina</code>. Every command follows documented output contracts with <code>--json</code> support and built-in <code>pina skill</code> docs so scripts and coding agents can drive Pina reliably out of the box.</p>
 					<a class="btn btn-primary" href="cli/index.html">Browse the CLI reference <span aria-hidden="true">→</span></a>
 				</div>
 				<ul class="commands">
-					<li><a href="cli/lint.html"><code>pina lint</code><span>Security lints for common Solana attack patterns, run on program source.</span></a></li>
+					<li><a href="cli/lint.html"><code>pina lint</code><span>27 security lints for common Solana attack patterns, run directly on program source.</span></a></li>
 					<li><a href="cli/profile.html"><code>pina profile</code><span>Estimate compute cost from the compiled <code>.so</code>, or trace it per line from tests.</span></a></li>
 					<li><a href="cli/rehearse.html"><code>pina rehearse</code><span>Replay real traffic against an upgrade before you ship it.</span></a></li>
 					<li><a href="cli/explain.html"><code>pina explain</code><span>Name the account check that made a transaction fail.</span></a></li>
 					<li><a href="cli/dev.html"><code>pina dev</code><span>An offline Surfpool loop that rebuilds and redeploys as you edit.</span></a></li>
-					<li><a href="cli/verify.html"><code>pina verify</code><span>Compare a deployment with its source and record the verified build.</span></a></li>
+					<li><a href="cli/verify.html"><code>pina verify</code><span>Compare a deployment with its source and anchor the verified build.</span></a></li>
+					<li><a href="cli/spec.html"><code>pina spec</code><span>Generate Spec Cards, Kani guard harnesses, qedsvm overlays, and CVLR skeletons.</span></a></li>
+					<li><a href="cli/skill.html"><code>pina skill</code><span>Read Pina&rsquo;s built-in agent playbook offline, topic by topic, with zero extra setup.</span></a></li>
 				</ul>
 			</div>
 		</section>

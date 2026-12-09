@@ -2,7 +2,7 @@
 	"name": "migrations-program-cli",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Instruction discriminator",
+	"description": "End-to-end reference for Pina's framework-managed ABI migrations across",
 	"type": "module",
 	"bin": {
 		"migrations-program-cli": "./src/main.ts"

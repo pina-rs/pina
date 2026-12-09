@@ -41,8 +41,8 @@ The first command still runs useful native tests when the SBF artifact is absent
 
 ## Optional SBF build
 
-<br>
-
 ```bash
-cargo build --release --target bpfel-unknown-none -p vesting_program -Z build-std -F bpf-entrypoint
+pina build
+# Or directly with Agave platform-tools:
+cargo build-sbf --manifest-path Cargo.toml --arch v3 -- --features bpf-entrypoint
 ```

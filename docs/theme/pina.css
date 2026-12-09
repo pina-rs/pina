@@ -573,6 +573,7 @@ h6:target::before {
 .on-this-page a {
 	font-size: 0.94em;
 	padding-block: 3px !important;
+	overflow-wrap: anywhere;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -590,6 +591,8 @@ code {
 	background: var(--pina-inline-code-bg);
 	border: 1px solid color-mix(in srgb, var(--pina-hairline) 70%, transparent);
 	font-size: 0.84em;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
 }
 
 :not(pre):not(a) > .hljs {
@@ -766,6 +769,10 @@ html :not(pre) > .hljs * {
 	border: 0;
 	border-block-start: 1px solid var(--table-border-color);
 	vertical-align: top;
+}
+
+.table-wrapper table td:first-child code {
+	white-space: nowrap;
 }
 
 .table-wrapper table tbody tr:first-child td {

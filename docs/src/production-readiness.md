@@ -45,7 +45,7 @@ Before a public deployment:
 
 ## Staking completion checklist
 
-`staking_rewards_program` now implements custody transfers between user accounts and the PDA-controlled stake and reward vaults, validates vault ownership, mint consistency, and canonical ATA derivation, credits the observed vault delta on deposit, enforces a reserve gate before every index increase, banks reward-debt settlement before every stake change, and distinguishes accrued, claimable, and paid rewards. A funded deployment still needs application-specific decisions and tests for:
+`staking_rewards_program` implements custody transfers between user accounts and the PDA-controlled stake and reward vaults, validates vault ownership, mint consistency, and canonical ATA derivation, credits the observed vault delta on deposit, enforces a reserve gate before every index increase, banks reward-debt settlement before every stake change, and distinguishes accrued, claimable, and paid rewards. A funded deployment still needs application-specific decisions and tests for:
 
 - a time-based reward-emission and precision model, plus a way to fund the reward vault;
 - pause, unpause, and administration: `PoolState.paused` is read by every value path but no instruction sets it, so the flag is inert as shipped;
@@ -55,7 +55,7 @@ Before a public deployment:
 
 ## Vesting completion checklist
 
-`vesting_program` now validates the clock sysvar and implements a precise cliff/linear-unlock formula, funds the vault atomically during initialization with an observed-delta allocation, releases vested tokens through PDA-signed transfers, selects a cancellation policy that pays the beneficiary the vested-but-unclaimed entitlement, and rounds at schedule boundaries with double-claim protection. A funded deployment still needs application-specific decisions and tests for:
+`vesting_program` validates the clock sysvar and implements a precise cliff/linear-unlock formula, funds the vault atomically during initialization with an observed-delta allocation, releases vested tokens through PDA-signed transfers, selects a cancellation policy that pays the beneficiary the vested-but-unclaimed entitlement, and rounds at schedule boundaries with double-claim protection. A funded deployment still needs application-specific decisions and tests for:
 
 - schedule amendment or beneficiary changes, if the product requires them: the instruction set is `Initialize`, `Claim`, and `Cancel`;
 - revocation policy beyond the linear curve, and whether the administrator may cancel after the schedule ends;

@@ -8,11 +8,13 @@
 	>
 </p>
 
-<br>
+<!-- {=cratePinaSdkIdsOverview} -->
 
-Typed constants for well-known Solana program IDs and sysvar IDs.
+`pina_sdk_ids` is a `no_std` crate exporting well-known Solana program and sysvar addresses as typed `Address` constants so programs never hardcode base58 literals in validation chains or CPI calls.
 
-Each module exposes an `ID` constant declared via `solana_address::declare_id!`.
+<!-- {/cratePinaSdkIdsOverview} -->
+
+Each module exposes a single `ID` constant declared via `solana_address::declare_id!`.
 
 <!-- {=crateReadmeBadgeRow:"pina_sdk_ids"} -->
 
@@ -28,46 +30,26 @@ Each module exposes an `ID` constant declared via `solana_address::declare_id!`.
 
 ## Installation
 
-<br>
-
 ```bash
 cargo add pina_sdk_ids
 ```
 
 ## Usage
 
-<br>
-
 ```rust
 use pina_sdk_ids::system_program;
 use pina_sdk_ids::sysvar;
 
-// Validation chains read best with named IDs:
 self.system_program.assert_program(&system_program::ID)?;
 self.clock.assert_sysvar(&sysvar::clock::ID)?;
-// Signature-verification programs stay typed during CPI checks:
 self.ed25519_program.assert_address(&pina_sdk_ids::ed25519_program::ID)?;
 ```
 
 ## Included IDs
 
-<br>
-
-- Core programs: `system_program`, `stake`, `vote`, `config`, `feature`, loaders.
+- Core programs: `system_program`, `stake`, `vote`, `config`, `feature`, `bpf_loader`, `bpf_loader_deprecated`, `bpf_loader_upgradeable`, `loader_v4`.
 - Signature verification programs: `ed25519_program`, `secp256k1_program`, `secp256r1_program`.
-- Sysvars: `sysvar::clock`, `sysvar::rent`, `sysvar::stake_history`, and more.
-- Utility addresses: `incinerator`, compute budget, lookup table, and zk proof programs.
-
-## Why Use This Crate
-
-<br>
-
-- Avoid hard-coded base58 strings across codebases.
-- Keep ID imports centralized and typed.
-- Make account/program validation checks more readable.
-
-## `no_std`
-
-<br>
+- Sysvars: `sysvar::clock`, `sysvar::rent`, `sysvar::instructions`, `sysvar::slot_hashes`, `sysvar::stake_history`, and more.
+- Utility addresses: `incinerator`, `compute_budget`, `address_lookup_table`, and ZK proof programs.
 
 `pina_sdk_ids` is `#![no_std]` and safe for on-chain program crates.

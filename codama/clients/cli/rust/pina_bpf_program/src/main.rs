@@ -19,7 +19,8 @@ use clap::Subcommand;
 use context::CliContext;
 use solana_sdk::pubkey::Pubkey;
 
-/// Command-line interface for pinaBpfProgram
+/// Minimal BPF entrypoint and generated CPI consumption example built with
+/// Pina.
 #[derive(Debug, Parser)]
 #[command(name = "pina-bpf-program-cli", version = env!("CARGO_PKG_VERSION"), propagate_version = true)]
 struct Cli {

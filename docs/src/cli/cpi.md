@@ -8,14 +8,15 @@ Generate a standalone, `no_std` Pina CPI crate from a Codama or Anchor IDL.
 pina cpi (--idl <FILE> | --stdin) --output <DIR> [OPTIONS]
 ```
 
-| Input             | Default | Meaning                                                    |
-| ----------------- | ------- | ---------------------------------------------------------- |
-| `--idl <FILE>`    | none    | Codama or raw Anchor IDL to normalize and render.          |
-| `--stdin`         | off     | Read a normalized Codama root from a visitor pipeline.     |
-| `-o, --output`    | none    | Directory for the generated standalone crate.              |
-| `--mode <MODE>`   | `auto`  | `auto`, `create`, `update`, or complete `overwrite`.       |
-| `--no-scaffold`   | off     | Generate `src/generated` without Cargo.toml or src/lib.rs. |
-| `--npx <COMMAND>` | `npx`   | Runner for raw Anchor conversion; unused for Codama IDLs.  |
+| Input                             | Default | Meaning                                                                                                          |
+| --------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--idl <FILE>`                    | none    | Codama or raw Anchor IDL to normalize and render.                                                                |
+| `--stdin`                         | off     | Read a normalized Codama root from a visitor pipeline.                                                           |
+| `-o, --output`                    | none    | Directory for the generated standalone crate.                                                                    |
+| `--mode <MODE>`                   | `auto`  | `auto`, `create`, `update`, or complete `overwrite`.                                                             |
+| `--no-scaffold`                   | off     | Generate `src/generated` without Cargo.toml or src/lib.rs.                                                       |
+| `--npx <COMMAND>`                 | `npx`   | Runner for raw Anchor conversion; unused for Codama IDLs.                                                        |
+| `--skip-unsupported-instructions` | off     | Skip instructions the renderer cannot express (e.g. omitted optional accounts) and record each skip in `mod.rs`. |
 
 ```bash
 pina cpi --idl ./target/idl/counter.json --output ./clients/counter-cpi
@@ -39,6 +40,6 @@ Codama roots are rendered natively. Raw Anchor IDLs are normalized with `@codama
 
 The default `auto` mode creates missing scaffold files on initial generation and preserves them on updates. `create` fails if the target is nonempty, `update` fails if it is absent or empty, and `overwrite` removes the entire crate before generating it again. Use `--no-scaffold` when a workspace already supplies its own manifest and entrypoint.
 
-The CLI test suite passes a committed raw Anchor IDL through the real pinned converter, checks the generated struct and documentation surface, and runs `cargo check` on the standalone `no_std` crate. The `pina_bpf` example also consumes the generated Prop AMM CPI client in its signer and PDA-signer execution paths.
+The CLI test suite passes a committed raw Anchor IDL through the real pinned converter, checks the generated struct and documentation surface, and runs `cargo check` on the standalone `no_std` crate. The `pina_bpf_program` example also consumes the generated Prop AMM CPI client in its signer and PDA-signer execution paths.
 
 Use `pina generate --client cpi` when the source is the current Pina program. For a reusable Codama script, install `@pina-rs/codama-renderer-cpi`; Codama normalizes either source format before passing its current transformed root to the visitor.

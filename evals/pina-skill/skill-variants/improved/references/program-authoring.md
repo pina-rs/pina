@@ -43,7 +43,7 @@ Pina's opt-in `validation` feature adds allocation-free application validation t
 
 ```toml
 [dependencies]
-pina = { version = "0.15", features = ["validation"] }
+pina = { version = "0.26.0", features = ["validation"] }
 ```
 
 Each annotated macro generates a `PinaValidate` implementation with `fn validate(&self) -> ProgramResult`. Validation fails fast with the first Solana `ProgramError`; it does not allocate, collect an error tree, deserialize into a second value, or use dynamic dispatch.

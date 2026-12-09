@@ -49,3 +49,7 @@ Bare `pina docs` lists bundled topics only; it does not scan the custom director
 ## Failure modes
 
 An unknown topic returns a non-zero exit code and prints the bundled topic index. If `PINA_TEMPLATES_DIR` resolves a topic to a file that cannot be read, the command reports that path and fails.
+
+## Agent skill vs. terminal docs
+
+`pina docs` renders human-oriented terminal text for architecture overview, IDL rules, and declarative validation. When a coding agent needs raw, unrendered Markdown covering every macro, feature flag, migration rule, CLI flag, and testing workflow, use [`pina skill`](./skill.md) (`pina skill` / `pina skill read <topic>`) instead.

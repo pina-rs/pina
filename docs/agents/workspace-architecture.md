@@ -1,35 +1,39 @@
 # Workspace Architecture
 
-## Main crates
+## Main crates and packages
 
-- `crates/pina` — core framework: traits, account loaders, CPI helpers, Pod types, `nostd_entrypoint!`
-- `crates/pina_macros` — proc macros such as `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, `#[pda]`, `#[derive(Accounts)]`
+- `crates/pina` — core framework: traits, account loaders, CPI helpers, Pod types, `dispatch_entrypoint!` / `nostd_entrypoint!`
+- `crates/pina_abi` — versioned ABI manifest, schema, and migration contract types (`group.abi`)
+- `crates/pina_macros` — proc macros: `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, `#[pda]`, `#[derive(Accounts)]`, `declare_id!`, `dispatch_entrypoint!`
 - `crates/pina_sdk_ids` — typed Solana program and sysvar IDs
-- `crates/pina_cli` — CLI for building, testing, inspecting, deploying, and generating Pina program artifacts (IDL extraction, Codama workflows, lint driving)
-- `crates/pina_codama_renderer` — repository-local Codama Rust renderer for Pina-style client crates
+- `crates/pina_cli` — CLI for building, testing, linting, profiling, rehearsing, migrating, verifying, and generating Pina program artifacts
+- `crates/pina_codama_renderer` — Codama Rust client renderer (classic SDK and Solana Kit)
 - `crates/pina_cpi_renderer` — standalone Codama renderer for on-chain CPI client crates
-- `packages/codama-renderer-cpi` — Codama visitor for the standalone Pina CPI renderer
-- `crates/pina_lints` — Pina security lints plus the nightly lint driver behind `pina lint`
+- `crates/pina_cli_renderer` — standalone Codama renderer for end-user program CLIs
+- `crates/pina_lints` — 27 Pina security lints plus the nightly lint driver behind `pina lint`
 - `crates/pina_test` — published Surfpool-backed program test harness
 - `crates/pina_profile` — static and trace-driven CU profiler for SBF programs
+- `crates/pina_fuzz` — fuzz harness crate (workspace-internal, not published)
+- `packages/nodes-from-pina` — `@pina-rs/codama-nodes` Pina IDL-to-Codama converter
+- `packages/codama-renderer-cpi` — `@pina-rs/codama-renderer-cpi` Codama visitor for Pina CPI crates
+- `packages/codama-renderer-cli` — `@pina-rs/codama-renderer-cli` Codama visitor for Pina program CLIs
+- `packages/pina__cli` — `@pina-rs/cli` npm launcher for prebuilt CLI binaries
+- `packages/pina__skill` — `@pina-rs/skill` agent skill package and installer
 
-There are also multiple examples and security fixtures under `examples/` and `security/`.
+There are 31 example programs under `examples/` and 14 vulnerable/secure fixture pairs under `security/`.
 
 ## Core patterns
 
 ### Entrypoint pattern
 
+Prefer `#[discriminator(entrypoint)]` + `dispatch_entrypoint!` for automatic dispatch-first routing, or `nostd_entrypoint!` for custom routers:
+
 ```rust
-nostd_entrypoint!(process_instruction);
-fn process_instruction(
-	program_id: &Address,
-	accounts: &mut [AccountView],
-	data: &[u8],
-) -> ProgramResult {
-	let instruction: MyInstruction = parse_instruction(program_id, &ID, data)?;
-	match instruction {
-		MyInstruction::Action => MyAccounts::try_from((program_id, accounts))?.process(data),
-	}
+#[cfg(feature = "bpf-entrypoint")]
+pub mod entrypoint {
+	use super::*;
+
+	dispatch_entrypoint!(MyInstruction);
 }
 ```
 

@@ -132,7 +132,8 @@ function parseNumber(value: string): number {
 
 /**
  * Parses the generated region of `docs/src/framework-comparison.md` into
- * measurements keyed by program (`hello`, `counter`).
+ * measurements keyed by program (`hello`, `counter`, and optionally `vault`,
+ * `treasury`).
  */
 export function parseBenchmarks(
 	markdown: string,
@@ -150,7 +151,10 @@ export function parseBenchmarks(
 	const programs: Record<string, string> = {
 		"Hello world": "hello",
 		Counter: "counter",
+		Vault: "vault",
+		Treasury: "treasury",
 	};
+	const requiredPrograms = ["hello", "counter"];
 	const result: Record<string, Measurement[]> = {};
 
 	lines.forEach((line, index) => {
@@ -179,9 +183,14 @@ export function parseBenchmarks(
 		}));
 	});
 
-	for (const program of Object.values(programs)) {
+	for (const program of requiredPrograms) {
 		const rows = result[program];
 		if (!rows?.some((entry) => entry.framework === PINA)) {
+			throw new Error(`no Pina measurement for the ${program} program`);
+		}
+	}
+	for (const [program, rows] of Object.entries(result)) {
+		if (!rows.some((entry) => entry.framework === PINA)) {
 			throw new Error(`no Pina measurement for the ${program} program`);
 		}
 	}
@@ -407,6 +416,33 @@ const METRICS: Metric[] = [
 		unit: "CU",
 		value: (entry) => cu(entry, "increment"),
 	},
+	{
+		id: "vault-size",
+		tab: "Vault · size",
+		title: "Vault (4 ix): deployed program size",
+		description: "Bytes of the deployed .so",
+		program: "vault",
+		unit: "bytes",
+		value: (entry) => entry.bytes,
+	},
+	{
+		id: "treasury-size",
+		tab: "Treasury · size",
+		title: "Treasury (10 ix, 3 PDAs): deployed program size",
+		description: "Bytes of the deployed .so",
+		program: "treasury",
+		unit: "bytes",
+		value: (entry) => entry.bytes,
+	},
+	{
+		id: "treasury-execute",
+		tab: "Treasury · execute",
+		title: "Treasury: execute_proposal instruction",
+		description: "Compute units consumed",
+		program: "treasury",
+		unit: "CU",
+		value: (entry) => cu(entry, "execute_proposal"),
+	},
 ];
 
 function renderPanel(
@@ -500,14 +536,26 @@ function renderTable(
 export function renderBenchmarks(
 	benchmarks: Record<string, Measurement[]>,
 ): string {
-	const tabs = METRICS.map((metric, index) =>
+	const availableMetrics = METRICS.filter(
+		(metric) => benchmarks[metric.program] !== undefined,
+	);
+	const tabs = availableMetrics.map((metric, index) =>
 		`<button role="tab" type="button" id="tab-${metric.id}" aria-controls="panel-${metric.id}" aria-selected="${
 			index === 0
 		}"${index === 0 ? "" : ' tabindex="-1"'}>${escapeHtml(metric.tab)}</button>`
 	).join("");
-	const panels = METRICS.map((metric, index) =>
+	const panels = availableMetrics.map((metric, index) =>
 		renderPanel(metric, benchmarks[metric.program], index)
 	).join("\n\t\t\t");
+	const tables = [
+		["Hello world", benchmarks.hello],
+		["Counter", benchmarks.counter],
+		["Vault", benchmarks.vault],
+		["Treasury", benchmarks.treasury],
+	]
+		.filter((pair): pair is [string, Measurement[]] => pair[1] !== undefined)
+		.map(([title, rows]) => renderTable(title, rows))
+		.join("\n\t\t\t\t");
 
 	return `<div class="chart">
 			<div class="chart-tabs" role="tablist" aria-label="Benchmark">${tabs}</div>
@@ -519,8 +567,7 @@ export function renderBenchmarks(
 			</div>
 			<details class="chart-table">
 				<summary>View the measurements as a table</summary>
-				${renderTable("Hello world", benchmarks.hello)}
-				${renderTable("Counter", benchmarks.counter)}
+				${tables}
 			</details>
 		</div>`;
 }

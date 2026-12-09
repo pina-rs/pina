@@ -1,8 +1,9 @@
-//! Focused, host-side Surfpool integration test support for Pina programs.
+//! <!-- {=cratePinaTestOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_test` is a Surfpool-backed integration test harness for Pina Solana programs. It manages isolated offline `OfflineSurfnet` instances on dynamic loopback ports, exposes `ProgramTest` with SIMD-0385 Transaction v1 defaults (plus `TransactionFormat::Legacy`), enables SIMD-0449 and SIMD-0512 features, records per-instruction compute units, and supports time travel and historical ABI migration fixture testing.<!-- {/cratePinaTestOverview} -->
 //!
-//! [`OfflineSurfnet`] drives the `surfpool` CLI as an isolated offline
-//! subprocess with upstream RPC access disabled, owns its dynamically allocated
-//! loopback ports, and stops deterministically on [`OfflineSurfnet::stop`] or
+//! [`ProgramTest`] wraps [`OfflineSurfnet`] for zero-boilerplate deployment and
+//! transaction submission, while [`OfflineSurfnet`] stays available when a test
+//! manages deployment directly. Both stop deterministically on `stop()` or
 //! `Drop` (including during a panic).
 
 mod surfnet;

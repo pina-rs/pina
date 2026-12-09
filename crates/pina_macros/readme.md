@@ -8,11 +8,11 @@
 	>
 </p>
 
-<br>
+<!-- {=cratePinaMacrosOverview} -->
 
-Procedural macros for building Pina programs with less boilerplate.
+`pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (alias-checked positional, optional, nested, and `remaining` account parsers with optional `#[pina(validate(...))]` rules).
 
-This crate powers the attributes/derives re-exported by `pina`.
+<!-- {/cratePinaMacrosOverview} -->
 
 <!-- {=crateReadmeBadgeRow:"pina_macros"} -->
 
@@ -28,50 +28,34 @@ This crate powers the attributes/derives re-exported by `pina`.
 
 ## Installation
 
-<br>
-
 Most projects should depend on `pina` and use the re-exported macros.
 
-Compact accounts are opt-in:
-
 ```bash
-cargo add pina --features compact
+cargo add pina --features compact,validation
 ```
 
-Declarative validation is opt-in:
+For direct macro crate usage:
 
 ```bash
-cargo add pina --features validation
+cargo add pina_macros --features compact,validation
 ```
-
-For fixed account macros needed directly:
-
-```bash
-cargo add pina_macros
-```
-
-Add `--features compact` or `--features validation` when using the corresponding annotations through a direct `pina_macros` dependency.
 
 ## Macros
 
-<br>
+- `#[discriminator]`: defines a typed discriminator enum (`u8`, `u16`, `u32`, `u64`), with optional `entrypoint` routing and reserved `Migrate` dispatch.
+- `#[account]`: defines discriminator-first fixed or compact account POD structs, generated loaders, and versioned `migrations`.
+- `#[instruction]`: defines discriminator-first fixed or compact instruction data POD structs and versioned `migrations`.
+- `#[event]`: defines discriminator-first event POD structs with `emit` helpers and versioned logs.
+- `#[pda]`: defines typed PDA seed builders, validators, and one-pass fixed (`load_pda*`, `load_checked_pda*`) and compact (`with_stored_bump_pda`, `with_checked_pda`) loaders.
+- `#[error]`: maps custom enums to `ProgramError::Custom(code)` with compile-time reserved-range enforcement.
+- `#[derive(Accounts)]`: parses `&mut [AccountView]` into named structs of shared, mutable, optional, nested, and `remaining` account references with automatic duplicate-mutable rejection.
 
-- `#[discriminator]`: defines a typed discriminator enum (`u8`, `u16`, `u32`, `u64`).
-- `#[account]`: defines discriminator-first fixed or compact account POD structs and generated builders.
-- `#[instruction]`: defines discriminator-first instruction data POD structs.
-- `#[event]`: defines discriminator-first event POD structs.
-- `#[pda]`: defines typed PDA seed, derivation, validation, and one-pass fixed-account loader helpers.
-- `#[error]`: maps custom enums to `ProgramError::Custom(code)`.
-- `#[derive(Accounts)]`: parses `&mut [AccountView]` into a named struct of shared and/or mutable account references.
-
-## Common Usage
-
-<br>
+## Common usage
 
 ```rust
 use pina::*;
 
-#[discriminator]
+#[discriminator(entrypoint)]
 pub enum Instruction {
 	Initialize = 0,
 }
@@ -95,31 +79,26 @@ pub enum ExampleError {
 }
 ```
 
-## Attribute Options
-
-<br>
+## Attribute options
 
 ### `#[discriminator(...)]`
 
-<br>
-
-- `primitive = u8|u16|u32|u64`
+- `primitive = u8|u16|u32|u64` (defaults to `u8`)
+- `entrypoint` (generates `dispatch_entrypoint!` routing and optional `#[dispatch(accounts = ...)]` / `#[dispatch(process = ...)]` variant overrides)
+- `migrations` (reserves `Migrate = 0xff` / `0xffff` / `0xffff_ffff` when paired with `entrypoint`)
 - `crate = ::pina` (defaults to `::pina`)
 - `final` (omits `#[non_exhaustive]`)
 
 ### `#[account(...)]`, `#[instruction(...)]`, `#[event(...)]`
 
-<br>
-
-- `discriminator = PathToEnum`
-- `variant = EnumVariant` (optional; defaults to inferred struct name; cannot be combined with a `discriminator` path that includes a variant)
+- `discriminator = PathToEnum` (or `PathToEnum::Variant`)
+- `variant = EnumVariant` (optional; defaults to inferred struct name; cannot be combined with a `discriminator` path that already names a variant)
 - `crate = ::pina` (optional)
-- `compact` (requires the crate's `compact` feature; generates checked read and patch APIs for one or more trailing compact fields)
+- `compact` (on `#[account]` and `#[instruction]`; requires the `compact` feature; generates checked read and patch APIs for trailing compact fields)
+- `migrations` (enables versioned migration envelopes and transitions checked against `migrations/manifest.json`)
 - `validate(with = function)` (requires `validation`; runs after generated field rules)
 
 ### `#[error(...)]`
-
-<br>
 
 - `crate = ::pina` (optional)
 - `final` (omits `#[non_exhaustive]`)
@@ -132,11 +111,10 @@ Pina reserves the custom error codes `0xFFFF_0000..=0xFFFF_FFFF` for its framewo
 
 ### `#[derive(Accounts)]`
 
-<br>
-
 - Supports one lifetime parameter.
-- Supports `&'a AccountView`, `&'a mut AccountView`, `&'a [AccountView]`, and `&'a mut [AccountView]` fields.
-- Supports `#[pina(remaining)]` on a single trailing field to capture remaining accounts. Mutable trailing addresses are distinct by default; `#[pina(remaining, distinct = false)]` permits duplicates only for intentionally documented instruction contracts.
+- Supports `&'a AccountView`, `&'a mut AccountView`, `Option<&'a AccountView>`, `Option<&'a mut AccountView>`, nested `Accounts` structs, `&'a [AccountView]`, and `&'a mut [AccountView]` fields.
+- Automatically rejects duplicate addresses across mutable slots; mark read-only or mixed slots with `#[pina(unique)]` when aliasing must also be rejected across non-mutable accounts.
+- Supports `#[pina(remaining)]` on a single trailing field to capture remaining accounts. Mutable trailing addresses are distinct by default; `#[pina(remaining, distinct = false)]` permits duplicates only with a documented safety invariant.
 - Supports `#[pina(crate = ::pina)]` on the struct to override the crate path.
 - Supports `#[pina(validate(with = function))]` on the struct and `#[pina(validate(...))]` on account fields when `validation` is enabled.
 
@@ -148,7 +126,7 @@ Pina's opt-in `validation` feature adds allocation-free application validation t
 
 ```toml
 [dependencies]
-pina = { version = "0.15", features = ["validation"] }
+pina = { version = "0.26.0", features = ["validation"] }
 ```
 
 Each annotated macro generates a `PinaValidate` implementation with `fn validate(&self) -> ProgramResult`. Validation fails fast with the first Solana `ProgramError`; it does not allocate, collect an error tree, deserialize into a second value, or use dynamic dispatch.
@@ -317,11 +295,9 @@ The existing `events_program` also enables `validation` and applies event rules 
 
 ## Notes
 
-<br>
-
 - Generated instructions, events, and ordinary accounts accept audited scalars, addresses, byte arrays, bounded `String` and `Vec` fields, and recursively fixed `Option` fields. PinaPod supplies alignment-one storage and load-bearing validation.
 - `#[account(compact)]` accepts a final suffix made from `String<N>`, `Vec<T, N>` for fixed `T`, `Option<String<N>>`, `Option<Vec<T, N>>` for fixed `T`, and `Vec<String<M>, N>`. Fixed `Option<T>` fields stay in the header. Unsupported nesting produces a compile-time error that lists these forms.
-- A fixed `#[account]` with `#[pda(bump = ...)]` generates `load_pda` and `load_pda_mut`. These methods validate the typed representation and stored-bump PDA address before returning a guard, without repeating recursive validation.
+- A fixed `#[account]` with `#[pda(bump = ...)]` generates `load_pda` / `load_pda_mut` (verifying the stored bump) and `load_checked_pda` / `load_checked_pda_mut` (re-deriving and enforcing the canonical bump). Both validate the typed representation and PDA address in one pass.
 - A compact `#[account]` with `#[pda(bump = ...)]` generates `with_stored_bump_pda` and `with_checked_pda`. Both validate compact data and the PDA address during one runtime borrow: `with_stored_bump_pda` derives the address once from the stored bump, while `with_checked_pda` searches for the canonical bump and so also rejects a shadow account created at a noncanonical bump.
 - Use `PodString<N, PFX>` or `PodVec<T, N, PFX>` for an explicit `1`, `2`, `4`, or `8` byte prefix. Prefix widths are const arguments, not macro attributes.
 - The macros are designed for `no_std` Solana program crates.

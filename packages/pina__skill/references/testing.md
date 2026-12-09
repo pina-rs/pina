@@ -1,70 +1,96 @@
 # Testing and Verification
 
-## Choose the smallest useful layer
+## The verification ladder
 
-- Pure parsing, arithmetic, and state-transition logic: ordinary Rust unit tests and stateful `proptest` suites.
-- Account metadata, instruction execution, and expected `ProgramError` values: Mollusk or the project's established VM harness.
-- Entrypoint, deployment, linker, or serialized-program behavior: an SBF build plus an integration test.
-- Public macro or IDL changes: fixture tests and generated-artifact drift checks.
-- Layout or borrowing invariants: focused boundary tests; use Miri only when the repository already supports it or the task specifically warrants it.
-- Bit-precise guard, checked-math, and compact-sizing invariants: `#[cfg(kani)]` proof harnesses (scaffolded with `pina spec --format kani`).
-- Compiled sBPF v3 bytecode proofs: export logical-PC traces via `pina profile trace --export-pcs <DIR>` and scaffold overlays via `pina spec --format qedoverlay` (or `--format cvlr` for out-of-tree Certora CVLR). Keep external verifiers out-of-tree and never claim a proof covers properties outside its TCB or replaces an audit.
+Choose the smallest verification layer that proves the behavior you changed, and stack higher layers for security-critical paths:
 
-Test the rejected path as well as the successful path for authorization and validation changes. Verify that failed instructions leave relevant account data and lamports unchanged.
+<!-- {=pinaVerificationLadder} -->
 
-## Baseline Cargo checks
+| Tier | Tool / mechanism                       | What it establishes                                                         | Runs in CI?               |
+| ---- | -------------------------------------- | --------------------------------------------------------------------------- | ------------------------- |
+| 1    | `PinaPod` & `#[account]`               | No invalid booleans, UTF-8, enum tags, discriminators, or truncated layouts | Every PR (`cargo test`)   |
+| 2    | `#[pina(validate(...))]` + `pina lint` | Account/data preconditions at decode time; missing signer/owner/close bugs  | Every PR (`lint`)         |
+| 3    | Spec Cards (`pina spec`)               | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules | Generated via `pina spec` |
+| 4    | `proptest` & `pina_fuzz`               | Stateful transition sequences, conservation laws, parser crash resistance   | Every PR (`coverage`)     |
+| 5    | `Miri`                                 | Absence of UB and aliasing violations on host-tested `unsafe` paths         | Post-merge / `ci-full`    |
+| 6    | `Kani`                                 | Bit-precise exhaustive proofs of guards, checked math, and compact sizing   | Post-merge / `ci-full`    |
+| 7    | `Surfpool` & `mollusk-svm`             | End-to-end runtime, rent, CPI, and transaction rollback on real sBPF v3     | Every PR (`surfpool`)     |
+| 8    | `qedsvm` (Lean 4) / Certora CVLR       | Machine-checked theorems over the compiled sBPF v3 `.so` bytecode           | Out-of-tree runner        |
 
-Use project task aliases when they exist. For a standalone project without them:
+<!-- {/pinaVerificationLadder} -->
+
+Always test rejected and adversarial paths alongside happy paths: verify exact `ProgramError` codes and assert that failed instructions leave every account byte and lamport balance unchanged.
+
+## Local test loops
+
+For any project created with `pina init`:
 
 ```sh
-cargo test
+pina lint                         # 27 compiler security lints
+pina locks --deny-hotspots        # fail on unallowed write-lock hotspots
+pina migrations check             # verify ABI manifest, transitions, tests/abi_layout.rs
+pina test --unit                  # fast native Rust / Mollusk tests (no SBF build)
+pina test                         # builds SBPF v3 .so and runs isolated tests/surfpool
+pina test --compatibility         # runs Surfpool suite against historical ABI fixtures
+pina test --record-compute-units  # records compute-units.json for generated clients
+```
+
+Use `--filter <NAME>` with `pina test` or `pina test --unit` for focused runs. Never describe `pina test --unit` as an SBF or RPC test, and never treat a skipped SBF test as a pass when the `.so` artifact is missing.
+
+For standalone Cargo checks (or multi-crate workspaces):
+
+```sh
 cargo build --all-features
-cargo clippy --all-features --all-targets
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-A `pina init` scaffold pins `clippy` in `rust-toolchain.toml`; an older project may need `rustup component add clippy` first.
+In the Pina repository itself, run commands inside `devenv shell` and format with `fix:format` or `dprint fmt` (never `rustfmt` directly).
 
-Format with the project's configured formatter. In the Pina repository, use `fix:format` or `dprint fmt`; do not invoke `rustfmt` directly.
+If a command fails unexpectedly, run `pina doctor --json` first to separate missing toolchain prerequisites (Agave `cargo-build-sbf`, Surfpool via `pina tools install surfpool`, lint driver, Node/npx) from code defects.
 
-Run `pina doctor --json` when a failure may come from project discovery or a missing tool. Consume the exit status and typed check IDs; do not scrape the human report. Missing configured client tools or the Agave `cargo-build-sbf` driver should be fixed before treating SBF or client-generation failures as code defects.
+## Writing Surfpool integration tests with `pina_test`
 
-For a project generated by the Pina CLI, preserve both supported loops:
+`pina_test` drives an isolated offline Surfpool instance (`OfflineSurfnet`, pinned `SURFPOOL_VERSION = "1.8.0"`) on dynamic loopback ports with deterministic teardown and SIMD-0449 + SIMD-0512 enabled by default:
 
-```sh
-pina test --unit # native Rust tests; add Mollusk yourself when you need VM execution
-pina test        # real SBF artifact on an isolated Surfpool instance
-```
+- Start a harness with `ProgramTest::start(...)` (or `start_with_artifact`) and tear down cleanly with `.stop()`.
+- Send transactions with `send`, `send_instruction`, `send_with_signers`, `send_instructions`, or `send_transaction` — these default to **SIMD-0385 Transaction v1** (`TransactionFormat::V1`) and automatically feed `pina test --record-compute-units` when `--record-compute-units` runs. Use `with_transaction_format(TransactionFormat::Legacy)` or `send_instructions_with_format` to test legacy wire compatibility.
+- Keep test fixtures deterministic: use fixed `Keypair::new_from_array` seeds and stable addresses so recorded compute units and benchmarks stay reproducible.
+- Exercise time-dependent logic with `time_travel_to_slot` / `time_travel_to_timestamp_millis`.
+- Exercise ABI migrations with `install_historical_account`, `send_historical_instruction`, `snapshot_accounts`, `assert_accounts_match`, and `expect_historical_rejection_with_rollback`.
+- Assert error codes with `assert_custom_error` and inspect logs or CU with `simulate_logs` / `simulate_compute_units`.
 
-The scaffold ships no Mollusk dependency: its fast loop is `tests/integration.rs`, which includes `src/lib.rs` through `#[path]` because the program crate is `cdylib` only.
-
-Use `--filter <name>` for a focused run. Never describe `pina test --unit` as an SBF or RPC test.
-
-## SBF builds
-
-Prefer the project-aware build, which uses the discovered program, pinned toolchain, and Cargo target directory:
+## SBF builds and CU regression checks
 
 ```sh
 pina build
+readelf -h target/deploy/<program>.so | grep Flags  # confirm Flags: 0x3 (SBPF v3)
+pina profile --json -o baseline.json
+# ... after changes and rebuild ...
+pina profile compare baseline.json --fail-cu 100 --fail-percent 5
+pina profile trace --instruction <name>
 ```
 
-`pina build` runs the Agave `cargo build-sbf` driver with `--arch v3` and the `bpf-entrypoint` feature (plus `--lto` for a `cdylib`-only crate) and then refreshes the IDL. The scaffold's `cargo build-program` alias passes `--arch v3` without the IDL step. Confirm `readelf -h program.so` reports `Flags: 0x3`. Use them when diagnosing a compiler or linker invocation; do not substitute a hand-rolled `--target bpfel-unknown-none` build, which the scaffold configures no linker for.
+`pina build` invokes Agave `cargo-build-sbf --arch v3` with `bpf-entrypoint` (and `--lto` for `cdylib`-only crates), then refreshes the Codama IDL. Do not substitute a bare `--target bpfel-unknown-none` command unless the project explicitly opts into `sbpf-linker = true`.
 
-Do not silently skip an SBF-dependent test because the artifact is missing. Build it or report the missing prerequisite.
+## Fuzzing, Kani, Miri, and bytecode proofs
 
-Generated Surfpool tests drive the `surfpool` CLI as an isolated offline subprocess with dynamic loopback ports and explicit teardown. Surfpool is resolved explicitly (never auto-downloaded) from `PINA_SURFPOOL`, Pina's managed cache (`pina tools install surfpool` / `pina tools install --all`), and then `PATH` (emitting a warning). Cargo remains attached to the terminal so test output and interrupts behave normally. Use `pina dev` for a persistent foreground Surfnet; Surfpool owns terminal input, output, errors, prompts, and Ctrl-C for that lifecycle. It is offline unless the user explicitly selects a network or RPC URL. Prefer a named network. An explicit RPC URL must be credential-free HTTP(S) with a host and no user information, query, fragment, or control character. Because Surfpool receives it in child-process arguments, never place a secret anywhere in the URL, including its host or path. The first run requires `pina dev --yes`; inspect and commit the generated `txtx.yml` before ordinary development. Do not replace either workflow with a fixed-port daemon and a readiness sleep.
+- **Fuzzing (`crates/pina_fuzz`)**: standalone `cargo-fuzz` workspace targeting `account_deserialize`, `parse_instruction`, and `migration_decode` over arbitrary untrusted byte slices.
+- **Kani**: scaffold guard harnesses with `pina spec --format kani --instruction <name>`. In the Pina repository, run `devenv --profile kani shell -- test:kani:quick` and `test:kani:compact`.
+- **Miri**: verifies host-testable pointer/aliasing paths without UB (`cargo miri test` where supported).
+- **sBPF v3 bytecode proofs (`qedsvm` / Certora CVLR)**: export logical-PC traces via `pina profile trace --export-pcs <DIR>` and scaffold overlays via `pina spec --format qedoverlay` (or `--format cvlr` for out-of-tree Certora CVLR). Keep GPLv3/AGPL provers out-of-tree and state the trusted computing base honestly — no proof replaces an independent audit.
 
-## Generated contracts
+## Generated-artifact parity
 
-After a public program-surface change:
+After any change to a program's public surface (`#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[pda]`, or `#[derive(Accounts)]`):
 
-1. Generate the IDL.
-2. Validate the JSON.
-3. Regenerate each committed client target.
-4. Type-check or compile generated clients.
-5. Fail on unreviewed drift.
+1. Regenerate the IDL and every configured client (`pina generate`).
+2. Validate the Codama JSON and count parity (instructions, accounts, errors).
+3. Compile and type-check every generated client (Rust, CPI, `rust-kit`, TypeScript, Dart, and CLIs).
+4. Review the complete diff for unintended wire or API drift.
 
-Counts are useful guardrails: declared instructions, accounts, and errors should match their generated IDL counterparts.
+## Pre-handoff checklist
 
-## Release checks
-
-Follow the repository's release policy. When it uses changesets, add release intent for publishable code or package changes and validate the release metadata before handoff. Do not publish, tag, or open a release request unless the user explicitly authorizes that external action.
+- Run `pina lint`, `pina locks`, `pina migrations check`, `pina verify audit-build`, and the repository's documented lint/format/docs/test suites.
+- Ensure every added or modified Rust line is executed by a test (Pina enforces 100% patch coverage on pull requests).
+- Add a changeset file under `.changeset/` when changing publishable crates or packages; never edit `CHANGELOG.md` / `changelog.md` directly and never publish or tag without explicit user approval.

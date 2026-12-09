@@ -11,7 +11,7 @@ install:all
 
 ```bash
 cargo build --all-features
-cargo test
+cargo test --workspace --all-features
 ```
 
 <!-- {/buildAndTestCommands} -->
@@ -39,7 +39,7 @@ docs:build
 ```bash
 devenv shell
 cargo build --all-features
-cargo test
+cargo test --workspace --all-features
 lint:all
 verify:docs
 verify:security

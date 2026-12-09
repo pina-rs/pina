@@ -80,7 +80,7 @@ An account whose layout has a variable-width field still gets its struct, discri
 | Program ID  | `SBondMDrcV3K4kxZR1HNVT7osZxAHVHgYXL5Ze1oMUv` |
 | IDL source  | file `./idls/on_demand.json`                  |
 | IDL SHA-256 | `336e8714...`                                 |
-| Generator   | `pina_cpi_renderer` 0.18.0                    |
+| Generator   | `pina_cpi_renderer` `<version>`               |
 
 The digest is the contract a reviewer checks. A CPI crate is a copy of another program's interface, so without a recorded digest a reviewed crate can be regenerated from a different IDL with nothing in the diff to show it.
 

@@ -15,7 +15,7 @@
 //! ## Key pina features demonstrated
 //!
 //! - **Instruction data payloads** — the `#[instruction]` macro creates
-//!   zero-copy structs with a discriminator and typed fields (`PodU64`).
+//!   zero-copy structs with a discriminator and typed fields (`u64`).
 //! - **`system::instructions::Transfer`** — pina re-exports pinocchio-system's
 //!   struct-based CPI helpers.
 //! - **`LamportTransfer` trait** — `account.send_owned(&ID, lamports, recipient)` for
@@ -110,7 +110,7 @@ pub struct DirectTransferInstruction {
 
 /// Accounts for the CPI transfer instruction.
 ///
-/// Requires the system program so the CPI can invoke `system::Transfer`.
+/// Requires the system program so the CPI can invoke `system::instructions::Transfer`.
 #[derive(Accounts, Debug)]
 pub struct CpiTransferAccounts<'a> {
 	/// The sender. Must be a signer and writable (lamports will be debited).

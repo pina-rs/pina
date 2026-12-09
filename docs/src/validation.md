@@ -6,7 +6,7 @@ Pina's opt-in `validation` feature adds allocation-free application validation t
 
 ```toml
 [dependencies]
-pina = { version = "0.15", features = ["validation"] }
+pina = { version = "0.26.0", features = ["validation"] }
 ```
 
 Each annotated macro generates a `PinaValidate` implementation with `fn validate(&self) -> ProgramResult`. Validation fails fast with the first Solana `ProgramError`; it does not allocate, collect an error tree, deserialize into a second value, or use dynamic dispatch.
@@ -149,9 +149,9 @@ Codama generation supports both styles. `pina idl` reads declarative `signer` an
 
 <!-- {=pinaValidationBeforeAfter} -->
 
-## Before and After
+## Manual vs. Declarative Validation
 
-Before the `validation` feature, programs wrote boundary checks directly in each processor. This remains supported:
+Boundary checks can be written directly inside each processor:
 
 ```rust
 let args = TransferInstruction::try_from_bytes(data)?;
@@ -164,7 +164,7 @@ self.source.assert_owner(&ID)?.assert_not_empty()?;
 self.token_program.assert_program(&token::ID)?;
 ```
 
-With the feature enabled, the same reusable checks can live beside the fields that declare the boundary. `try_from_bytes` and `#[derive(Accounts)]` run them automatically before `process` receives the decoded values:
+With the `validation` feature enabled, the same checks can live beside the fields that declare the boundary so `try_from_bytes` and `#[derive(Accounts)]` enforce them automatically before `process` runs:
 
 ```rust
 #[instruction(discriminator = Instruction::Transfer)]
@@ -189,7 +189,7 @@ pub struct TransferAccounts<'a> {
 }
 ```
 
-The generated code calls the same validation primitives as the manual form. This makes the annotations removable syntax sugar rather than a second security model.
+The generated code calls the same validation primitives as the manual form. Annotations are removable syntax sugar rather than a second security model.
 
 <!-- {/pinaValidationBeforeAfter} -->
 

@@ -4,85 +4,233 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>How Pina Migrations Work</title>
+<link rel="icon" href="../favicon.png" type="image/png">
+<script>
+	try {
+		const saved = localStorage.getItem("mdbook-theme");
+		if (saved === "light" || saved === "rust") {
+			document.documentElement.dataset.theme = "light";
+		} else if (saved === "navy" || saved === "coal" || saved === "ayu") {
+			document.documentElement.dataset.theme = "dark";
+		}
+	} catch (error) {}
+</script>
 <style>
 	:root {
-		--bg: #fafaf9;
-		--panel: #ffffff;
-		--ink: #1c1917;
-		--muted: #78716c;
-		--line: #e7e5e4;
-		--accent: #0f766e;
-		--accent-soft: #ccfbf1;
-		--amber: #b45309;
-		--amber-soft: #fef3c7;
-		--red: #b91c1c;
-		--red-soft: #fee2e2;
-		--blue: #1d4ed8;
-		--blue-soft: #dbeafe;
-		--violet: #6d28d9;
-		--violet-soft: #ede9fe;
-		--code-bg: #1c1917;
-		--code-ink: #fafaf9;
+		--bg: #faf8ef;
+		--panel: #fffdf6;
+		--sunken: #f3f0e3;
+		--hover: #f5f1e2;
+		--ink: #20251f;
+		--heading: #171b16;
+		--muted: #5e665a;
+		--line: #e4dfcc;
+		--accent: #8a5d00;
+		--accent-bright: #e7a515;
+		--accent-soft: rgba(231, 165, 21, 0.14);
+		--accent-border: rgba(138, 93, 0, 0.34);
+		--green: #1f6b4a;
+		--green-soft: #e6f4ec;
+		--green-ink: #164933;
+		--green-border: #7bc4a3;
+		--amber: #8a5d00;
+		--amber-soft: #fbf1d4;
+		--amber-ink: #5c3d00;
+		--red: #b23a26;
+		--red-soft: #fce8e4;
+		--red-ink: #7a2315;
+		--red-border: #e5a093;
+		--blue: #235789;
+		--blue-soft: #e5eff8;
+		--blue-ink: #193d61;
+		--blue-border: #96bcde;
+		--violet: #6d48a8;
+		--violet-soft: #efeaf8;
+		--code-bg: #141913;
+		--code-ink: #e8e4d4;
+		--code-inline-bg: #efebdb;
+		--code-inline-ink: #2f3a2c;
+		--svg-muted: #687063;
+		--svg-payload: #353d33;
+	}
+	@media (prefers-color-scheme: dark) {
+		:root:not([data-theme="light"]) {
+			--bg: #121611;
+			--panel: #1a2019;
+			--sunken: #0e120d;
+			--hover: #21281f;
+			--ink: #e4e1d3;
+			--heading: #f6f2e4;
+			--muted: #a3aa99;
+			--line: #283026;
+			--accent: #f2c14e;
+			--accent-bright: #e7a515;
+			--accent-soft: rgba(231, 165, 21, 0.14);
+			--accent-border: rgba(242, 193, 78, 0.38);
+			--green: #58c996;
+			--green-soft: #152b21;
+			--green-ink: #bce8d2;
+			--green-border: #2c6e50;
+			--amber: #f2c14e;
+			--amber-soft: #2b2312;
+			--amber-ink: #f6dfa0;
+			--red: #f07a63;
+			--red-soft: #2f1814;
+			--red-ink: #f7bfb4;
+			--red-border: #7c3426;
+			--blue: #7fb8e0;
+			--blue-soft: #152433;
+			--blue-ink: #c6dff2;
+			--blue-border: #2c5578;
+			--violet: #c5a3f0;
+			--violet-soft: #231a33;
+			--code-bg: #0c100b;
+			--code-ink: #e8e4d4;
+			--code-inline-bg: #1d241c;
+			--code-inline-ink: #f3e3b5;
+			--svg-muted: #9aa392;
+			--svg-payload: #2c352a;
+		}
+	}
+	:root[data-theme="dark"] {
+		--bg: #121611;
+		--panel: #1a2019;
+		--sunken: #0e120d;
+		--hover: #21281f;
+		--ink: #e4e1d3;
+		--heading: #f6f2e4;
+		--muted: #a3aa99;
+		--line: #283026;
+		--accent: #f2c14e;
+		--accent-bright: #e7a515;
+		--accent-soft: rgba(231, 165, 21, 0.14);
+		--accent-border: rgba(242, 193, 78, 0.38);
+		--green: #58c996;
+		--green-soft: #152b21;
+		--green-ink: #bce8d2;
+		--green-border: #2c6e50;
+		--amber: #f2c14e;
+		--amber-soft: #2b2312;
+		--amber-ink: #f6dfa0;
+		--red: #f07a63;
+		--red-soft: #2f1814;
+		--red-ink: #f7bfb4;
+		--red-border: #7c3426;
+		--blue: #7fb8e0;
+		--blue-soft: #152433;
+		--blue-ink: #c6dff2;
+		--blue-border: #2c5578;
+		--violet: #c5a3f0;
+		--violet-soft: #231a33;
+		--code-bg: #0c100b;
+		--code-ink: #e8e4d4;
+		--code-inline-bg: #1d241c;
+		--code-inline-ink: #f3e3b5;
+		--svg-muted: #9aa392;
+		--svg-payload: #2c352a;
 	}
 	* { box-sizing: border-box; margin: 0; padding: 0; }
 	body {
-		font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+		font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 		background: var(--bg);
 		color: var(--ink);
-		line-height: 1.6;
+		line-height: 1.65;
 		font-size: 16px;
+		-webkit-font-smoothing: antialiased;
 	}
+	a { color: var(--accent); text-underline-offset: 0.2em; }
 	.wrap { max-width: 980px; margin: 0 auto; padding: 0 24px 120px; }
+	.topbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 18px 0 0;
+		font-size: 14px;
+	}
+	.topbar a {
+		color: var(--muted);
+		text-decoration: none;
+		font-weight: 500;
+	}
+	.topbar a:hover { color: var(--accent); }
+	.theme-btn {
+		appearance: none;
+		border: 1px solid var(--line);
+		background: var(--panel);
+		color: var(--ink);
+		border-radius: 999px;
+		padding: 5px 12px;
+		font: 600 12.5px/1.3 inherit;
+		cursor: pointer;
+	}
+	.theme-btn:hover { border-color: var(--accent); color: var(--accent); }
 	header {
-		padding: 56px 0 32px;
+		padding: 32px 0 32px;
 		border-bottom: 1px solid var(--line);
 		margin-bottom: 40px;
 	}
-	header h1 { font-size: 34px; letter-spacing: -0.02em; margin-bottom: 10px; }
+	header h1 {
+		font-family: "Fraunces", "Iowan Old Style", Georgia, serif;
+		font-size: clamp(28px, 4vw, 38px);
+		font-weight: 620;
+		letter-spacing: -0.022em;
+		color: var(--heading);
+		margin-bottom: 10px;
+	}
 	header p.sub { color: var(--muted); font-size: 17px; max-width: 720px; }
 	.tldr {
 		margin-top: 24px;
 		background: var(--accent-soft);
-		border-left: 4px solid var(--accent);
+		border-left: 4px solid var(--accent-bright);
 		padding: 16px 20px;
-		border-radius: 0 10px 10px 0;
-		font-size: 16px;
+		border-radius: 0 12px 12px 0;
+		font-size: 15.5px;
 	}
 	.tldr strong { color: var(--accent); }
 	h2 {
-		font-size: 24px;
-		letter-spacing: -0.01em;
+		font-family: "Fraunces", "Iowan Old Style", Georgia, serif;
+		font-size: 26px;
+		font-weight: 600;
+		letter-spacing: -0.016em;
+		color: var(--heading);
 		margin: 56px 0 8px;
 		padding-top: 24px;
 		border-top: 1px solid var(--line);
 	}
 	h2:first-of-type { border-top: none; }
+	h3 { color: var(--heading); }
 	p.lead { color: var(--muted); margin-bottom: 20px; max-width: 760px; }
 	code.inline {
-		background: #f0fdfa;
-		border: 1px solid #99f6e4;
-		color: #0f766e;
+		background: var(--code-inline-bg);
+		border: 1px solid var(--line);
+		color: var(--code-inline-ink);
 		padding: 1px 6px;
-		border-radius: 5px;
-		font-family: ui-monospace, "SF Mono", Menlo, monospace;
-		font-size: 0.88em;
+		border-radius: 6px;
+		font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+		font-size: 0.86em;
 		white-space: nowrap;
 	}
-	.cmd {
+	.cmd,
+	.code {
 		display: block;
 		background: var(--code-bg);
 		color: var(--code-ink);
-		font-family: ui-monospace, "SF Mono", Menlo, monospace;
+		border: 1px solid rgba(231, 165, 21, 0.14);
+		font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 		font-size: 13.5px;
-		padding: 12px 16px;
-		border-radius: 8px;
-		margin: 10px 0;
+		line-height: 1.6;
+		padding: 13px 16px;
+		border-radius: 10px;
+		margin: 12px 0;
 		overflow-x: auto;
 		white-space: pre;
 	}
-	.cmd .prompt { color: #5eead4; user-select: none; }
-	.cmd .flag { color: #fcd34d; }
-	.cmd .comment { color: #a8a29e; }
+	.cmd .prompt { color: #b5d58a; user-select: none; }
+	.cmd .flag,
+	.code .k { color: #f2b544; }
+	.cmd .comment,
+	.code .comment { color: #8a9482; }
 
 	/* Stepper */
 	.step {
@@ -106,20 +254,20 @@
 		font: inherit;
 		color: inherit;
 	}
-	.step-head:hover { background: #fafaf9; }
+	.step-head:hover { background: var(--hover); }
 	.step-num {
 		flex: 0 0 34px;
 		height: 34px;
 		border-radius: 50%;
-		background: var(--accent);
-		color: #fff;
+		background: var(--accent-bright);
+		color: #171b16;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		font-weight: 700;
 		font-size: 15px;
 	}
-	.step-title { font-weight: 650; font-size: 16.5px; }
+	.step-title { font-weight: 650; font-size: 16.5px; color: var(--heading); }
 	.step-what { color: var(--muted); font-size: 14.5px; margin-top: 2px; }
 	.step-caret {
 		margin-left: auto;
@@ -134,9 +282,9 @@
 
 	.under {
 		margin-top: 12px;
-		border: 1px dashed #5eead4;
+		border: 1px dashed var(--accent-border);
 		border-radius: 10px;
-		background: #f0fdfa;
+		background: var(--sunken);
 	}
 	.under > summary {
 		cursor: pointer;
@@ -148,25 +296,26 @@
 	}
 	.under > summary::before { content: "⚙ "; }
 	.under > summary::marker { content: none; }
-	.under[open] > summary { border-bottom: 1px dashed #5eead4; }
-	.under .under-body { padding: 12px 14px; font-size: 14px; color: #134e4a; }
+	.under[open] > summary { border-bottom: 1px dashed var(--accent-border); }
+	.under .under-body { padding: 12px 14px; font-size: 14px; color: var(--ink); }
 	.under .under-body p { margin-bottom: 8px; }
 	.under .under-body p:last-child { margin-bottom: 0; }
 	.under .under-body code {
-		font-family: ui-monospace, Menlo, monospace;
+		font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
 		font-size: 12.5px;
-		background: #ccfbf1;
-		padding: 0 4px;
+		background: var(--code-inline-bg);
+		color: var(--code-inline-ink);
+		padding: 1px 5px;
 		border-radius: 4px;
 	}
 
 	/* Files tree */
 	.tree {
-		background: #f5f5f4;
+		background: var(--panel);
 		border: 1px solid var(--line);
 		border-radius: 8px;
 		padding: 12px 16px;
-		font-family: ui-monospace, Menlo, monospace;
+		font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
 		font-size: 13px;
 		line-height: 1.7;
 		margin: 10px 0;
@@ -174,7 +323,7 @@
 		overflow-x: auto;
 	}
 	.tree .f { color: var(--ink); }
-	.tree .d { color: var(--violet); font-weight: 600; }
+	.tree .d { color: var(--accent); font-weight: 600; }
 	.tree .c { color: var(--muted); }
 
 	/* Diagrams */
@@ -191,36 +340,36 @@
 	/* Scenario cards */
 	.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin: 18px 0; }
 	.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; }
-	.card h3 { font-size: 15px; margin-bottom: 8px; }
-	.card .vs { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+	.card h3 { font-size: 15.5px; margin-bottom: 8px; }
+	.card .vs { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
 	.card p { font-size: 14px; }
 	.card .verdict {
 		display: inline-block;
 		margin-top: 12px;
-		font-size: 12.5px;
+		font-size: 12px;
 		font-weight: 700;
 		padding: 3px 10px;
 		border-radius: 999px;
 	}
-	.v-fast { background: var(--accent-soft); color: var(--accent); }
+	.v-fast { background: var(--green-soft); color: var(--green); }
 	.v-magic { background: var(--blue-soft); color: var(--blue); }
 	.v-stop { background: var(--red-soft); color: var(--red); }
-	.v-classic { background: #f5f5f4; color: var(--muted); }
+	.v-classic { background: var(--sunken); color: var(--muted); }
 
 	/* Tables */
-	table { border-collapse: collapse; width: 100%; margin: 14px 0; background: var(--panel); border-radius: 12px; overflow: hidden; font-size: 14px; }
-	th { background: #f5f5f4; text-align: left; padding: 10px 14px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--line); }
+	table { border-collapse: collapse; width: 100%; margin: 14px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 14px; }
+	th { background: var(--sunken); text-align: left; padding: 10px 14px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--line); }
 	td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
 	tr:last-child td { border-bottom: none; }
-	td code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; background: #f5f5f4; padding: 1px 5px; border-radius: 4px; white-space: nowrap; }
-	.yes { color: var(--accent); font-weight: 650; }
+	td code { font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: 12.5px; background: var(--code-inline-bg); color: var(--code-inline-ink); padding: 1px 5px; border-radius: 4px; white-space: nowrap; }
+	.yes { color: var(--green); font-weight: 650; }
 	.no { color: var(--red); font-weight: 650; }
 	.part { color: var(--amber); font-weight: 650; }
 
 	/* Warning and info boxes */
 	.box { border-radius: 10px; padding: 14px 18px; font-size: 14.5px; margin: 14px 0; }
-	.box.warn { background: var(--amber-soft); border-left: 4px solid var(--amber); }
-	.box.info { background: var(--blue-soft); border-left: 4px solid var(--blue); }
+	.box.warn { background: var(--amber-soft); border-left: 4px solid var(--amber); color: var(--amber-ink); }
+	.box.info { background: var(--blue-soft); border-left: 4px solid var(--blue); color: var(--blue-ink); }
 	.box b { display: block; margin-bottom: 4px; }
 
 	/* Future list */
@@ -241,6 +390,10 @@
 </head>
 <body>
 <div class="wrap">
+<div class="topbar">
+	<a href="./flow.html">← Back to Pina docs</a>
+	<button type="button" class="theme-btn" id="theme-toggle" aria-label="Toggle color theme">Toggle theme</button>
+</div>
 
 <header>
 	<h1>How Pina Migrations Work</h1>
@@ -273,7 +426,7 @@
 				<p>Accounts and events gain a <strong>version envelope</strong>. The version number sits immediately after the existing discriminator. The framework owns these bytes, so your code never reads or writes them by hand.</p>
 				<p>Instructions keep their plain <code>[discriminator][payload]</code> format. The manifest records one snapshot of each (<code>"envelope": false</code>), and the build fails if the struct drifts from it. An instruction that must accept older payloads under the same discriminator opts in with <code>#[instruction(discriminator = X, migrations)]</code> and gains the envelope too.</p>
 				<p>The encoding (<code>u8</code>, <code>u16</code>, or <code>u32</code>) is program-wide, so every contract shares one envelope size. Generated code picks the matching implementation, not you. The width can change only while nothing is published; the first deployment freezes it.</p>
-				<p>Nothing about migrations goes in <code>pina.toml</code>. The manifest is the one copy the macros read, so a second copy could only disagree with it, and the retired <code>[migrations]</code> keys fail every command that reads <code>pina.toml</code>, naming the flag that replaces them.</p>
+				<p>Nothing about migration policy goes in <code>pina.toml</code>. The manifest is the single source of truth that macros and CLI commands read, so policy and schema history can never drift apart.</p>
 			</div>
 		</details>
 	</div>
@@ -433,72 +586,72 @@ pub(crate) fn migrate(data: &amp;mut [u8]) {
 <p class="lead">Every enveloped wire format carries the framework-owned version after its discriminator: accounts, and the payload of an instruction that opts into migrations. When those bytes arrive, the program routes on the version. This diagram is the entire decision tree.</p>
 
 <div class="diagram">
-<svg viewBox="0 0 900 430" width="900" height="430" xmlns="http://www.w3.org/2000/svg" font-family="ui-sans-serif, system-ui, sans-serif">
+<svg viewBox="0 0 900 430" width="900" height="430" xmlns="http://www.w3.org/2000/svg" font-family="Inter, ui-sans-serif, system-ui, sans-serif">
 	<defs>
 		<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-			<path d="M 0 0 L 10 5 L 0 10 z" fill="#78716c"/>
+			<path d="M 0 0 L 10 5 L 0 10 z" fill="var(--svg-muted)"/>
 		</marker>
 		<marker id="arrg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-			<path d="M 0 0 L 10 5 L 0 10 z" fill="#0f766e"/>
+			<path d="M 0 0 L 10 5 L 0 10 z" fill="var(--green)"/>
 		</marker>
 		<marker id="arrr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-			<path d="M 0 0 L 10 5 L 0 10 z" fill="#b91c1c"/>
+			<path d="M 0 0 L 10 5 L 0 10 z" fill="var(--red)"/>
 		</marker>
 	</defs>
 
 	<!-- envelope -->
-	<text x="60" y="34" font-size="13" fill="#78716c">incoming bytes (an account, or an instruction that opts into migrations)</text>
-	<rect x="60" y="46" width="130" height="40" rx="7" fill="#6d28d9"/>
-	<text x="125" y="71" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="600">discriminator</text>
-	<rect x="190" y="46" width="90" height="40" rx="0" fill="#0f766e"/>
-	<text x="235" y="65" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="600">version</text>
-	<text x="235" y="80" font-size="10" fill="#ccfbf1" text-anchor="middle">framework-owned</text>
-	<rect x="280" y="46" width="200" height="40" rx="7" fill="#44403c"/>
-	<text x="380" y="71" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="600">your payload</text>
+	<text x="60" y="34" font-size="13" fill="var(--muted)">incoming bytes (an account, or an instruction that opts into migrations)</text>
+	<rect x="60" y="46" width="130" height="42" rx="7" fill="var(--violet)"/>
+	<text x="125" y="72" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="600">discriminator</text>
+	<rect x="190" y="46" width="128" height="42" rx="0" fill="var(--green)"/>
+	<text x="254" y="65" font-size="13.5" fill="#fff" text-anchor="middle" font-weight="600">version</text>
+	<text x="254" y="80" font-size="10.5" fill="#e6f4ec" text-anchor="middle">framework-owned</text>
+	<rect x="318" y="46" width="196" height="42" rx="7" fill="var(--svg-payload)"/>
+	<text x="416" y="72" font-size="13.5" fill="#f6f2e4" text-anchor="middle" font-weight="600">your payload</text>
 
 	<!-- trunk -->
-	<line x1="235" y1="86" x2="235" y2="130" stroke="#78716c" stroke-width="1.5" marker-end="url(#arr)"/>
+	<line x1="254" y1="88" x2="254" y2="130" stroke="var(--svg-muted)" stroke-width="1.5" marker-end="url(#arr)"/>
 
 	<!-- decision -->
-	<rect x="120" y="132" width="230" height="46" rx="10" fill="#fff" stroke="#e7e5e4"/>
-	<text x="235" y="160" font-size="14" text-anchor="middle" font-weight="650" fill="#1c1917">read version, compare to current</text>
+	<rect x="104" y="132" width="300" height="46" rx="10" fill="var(--panel)" stroke="var(--line)"/>
+	<text x="254" y="160" font-size="14" text-anchor="middle" font-weight="650" fill="var(--heading)">read version, compare to current</text>
 
 	<!-- three branches -->
-	<line x1="160" y1="178" x2="105" y2="240" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arrg)"/>
-	<line x1="235" y1="178" x2="390" y2="240" stroke="#1d4ed8" stroke-width="1.5" marker-end="url(#arr)"/>
-	<line x1="310" y1="178" x2="700" y2="240" stroke="#b91c1c" stroke-width="1.5" marker-end="url(#arrr)"/>
-	<text x="95" y="212" font-size="12.5" fill="#0f766e" font-weight="600">== current</text>
-	<text x="285" y="212" font-size="12.5" fill="#1d4ed8" font-weight="600">&lt; current (stale)</text>
-	<text x="580" y="212" font-size="12.5" fill="#b91c1c" font-weight="600">&gt; current (from the future)</text>
+	<line x1="170" y1="178" x2="115" y2="240" stroke="var(--green)" stroke-width="1.5" marker-end="url(#arrg)"/>
+	<line x1="254" y1="178" x2="405" y2="240" stroke="var(--blue)" stroke-width="1.5" marker-end="url(#arr)"/>
+	<line x1="338" y1="178" x2="700" y2="240" stroke="var(--red)" stroke-width="1.5" marker-end="url(#arrr)"/>
+	<text x="95" y="212" font-size="12.5" fill="var(--green)" font-weight="600">== current</text>
+	<text x="295" y="212" font-size="12.5" fill="var(--blue)" font-weight="600">&lt; current (stale)</text>
+	<text x="585" y="212" font-size="12.5" fill="var(--red)" font-weight="600">&gt; current (from the future)</text>
 
 	<!-- hot path -->
-	<rect x="30" y="244" width="200" height="110" rx="12" fill="#f0fdfa" stroke="#5eead4"/>
-	<text x="130" y="270" font-size="14" text-anchor="middle" font-weight="700" fill="#0f766e">HOT PATH</text>
-	<text x="130" y="292" font-size="12.5" text-anchor="middle" fill="#134e4a">validate → run your handler</text>
-	<text x="130" y="312" font-size="12.5" text-anchor="middle" fill="#134e4a">zero migration cost,</text>
-	<text x="130" y="330" font-size="12.5" text-anchor="middle" fill="#134e4a">zero copies, same speed</text>
-	<text x="130" y="348" font-size="12.5" text-anchor="middle" fill="#134e4a">as a program without migrations</text>
+	<rect x="30" y="244" width="210" height="114" rx="12" fill="var(--green-soft)" stroke="var(--green-border)"/>
+	<text x="135" y="270" font-size="14" text-anchor="middle" font-weight="700" fill="var(--green)">HOT PATH</text>
+	<text x="135" y="292" font-size="12.5" text-anchor="middle" fill="var(--green-ink)">validate → run your handler</text>
+	<text x="135" y="312" font-size="12.5" text-anchor="middle" fill="var(--green-ink)">zero migration cost,</text>
+	<text x="135" y="330" font-size="12.5" text-anchor="middle" fill="var(--green-ink)">zero copies, same speed</text>
+	<text x="135" y="348" font-size="12.5" text-anchor="middle" fill="var(--green-ink)">as a program without migrations</text>
 
 	<!-- stale path -->
-	<rect x="300" y="244" width="230" height="160" rx="12" fill="#eff6ff" stroke="#93c5fd"/>
-	<text x="415" y="270" font-size="14" text-anchor="middle" font-weight="700" fill="#1d4ed8">NORMALIZE INLINE</text>
-	<text x="415" y="292" font-size="12.5" text-anchor="middle" fill="#1e3a8a">rewrite v(n) → v(n+1) in a stack</text>
-	<text x="415" y="310" font-size="12.5" text-anchor="middle" fill="#1e3a8a">workspace, one adjacent step at</text>
-	<text x="415" y="328" font-size="12.5" text-anchor="middle" fill="#1e3a8a">a time, until current, then run</text>
-	<text x="415" y="348" font-size="12.5" text-anchor="middle" fill="#1e3a8a">the handler on the fresh bytes.</text>
-	<text x="415" y="370" font-size="12.5" text-anchor="middle" fill="#1e3a8a" font-weight="650">Same transaction, atomic.</text>
-	<text x="415" y="390" font-size="12.5" text-anchor="middle" fill="#1e3a8a">Fail anywhere → full rollback.</text>
+	<rect x="300" y="244" width="236" height="158" rx="12" fill="var(--blue-soft)" stroke="var(--blue-border)"/>
+	<text x="418" y="270" font-size="14" text-anchor="middle" font-weight="700" fill="var(--blue)">NORMALIZE INLINE</text>
+	<text x="418" y="292" font-size="12.5" text-anchor="middle" fill="var(--blue-ink)">rewrite v(n) → v(n+1) in a stack</text>
+	<text x="418" y="310" font-size="12.5" text-anchor="middle" fill="var(--blue-ink)">workspace, one adjacent step at</text>
+	<text x="418" y="328" font-size="12.5" text-anchor="middle" fill="var(--blue-ink)">a time, until current, then run</text>
+	<text x="418" y="348" font-size="12.5" text-anchor="middle" fill="var(--blue-ink)">the handler on the fresh bytes.</text>
+	<text x="418" y="370" font-size="12.5" text-anchor="middle" fill="var(--blue-ink)" font-weight="650">Same transaction, atomic.</text>
+	<text x="418" y="390" font-size="12.5" text-anchor="middle" fill="var(--blue-ink)">Fail anywhere → full rollback.</text>
 
 	<!-- future path -->
-	<rect x="610" y="244" width="230" height="110" rx="12" fill="#fef2f2" stroke="#fca5a5"/>
-	<text x="725" y="270" font-size="14" text-anchor="middle" font-weight="700" fill="#b91c1c">FAIL CLOSED</text>
-	<text x="725" y="292" font-size="12.5" text-anchor="middle" fill="#7f1d1d">reject with InvalidMigrationVersion</text>
-	<text x="725" y="312" font-size="12.5" text-anchor="middle" fill="#7f1d1d">never guesses, never downgrades.</text>
-	<text x="725" y="330" font-size="12.5" text-anchor="middle" fill="#7f1d1d">Upgrade the program first</text>
+	<rect x="610" y="244" width="240" height="114" rx="12" fill="var(--red-soft)" stroke="var(--red-border)"/>
+	<text x="730" y="270" font-size="14" text-anchor="middle" font-weight="700" fill="var(--red)">FAIL CLOSED</text>
+	<text x="730" y="292" font-size="12.5" text-anchor="middle" fill="var(--red-ink)">reject with InvalidMigrationVersion</text>
+	<text x="730" y="312" font-size="12.5" text-anchor="middle" fill="var(--red-ink)">never guesses, never downgrades.</text>
+	<text x="730" y="330" font-size="12.5" text-anchor="middle" fill="var(--red-ink)">Upgrade the program first</text>
 
 	<!-- wrong discriminator note -->
-	<rect x="30" y="380" width="810" height="34" rx="8" fill="#fafaf9" stroke="#e7e5e4"/>
-	<text x="435" y="402" font-size="12.5" text-anchor="middle" fill="#78716c">Wrong discriminator? Rejected before the version is even read, so one contract can never be misread as another.</text>
+	<rect x="30" y="406" width="820" height="22" rx="6" fill="var(--sunken)" stroke="var(--line)"/>
+	<text x="440" y="421" font-size="12" text-anchor="middle" fill="var(--muted)">Wrong discriminator? Rejected before the version is even read, so one contract can never be misread as another.</text>
 </svg>
 </div>
 
@@ -508,52 +661,52 @@ pub(crate) fn migrate(data: &amp;mut [u8]) {
 <p class="lead">Account migrations are the interesting case because they can change the account's size, and size changes rent. This is what one instruction does when the account is two versions behind.</p>
 
 <div class="diagram">
-<svg viewBox="0 0 900 560" width="900" height="560" xmlns="http://www.w3.org/2000/svg" font-family="ui-sans-serif, system-ui, sans-serif">
+<svg viewBox="0 0 900 560" width="900" height="560" xmlns="http://www.w3.org/2000/svg" font-family="Inter, ui-sans-serif, system-ui, sans-serif">
 	<defs>
 		<marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-			<path d="M 0 0 L 10 5 L 0 10 z" fill="#78716c"/>
+			<path d="M 0 0 L 10 5 L 0 10 z" fill="var(--svg-muted)"/>
 		</marker>
 	</defs>
 
 	<!-- lanes -->
-	<text x="150" y="28" font-size="13.5" font-weight="700" fill="#6d28d9" text-anchor="middle">user's transaction</text>
-	<text x="450" y="28" font-size="13.5" font-weight="700" fill="#0f766e" text-anchor="middle">your program</text>
-	<text x="750" y="28" font-size="13.5" font-weight="700" fill="#b45309" text-anchor="middle">the stale account (v0)</text>
-	<line x1="150" y1="40" x2="150" y2="540" stroke="#e7e5e4" stroke-width="1.5"/>
-	<line x1="450" y1="40" x2="450" y2="540" stroke="#e7e5e4" stroke-width="1.5"/>
-	<line x1="750" y1="40" x2="750" y2="540" stroke="#e7e5e4" stroke-width="1.5"/>
+	<text x="150" y="28" font-size="13.5" font-weight="700" fill="var(--violet)" text-anchor="middle">user's transaction</text>
+	<text x="450" y="28" font-size="13.5" font-weight="700" fill="var(--green)" text-anchor="middle">your program</text>
+	<text x="750" y="28" font-size="13.5" font-weight="700" fill="var(--amber)" text-anchor="middle">the stale account (v0)</text>
+	<line x1="150" y1="40" x2="150" y2="540" stroke="var(--line)" stroke-width="1.5"/>
+	<line x1="450" y1="40" x2="450" y2="540" stroke="var(--line)" stroke-width="1.5"/>
+	<line x1="750" y1="40" x2="750" y2="540" stroke="var(--line)" stroke-width="1.5"/>
 
-	<line x1="150" y1="70" x2="446" y2="70" stroke="#78716c" stroke-width="1.5" marker-end="url(#arr2)"/>
-	<text x="300" y="62" font-size="12.5" text-anchor="middle" fill="#44403c">"update", written by an old v0 client</text>
+	<line x1="150" y1="70" x2="446" y2="70" stroke="var(--svg-muted)" stroke-width="1.5" marker-end="url(#arr2)"/>
+	<text x="300" y="62" font-size="12.5" text-anchor="middle" fill="var(--ink)">"update", written by an old v0 client</text>
 
-	<line x1="450" y1="95" x2="746" y2="95" stroke="#78716c" stroke-width="1.5" marker-end="url(#arr2)"/>
-	<text x="600" y="87" font-size="12.5" text-anchor="middle" fill="#44403c">read envelope: v0, program knows v2 → stale</text>
+	<line x1="450" y1="95" x2="746" y2="95" stroke="var(--svg-muted)" stroke-width="1.5" marker-end="url(#arr2)"/>
+	<text x="600" y="87" font-size="12.5" text-anchor="middle" fill="var(--ink)">read envelope: v0, program knows v2 → stale</text>
 
 	<!-- loop box -->
-	<rect x="480" y="120" width="400" height="180" rx="12" fill="#f0fdfa" stroke="#5eead4"/>
-	<text x="680" y="146" font-size="13.5" text-anchor="middle" font-weight="700" fill="#0f766e">ladder, one adjacent step at a time</text>
-	<text x="500" y="172" font-size="12.5" fill="#134e4a">1. validate the exact old bytes (still untouched)</text>
-	<text x="500" y="192" font-size="12.5" fill="#134e4a">2. build a detached plan: v0→v1</text>
-	<text x="500" y="212" font-size="12.5" fill="#134e4a">3. growing? rent top-up from payer (capped), resize</text>
-	<text x="500" y="232" font-size="12.5" fill="#134e4a">4. apply the rewrite (infallible), validate result,</text>
-	<text x="500" y="252" font-size="12.5" fill="#134e4a">    commit the v1 marker</text>
-	<text x="500" y="272" font-size="12.5" fill="#134e4a">5. repeat for v1→v2</text>
-	<text x="500" y="290" font-size="12.5" fill="#0f766e" font-weight="650">each loop turn is one version; the plan is re-derived</text>
+	<rect x="470" y="120" width="410" height="184" rx="12" fill="var(--green-soft)" stroke="var(--green-border)"/>
+	<text x="675" y="146" font-size="13.5" text-anchor="middle" font-weight="700" fill="var(--green)">ladder, one adjacent step at a time</text>
+	<text x="490" y="172" font-size="12.5" fill="var(--green-ink)">1. validate the exact old bytes (still untouched)</text>
+	<text x="490" y="192" font-size="12.5" fill="var(--green-ink)">2. build a detached plan: v0→v1</text>
+	<text x="490" y="212" font-size="12.5" fill="var(--green-ink)">3. growing? rent top-up from payer (capped), resize</text>
+	<text x="490" y="232" font-size="12.5" fill="var(--green-ink)">4. apply the rewrite (infallible), validate result,</text>
+	<text x="490" y="252" font-size="12.5" fill="var(--green-ink)">    commit the v1 marker</text>
+	<text x="490" y="272" font-size="12.5" fill="var(--green-ink)">5. repeat for v1→v2</text>
+	<text x="490" y="292" font-size="12.5" fill="var(--green)" font-weight="650">each loop turn is one version; the plan is re-derived</text>
 
-	<line x1="450" y1="330" x2="746" y2="330" stroke="#78716c" stroke-width="1.5" marker-end="url(#arr2)"/>
-	<text x="600" y="322" font-size="12.5" text-anchor="middle" fill="#44403c">account is now byte-for-byte v2, size adjusted</text>
+	<line x1="450" y1="330" x2="746" y2="330" stroke="var(--svg-muted)" stroke-width="1.5" marker-end="url(#arr2)"/>
+	<text x="600" y="322" font-size="12.5" text-anchor="middle" fill="var(--ink)">account is now byte-for-byte v2, size adjusted</text>
 
-	<rect x="330" y="378" width="240" height="60" rx="10" fill="#ccfbf1"/>
-	<text x="450" y="403" font-size="13.5" text-anchor="middle" font-weight="700" fill="#0f766e">run the actual instruction</text>
-	<text x="450" y="423" font-size="12.5" text-anchor="middle" fill="#134e4a">the handler only ever sees current bytes</text>
+	<rect x="320" y="378" width="260" height="60" rx="10" fill="var(--green-soft)" stroke="var(--green-border)"/>
+	<text x="450" y="403" font-size="13.5" text-anchor="middle" font-weight="700" fill="var(--green)">run the actual instruction</text>
+	<text x="450" y="423" font-size="12.5" text-anchor="middle" fill="var(--green-ink)">the handler only ever sees current bytes</text>
 
-	<line x1="450" y1="460" x2="154" y2="460" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arr2)"/>
-	<text x="300" y="452" font-size="12.5" text-anchor="middle" fill="#0f766e" font-weight="650">success, transaction confirms</text>
+	<line x1="450" y1="460" x2="154" y2="460" stroke="var(--green)" stroke-width="1.5" marker-end="url(#arr2)"/>
+	<text x="300" y="452" font-size="12.5" text-anchor="middle" fill="var(--green)" font-weight="650">success, transaction confirms</text>
 
 	<!-- rollback note -->
-	<rect x="30" y="490" width="840" height="52" rx="10" fill="#fef3c7"/>
-	<text x="450" y="512" font-size="12.5" text-anchor="middle" fill="#92400e" font-weight="650">Anything fails mid-ladder? The whole transaction rolls back. The account, the rent, and every completed step revert together.</text>
-	<text x="450" y="530" font-size="12" text-anchor="middle" fill="#92400e">After the first mutation, invariant failures abort instead of returning a catchable error, so a partial migration can never be committed.</text>
+	<rect x="30" y="490" width="840" height="52" rx="10" fill="var(--amber-soft)" stroke="var(--accent-border)"/>
+	<text x="450" y="512" font-size="12.5" text-anchor="middle" fill="var(--amber-ink)" font-weight="650">Anything fails mid-ladder? The whole transaction rolls back. The account, the rent, and every completed step revert together.</text>
+	<text x="450" y="530" font-size="12" text-anchor="middle" fill="var(--amber-ink)">After the first mutation, invariant failures abort instead of returning a catchable error, so a partial migration can never be committed.</text>
 </svg>
 </div>
 
@@ -630,7 +783,7 @@ if let Some(state) = state {
         account: state,
         payer,
         program_id: &amp;ID,
-        max_lamports: MAX_MIGRATION_LAMPORTS,
+        max_lamports: Some(MAX_MIGRATION_LAMPORTS),
     }
     .invoke::&lt;State&gt;()?;
 }
@@ -644,7 +797,7 @@ if let Some(state) = state {
 
 <div class="box info"><b>Why this is safe to expose.</b> Each account is checked to be owned by your program and writable before anything is inspected. The sweep only moves accounts forward through published transitions, validates each destination before committing the version, and aborts the instruction if anything fails after the first mutation. The payer only ever adds lamports, only the rent deficit, and only up to the <code class="inline">max_lamports</code> cap the developer sets; shrinking never moves lamports. And since each caller supplies its own payer, nobody can be made to fund someone else's migration.</div>
 
-<div class="box info"><b>Reading without migrating.</b> If the current transaction cannot make the account writable at all, generated code now offers a read-only view: <code class="inline">State::try_from_bytes_versioned(bytes)</code> validates the exact representation named by the envelope and returns the generated <code class="inline">StateVersioned</code> enum — one variant per historical version plus <code class="inline">Current</code>. It never writes, resizes, or needs a writable borrow, and foreign, unknown, future, or malformed bytes fail closed. This is a deliberate trade-off, not a replacement for migration: the caller must handle every stored representation in its logic, which is the branching migrations exist to remove. Prefer the sweep whenever a writable touch is schedulable.</div>
+<div class="box info"><b>Reading without migrating.</b> If the current transaction cannot make the account writable at all, generated code offers a read-only view: <code class="inline">State::try_from_bytes_versioned(bytes)</code> validates the exact representation named by the envelope and returns the generated <code class="inline">StateVersioned</code> enum — one variant per historical version plus <code class="inline">Current</code>. It never writes, resizes, or needs a writable borrow, and foreign, unknown, future, or malformed bytes fail closed. This is a deliberate trade-off, not a replacement for migration: the caller must handle every stored representation in its logic, which is the branching migrations exist to remove. Prefer the sweep whenever a writable touch is schedulable.</div>
 
 <table>
 	<tr><th>Case</th><th>What the sweep does</th></tr>
@@ -656,7 +809,7 @@ if let Some(state) = state {
 	<tr><td>Any step fails</td><td>Whole transaction rolls back, including every earlier sweep in the same instruction</td></tr>
 </table>
 
-<p>Failures land in front of the first mutation. A growing step with no payer fails with <code class="inline">MigrationRequired</code>, and a deficit above the cap fails with <code class="inline">MigrationBudgetExceeded</code> — the account stays stale, never half-migrated. A read-only or foreign-owned account fails the writability or ownership check before the version is even read, a wrong discriminator fails with <code class="inline">InvalidAccountData</code>, and a version from the program's future fails with <code class="inline">InvalidMigrationVersion</code> instead of guessing at the layout.</p>
+<p>Failures land in front of the first mutation. A growing step with no payer fails with <code class="inline">MigrationRequired</code>, and a deficit above the cap fails with <code class="inline">MigrationLamportBudgetExceeded</code> — the account stays stale, never half-migrated. A read-only or foreign-owned account fails the writability or ownership check before the version is even read, a wrong discriminator fails with <code class="inline">InvalidAccountData</code>, and a version from the program's future fails with <code class="inline">InvalidMigrationVersion</code> instead of guessing at the layout.</p>
 
 <p>Two details are worth calling out. On refunds: shrinking keeps every lamport in the account by design. Refunding would mean picking a recipient when the funder and the owner differ, and it would add a transfer per step. A refund-to-payer variant could exist later, but the current rule is simple and safe: money only ever moves inward. And on surplus bytes: they stay on the account, exactly as stored.</p>
 
@@ -678,7 +831,7 @@ if let Some(state) = state {
 
 <!-- ============ GUARANTEES ============ -->
 <h2>Limits and guarantees</h2>
-<div class="box warn"><b>Hard limits, and all of them fail cleanly.</b> At most <code>MAX_INLINE_STEPS</code> adjacent versions are walked in one instruction; an account further behind fails with <code>MigrationUnavailable</code>, so publish smaller, more frequent versions. The normalization workspace is capped at 1 KiB of stack (<code>MigrationWorkspaceExceeded</code> past that, and generated code does not compile past it). Growth is capped by <code>MAX_PERMITTED_DATA_INCREASE</code> per instruction (<code>MigrationAccountGrowthExceeded</code>), measured from the size captured before the whole inline ladder and not per hop, and by the payer's <code>max_lamports</code> budget overall (<code>MigrationLamportBudgetExceeded</code>). Exceeding any of these fails the transaction. It never silently skips a migration. Older builds reported the workspace, growth, and lamport-budget failures as the legacy aggregate <code>MigrationBudgetExceeded</code>; <code>MigrationUnavailable</code> was already its own code and was not part of that split.</div>
+<div class="box warn"><b>Hard limits, and all of them fail cleanly.</b> At most <code>MAX_INLINE_STEPS</code> adjacent versions are walked in one instruction; an account further behind fails with <code>MigrationUnavailable</code>, so publish smaller, more frequent versions. The normalization workspace is capped at 1 KiB of stack (<code>MigrationWorkspaceExceeded</code> past that, and generated code does not compile past it). Growth is capped by <code>MAX_PERMITTED_DATA_INCREASE</code> per instruction (<code>MigrationAccountGrowthExceeded</code>), measured from the size captured before the whole inline ladder and not per hop, and by the payer's <code>max_lamports</code> budget overall (<code>MigrationLamportBudgetExceeded</code>). Exceeding any of these fails the transaction. It never silently skips a migration.</div>
 <div class="box info"><b>The ledger proves history, not identity.</b> <code>publications.json</code> pins the SHA-256 of every published schema and transition and freezes on publish, so accidental drift cannot slip through. It is not a signature scheme: anyone with write access to the repo can rewrite it, which is why it carries no hash chain and relies on version control to stay append-only. Treat it as a build-time integrity check, not as proof of what happened on-chain.</div>
 
 <h3 style="font-size:18px; margin-top: 28px;">The reserved Migrate instruction</h3>
@@ -689,7 +842,7 @@ if is_migrate_instruction(data) {
     return process_migrate(program_id, accounts);
 }</span></div>
 <p>Slot 0 is a writable payer funding the rent deficits (or the program address when no step needs funding), slot 1 is the system program the transfers invoke, and every later slot is a program-owned, self-describing account. A slot holding the program address, or an index past the end of the list, is skipped — so a client sends only the accounts it needs to migrate. <code class="inline">MigrateContext</code> validates ownership, rejects duplicated slots, migrates each slot at most once, and applies the same step, growth, and lamport caps as the inline path.</p>
-<p>That is the client flow the sweep section above describes, now with a framework-owned entry point: prepend <code class="inline">[Migrate { payer }, …real instructions]</code> and the payer authorizes exactly the migration cost.</p>
+<p>That is the client flow the sweep section above describes, with a framework-owned entry point: prepend <code class="inline">[Migrate { payer }, …real instructions]</code> and the payer authorizes exactly the migration cost.</p>
 
 <h3 style="font-size:18px; margin-top: 28px;">Generated client helpers</h3>
 <p>The TypeScript, Dart, and Rust clients generate the pieces of that flow so you never compose metas by hand. Each migratable account module gains the generic <code class="inline">needsMigration</code> envelope check as a per-account helper (<code class="inline">stateNeedsMigration(bytes)</code> for a <code class="inline">State</code> account) — true only when the bytes name this account's discriminator and a version older than the client's schema — plus a <code class="inline">&lt;Account&gt;MIGRATION_VERSION</code> constant. Each program gains a <code class="inline">Migrate</code> composer that always sends the payer and system program slots (the system program is the default for slot 1) and whose migratable slots are all optional: omitted slots become program-address placeholders and trailing omitted slots are truncated, so a client sends only the accounts it needs. Versioned <strong>events</strong> are decoded, never converted: the IDL lists each earlier version as its own event, <code class="inline">&lt;Event&gt;V&lt;n&gt;</code> (for example <code class="inline">ValueChangedEventV0</code>), with that version's own codec. The program-level log parser (<code class="inline">parse&lt;Program&gt;EventsFromLogs</code> in TypeScript and Dart) dispatches each record by discriminator and version and throws on a version no generated event describes, naming the version and telling you to regenerate the client. Nothing is projected into the current shape or zero-filled. In Rust, each version's <code class="inline">try_from_bytes</code> tells a stale record from a future one and points at the event generated for the other version. The program-level parser decodes a line only while this program is the innermost invocation in the transaction's logs, so another program cannot forge its events.</p>
@@ -699,17 +852,14 @@ if is_migrate_instruction(data) {
 }
 <span class="comment">// now decode `state` and send the real instruction</span></div>
 
-<h3 style="font-size:18px; margin-top: 28px;">Planned but not built (ADR 0008 and follow-ups)</h3>
+<h3 style="font-size:18px; margin-top: 28px;">Planned follow-ups (ADR 0008)</h3>
 <div class="future">
-	
-	<div class="future-item"><span class="tag t-soon">Next</span><p><b>On-chain state inspection</b> (<a href="https://github.com/pina-rs/pina/issues/337">#337</a>). A command to read an account's version envelope over RPC and report "stored v0, current v2, about two steps, roughly this many CU, needs this many lamports". There is currently no way to see on-chain migration state from the CLI.</p></div>
 	<div class="future-item"><span class="tag t-soon">Next</span><p><b>One-call migration</b> (<a href="https://github.com/pina-rs/pina/issues/339">#339</a>). A <code>migrateIfNeeded()</code> wrapper that fetches, checks the envelope, and sends the Migrate instruction in one call over an RPC handle. The per-account checks and the Migrate composer already ship in all three clients.</p></div>
-	<div class="future-item"><span class="tag t-later">Later</span><p><b>Persisted answers</b> (<a href="https://github.com/pina-rs/pina/issues/340">#340</a>). Disambiguation decisions saved next to the manifest, so fresh clones and CI can answer rename questions without replaying flags.</p></div>
 	<div class="future-item"><span class="tag t-later">Later</span><p><b>Cost preview</b> (<a href="https://github.com/pina-rs/pina/issues/341">#341</a>). Reuse the static SBF profiler to show the rent and compute cost of a migration before you ship it.</p></div>
 </div>
 
-<p>Disambiguation answers can also live in the repo: a <code class="inline">[migrations.answers]</code> table in <code class="inline">pina.toml</code> is consulted before prompting, command-line flags override it per field, and a flag that contradicts a persisted rename fails closed — so fresh clones and CI replay an answer made locally without re-deriving flag lists.</p>
-<p class="footnote">Also see <code>docs/src/migrations/flow.md</code> and ADRs 0007 and 0008 in <code>docs/src/adrs/</code>.</p>
+<p>On-chain state inspection (<code class="inline">pina migrations inspect &lt;ADDRESS&gt;</code>) and persisted disambiguation answers (<code class="inline">[migrations.answers]</code> in <code class="inline">pina.toml</code>) already ship: <code class="inline">inspect</code> reports an account's stored version, step count, and estimated rent deficit over RPC, and <code class="inline">[migrations.answers]</code> replays rename and removal decisions in CI without repeating flags.</p>
+<p class="footnote">Also see <a href="./flow.html">How ABI migrations flow</a> and ADRs 0007 and 0008 in <a href="../adrs/index.html">Architecture decision records</a>.</p>
 
 </div>
 
@@ -722,6 +872,25 @@ if is_migrate_instruction(data) {
 		);
 	}
 	document.getElementById('s1').classList.add('open');
+	const themeBtn = document.getElementById('theme-toggle');
+	function isDark() {
+		const explicit = document.documentElement.dataset.theme;
+		if (explicit === 'dark') return true;
+		if (explicit === 'light') return false;
+		return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+	}
+	function syncThemeLabel() {
+		if (themeBtn) themeBtn.textContent = isDark() ? 'Light mode' : 'Dark mode';
+	}
+	syncThemeLabel();
+	if (themeBtn) {
+		themeBtn.addEventListener('click', () => {
+			const next = isDark() ? 'light' : 'dark';
+			document.documentElement.dataset.theme = next;
+			try { localStorage.setItem('mdbook-theme', next === 'dark' ? 'navy' : 'light'); } catch (error) {}
+			syncThemeLabel();
+		});
+	}
 </script>
 </body>
 </html>

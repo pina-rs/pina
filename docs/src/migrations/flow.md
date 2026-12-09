@@ -29,7 +29,7 @@ One contract opts in with the `migrations` token; a whole program opts in with t
 pina migrations create --auto true # or --auto accounts,events,instructions, or a staged subset
 ```
 
-`create` records the policy as `auto` in `migrations/manifest.json` and snapshots every contract of the listed kinds; a later run without the flag keeps it. The manifest is the only home of the policy and of the version width, so it stays the checked-in source of truth that macros consult. `pina.toml` holds neither: its retired `[migrations].auto` and `[migrations].version_type` keys fail every command that reads it, naming the flag that replaces them. A declaration the manifest does not record yet still fails the build with the `pina migrations create` remedy. Because a proc macro does not re-expand when the manifest changes, a program with a policy also gets a build script emitting `cargo:rerun-if-changed=migrations/manifest.json`; `create` scaffolds it or reports the exact line when a hand-written build script must be edited. Explicit `migrations = false` overrides the policy for one contract, and removing an envelope the manifest already records fails closed as a wire-format change, whether it comes from the token, from `--auto`, or from a hand edit of the manifest's `auto`.
+`create` records the policy as `auto` in `migrations/manifest.json` and snapshots every contract of the listed kinds; a later run without the flag keeps it. The manifest is the only home of the policy and of the version width, so it stays the checked-in source of truth that macros consult (`pina.toml` holds neither). A declaration the manifest does not record yet fails the build with the `pina migrations create` remedy. Because a proc macro does not re-expand when the manifest changes, a program with a policy also gets a build script emitting `cargo:rerun-if-changed=migrations/manifest.json`; `create` scaffolds it or reports the exact line when a hand-written build script must be edited. Explicit `migrations = false` overrides the policy for one contract, and removing an envelope the manifest already records fails closed as a wire-format change, whether it comes from the token, from `--auto`, or from a hand edit of the manifest's `auto`.
 
 The policy envelopes accounts and events. It records an instruction without an envelope unless the declaration opts in with `#[instruction(discriminator = X, migrations)]`.
 
@@ -121,7 +121,7 @@ An instruction covered by `auto` keeps its plain wire format, `[discriminator][p
 
 An instruction that must keep accepting older payloads under one discriminator opts into full migrations with `#[instruction(discriminator = X, migrations)]`. It carries the envelope `[discriminator][version][payload]`, and every later version has an adjacent transition at `migrations/transitions/instruction_<width>_<hex>/vN_to_vN+1.rs`. `create` never zero-fills an added instruction argument, because the handler could not tell that default from a value a client sent: a transition that adds an argument is scaffolded as a manual transition for you to fill in. A transition that only moves or drops bytes stays automatic.
 
-An envelope is part of the wire format, so it can change only before publication. When the source stops asking for an envelope the manifest records, the macro fails the build: "removing an envelope is a wire-format change that `pina migrations create` must record deliberately". Before publication, `pina migrations create` then records the instruction as a snapshot again; after publication it fails with `EnvelopeRemoval`. An explicit `migrations = false` on an enveloped contract is always rejected. A program published under ABI `0.20`, where every recorded instruction was enveloped, keeps its wire format by adding `migrations` to each of those `#[instruction]` attributes.
+An envelope is part of the wire format, so it can change only before publication. When the source stops asking for an envelope the manifest records, the macro fails the build: "removing an envelope is a wire-format change that `pina migrations create` must record deliberately". Before publication, `pina migrations create` then records the instruction as a snapshot again; after publication it fails with `EnvelopeRemoval`. An explicit `migrations = false` on an enveloped contract is always rejected.
 
 ### Events: versioned, not migrated
 
@@ -245,8 +245,6 @@ The executor keeps the workspace, realloc-growth, and lamport budgets as separat
 | The normalization workspace cannot hold the generated transition                                 | `MigrationWorkspaceExceeded`     | Keep the generated workspace at or below `MAX_MIGRATION_WORKSPACE` (1,024 bytes).                           |
 | One instruction would grow the account by more than `MAX_PERMITTED_DATA_INCREASE` (10,240 bytes) | `MigrationAccountGrowthExceeded` | Publish intermediate versions so each transition migrates in a separate transaction; no budget raises this. |
 | The rent deficit exceeds the program's `max_lamports` budget                                     | `MigrationLamportBudgetExceeded` | Raise the program's `max_lamports` constant to cover the quoted deficit.                                    |
-
-Builds before the split reported the workspace, account-growth, and lamport-budget failures as `MigrationBudgetExceeded` (`0xFFFF_FFF5`); `MigrationUnavailable` was already its own code and was not part of that split. The aggregate code stays reserved so published binaries remain decodable.
 
 The growth check covers the whole supported ladder, not one hop: the executor captures the account size before the first step, so a v0 account walking two individually sub-limit transitions can still cross `MAX_PERMITTED_DATA_INCREASE` in one instruction. `pina migrations create` warns on that cumulative worst case, and publishing an intermediate version only resets the cap when it migrates in its own transaction.
 
@@ -378,7 +376,7 @@ impl<'a> ProcessAccountInfos<'a> for SweepAccounts<'a> {
 				account: state,
 				payer,
 				program_id: &ID,
-				max_lamports: MAX_MIGRATION_LAMPORTS,
+				max_lamports: Some(MAX_MIGRATION_LAMPORTS),
 			}
 			.invoke::<State>()?;
 		}
@@ -416,7 +414,7 @@ First, not last: instructions run in order and any failure aborts the whole tran
 
 The failures are sharp and in front of the first mutation:
 
-- a growing step with no payer fails with `MigrationRequired`; a deficit above `max_lamports` fails with `MigrationBudgetExceeded` — the account stays stale, nothing is half-migrated;
+- a growing step with no payer fails with `MigrationRequired`; a deficit above `max_lamports` fails with `MigrationLamportBudgetExceeded` — the account stays stale, nothing is half-migrated;
 - a read-only or foreign-owned account fails the writability or ownership assertion before the version is even read, and a wrong discriminator fails with `InvalidAccountData`;
 - a version newer than the program's current schema fails with `InvalidMigrationVersion` instead of guessing at the layout.
 

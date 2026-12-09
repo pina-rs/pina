@@ -37,11 +37,12 @@ See [Production Readiness](../../docs/src/production-readiness.md) before adapti
 ```sh
 pina test --unit   # unit tests
 pina test          # unit + Surfpool end-to-end journeys (builds the SBF artifact)
+pina build         # build the release SBF artifact and IDL
 pina generate      # refresh the IDL and clients
 ```
 
-Optional SBF build:
+Direct SBF build with Agave platform-tools:
 
 ```sh
-cargo build --release --target bpfel-unknown-none -p multisig_program -Z build-std -F bpf-entrypoint
+cargo build-sbf --manifest-path Cargo.toml --arch v3 -- --features bpf-entrypoint
 ```

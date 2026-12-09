@@ -14,7 +14,7 @@ Compact mode stores a fixed header followed by one or more bounded tails. Enable
 
 ```toml
 [dependencies]
-pina = { version = "...", features = ["compact", "account-resize"] }
+pina = { version = "0.26.0", features = ["compact", "account-resize"] }
 ```
 
 The `compact` feature also enables `derive`. Declare fixed fields first, then the compact tails. `String<N>` uses a one-byte length prefix, and `Vec<T, N>` uses a two-byte length prefix. Use `PodString<N, PFX>` or `PodVec<T, N, PFX>` when the schema needs an explicit prefix width. `PFX` is a byte count and must be `1`, `2`, `4`, or `8`.
@@ -91,7 +91,7 @@ CreateCompactProgramAccountWithBump {
 
 The patch supplies the initial fixed values and tails in one typed plan. Omitted fields use their zero, empty, or absent representation. Add tail replacements to the patch and increase `space` when the account must start with nonempty tails.
 
-The concrete `Journal` example has a 59-byte header containing a `PodOption<PodU64>`, the length metadata for four dynamic fields, and an optional-note tag. Its exact encoded size is `59 + title_len + 8 × entry_count + marker_count + note_size`, where `note_size` is zero when absent and `1 + note_len` when present. Valid sizes range from 59 through 220 bytes. The marker tail uses an explicit eight-byte length prefix, exercising wide-prefix client generation with a small declared capacity. Initialization fills both vectors with their index, resize changes vector lengths, rename grows or shrinks the string with exact rent adjustment, and write sets the optional featured entry without reallocating.
+The concrete `Journal` example has a 60-byte header (including the 1-byte discriminator and 1-byte migration version) containing a `PodOption<PodU64>`, the length metadata for four dynamic fields, and an optional-note tag. Its exact encoded size is `60 + title_len + 8 × entry_count + marker_count + note_size`, where `note_size` is zero when absent and `1 + note_len` when present. Valid sizes range from 60 through 221 bytes. The marker tail uses an explicit eight-byte length prefix, exercising wide-prefix client generation with a small declared capacity. Initialization fills both vectors with their index, resize changes vector lengths, rename grows or shrinks the string with exact rent adjustment, and write sets the optional featured entry without reallocating.
 
 ## Size rules
 
@@ -174,7 +174,7 @@ The generated patch owns the update plan, so callers do not coordinate `set_*`, 
 
 <!-- {/compactAccountUseCaseChecklist} -->
 
-The native tests cover the three-tail size formula, `PodOption` and UTF-8 string round trips, all invalid buffer shapes, empty/partial/full codecs, every instruction codec, revision overflow, and authority-bound PDA derivation. The Surfpool suite deploys the SBF artifact and verifies exact lengths and rent-exempt balances across string and vector creation, growth, same-size updates, shrinkage, and clearing, plus rollback for bounds and authorization failures.
+The native tests cover the four-tail size formula, `PodOption` and UTF-8 string round trips, all invalid buffer shapes, empty/partial/full codecs, every instruction codec, revision overflow, and authority-bound PDA derivation. The Surfpool suite deploys the SBF artifact and verifies exact lengths and rent-exempt balances across string and vector creation, growth, same-size updates, shrinkage, and clearing, plus rollback for bounds and authorization failures.
 
 ## Run
 

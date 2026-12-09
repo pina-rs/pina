@@ -2,7 +2,7 @@
 	"name": "pina-bpf-program-cli",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Command-line interface for pinaBpfProgram",
+	"description": "Minimal BPF entrypoint and generated CPI consumption example built with",
 	"type": "module",
 	"bin": {
 		"pina-bpf-program-cli": "./src/main.ts"

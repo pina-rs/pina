@@ -8,9 +8,11 @@
 	>
 </p>
 
-<br>
+<!-- {=cratePinaCodamaRendererOverview} -->
 
-Codama Rust renderer that generates Pina-style validated PinaPod models and discriminator-first layouts from Codama JSON IDLs. The `pina generate` command drives it for every program you generate. The renderer is also published to crates.io for custom render pipelines.
+`pina_codama_renderer` renders off-chain Rust client crates from Codama JSON IDLs using Pina's discriminator-first, PinaPod-validated layouts for both fixed and compact accounts, versioned migration envelopes, PDA seed helpers, and recorded compute-unit limits.
+
+<!-- {/cratePinaCodamaRendererOverview} -->
 
 <!-- {=crateReadmeBadgeRow:"pina_codama_renderer"} -->
 
@@ -26,7 +28,7 @@ Codama Rust renderer that generates Pina-style validated PinaPod models and disc
 
 ## Usage
 
-<br>
+Most projects invoke this renderer through `pina generate --client rust`. You can also run the standalone binary against any Codama JSON IDL:
 
 ```bash
 cargo run --manifest-path ./crates/pina_codama_renderer/Cargo.toml -- \
@@ -39,22 +41,19 @@ cargo run --manifest-path ./crates/pina_codama_renderer/Cargo.toml -- \
 
 ## What it generates
 
-<br>
-
 - Native account, instruction, event, and defined-type schemas deriving `pina::PinaPod`
 - Discriminator-first generated storage views with recursive PinaPod validation
+- Versioned migration envelopes, historical `<Event>V<n>` decoders, and `MigrateAccount` / `needs_migration` helpers
 - Checked account initialization from caller-owned buffers
 - Compact read views and generated patch types for supported bounded tails
-- Type-safe instruction builders that own and consume their initialized wire buffers without exposing object representations
+- PDA seed helpers and recorded compute-unit budget constants (`<NAME>_COMPUTE_UNIT_LIMIT`)
+- Type-safe instruction builders that own and consume their initialized wire buffers
 
 ## Constraints
-
-<br>
 
 The renderer supports fixed layouts plus Pina's bounded compact-account grammar. The following Codama patterns produce explicit errors:
 
 - Unbounded strings, bytes, arrays, maps, and sets
 - Dynamic nesting outside `Option<String<N>>`, `Option<Vec<T, N>>`, and `Vec<String<M>, N>`
 - Big-endian numbers
-- Floats
 - Non-UTF-8 constant byte seeds

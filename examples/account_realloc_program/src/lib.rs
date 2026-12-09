@@ -130,7 +130,7 @@ pub struct Realloc2Accounts<'a> {
 /// `resize` rejects it up front using the original serialized length it cached
 /// in the account's padding field. This guard mirrors the runtime limit for
 /// Anchor parity and is defense in depth: the compact codec below already
-/// bounds `Realloc` targets to `Sample::MAX_SIZE` (548 bytes), so a request
+/// bounds `Realloc` targets to `Sample::MAX_SIZE` (549 bytes), so a request
 /// this guard could reject cannot reach it through this instruction.
 fn validate_realloc_delta(current_len: usize, target_len: usize) -> ProgramResult {
 	if target_len > current_len {

@@ -1,4 +1,5 @@
-//! Well-known Solana program and sysvar IDs.
+//! <!-- {=cratePinaSdkIdsOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_sdk_ids` is a `no_std` crate exporting well-known Solana program and sysvar addresses as typed `Address` constants so programs never hardcode base58 literals in validation chains or CPI calls.<!-- {/cratePinaSdkIdsOverview} -->
 //!
 //! Each sub-module declares a single `ID` constant via
 //! [`solana_address::declare_id!`]. Import the module and use `module::ID` to

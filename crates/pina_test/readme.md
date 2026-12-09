@@ -8,7 +8,11 @@
 	>
 </p>
 
-Host-side Surfpool integration test support for Pina programs.
+<!-- {=cratePinaTestOverview} -->
+
+`pina_test` is a Surfpool-backed integration test harness for Pina Solana programs. It manages isolated offline `OfflineSurfnet` instances on dynamic loopback ports, exposes `ProgramTest` with SIMD-0385 Transaction v1 defaults (plus `TransactionFormat::Legacy`), enables SIMD-0449 and SIMD-0512 features, records per-instruction compute units, and supports time travel and historical ABI migration fixture testing.
+
+<!-- {/cratePinaTestOverview} -->
 
 <!-- {=crateReadmeBadgeRow:"pina_test"} -->
 
@@ -49,9 +53,9 @@ program.stop()?;
 
 The payer signs and submits by default; `send_with_signers` adds program-specific signers, and `TestError::operation` plus `TestError::message` make failure assertions readable without parsing display text. `OfflineSurfnet` remains available when a test needs to control deployment itself.
 
-## Transaction V1 and SIMD-0512 defaults
+## Transaction V1, SIMD-0449, and SIMD-0512 defaults
 
-`ProgramTest` and `OfflineSurfnet` default to `TransactionFormat::V1` (SIMD-0385) and enable SIMD-0512 (`sol_sha512`, exported as `SIMD_0512_SHA512_SYSCALL_FEATURE`) on Surfpool 1.8.0+ so programs can submit 4,096-byte transactions with zero-overhead inline compute budgets and invoke `pina::sha512` / `pina::ed25519` out of the box.
+`ProgramTest` and `OfflineSurfnet` default to `TransactionFormat::V1` (SIMD-0385) and enable SIMD-0449 and SIMD-0512 (`sol_sha512`, exported as `SIMD_0512_SHA512_SYSCALL_FEATURE`) on Surfpool 1.8.0+ so programs can submit 4,096-byte transactions with zero-overhead inline compute budgets and invoke `pina::sha512` / `pina::ed25519` out of the box.
 
 `send_transaction`, `send_instructions_v1`, `send_instructions_with_format`, `simulate_transaction_logs`, `simulate_compute_units_with_format`, and `sign_transaction` accept an explicit `TransactionFormat` or `TransactionConfig` when a test wants a custom V1 budget or legacy compatibility:
 

@@ -8,18 +8,22 @@ Rather than promising a single "prove my whole program" button, Pina treats its 
 
 Adopt layers from the bottom up. Each tier catches a different class of defect and shrinks what higher tiers have to assume:
 
+<!-- {=pinaVerificationLadder} -->
+
 | Tier | Tool / mechanism                       | What it establishes                                                         | Runs in CI?               |
 | ---- | -------------------------------------- | --------------------------------------------------------------------------- | ------------------------- |
 | 1    | `PinaPod` & `#[account]`               | No invalid booleans, UTF-8, enum tags, discriminators, or truncated layouts | Every PR (`cargo test`)   |
 | 2    | `#[pina(validate(...))]` + `pina lint` | Account/data preconditions at decode time; missing signer/owner/close bugs  | Every PR (`lint`)         |
-| 3    | [Spec Cards](./specs/index.md)         | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules | Generated via `pina spec` |
+| 3    | Spec Cards (`pina spec`)               | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules | Generated via `pina spec` |
 | 4    | `proptest` & `pina_fuzz`               | Stateful transition sequences, conservation laws, parser crash resistance   | Every PR (`coverage`)     |
 | 5    | `Miri`                                 | Absence of UB and aliasing violations on host-tested `unsafe` paths         | Post-merge / `ci-full`    |
 | 6    | `Kani`                                 | Bit-precise exhaustive proofs of guards, checked math, and compact sizing   | Post-merge / `ci-full`    |
 | 7    | `Surfpool` & `mollusk-svm`             | End-to-end runtime, rent, CPI, and transaction rollback on real sBPF v3     | Every PR (`surfpool`)     |
 | 8    | `qedsvm` (Lean 4) / Certora CVLR       | Machine-checked theorems over the compiled sBPF v3 `.so` bytecode           | Out-of-tree runner        |
 
-See [ADR 0006: Use layered verification in CI](./adrs/0006-verification-layers-in-ci.md) for how each tier is gated and why external provers stay out-of-tree.
+<!-- {/pinaVerificationLadder} -->
+
+See [Spec Cards](./specs/index.md) and [ADR 0006: Use layered verification in CI](./adrs/0006-verification-layers-in-ci.md) for how each tier is gated and why external provers stay out-of-tree.
 
 ## Step 1: Generate Spec Cards and verifier skeletons
 

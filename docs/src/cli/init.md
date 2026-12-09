@@ -8,11 +8,12 @@ Create a standalone Pina program scaffold.
 pina init [OPTIONS] <NAME>
 ```
 
-| Input              | Default    | Meaning                                                                                                              |
-| ------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------- |
-| `NAME`             | required   | Rust package name. 1-64 ASCII letters, numbers, `-`, and `_`, starting with a letter or `_`, and not a Rust keyword. |
-| `-p, --path <DIR>` | `./<name>` | Destination directory.                                                                                               |
-| `--force`          | off        | Overwrite scaffold-owned files that already exist.                                                                   |
+| Input              | Default    | Meaning                                                                                                               |
+| ------------------ | ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `NAME`             | required   | Rust package name. 1-64 ASCII letters, numbers, `-`, and `_`, starting with a letter or `_`, and not a Rust keyword.  |
+| `-p, --path <DIR>` | `./<name>` | Destination directory.                                                                                                |
+| `--force`          | off        | Overwrite scaffold-owned files that already exist.                                                                    |
+| `--sbpf-linker`    | off        | Experimental: scaffold for upstream nightly Rust + `sbpf-linker` (`bpfel-unknown-none`) and set `sbpf-linker = true`. |
 
 ## Example
 

@@ -13,7 +13,7 @@ const program = registerGlobals(new Command())
 	.name("todo-program-cli")
 	.version("0.1.0")
 	.description(
-		"Todo program example built with pina.\n\nThis example demonstrates a compact PDA-backed account with three\ninstruction paths:\n- `Initialize`: creates a todo account for an authority.\n- `ToggleCompleted`: flips the completion flag.\n- `UpdateDigest`: updates a fixed-size digest payload.",
+		"Todo program example built with pina.\n\nThis example demonstrates a fixed-size PDA-backed account with three\ninstruction paths:\n- `Initialize`: creates a todo account for an authority.\n- `ToggleCompleted`: flips the completion flag.\n- `UpdateDigest`: updates a fixed-size digest payload.",
 	);
 program.addCommand(initializeCommand);
 program.addCommand(toggleCompletedCommand);

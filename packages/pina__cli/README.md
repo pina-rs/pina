@@ -22,8 +22,6 @@ Prebuilt `pina` binaries for macOS, Linux, Windows, and FreeBSD.
 
 ## Install
 
-<br>
-
 ```sh
 npm install --global @pina-rs/cli
 pina --help
@@ -36,6 +34,8 @@ pina init my_program
 pina build
 pina test --unit
 ```
+
+Every `pina` binary also bundles the Pina agent skill (`pina skill`, `pina skill read <topic>`, `pina skill install --dir <path>`) and offline terminal documentation (`pina docs`).
 
 The package installs a small Node.js launcher and the native package for the current operating system, CPU, and Linux C library. It does not compile Rust during installation.
 

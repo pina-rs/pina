@@ -20,9 +20,20 @@ Agent guidance for creating, auditing, and maintaining Pina Solana programs.
 
 <!-- {/npmReadmeBadgeRow} -->
 
-The skill covers project setup, discriminator-first data layouts, account validation, PDA design, schema migrations and versioned wire formats, IDL and client generation, SBF profiling, and proportionate verification. Its instructions preserve `no_std` compatibility and treat the checked-in project configuration as authoritative.
+The skill covers project setup, discriminator-first data layouts, account validation, PDA design, schema migrations and versioned wire formats, IDL and client generation, SBF profiling, agent JSON automation, and proportionate verification. Its instructions preserve `no_std` compatibility and treat the checked-in project configuration as authoritative.
 
-## Install
+## Use directly from `pina` CLI (no separate install)
+
+Every `pina` CLI binary embeds the exact same skill files offline:
+
+```sh
+pina skill                                   # list all 6 bundled topics
+pina skill read pina                         # print SKILL.md as raw Markdown
+pina skill read program-authoring            # read a specific reference file
+pina skill install --dir ./.claude/skills/pina
+```
+
+## Install standalone via npm
 
 ```sh
 npm install --global @pina-rs/skill

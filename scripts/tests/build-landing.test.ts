@@ -156,6 +156,9 @@ test("the committed landing page renders from the repository's sources", () => {
 	assert.match(html, new RegExp(`v${workspaceVersion(read("Cargo.toml"))}`));
 	assert.match(html, /class="matrix"/);
 	assert.match(html, /Pina \(unchecked hello\)/);
+	assert.match(html, /id="tab-vault-size"/);
+	assert.match(html, /id="tab-treasury-size"/);
+	assert.match(html, /id="tab-treasury-execute"/);
 	assert.match(
 		html,
 		/Unchecked Pina hello omits the program ID, signer, and exact payload-length checks/,
