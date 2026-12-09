@@ -12,7 +12,7 @@ const program = registerGlobals(new Command())
 	.name("migrations-program-cli")
 	.version("0.1.0")
 	.description(
-		"Instruction discriminator.\n\nThe reserved `Migrate` instruction's ladder is derived from the manifest:\none optional slot per enveloped account contract, in identity-sorted\norder — `[payer, systemProgram, state, manualState, compactState]` — the\nsame order generated clients compose. An explicit `migrations(State, ...)`\nlist remains available when a program needs several same-contract slots in\none sweep under a shared lamport budget.",
+		"End-to-end reference for Pina's framework-managed ABI migrations across\nfixed accounts, compact accounts, manual-handler migrations, versioned\ninstructions, and versioned events.\n\nInstruction discriminator.\n\nThe reserved `Migrate` instruction's ladder is derived from the manifest:\none optional slot per enveloped account contract, in identity-sorted\norder — `[payer, systemProgram, state, manualState, compactState]` — the\nsame order generated clients compose. An explicit `migrations(State, ...)`\nlist remains available when a program needs several same-contract slots in\none sweep under a shared lamport budget.",
 	);
 program.addCommand(updateCommand);
 program.addCommand(relayCommand);

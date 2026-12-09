@@ -132,7 +132,7 @@ The integration keeps regression coverage at each boundary:
 - negative tests reject invalid booleans, enum values, UTF-8, prefixes, tags, capacities, and nested active elements;
 - fixed-create tests prove that an invalid all-zero default fails, `invoke_with` can establish a required nonzero value, and failed initialization clears the destination;
 - account loader tests keep runtime borrow guards alive;
-- Miri exercises initialization, aliasing, inactive capacity, and removed safe accessors;
+- Miri exercises initialization, aliasing, inactive-capacity zeroing, and checked accessors;
 - generated-client tests assert exact bytes and reject over-capacity input;
 - IDL drift tests compare Rust, TypeScript, and Dart layouts;
 - SBF tests exercise account creation, growth, shrink, rent adjustment, and failed-update rollback.

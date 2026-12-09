@@ -1,3 +1,6 @@
+//! <!-- {=cratePinaCliOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_cli` is the developer CLI (`pina`) and embeddable library for Pina Solana programs. It discovers projects from `pina.toml` or Cargo metadata and drives scaffolding, security linting, write-lock analysis, interactive lock maps, formal Spec Card generation, SBPF v3 and air-gapped verifiable builds, ABI migration workflows, Codama IDL extraction and on-chain publication, multi-language client and CLI generation, static and trace-driven CU profiling, live-traffic upgrade rehearsal, deployment planning, and bundled offline agent skills and terminal docs.<!-- {/cratePinaCliOverview} -->
+
 #![allow(missing_docs)]
 pub mod abi;
 pub mod build;

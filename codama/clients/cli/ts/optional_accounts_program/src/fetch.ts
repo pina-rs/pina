@@ -17,7 +17,7 @@ export const fetchCommand = registerGlobals(new Command("fetch"))
 	.addCommand(
 		registerGlobals(new Command("store-state"))
 			.description(
-				"On-chain store state touched through the optional mutable slot.\n\nLayout (10 bytes): 1 discriminator + 1 bump + 8 count.",
+				"On-chain store state touched through the optional mutable slot.\n\nLayout (11 bytes): 1 discriminator + 1 migration version + 1 bump + 8 count.",
 			)
 			.option(
 				"--address <address>",

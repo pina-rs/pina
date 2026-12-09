@@ -27,7 +27,7 @@ This book is the documentation home for the project. It explains the ideas behin
 - **Start here:** the [project goals](./project-goals.md), toolchain setup, tutorials, and the annotated [examples](./examples.md).
 - **Framework:** [core concepts](./core-concepts.md) (`#[account]`, `#[instruction]`, `#[derive(Accounts)]`, discriminators, and validation chains), [declarative validation](./validation.md), [crate features](./crates-and-features.md), and the [Codama workflow](./codama-workflow.md) for generated clients.
 - **Tooling:** the complete [CLI reference](./cli/index.md), including automation-safe output contracts, and the packaged [agent skill](./agent-skill.md).
-- **ABI migrations:** how account and instruction schemas evolve without breaking deployed programs, and a migration guide for every breaking release.
+- **ABI migrations:** how on-chain account, instruction, and event schemas evolve safely through version envelopes, transition chains, and the `pina_abi` document contract.
 - **Performance:** [compute-unit](./compute-unit-performance.md) and [program-size](./program-size.md) guidance, backed by the benchmarks in CI.
 - **Security:** the [security model](./security-model.md), the [PinaPod safety boundary](./pinapod-safety-boundary.md), and the [security lints](./security-lints.md) that check program source.
 - **Project:** [architecture decision records](./adrs/index.md), the [development workflow](./development-workflow.md), and [CI and releases](./ci-and-releases.md).

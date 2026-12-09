@@ -82,16 +82,21 @@ The `--bump` flag on `monochange run change` accepts `none`, `patch`, `minor`, o
 
 ## Package names
 
+### `core` group
+
 - `pina`
 - `pina_macros`
 - `pina_sdk_ids`
 - `pina_cli`
+- `pina_cli_renderer`
 - `pina_codama_renderer`
 - `pina_cpi_renderer`
+- `pina_lints`
 - `pina_profile`
 - `pina_test`
 - `pina_codama_nodes`
 - `pina_codama_renderer_cpi`
+- `pina_codama_renderer_cli`
 - `pina_cli_npm`
 - `pina_cli_darwin_arm64`
 - `pina_cli_darwin_x64`
@@ -104,7 +109,11 @@ The `--bump` flag on `monochange run change` accepts `none`, `patch`, `minor`, o
 - `pina_cli_win32_x64_msvc`
 - `pina_skill`
 
-A single changeset file may reference multiple packages. All publishable packages share one release identity via the `core` group, so any changeset bumps the whole group to the same version.
+### `abi` group
+
+- `pina_abi`
+
+A single changeset file may reference multiple packages. All `core` packages share one release identity, while `pina_abi` releases independently under the `abi` group so CLI or renderer releases do not move `abiVersion`.
 
 ## Commit scope convention
 

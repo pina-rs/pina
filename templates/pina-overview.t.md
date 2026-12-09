@@ -1,50 +1,54 @@
 <!-- {@pinaFeatureFlags} -->
 
-| Feature          | Default | Description                                                  |
-| ---------------- | ------- | ------------------------------------------------------------ |
-| `derive`         | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, etc.)   |
-| `logs`           | Yes     | Enables static on-chain logging via `solana-program-log`     |
-| `verbose-logs`   | No      | Adds formatted diagnostics and caller locations              |
-| `compact`        | No      | Enables compact schemas, checked loaders, and typed APIs     |
-| `floats`         | No      | Enables `f32`/`f64` schema fields                            |
-| `fixed`          | No      | Enables fixed-point `FixedI*`/`FixedU*` schema fields        |
-| `validation`     | No      | Enables declarative, allocation-free application validation  |
-| `token`          | No      | Enables SPL token / token-2022 helpers and ATA utilities     |
-| `memo`           | No      | Enables memo program helpers via `pina::memo`                |
-| `account-resize` | No      | Enables raw account reallocation and safe Pinocchio resizing |
-| `create-account-allow-prefund` | No | Uses a smaller creation sequence requiring SIMD-0312 |
-| `sha512`         | No      | Enables native SHA-512 hashing via `pina::sha512` (SIMD-0512) |
-| `ed25519`        | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` |
-| `quantum` | No | Enables `pina::quantum` post-quantum identity, staging, and Keccak-p1600 primitives |
-| `quantum-winternitz` | No | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`) |
-| `quantum-xmss` | No | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`) |
-| `quantum-falcon` | No | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`) |
-| `quantum-mldsa` | No | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`) |
+| Feature                        | Default | Description                                                                          |
+| ------------------------------ | ------- | ------------------------------------------------------------------------------------ |
+| `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)     |
+| `logs`                         | Yes     | Enables static, allocation-free on-chain logging via `solana-program-log`            |
+| `verbose-logs`                 | No      | Adds formatted diagnostics and `file:line:column` caller locations (implies `logs`)  |
+| `alloc`                        | No      | Enables the heap allocator and `nostd_entrypoint_alloc!`                             |
+| `compact`                      | No      | Enables compact schemas, checked loaders, and typed patch APIs (implies `derive`)    |
+| `floats`                       | No      | Enables IEEE-754 `f32`/`f64` schema fields via `PodF32`/`PodF64` (implies `derive`)  |
+| `fixed`                        | No      | Enables fixed-point `FixedI*`/`FixedU*` schema fields via `pina::fixed` (`derive`)   |
+| `validation`                   | No      | Enables declarative, allocation-free `#[pina(validate(...))]` rules (`derive`)       |
+| `token`                        | No      | Enables SPL Token, Token-2022, and Associated Token Account helpers                  |
+| `memo`                         | No      | Enables SPL Memo program CPI helpers via `pina::memo`                                |
+| `account-resize`               | No      | Enables account reallocation, compact resize builders, and the `Migrate` route       |
+| `create-account-allow-prefund` | No      | Uses a single-CPI PDA creation sequence requiring SIMD-0312                          |
+| `const-rent`                   | No      | Exposes `default_rent()` and `minimum_balance_const()` using legacy rent constants   |
+| `sha512`                       | No      | Enables native SHA-512 hashing via `pina::sha512` (`sol_sha512`, SIMD-0512)          |
+| `ed25519`                      | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` (implies `sha512`) |
+| `quantum`                      | No      | Enables `pina::quantum` post-quantum identity, staging, and `Keccak-f[1600]`         |
+| `quantum-winternitz`           | No      | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`)         |
+| `quantum-xmss`                 | No      | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`)        |
+| `quantum-falcon`               | No      | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`)      |
+| `quantum-mldsa`                | No      | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`)          |
 
 <!-- {/pinaFeatureFlags} -->
 
 <!-- {@pinaFeatureSelectionTips} -->
 
 - `derive` is the normal choice for program crates; disable it only when you want the low-level runtime traits without the proc macros.
-- `compact` enables `#[account(compact)]`, `#[instruction(..., compact)]`, `PinaCompactAccount`, `PinaCompactInstruction`, generated patch types, checked compact loaders, and `pina::String` and `pina::Vec`. It also enables `derive`.
-- `floats` enables IEEE-754 `f32` and `f64` schema fields, stored as their bit pattern through the `pina::PodF32` and `pina::PodF64` pods from `pinapod`. It also enables `derive`.
-- `fixed` enables fixed-point `FixedI*<Frac>` and `FixedU*<Frac>` schema fields from the pinned `fixed` crate, which Pina re-exports as `pina::fixed`. It also enables `derive`.
-- `validation` enables `PinaValidate` and `#[pina(validate(...))]` rules on accounts, instructions, events, and derived account lists. It also enables `derive`.
-- `logs` is useful during **initial development and debugging**, testing, and audits. It logs a fixed message on each failure path without linking `core::fmt`. Disable it when you want the smallest possible binary or completely silent runtime failures.
-- `verbose-logs` adds formatted diagnostics and `file:line:column` caller locations to failure paths. Formatting pulls `core::fmt` into the deployed binary — roughly 2 KB on a hello world and 12 KB on a counter — so treat it as a debugging feature and leave it off for production deploys. See [Program size](./program-size.md).
-- `token` enables `pina::token`, `pina::token_2022`, `pina::associated_token_account`, and the `TokenAccount` compatibility aliases over the upstream renamed account types.
+- `alloc` forwards `pinocchio/alloc` and unlocks `nostd_entrypoint_alloc!` for programs that genuinely need `Box`, `Vec`, or slice-based CPI helpers. Leave it off by default so `nostd_entrypoint!` and `dispatch_entrypoint!` stay completely allocation-free.
+- `compact` enables `#[account(compact)]`, `#[instruction(..., compact)]`, `PinaCompactAccount`, `PinaCompactInstruction`, generated patch types, checked compact loaders, and `pina::String` / `pina::Vec`. It implies `derive`.
+- `floats` enables IEEE-754 `f32` and `f64` schema fields, stored as their bit pattern through `pina::PodF32` and `pina::PodF64`. It implies `derive`.
+- `fixed` enables fixed-point `FixedI*<Frac>` and `FixedU*<Frac>` schema fields from the `fixed` crate re-exported as `pina::fixed`. It implies `derive`.
+- `validation` enables `PinaValidate` and `#[pina(validate(...))]` rules on accounts, instructions, events, and derived account lists. It implies `derive`.
+- `logs` logs a fixed message on each failure path without linking `core::fmt`, and enables `#[event]` emission via `emit`. Disable it when you want silent runtime failures and the smallest possible binary.
+- `verbose-logs` adds formatted diagnostics and `file:line:column` caller locations to failure paths. Formatting pulls `core::fmt` into the deployed binary — roughly 2 KB on a hello world and 12 KB on a counter — so treat it as a debugging feature and leave it off for production deploys. See [Program size](https://pina.rs/program-size.html).
+- `token` enables `pina::token`, `pina::token_2022`, `pina::associated_token_account`, checked `TokenMintRef`/`TokenAccountRef` loaders, and `reconcile_debit`/`reconcile_credit_at_most`.
 - `memo` is separate from `token`, so memo CPI support can be enabled without pulling in the token helper surface.
-- `account-resize` enables `ReallocAccount` and `ReallocAccountZeroed`. Enable it together with `compact` for `UpdateResizableAccount`, `ReallocCompactAccount`, and the compact creation builders. Close helpers still do not implicitly resize or zero account data.
-- `create-account-allow-prefund` enables one-CPI PDA creation for empty and pre-funded targets. Enable it only on clusters with SIMD-0312 activated. It reduces deployed size at a small initialization CU cost; default builds retain the legacy creation sequence. Explicit `invoke_fresh_with` methods always use `CreateAccount` and reject pre-funded targets.
+- `account-resize` enables `ReallocAccount`, `ReallocAccountZeroed`, `MigrateAccount`, `MigrateContext`, and the reserved `Migrate` route. Pair it with `compact` for `UpdateResizableAccount`, `ReallocCompactAccount`, and the compact creation builders. Close helpers never implicitly resize or zero account data.
+- `create-account-allow-prefund` enables single-CPI PDA creation for empty and pre-funded targets on clusters with SIMD-0312 activated. It reduces deployed size at a small initialization CU cost; explicit `invoke_fresh_with` methods always use `CreateAccount` and reject pre-funded targets.
+- `const-rent` is purely additive: it exposes `default_rent()` and `minimum_balance_const()` using Pinocchio's compile-time `(128 + space) * 6_960` formula to skip the `sol_get_sysvar` call (~100 CU). It never alters default `invoke*` paths; call `Rent::get()?` once per instruction and pass `&rent` to `*_with_rent` when live cluster rent is required.
 - `sha512` enables `pina::sha512` (`hash`, `hashv`), backed by Solana's native `sol_sha512` syscall (SIMD-0512) on SBF with zero extra SBF dependencies and `sha2` on host targets.
-- `ed25519` enables `pina::ed25519` (`verify`, `verify_slices`, `is_valid`, `is_valid_slices`) for strict, allocation-free in-program Ed25519 verification via `sol_sha512` + `sol_curve_multiscalar_mul` (~3.8–4.6k CU per signature) without relying on the Ed25519 precompile or `Instructions` sysvar introspection. It implies `sha512`.
+- `ed25519` enables `pina::ed25519` (`verify`, `verify_slices`, `is_valid`, `is_valid_slices`) for strict, allocation-free RFC 8032 in-program Ed25519 verification via `sol_sha512` + `sol_curve_multiscalar_mul` (~3.8–4.6k CU per signature) without relying on the Ed25519 precompile or `Instructions` sysvar introspection. It implies `sha512`.
 - `quantum` is strictly opt-in so non-quantum programs pay zero binary size or compute cost. Enable only the verifier sub-features (`quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, `quantum-mldsa`) your program verifies on-chain; pair with `account-resize` when staging `> 10 KiB` prepared verifying keys via `CreateStagedProgramAccount` and `GrowStagedProgramAccount`.
 
 <!-- {/pinaFeatureSelectionTips} -->
 
 <!-- {@pinaProjectDescription} -->
 
-A Solana smart contract framework built on [pinocchio](https://github.com/anza-xyz/pinocchio), a zero-dependency alternative to `solana-program` that reduces compute usage and dependency size.
+A `no_std`, allocation-free Solana program framework built on [pinocchio](https://github.com/anza-xyz/pinocchio): smallest deployed binaries of any Solana framework, hand-written compute costs, validated zero-copy accounts, 27 compiler security lints, and framework-managed ABI migrations.
 
 <!-- {/pinaProjectDescription} -->
 
@@ -54,7 +58,7 @@ A Solana smart contract framework built on [pinocchio](https://github.com/anza-x
 cargo add pina
 ```
 
-To enable SPL token support:
+To enable SPL Token / Token-2022 support:
 
 ```sh
 cargo add pina --features token
@@ -76,7 +80,7 @@ cargo add pina --features token
 | `PodU128` | `u128` | 16 bytes |
 | `PodI128` | `i128` | 16 bytes |
 
-All types are alignment-one byte-backed values that implement PinaPod's `ZcElem` and `ZcValidate` contracts. The `floats` feature adds `PodF32` and `PodF64`, which store IEEE-754 bit patterns in four and eight bytes; they validate any bit pattern and decode an all-zero field as `+0.0`.
+All types are alignment-one little-endian byte-backed values implementing PinaPod's `ZcElem` and `ZcValidate` contracts (`u8` and `i8` already have alignment one and are stored directly). The `floats` feature adds `PodF32` and `PodF64`, which store IEEE-754 bit patterns in four and eight bytes; they validate any bit pattern and decode all-zero bytes as `+0.0`.
 
 <!-- {/podTypesTable} -->
 
@@ -104,104 +108,137 @@ Compact accounts store supported top-level strings, vectors, and dynamic options
 
 <!-- {@podArithmeticDescription} -->
 
-Arithmetic operators (`+`, `-`, `*`) on Pod **integer** types use **wrapping** semantics in release builds for CU efficiency and **panic on overflow** in debug builds. Use `checked_add`, `checked_sub`, `checked_mul`, `checked_div` where overflow must be detected in all build profiles.
+Pod integer types deliberately omit Rust's `+`, `-`, `*`, and `/` operators so every on-chain arithmetic operation states its overflow contract explicitly and never panics unexpectedly. Decode and encode values with `.get()` and `.set()` (or `.get_volatile()` and `.set_volatile()` across CPI boundaries), and pick overflow behavior per call:
 
-Each Pod integer type provides `ZERO`, `MIN`, and `MAX` constants.
+- `checked_add`, `checked_sub`, `checked_mul`, `checked_div` (and `checked_neg` on signed pods) — return `Option<Self>`, returning `None` on overflow, underflow, or division by zero.
+- `wrapping_add`, `wrapping_sub`, `wrapping_mul` (and `wrapping_neg` on signed pods) — modular two's-complement arithmetic.
+- `saturating_add`, `saturating_sub`, `saturating_mul` — clamp at `MIN` / `MAX`.
+
+Each Pod integer type provides `ZERO`, `MIN`, and `MAX` constants and `From` conversions with its native integer type.
 
 <!-- {/podArithmeticDescription} -->
 
 <!-- {@pinaWorkspacePackages} -->
 
-| Package                 | Path                          | Description                                                                   |
-| ----------------------- | ----------------------------- | ----------------------------------------------------------------------------- |
-| `pina`                  | `crates/pina`                 | Core framework: traits, account loaders, CPI helpers, and Pod types.          |
-| `pina_macros`           | `crates/pina_macros`          | Proc macros: `#[account]`, `#[instruction]`, `#[event]`, and others.          |
-| `pina_cli`              | `crates/pina_cli`             | CLI for building, testing, inspecting, and generating Pina program artifacts. |
-| `pina_codama_renderer`  | `crates/pina_codama_renderer` | Repository-local Codama Rust renderer for Pina-style clients.                 |
-| `pina_cpi_renderer`     | `crates/pina_cpi_renderer`    | Standalone Codama renderer generating Pina CPI client crates.                 |
-| `pina_lints`            | `crates/pina_lints`           | Pina security lints and the driver behind `pina lint`.                        |
-| `pina_test`             | `crates/pina_test`            | Surfpool-backed program test harness.                                         |
-| `pina_profile`          | `crates/pina_profile`         | Static and trace-driven CU profiler for SBF programs.                         |
-| `pina_sdk_ids`          | `crates/pina_sdk_ids`         | Typed constants for well-known Solana program/sysvar IDs.                     |
-| `@pina-rs/codama-nodes` | `packages/nodes-from-pina`    | Pina IDL conversion and normalization for Codama root nodes.                  |
-| `@pina-rs/cli`          | `packages/pina__cli`          | npm launcher for the prebuilt platform-specific CLI packages.                 |
-| `@pina-rs/skill`        | `packages/pina__skill`        | Agent guidance and a non-destructive local skill installer.                   |
+| Package                        | Path                          | Description                                                                             |
+| ------------------------------ | ----------------------------- | --------------------------------------------------------------------------------------- |
+| `pina`                         | `crates/pina`                 | Core `no_std` framework: traits, account loaders, CPI builders, Pod types, crypto.      |
+| `pina_macros`                  | `crates/pina_macros`          | Proc macros: `#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, `#[error]`, etc.     |
+| `pina_abi`                     | `crates/pina_abi`             | Versioned ABI manifest, publication ledger, transition planner, and JSON Schemas.       |
+| `pina_cli`                     | `crates/pina_cli`             | CLI for scaffolding, linting, building, testing, profiling, rehearsing, and deploying.  |
+| `pina_codama_renderer`         | `crates/pina_codama_renderer` | Codama Rust client renderer matching Pina's discriminator-first PinaPod layouts.        |
+| `pina_cpi_renderer`            | `crates/pina_cpi_renderer`    | Standalone Codama renderer generating `no_std` Pina CPI client crates.                  |
+| `pina_cli_renderer`            | `crates/pina_cli_renderer`    | Codama renderer generating clap-based Rust CLI applications from program IDLs.          |
+| `pina_lints`                   | `crates/pina_lints`           | 27 Solana security lints and the rustc driver behind `pina lint`.                       |
+| `pina_test`                    | `crates/pina_test`            | Surfpool-backed program test harness with Transaction v1 and historical fixture helpers. |
+| `pina_profile`                 | `crates/pina_profile`         | Static `.so` CU estimator, baseline differ, and DWARF/Mollusk trace-driven CU profiler. |
+| `pina_sdk_ids`                 | `crates/pina_sdk_ids`         | `no_std` typed constants for well-known Solana program and sysvar IDs.                  |
+| `pina_fuzz`                    | `crates/pina_fuzz`            | Standalone `cargo-fuzz` harness over account, instruction, and migration decoders.      |
+| `@pina-rs/cli`                 | `packages/pina__cli`          | npm launcher for the prebuilt platform-specific `pina` CLI binaries.                    |
+| `@pina-rs/skill`               | `packages/pina__skill`        | Agent guidance package and non-destructive local skill installer.                       |
+| `@pina-rs/codama-nodes`        | `packages/nodes-from-pina`    | Pina IDL normalization into Codama `RootNode`s.                                         |
+| `@pina-rs/codama-renderer-cli` | `packages/codama-renderer-cli` | Codama visitors generating TypeScript (commander) and Dart (`args`) CLI applications.  |
+| `@pina-rs/codama-renderer-cpi` | `packages/codama-renderer-cpi` | Codama visitor generating standalone `no_std` Pina CPI crates in JS/TS pipelines.      |
 
 <!-- {/pinaWorkspacePackages} -->
 
 <!-- {@pinaFeatureHighlights} -->
 
-- **Smallest binaries, lowest framework overhead**: built on `pinocchio` instead of `solana-program`, so the framework's dispatch and validation cost a few bytes and a few compute units, not thousands of CU per instruction.
-- **`no_std` and allocation-free**: every on-chain crate compiles to the `bpfel-unknown-none` SBF target with no heap and no allocator.
-- **Framework-managed ABI migrations**: version envelopes, generated transitions, and a publication ledger evolve account and instruction schemas without breaking deployed programs — the only Solana framework that ships this.
-- **Validated zero-copy deserialization**: PinaPod validates account data before Pina returns an in-place view, with no heap allocation.
-- **Discriminator-first layouts**: every account, instruction, and event type carries a typed discriminator as its first field, one byte by default.
-- **Declarative validation**: chain assertions on `AccountView` references, or compile `#[pina(validate(...))]` rules into allocation-free checks.
-- **Proc-macro sugar**: `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, and `#[derive(Accounts)]` eliminate boilerplate.
-- **CPI helpers**: PDA account creation, lamport transfers, and token operations as documented instruction structs.
+- **Smallest binaries, hand-written compute**: built directly on `pinocchio` with dispatch-first SIMD-0449 entrypoints (`dispatch_entrypoint!`), producing smaller `.so` binaries than hand-written Pinocchio while retaining full safety checks.
+- **`no_std` and allocation-free**: every on-chain crate compiles for Solana SBF targets with zero heap allocations and no allocator (with opt-in `alloc` only when explicitly requested).
+- **Framework-managed ABI migrations**: version envelopes, generated transitions, cost previews, and a publication ledger evolve account, instruction, and event schemas without breaking deployed programs or clients.
+- **Validated zero-copy accounts**: PinaPod validates every discriminator, boolean, UTF-8 string, prefix, and nested field before Pina exposes a borrow-guarded in-place view — for both fixed and variable-length compact schemas.
+- **One-byte discriminators & declarative validation**: explicit `u8`–`u64` discriminators, composable `AccountView` assertion chains, and opt-in allocation-free `#[pina(validate(...))]` rules.
+- **Full-lifecycle CLI & 27 security lints**: scaffold, lint (`pina lint`), detect write-lock hotspots (`pina locks` / `pina map`), generate formal specs (`pina spec`), profile per-line CU (`pina profile trace`), rehearse upgrades against live traffic (`pina rehearse`), and verify deployments (`pina verify`) from one binary.
+- **Multi-language clients & post-quantum crypto**: generate Rust, Solana Kit (`rust-kit`), TypeScript, Dart, CPI crates, and full CLIs from source; opt into in-program Ed25519 (`pina::ed25519`), native SHA-512 (`pina::sha512`), and post-quantum verifiers (`pina::quantum`).
 
 <!-- {/pinaFeatureHighlights} -->
 
 <!-- {@pinaInstructionAuthoringTips} -->
 
-- Entry points should accept `&mut [AccountView]` and dispatch with `Accounts::try_from((program_id, accounts))?.process(data)`.
+- Use `#[discriminator(entrypoint)]` + `dispatch_entrypoint!(Instruction)` for the leanest dispatch-first entrypoint; when writing a manual entrypoint, accept `&mut [AccountView]` and dispatch with `Accounts::try_from((program_id, accounts))?.process(data)`.
 - Use `&AccountView` for read-only accounts and `&mut AccountView` only when you need mutable loaders, direct lamport mutation, `close_*` helpers, or writable IDL inference.
 - `&mut AccountView` declares and enforces a writable slot. Use `assert_writable()` or `#[pina(validate(writable))]` only when a shared `&AccountView` must arrive writable.
-- `as_account()` / `as_account_mut()` return `Ref<T>` / `RefMut<T>` borrow guards. Copy out the fields you need and `drop(...)` the guard before CPIs or later mutable borrows.
-- Prefer generated `load_pda*` methods for stored-bump fixed PDAs, then `as_account*` for other fixed accounts. Use `assert_type` only when no typed fields are needed; do not call it before a typed loader.
-- Keep validation chains direct inside `process(self, ...)` when possible. That makes audits easier and gives `pina idl` the clearest signal for signer, writable, PDA, and default-account inference.
+- `as_account()` / `as_account_mut()` return `Ref<T>` / `RefMut<T>` borrow guards (`LoadedAccount` / `LoadedAccountMut`). Copy out the fields you need and `drop(...)` the guard before CPIs or later mutable borrows.
+- Prefer generated `load_pda*` (or `load_checked_pda*` for untrusted account selection) for stored-bump fixed PDAs, then `as_account*` for other fixed accounts. Reserve `assert_type` for validation-only paths; never call it before a typed loader.
+- Keep validation chains direct inside `process(self, ...)` or declarative via `#[pina(validate(...))]`. That makes audits easier and gives `pina idl` the clearest signal for signer, writable, PDA, and default-account inference.
 
 <!-- {/pinaInstructionAuthoringTips} -->
 
 <!-- {@sbfBuildInstructions} -->
 
-Programs are compiled to the `bpfel-unknown-none` target using `sbpf-linker` (0.2.3 or newer, pinned in `[workspace.metadata.bin]`; run `install:all`):
+Use the project-aware CLI command to compile an SBF v3 binary and refresh the program's Codama IDL in one step (requires Agave `cargo-build-sbf` 4.4+):
 
 ```sh
-cargo build --release --target bpfel-unknown-none -p my_program -Z build-std=core,alloc -F bpf-entrypoint
+pina build
 ```
 
-The pinned nightly toolchain from `rust-toolchain.toml` runs the build; the `bpf-entrypoint` feature gate separates the on-chain entrypoint from the library code used in tests. The root `.cargo/config.toml` carries the static-syscall rustflags this path requires, and it builds without LTO by design — see the [sbpf-linker evaluation](https://github.com/pina-rs/pina/blob/main/docs/sbpf-linker-evaluation.md) for the measured comparison against `cargo build-sbf`.
+Without the IDL step, invoke Agave directly:
+
+```sh
+cargo build-sbf --arch v3 --sbf-out-dir target/deploy -F bpf-entrypoint
+```
+
+For the experimental upstream nightly Rust + `sbpf-linker` (0.2.3+) path targeting `bpfel-unknown-none` with static syscalls, opt in with `pina init <name> --sbpf-linker` (or `sbpf-linker = true` in `pina.toml`). See the [sbpf-linker evaluation](https://github.com/pina-rs/pina/blob/main/docs/sbpf-linker-evaluation.md) for measured trade-offs and caveats.
 
 <!-- {/sbfBuildInstructions} -->
 
 <!-- {@pinaTestingInstructions} -->
 
-Programs are tested as regular Rust libraries (without the `bpf-entrypoint` feature) using [mollusk-svm](https://docs.rs/mollusk-svm) for Solana VM simulation:
+Pina supports two complementary test loops:
 
 ```sh
-cargo test
-cargo nextest run  # Faster parallel test execution
+pina test --unit   # fast native Rust and Mollusk SVM tests (no SBF build)
+pina test          # builds SBF and runs the isolated tests/surfpool suite
+```
+
+In a multi-crate workspace (including this repository), run all workspace tests with:
+
+```sh
+cargo test --workspace --all-features
 ```
 
 <!-- {/pinaTestingInstructions} -->
 
 <!-- {@pinaCliCommands} -->
 
-- `pina init <name>`: scaffold a project-aware Pina program
-- `pina build`: build SBF and publish the program IDL
-- `pina generate`: generate configured CPI, Rust, TypeScript, or Dart clients
-- `pina test [--unit]`: run native/Mollusk or SBF/Surfpool tests
-- `pina dev [--yes]`: run Surfpool's persistent watch/redeploy loop
-- `pina verify`: compare deployments and record verified source
-- `pina idl --path <dir>`: generate a Codama IDL JSON from a Pina program
-- `pina docs [topic]`: list or render bundled terminal documentation
-- `pina keys [show|sync|new]`: inspect or explicitly update program identity
-- `pina doctor [--json]`: diagnose project and toolchain readiness
-- `pina completions <shell>`: generate a shell completion script
-- `pina profile [path.so]`: profile a compiled or discovered SBF binary statically
-- `pina profile trace`: measure executed compute units line by line from Mollusk tests
-- `pina deploy`: plan and execute an explicit cluster deployment
+- `pina init <name>`: scaffold a `no_std` Pina program with tests, `pina.toml`, and toolchain pin
+- `pina lint [--fix|--explain <LINT>]`: run Pina's 27 compiler security lints on program source
+- `pina locks [--json|--deny-hotspots]`: detect write-lock hotspots and instruction conflicts
+- `pina map [--output <FILE>|--json]`: render an interactive HTML (or JSON) lock and conflict map
+- `pina spec [--format markdown|kani|qedoverlay|cvlr|json]`: generate Spec Cards and formal verifier skeletons
+- `pina build [--verify]`: build an SBPF v3 `.so` (or air-gapped verifiable build) and refresh the Codama IDL
+- `pina migrations [sync|create|check|status|inspect|reconcile]`: manage ABI version envelopes, transitions, and ledgers
+- `pina abi schema [--document manifest|publications]`: print the JSON Schema for Pina ABI documents
+- `pina generate [--client ...]`: generate CPI, Rust, Solana Kit (`rust-kit`), TypeScript, Dart, and CLI clients
+- `pina cpi --idl <FILE> --output <DIR>`: generate a standalone `no_std` Pina CPI crate from a Codama or Anchor IDL
+- `pina import <name> --program-id <PUBKEY>`: import a foreign program's IDL as a provenance-stamped CPI crate
+- `pina idl [generate|fetch|diff|publish]`: extract local Codama IDLs or fetch/diff/publish canonical on-chain IDLs
+- `pina docs [topic]`: list or render bundled terminal reference documentation
+- `pina skill [read|install]`: read raw Markdown agent-skill topics or install the bundled skill locally
+- `pina snapshot [--view full|light|index] [--save]`: capture a normalized JSON snapshot of the CLI surface
+- `pina keys [show|sync|new]`: inspect, synchronize, or generate program keypair identity
+- `pina doctor [--json]`: diagnose project configuration and toolchain prerequisites
+- `pina tools [install|status|path]`: install and inspect Pina-managed external binaries (such as Surfpool)
+- `pina explain <SIGNATURE> | --transaction-file <PATH>`: diagnose which account check failed in a transaction
+- `pina completions <shell>`: generate shell completion scripts for bash, zsh, fish, PowerShell, or Elvish
+- `pina test [--unit|--compatibility|--record-compute-units]`: run native/Mollusk or SBF/Surfpool tests and record CU budgets
+- `pina dev [--yes] [--network ...]`: run a persistent offline-by-default Surfpool watch/redeploy loop
+- `pina profile [path.so | compare <BASELINE> | trace]`: statically estimate CU, diff baselines, or trace per-line CU
+- `pina rehearse --network <CLUSTER>`: replay live cluster traffic against a candidate upgrade on a local Surfpool fork
+- `pina verify [check|record|submit|status|program|audit-build|toolchains|schema]`: verify deployed bytecode, audit build surfaces, and emit SLSA VSAs
+- `pina deploy --cluster <CLUSTER>`: plan, rehearse (`--rehearse`), stage (`--buffer-only`), or execute an explicit deployment
 
 <!-- {/pinaCliCommands} -->
 
 <!-- {@pinaIntrospectionDescription} -->
 
-The `pina::introspection` module provides helpers for reading the Instructions sysvar at runtime. This enables:
+The `pina::introspection` module provides allocation-free helpers for reading the Solana `Instructions` sysvar and call-stack depth at runtime:
 
-- **Program checks**: verify that the transaction-level instruction at the current index targets the expected program (`assert_current_instruction_program_id`). The Instructions sysvar cannot distinguish self-CPI, so this is not a no-CPI or flash-loan guard.
-- **Transaction inspection**: count instructions (`get_instruction_count`) or find the current index (`get_current_instruction_index`)
-- **Sandwich detection**: check whether a specific program appears before or after the current instruction (`has_instruction_before`, `has_instruction_after`)
+- **Top-level stack-height guards**: `get_stack_height()`, `is_top_level_instruction()`, and `assert_top_level_instruction()` verify execution is at transaction depth (`TRANSACTION_LEVEL_STACK_HEIGHT == 1`). Always pair sysvar authorization checks with `assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level companion instructions.
+- **Program and sandwich checks**: verify current or preceding instruction program IDs (`assert_current_instruction_program_id`, `assert_preceding_instruction_program_id`, `get_instruction_program_id`, `get_preceding_instruction_program_id`), count/index instructions (`get_instruction_count`, `get_current_instruction_index`), and detect sandwiching (`has_instruction_before`, `has_instruction_after`).
+- **Zero-copy instruction borrowing**: `with_instruction_at` and `with_preceding_instruction` borrow introspected instructions inside a closure without heap allocation.
+- **Exclusion SHA-256 hashing**: `hash_bytes_excluding`, `hash_instructions_sysvar_excluding`, `hash_instructions_sysvar_excluding_ix_data`, and `hash_instructions_sysvar_excluding_current_ix_data` compute a single-syscall SHA-256 digest over the `Instructions` sysvar while excluding a signature slice.
 
 <!-- {/pinaIntrospectionDescription} -->
 
@@ -216,7 +253,7 @@ pina profile target/deploy/my_program.so -o r.json # write to file
 pina profile compare r.json                        # diff against a saved baseline
 ```
 
-The profiler decodes each SBF instruction opcode and assigns costs: regular instructions cost 1 CU, syscalls cost 100 CU. `pina profile compare` diffs the current artifact against a saved report and exits 2 when the total CU regression reaches both `--fail-cu` (default 500) and `--fail-percent` (default 10), mirroring the CI compute-unit gate.
+The profiler decodes each SBF instruction opcode and assigns costs: regular instructions cost 1 CU, syscalls cost 100 CU (including `sol_keccak_p1600` alongside standard Solana syscalls). `pina profile compare` diffs the current artifact against a saved report and exits 2 when the total CU regression reaches both `--fail-cu` (default 500) and `--fail-percent` (default 10), mirroring the CI compute-unit gate.
 
 `pina profile trace` measures instead of estimating. It builds the program with DWARF line tables, runs its Mollusk tests with register tracing, and attributes every executed instruction to a source line and call stack:
 
@@ -224,6 +261,7 @@ The profiler decodes each SBF instruction opcode and assigns costs: regular inst
 pina profile trace                          # summary plus an HTML report
 pina profile trace --instruction increment  # one instruction
 pina profile trace --folded > stacks.folded # flame graph input
+pina profile trace --export-pcs ./target/pcs # logical PC traces for bytecode provers
 ```
 
 <!-- {/pinaProfileDescription} -->
@@ -232,32 +270,49 @@ pina profile trace --folded > stacks.folded # flame graph input
 
 - **Always call `assert_signer()`** before trusting authority accounts
 - **Use Pina's token loaders directly** because they delegate canonical owner and layout validation to the corresponding checked upstream parser before returning typed state
-- **Use `as_associated_token_account()`** when reading a canonical ATA because it validates the runtime owner, derived address, stored current authority, and stored mint together; enforce state, delegate, close-authority, and extension policy separately
+- **Use `as_associated_token_account()`** when reading a canonical ATA because it validates the runtime owner, derived address, stored current authority, and stored mint together; enforce state, delegate, close-authority, and extension policy (`assert_no_extensions()` / `assert_extensions_allowed()`) separately
 - **Skip `assert_associated_token_address()` when the same account feeds an `associated_token_account::instructions::Create` or `CreateIdempotent` CPI**, because that program derives the identical seeds and returns `InvalidSeeds` on a mismatch; reserve the assertion for validation-only paths that never reach an ATA instruction
 - **Create accounts through the typed creation builders**, which reject targets whose storage is not zeroed with `AccountAlreadyInitialized`
 - **Use `invoke_with` or `invoke_signed_with`** when fixed-account creation must establish nonzero values before final PinaPod validation
 - **Use `invoke_with_bump` or `invoke_signed_with_bump` when the account stores its own bump**, and store the bump they pass to the initializer; a stored bump that does not derive the account's address makes every later `load_pda` fail with `InvalidSeeds`
 - **Use generated `load_pda` or `load_pda_mut`** when a fixed stored-bump PDA handler needs a typed guard, so recursive content and the PDA address are validated once
 - **Use generated `with_stored_bump_pda`** when a compact stored-bump PDA handler needs a compact view and the address is already established, so the layout and stored-bump PDA address are validated during the same borrow
-- **Use generated `load_checked_pda` / `load_checked_pda_mut` instead of `load_pda*`, or `with_checked_pda` instead of `with_stored_bump_pda`,** when an untrusted caller chooses which account the handler loads; they search for the canonical bump and so reject a shadow account created at a noncanonical bump, which a stored-bump check alone cannot detect
+- **Use generated `load_checked_pda` / `load_checked_pda_mut` instead of `load_pda*`, or `with_checked_pda` instead of `with_stored_bump_pda`,** when an untrusted caller chooses which account the handler loads; they search for the canonical bump and reject any shadow account created at a noncanonical bump
 - **Validate dynamic program accounts** with Pina's `assert_program()` before explicitly unverified CPI invocations; static and self-verifying CPI APIs need no redundant assertion
 - **Use `as_account::<T>()` or `as_account_mut::<T>()`** when a handler needs fixed-account fields; these guard-backed loaders check the owner, discriminator, exact size, and nested values
 - **Reserve `assert_type::<T>()` for validation-only paths** that do not need typed fields, and never treat it as proof for a later raw cast
 - **Use `send_owned(&ID, amount, recipient)`** for direct lamport debits; it verifies that the program owns the sender before mutation
 - **Use `close_account_zeroed(&ID, recipient)` or `CloseAccountZeroed { account, recipient, program_id: &ID }.invoke()`** when stale account bytes must be invalidated before close; when the close must stay separate, clear the whole buffer with `account.try_borrow_mut()?.fill(0);` before `close_with_recipient(&ID, recipient)`
+- **Pair every `Instructions`-sysvar authorization check with `pina::introspection::assert_top_level_instruction()`** so nested CPIs cannot spoof companion instructions
 - **Use `CreateProgramAccount` or `CreateCompactProgramAccount` for canonical PDA creation**; their explicit-bump variants also reject noncanonical bumps without separate seed assertions
 - **Reserve `CreateProgramAccountWithUncheckedBump` for seed namespaces that already bind uniqueness**; it checks the supplied bump derives the account's address but does not prove it canonical
 - **Keep `assert_seeds()` / `assert_canonical_bump()` for validation-only paths** that are not immediately followed by a checked creation builder
 - **Give each account type its own seed namespace** so PDAs cannot collide across account types
+- **Never close stateful post-quantum accounts** (Winternitz/XMSS): enforce monotonicity with `assert_monotonic_leaf` and guard against replay with `assert_stateful_account_non_closable`
 
 <!-- {/pinaSecurityBestPractices} -->
 
 <!-- {@pinaCloseAccountGuidance} -->
 
-Closing guidance under Pinocchio 0.11:
+Closing accounts safely:
 
 - `close_with_recipient(&ID, recipient)` verifies that `ID` owns the account, transfers its lamports, and closes the account handle. It does not zero or resize account data.
 - When stale bytes must be invalidated, use `close_account_zeroed(&ID, recipient)` or `CloseAccountZeroed { account, recipient, program_id: &ID }.invoke()`. When the close must stay separate, clear the whole data buffer with `account.try_borrow_mut()?.fill(0);` before `close_with_recipient(&ID, recipient)`.
 - The `account-resize` feature only affects realloc helpers; it does not change close semantics.
 
 <!-- {/pinaCloseAccountGuidance} -->
+
+<!-- {@pinaVerificationLadder} -->
+
+| Tier | Tool / mechanism                       | What it establishes                                                         | Runs in CI?               |
+| ---- | -------------------------------------- | --------------------------------------------------------------------------- | ------------------------- |
+| 1    | `PinaPod` & `#[account]`               | No invalid booleans, UTF-8, enum tags, discriminators, or truncated layouts | Every PR (`cargo test`)   |
+| 2    | `#[pina(validate(...))]` + `pina lint` | Account/data preconditions at decode time; missing signer/owner/close bugs  | Every PR (`lint`)         |
+| 3    | Spec Cards (`pina spec`)               | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules | Generated via `pina spec` |
+| 4    | `proptest` & `pina_fuzz`               | Stateful transition sequences, conservation laws, parser crash resistance   | Every PR (`coverage`)     |
+| 5    | `Miri`                                 | Absence of UB and aliasing violations on host-tested `unsafe` paths         | Post-merge / `ci-full`    |
+| 6    | `Kani`                                 | Bit-precise exhaustive proofs of guards, checked math, and compact sizing   | Post-merge / `ci-full`    |
+| 7    | `Surfpool` & `mollusk-svm`             | End-to-end runtime, rent, CPI, and transaction rollback on real sBPF v3     | Every PR (`surfpool`)     |
+| 8    | `qedsvm` (Lean 4) / Certora CVLR       | Machine-checked theorems over the compiled sBPF v3 `.so` bytecode           | Out-of-tree runner        |
+
+<!-- {/pinaVerificationLadder} -->

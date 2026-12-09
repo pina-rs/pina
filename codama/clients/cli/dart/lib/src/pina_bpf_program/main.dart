@@ -9,7 +9,7 @@ import 'commands/commands.dart';
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
       'pina-bpf-program-cli',
-      "Command-line interface for pinaBpfProgram",
+      "Minimal BPF entrypoint and generated CPI consumption example built with\nPina.",
     )
     ..argParser.addOption(
       'url',

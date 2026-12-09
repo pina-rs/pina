@@ -41,11 +41,11 @@ Supporting scripts:
 - `scripts/generate-pina-clients.sh`: regenerates `codama/idls/*.json` fixtures and every client family for all examples by driving `pina generate` once per project. Each example's `pina.toml` owns its IDL and client output paths.
 - `scripts/verify-pina-clients.sh`: regenerates IDLs/clients, verifies fixtures and generated clients with Rust, JS, and Dart tests, and enforces deterministic no-diff output (including untracked files).
 
-The generated Dart package lives in `codama/clients/dart`. It exposes one package-root library per example, pins dependency resolution in `pubspec.lock`, and checks all 26 example IDLs as a single inventory. CI runs `dart format`, `dart analyze --fatal-infos`, and `dart test` over the checked-in output.
+The generated Dart package lives in `codama/clients/dart`. It exposes one package-root library per example, pins dependency resolution in `pubspec.lock`, and checks all 31 example IDLs as a single inventory. CI runs `dart format`, `dart analyze --fatal-infos`, and `dart test` over the checked-in output.
 
 Generation is driven entirely by the Pina CLI. `pina generate` discovers a project through its `pina.toml`, refreshes its IDL, and renders only the configured client ecosystems, which keeps the repository dogfooding the same command that users run. Generating a whole repository means running the command once per project.
 
-For project-aware generation, `[clients]` in `pina.toml` controls `mode` (`auto`, `create`, `update`, or `overwrite`) and `scaffold`, with optional overrides under `[clients.cpi]`, `[clients.rust]`, `[clients.rust_kit]`, `[clients.typescript]`, and `[clients.dart]`. Dart is also the Flutter target. Opt into Solana Kit Rust clients with `rust-kit` (pinned `codama-renderers-rust-solana-kit@0.2.1`); it coexists with `rust` and is not part of the default `pina init` languages. Update mode replaces only generated sources, so user-owned manifests and entrypoints can be customized without being rewritten. See [Project Configuration](./cli/configuration.md) for the complete schema.
+For project-aware generation, `[clients]` in `pina.toml` controls `mode` (`auto`, `create`, or `update` — `overwrite` is accepted only as a one-off CLI `--mode overwrite` flag) and `scaffold`, with optional overrides under `[clients.cpi]`, `[clients.rust]`, `[clients.rust_kit]`, `[clients.typescript]`, `[clients.dart]`, `[clients.cli_rust]`, `[clients.cli_ts]`, and `[clients.cli_dart]`. Dart is also the Flutter target. Opt into Solana Kit Rust clients with `rust-kit` (pinned `codama-renderers-rust-solana-kit@0.2.1`); it coexists with `rust` and is not part of the default `pina init` languages. Update mode replaces only generated sources, so user-owned manifests and entrypoints can be customized without being rewritten. See [Project Configuration](./cli/configuration.md) for the complete schema.
 
 ### Compute unit budgets
 
@@ -94,15 +94,19 @@ Generated clients are an untrusted boundary. The checked-in contract suite requi
 
 Decoding is not attribution. No generated decoder checks which program owns an account, so compare the fetched account's owner with the program address before trusting decoded state, or fetch a PDA through its generated `fetch…FromSeeds` helper. Program-level event parsers (`parse<Program>EventsFromLogs` in TypeScript and Dart) take a transaction's complete, ordered logs and decode a `Program data:` line only while the program is the innermost invocation, because any other program, including one it calls through CPI, can log bytes that start with the same discriminator. The per-event `parse<Event>FromLog` helpers decode a single line without that attribution. Each earlier version of a versioned event is its own `<Event>V<n>` event node in the IDL with its own codec; the program-level parser routes every record to the event for its discriminator and version, and throws on a version no generated event describes instead of misreading it.
 
-### 3. Generate Dart clients with Codama
+### 3. Generate Dart / Flutter clients
 
-`pina generate` renders the same IDLs into the checked-in Dart package at `codama/clients/dart`. Each program has a package-root entrypoint, for example:
+Add `dart` to `[clients].languages` in your project's `pina.toml` (or pass `--client dart` once) and run:
 
-```dart
-import 'package:pina_codama_clients/profile_program.dart';
+```bash
+pina generate --client dart
 ```
 
-Run `codama:test` to resolve the committed lockfile, format the generated Dart, analyze it with fatal infos, and execute the byte-level contract tests.
+`pina generate` scaffolds a standalone Dart package under your configured clients directory with `pubspec.yaml`, package-root library exports, PinaPod validation codecs, and event parsers ready for `dart analyze` and `dart test`.
+
+```dart
+import 'package:my_program_client/my_program.dart';
+```
 
 ### 4. Generate Pina-style Rust clients (optional)
 

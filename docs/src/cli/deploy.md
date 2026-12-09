@@ -3,7 +3,7 @@
 `pina deploy` resolves and validates a Pina program deployment, displays the complete operation, and delegates the write to the Solana CLI. It never inherits a cluster from Solana configuration.
 
 ```text
-pina deploy [OPTIONS] --upgrade-authority <KEYPAIR> --payer <KEYPAIR> \
+pina deploy [OPTIONS] --upgrade-authority <KEYPAIR|PUBKEY> --payer <KEYPAIR> \
   --cluster <CLUSTER|URL>
 ```
 
@@ -75,7 +75,12 @@ pina deploy --build --upgrade-only --cluster devnet --yes \
   --payer ./keys/ci-payer.json
 ```
 
-`--upgrade-authority` and `--payer` are always explicit. Pina does not inherit wallet paths from Solana configuration and does not store deployment credentials in `pina.toml`. The fee payer is also passed to `solana program deploy` as `--keypair`, the default signer the Solana CLI otherwise reads from its configuration, so a deployment behaves the same on a machine, such as a CI runner, that has no Solana configuration.
+`--upgrade-authority` accepts either a local keypair path or a base58 public key (such as an off-curve PDA multisig or governance vault), and `--payer` is always explicit. Pina does not inherit wallet paths from Solana configuration and does not store deployment credentials in `pina.toml`. The fee payer is also passed to `solana program deploy` as `--keypair`, the default signer the Solana CLI otherwise reads from its configuration, so a deployment behaves the same on a machine, such as a CI runner, that has no Solana configuration.
+
+### Buffer staging and immutability
+
+- `--buffer-only` writes the compiled artifact into a program buffer (`solana program write-buffer`) instead of invoking `solana program deploy` directly. Use this when `--upgrade-authority` is an off-curve PDA multisig or governance vault that executes the final upgrade instruction separately. Conflicts with `--record-publication`.
+- `--immutable` permanently revokes the upgrade authority (`solana program set-upgrade-authority --final`) immediately after deployment so the program can never be upgraded again. Conflicts with `--buffer-only` and `--remote-command`.
 
 ## Targets and confirmation
 

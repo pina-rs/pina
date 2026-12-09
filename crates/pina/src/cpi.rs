@@ -1433,12 +1433,10 @@ pub fn combine_seeds_with_bump<'a>(
 	// Create our backing storage on the stack, initialized with empty seeds.
 	let mut storage: [Seed<'a>; MAX_SEEDS] = core::array::from_fn(|_| Seed::from(&[] as &[u8]));
 
-	// 1. Copy the original seeds into our storage array.
 	for (i, seed) in seeds.iter().enumerate() {
 		storage[i] = Seed::from(*seed);
 	}
 
-	// 2. Add the single-byte bump slice to the end.
 	let seeds_len = seeds.len();
 	storage[seeds_len] = Seed::from(bump.as_slice());
 

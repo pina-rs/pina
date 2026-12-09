@@ -1,8 +1,10 @@
-//! Canonical checked-in ABI history for Pina migrations.
+//! <!-- {=cratePinaAbiOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_abi` owns the versioned ABI document contract for Pina migrations: the checked-in `migrations/manifest.json`, the append-only `migrations/publications.json` ledger, wire-type schema comparison, transition planning, and deterministic Draft 2020-12 JSON Schema generation.<!-- {/cratePinaAbiOverview} -->
 //!
 //! The CLI and procedural macros share these types and canonicalization
-//! routines. This prevents migration checks from depending on two subtly
-//! different interpretations of the same Rust schema.
+//! routines so migration checks never depend on two subtly different
+//! interpretations of the same Rust schema. This crate is host-only and is
+//! never linked into Solana programs.
 //!
 //! # Versioning
 //!

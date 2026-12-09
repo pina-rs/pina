@@ -29,11 +29,12 @@ use solana_sdk::pubkey::Pubkey;
 /// - **PDA-based accounts** — the counter is stored at a Program Derived
 /// Address seeded by the authority's public key, so each user gets their own
 /// counter.
-/// - **Instruction dispatch** — `#[discriminator]` + `#[instruction]` +
-/// `parse_instruction` for type-safe routing.
-/// - **Account validation chains** — `.assert_signer()?.assert_writable()?` for
-/// concise, composable checks.
-/// - **`CreateProgramAccount`** — pina's CPI builder for PDA account creation.
+/// - **Instruction dispatch** — `#[discriminator(entrypoint)]` +
+/// `#[instruction]` + `dispatch_entrypoint!` for type-safe routing.
+/// - **Account validation chains** — `.assert_signer()?` and `load_pda_mut`
+/// for concise, composable checks.
+/// - **`CreateProgramAccountWithUncheckedBump`** — Pina's CPI builder for PDA
+/// account creation with a caller-supplied bump.
 ///
 /// ## Instructions
 ///

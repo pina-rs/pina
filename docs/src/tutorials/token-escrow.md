@@ -1,21 +1,16 @@
 # Token Escrow Tutorial
 
-<br>
-
-This tutorial walks through the `examples/escrow_program` step by step. The program implements a trustless token exchange between two parties using a PDA-owned vault account.
+This tutorial walks through `examples/escrow_program` step by step. The program implements a trustless token exchange between two parties using a PDA-owned vault account.
 
 ## How the escrow works
 
-<br>
-
-1. **Make** -- the maker deposits token A into a PDA-owned vault and records the desired amount of token B in an escrow state account.
-2. **Take** -- the taker sends token B to the maker, the vault releases token A to the taker, and the escrow is closed with rent returned to the maker.
+1. **Make** — the maker deposits token A into a PDA-owned vault and records the desired amount of token B in an escrow state account.
+2. **Take** — the taker sends token B to the maker, the vault releases token A to the taker, and both the vault and escrow close with rent returned to the maker.
+3. **Cancel** — the maker aborts the offer before a taker appears: the vault returns the full token A balance to the maker, and both the vault and escrow close with rent returned to the maker.
 
 No party needs to trust the other. The program enforces the exchange atomically: either both transfers happen or neither does.
 
 ## Project setup
-
-<br>
 
 The escrow program enables the `token` feature for SPL token helpers:
 
@@ -31,17 +26,16 @@ The `token` feature unlocks CPI wrappers for SPL Token, Token-2022, and Associat
 
 ## Program ID and discriminators
 
-<br>
-
 ```rust
 use pina::*;
 
 declare_id!("4ibrEMW5F6hKnkW4jVedswYv6H6VtwPN6ar6dvXDN1nT");
 
-#[discriminator]
+#[discriminator(entrypoint)]
 pub enum EscrowInstruction {
 	Make = 1,
 	Take = 2,
+	Cancel = 3,
 }
 
 #[discriminator]
@@ -50,11 +44,9 @@ pub enum EscrowAccount {
 }
 ```
 
-Two discriminator enums serve different purposes. `EscrowInstruction` tags instruction data so the entrypoint can dispatch to the right handler. `EscrowAccount` tags on-chain account data so the program can verify it is reading the correct account type.
+Two discriminator enums serve different purposes. `EscrowInstruction` carries `entrypoint`, which generates the router for `dispatch_entrypoint!(EscrowInstruction)`. `EscrowAccount` tags on-chain account data so the program verifies it is reading the right account type.
 
 ## Custom errors
-
-<br>
 
 The `#[error]` macro converts an enum into a set of `ProgramError::Custom` error codes:
 
@@ -62,42 +54,53 @@ The `#[error]` macro converts an enum into a set of `ProgramError::Custom` error
 #[error]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EscrowError {
+	/// The token accounts do not match the offer's recorded mint and maker.
 	OfferKeyMismatch = 0,
+	/// A supplied token account is not the one the offer references.
 	TokenAccountMismatch = 1,
+	/// One side of the offer is zero, so the exchange gives value away.
 	EmptyOffer = 2,
 }
 ```
 
-Each variant's numeric value becomes the custom error code. You can return these from any processor via `Err(EscrowError::OfferKeyMismatch.into())`.
+Each variant's numeric value becomes the custom error code. Return it from any processor via `Err(EscrowError::EmptyOffer.into())`.
 
 Wire values are part of the program ABI: add a new variant with the next value instead of reusing an existing code, and give every variant a doc comment, because the generated IDL uses it as the message that clients and explorers display. `Make` returns `EmptyOffer` before any CPI when either side of the offer is zero, so a fat-fingered amount cannot hand token A over for nothing.
 
-## Escrow state account
+## Escrow state account and PDA seeds
 
-<br>
-
-The `#[account]` macro defines the on-chain state layout:
+The `#[account]` macro defines the on-chain state layout, and `#[pda]` declares the typed PDA seeds once on the account struct:
 
 ```rust
+/// Seed prefix for escrow PDAs.
+const SEED_PREFIX: &[u8] = b"escrow";
+
 #[account(discriminator = EscrowAccount)]
+#[pda(seeds = [SEED_PREFIX, maker: Address, seed: u64], bump = bump)]
 pub struct EscrowState {
 	pub maker: Address,
 	pub mint_a: Address,
 	pub mint_b: Address,
+	/// The amount of token A that was sent by sender.
 	pub amount_a: u64,
+	/// The amount of token B to be received by the recipient.
 	pub amount_b: u64,
 	pub seed: u64,
 	pub bump: u8,
 }
 ```
 
-The macro auto-injects a discriminator field as the first byte, set to `EscrowAccount::EscrowState`, and derives PinaPod's native-schema machinery. `EscrowStateZc` is the generated storage view. Its integer fields are alignment-one little-endian wrappers, and account loaders return that validated view without copying.
+`#[account]` auto-injects the discriminator field as the first byte (set to `EscrowAccount::EscrowState`) and derives PinaPod's native-schema machinery. `EscrowStateZc` is the generated zero-copy storage view whose multi-byte integers are alignment-one little-endian wrappers (`PodU64`).
 
-The `seed` and `bump` fields are stored so that PDA derivation can be verified on subsequent instructions without re-computing it.
+`#[pda]` generates:
+
+- `EscrowState::seeds(maker, seed)` — a typed seeds struct with `as_slices()` (without bump) and `with_bump(bump)` (with bump).
+- `EscrowState::try_find_pda(...)` / `find_pda(...)` — canonical PDA derivation.
+- `EscrowState::load_pda` / `load_pda_mut` and `EscrowState::assert_seeds` — verify an existing account against the stored `bump` field without re-running a canonical bump search on-chain.
+
+Supported seed types are `Address`, `u8`, `u16`, `u32`, `u64`, `[u8; N]`, and `const &[u8]` references.
 
 ## Instruction data
-
-<br>
 
 ```rust
 #[instruction(discriminator = EscrowInstruction::Make)]
@@ -110,59 +113,33 @@ pub struct MakeInstruction {
 
 #[instruction(discriminator = EscrowInstruction::Take)]
 pub struct TakeInstruction {}
+
+#[instruction(discriminator = EscrowInstruction::Cancel)]
+pub struct CancelInstruction {}
 ```
 
-`MakeInstruction` carries all the parameters needed to set up the escrow. `TakeInstruction` has no payload beyond its discriminator byte -- the taker just needs to invoke the instruction with the right accounts.
-
-## PDA seeds
-
-<br>
-
-The escrow PDA is derived from a prefix, the maker's address, and a user-chosen seed. Pina's `#[pda]` attribute declares the typed seeds once on the account struct:
-
-```rust
-#[account(discriminator = EscrowAccount)]
-#[pda(seeds = [SEED_PREFIX, maker: Address, seed: u64], bump = bump)]
-pub struct EscrowState {
-	pub maker: Address,
-	// ...
-	pub seed: PodU64,
-	pub bump: u8,
-}
-
-/// Seed prefix for escrow PDAs.
-const SEED_PREFIX: &[u8] = b"escrow";
-```
-
-The attribute generates:
-
-- `EscrowState::seeds(maker, seed)` -- a typed seeds struct with `as_slices()` (without bump) and `with_bump(bump)` (with bump).
-- `EscrowState::try_find_pda(...)` / `find_pda(...)` -- canonical PDA derivation.
-- `EscrowState::assert_seeds(account, ...)` -- verifies an existing account against the stored `bump` field, avoiding a canonical bump search on-chain.
-
-Supported seed types are `Address`, `u8`, `u16`, `u32`, `u64`, `[u8; N]`, and `const &[u8]` references.
+`MakeInstruction` carries the parameters needed to set up the escrow. `TakeInstruction` and `CancelInstruction` have no payload beyond their discriminator byte.
 
 ## Make: accounts and validation
-
-<br>
 
 ```rust
 #[derive(Accounts, Debug)]
 pub struct MakeAccounts<'a> {
-	pub maker: &'a AccountView,
+	pub maker: &'a mut AccountView,
 	pub mint_a: &'a AccountView,
 	pub mint_b: &'a AccountView,
-	pub maker_ata_a: &'a AccountView,
+	pub maker_ata_a: &'a mut AccountView,
 	pub escrow: &'a mut AccountView,
 	pub vault: &'a AccountView,
+	pub associated_token_program: &'a AccountView,
 	pub system_program: &'a AccountView,
 	pub token_program: &'a AccountView,
 }
 ```
 
-Accounts are listed in the order clients must provide them. The `#[derive(Accounts)]` macro maps each positional `AccountView` from the mutable entrypoint slice into its named field.
+Accounts are listed in the exact positional order clients must provide them. `#[derive(Accounts)]` enforces writability and non-aliasing for every `&'a mut AccountView` field at parse time.
 
-The processor validates every account before performing any mutation:
+The processor validates every account before mutating state:
 
 ```rust
 const SPL_PROGRAM_IDS: [Address; 2] = [token::ID, token_2022::ID];
@@ -170,18 +147,27 @@ const SPL_PROGRAM_IDS: [Address; 2] = [token::ID, token_2022::ID];
 impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = MakeInstruction::try_from_bytes(data)?;
-		let maker_address = *self.maker.address();
-		let escrow_seeds = EscrowState::seeds(&maker_address, u64::from(args.seed));
+		if args.amount_a.get() == 0 || args.amount_b.get() == 0 {
+			return Err(EscrowError::EmptyOffer.into());
+		}
 
-		// Validate all accounts before mutating anything.
+		let maker_address = *self.maker.address();
+		let escrow_seeds = EscrowState::seeds(&maker_address, args.seed.get());
+
+		// Validate program and signer accounts before mutating anything.
 		self.token_program.assert_addresses(&SPL_PROGRAM_IDS)?;
 		let token_program = *self.token_program.address();
+		self.associated_token_program
+			.assert_address(&associated_token_account::ID)?;
+		self.system_program.assert_address(&system::ID)?;
 		self.maker.assert_signer()?;
-		drop(
-			self.mint_a
-				.as_token_mint_for_program(&token_program)?
-				.assert_no_extensions()?,
-		);
+
+		let mint_a = self
+			.mint_a
+			.as_token_mint_for_program(&token_program)?
+			.assert_no_extensions()?;
+		let decimals = mint_a.decimals();
+		drop(mint_a);
 		drop(
 			self.mint_b
 				.as_token_mint_for_program(&token_program)?
@@ -192,10 +178,32 @@ impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 			self.mint_a.address(),
 			&token_program,
 		)?);
-		self.escrow.assert_empty()?.assert_writable()?;
-		self.vault.assert_empty()?.assert_writable()?;
 
-		// ... create accounts and transfer tokens ...
+		// Tolerate a pre-created empty vault ATA with no delegate so a griefer
+		// cannot block a `(maker, seed)` slot by pre-initializing the ATA.
+		let create_vault = match self.vault.assert_empty() {
+			Ok(empty) => {
+				empty.assert_writable()?;
+				true
+			}
+			Err(rejected) => {
+				let tolerated = self.vault.assert_writable().is_ok()
+					&& self
+						.vault
+						.as_associated_token_account(
+							self.escrow.address(),
+							self.mint_a.address(),
+							&token_program,
+						)
+						.is_ok_and(|vault| vault.amount() == 0 && vault.delegate().is_none());
+				if !tolerated {
+					return Err(rejected);
+				}
+				false
+			}
+		};
+
+		// ... create escrow, create vault if needed, and transfer tokens ...
 		Ok(())
 	}
 }
@@ -204,22 +212,18 @@ impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 Key validation patterns:
 
 - `assert_addresses` checks that the token program is either SPL Token or Token-2022.
-- `assert_signer` ensures the maker signed the transaction.
-- `as_token_mint_for_program` accepts only a canonical token program, checks the mint owner, and parses its concrete layout.
-- `as_associated_token_account` checks the canonical token-program owner, derived address, stored current authority, and stored mint. The escrow separately owns any required state, delegate, close-authority, and Token-2022 extension policy.
-- `assert_empty` and `assert_writable` validate the initialization state and runtime permissions. The creation builder validates the canonical PDA itself.
-- `assert_empty` and `assert_writable` cover the vault, and the `Create` CPI that follows binds the address: the associated token program derives the same `[wallet, token_program, mint]` seeds and rejects a mismatch with `InvalidSeeds` before it creates anything. Keep an explicit `assert_associated_token_address` only on validation-only paths that never reach an ATA instruction.
+- `as_token_mint_for_program(...).assert_no_extensions()` validates the mint owner, parses its concrete layout, and explicitly enforces a no-extension policy for Token-2022 mints.
+- `as_associated_token_account` checks the canonical token-program owner, derived address, stored current authority, and stored mint together.
+- Pre-created empty vault tolerance prevents an attacker from griefing a `(maker, seed)` slot by pre-creating the vault ATA before `Make` runs.
 
 Validation methods return the same reference type they receive, so mutable chains stay mutable all the way to `as_account_mut()`.
 
-## Make: creating the escrow
+## Make: creating the escrow and funding the vault
 
-<br>
-
-After validation the processor creates the PDA account and initializes its state:
+After validation, the processor creates the escrow PDA, initializes the vault ATA if it was empty, transfers token A, and records the observed vault balance delta:
 
 ```rust
-CreateProgramAccountWithBump {
+CreateProgramAccountWithUncheckedBump {
 	account: self.escrow,
 	payer: self.maker,
 	owner: &ID,
@@ -236,41 +240,24 @@ CreateProgramAccountWithBump {
 	escrow.bump = args.bump;
 	Ok(())
 })?;
-```
 
-`CreateProgramAccountWithBump::invoke_with` first derives the canonical PDA and rejects `args.bump` if it differs. It then issues a `CreateAccount` CPI, allocates `EscrowState::SIZE` bytes, writes the discriminator, runs the initializer, and validates the completed state. Do not add separate `assert_canonical_bump` or `assert_seeds_with_bump` calls before this builder. Plain `invoke` is for account types whose fields may all remain zero after the discriminator is written.
-
-## Make: token operations via CPI
-
-<br>
-
-With the escrow account created, the program creates the vault ATA and transfers tokens:
-
-```rust
-associated_token_account::instructions::Create {
-	account: self.vault,
-	funding_account: self.maker,
-	wallet: self.escrow,
-	mint: self.mint_a,
-	system_program: self.system_program,
-	token_program: self.token_program,
+if create_vault {
+	associated_token_account::instructions::Create {
+		account: self.vault,
+		funding_account: self.maker,
+		wallet: self.escrow,
+		mint: self.mint_a,
+		system_program: self.system_program,
+		token_program: self.token_program,
+	}
+	.invoke()?;
 }
-.invoke()?;
 
-let token_program = *self.token_program.address();
-let decimals = self
-	.mint_a
-	.as_token_mint_for_program(&token_program)?
-	.decimals();
-drop(
-	self.mint_b
-		.as_token_mint_for_program(&token_program)?,
-);
-drop(self.maker_ata_a.as_associated_token_account(
-	self.maker.address(),
-	self.mint_a.address(),
-	&token_program,
-)?);
+let vault_before = self
+	.vault
+	.as_token_account_for_program(&token_program)?
+	.amount();
+
 token::instructions::TransferChecked::new(
 	self.maker_ata_a,
 	self.mint_a,
@@ -280,47 +267,63 @@ token::instructions::TransferChecked::new(
 	decimals,
 )
 .invoke_with_program(&token_program)?;
+
+let vault_after = self
+	.vault
+	.as_token_account_for_program(&token_program)?
+	.amount();
+let received = vault_after
+	.checked_sub(vault_before)
+	.ok_or(ProgramError::ArithmeticOverflow)?;
+
+let mut escrow = self.escrow.as_account_mut::<EscrowState>(&ID)?;
+escrow.amount_a.set(received);
 ```
 
-Pina's `token` feature provides typed CPI instruction builders. Construct the instruction with `new()` and invoke it through the validated token program account. The shared loader validates either the fixed SPL Token layout or a complete Token-2022 extension layout according to the selected program.
+Because `maker` signs and binds the seed namespace, `escrow_program` uses `CreateProgramAccountWithUncheckedBump` to save canonical-search compute units while the runtime still enforces off-curve PDA derivation during `invoke_signed`. For singleton or third-party-derived namespaces where only one canonical address may exist per seed tuple, use `CreateProgramAccount` (or `CreateProgramAccountWithBump`) instead.
 
-The vault is an ATA owned by the escrow PDA. This means only the escrow program (signing with the PDA seeds) can later release the tokens.
+Recording `vault_after - vault_before` rather than trusting `args.amount_a` ensures on-chain accounting always reflects the exact tokens delivered to the vault.
 
 ## Take: completing the exchange
 
-<br>
+The `Take` instruction validates all parties, creates the maker's token B ATA if needed (`CreateIdempotent`), performs both token transfers, and closes both accounts:
 
-The Take instruction performs two token transfers and cleans up:
-
-1. Transfer token B from taker to maker (authorized by the taker's signature).
-2. Transfer token A from vault to taker (authorized by the escrow PDA via `invoke_signed`).
-3. Close the vault account and return rent to the maker.
-4. Zero and close the escrow state account.
+1. Validate program IDs, taker signature, and canonical taker ATAs.
+2. Borrow `EscrowState` once, copy out its fields, and verify the stored-bump PDA via `is_derived_address` inside the same borrow.
+3. Validate maker, mints (with `assert_no_extensions()`), and vault balance.
+4. Create `maker_ata_b` idempotently and transfer `amount_b` of token B from taker to maker.
+5. Sign with the escrow PDA seeds (`invoke_signed_with_program`) to transfer `vault_amount` of token A from vault to taker, then close the vault to the maker.
+6. Zero and close the escrow state account with `close_account_zeroed`.
 
 ```rust
 impl<'a> ProcessAccountInfos<'a> for TakeAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = TakeInstruction::try_from_bytes(data)?;
 
-		// ... validation omitted for brevity ...
+		// ... program and taker validation (see examples/escrow_program/src/lib.rs) ...
 
-		let (maker, seed, bump, amount_b) = {
+		self.escrow.assert_not_empty()?;
+		let (maker, mint_a, mint_b, amount_b, seed, bump) = {
 			let escrow = self.escrow.as_account::<EscrowState>(&ID)?;
-			(escrow.maker, escrow.seed, escrow.bump, escrow.amount_b)
+			if !is_derived_address(
+				self.escrow.address(),
+				&EscrowState::seeds(&escrow.maker, u64::from(escrow.seed)).as_slices(),
+				escrow.bump,
+				&ID,
+			) {
+				return Err(ProgramError::InvalidSeeds);
+			}
+			(
+				escrow.maker,
+				escrow.mint_a,
+				escrow.mint_b,
+				escrow.amount_b,
+				escrow.seed,
+				escrow.bump,
+			)
 		};
-		let token_program = *self.token_program.address();
-		let decimals_a = self
-			.mint_a
-			.as_token_mint_for_program(&token_program)?
-			.decimals();
-		let decimals_b = self
-			.mint_b
-			.as_token_mint_for_program(&token_program)?
-			.decimals();
 
-		// Verify the escrow is the PDA for the maker and seed, using the
-		// stored bump field (avoids re-deriving the canonical bump on-chain).
-		EscrowState::assert_seeds(self.escrow, &maker, u64::from(seed), &ID)?;
+		// ... validate maker, mints, vault_amount, and CreateIdempotent maker_ata_b ...
 
 		// Transfer token B: taker -> maker
 		token::instructions::TransferChecked::new(
@@ -338,14 +341,6 @@ impl<'a> ProcessAccountInfos<'a> for TakeAccounts<'a> {
 		let escrow_signer = escrow_seeds.to_signer();
 		let signers = [escrow_signer.as_signer()];
 
-		let vault_amount = self
-			.vault
-			.as_associated_token_account(
-				self.escrow.address(),
-				self.mint_a.address(),
-				&token_program,
-			)?
-			.amount();
 		token::instructions::TransferChecked::new(
 			self.vault,
 			self.mint_a,
@@ -356,58 +351,37 @@ impl<'a> ProcessAccountInfos<'a> for TakeAccounts<'a> {
 		)
 		.invoke_signed_with_program(&signers, &token_program)?;
 
-		// Close vault and escrow
+		// Close vault and escrow, returning rent to the maker
 		token::instructions::CloseAccount::new(self.vault, self.maker, self.escrow)
 			.invoke_signed_with_program(&signers, &token_program)?;
 
-		// Clear the raw backing bytes while closing.
 		self.escrow.close_account_zeroed(&ID, self.maker)
 	}
 }
 ```
 
-The PDA signer is constructed from the same seeds used to derive the escrow address. `invoke_signed_with_program` passes these seeds to the selected SPL Token program so the runtime can verify the PDA signature.
+`close_account_zeroed` verifies that `ID` owns the escrow, zeroes its data, transfers the remaining lamports to the maker, and closes the account. Calling `close_with_recipient` directly without clearing the buffer fails the `require_zeroed_before_close` lint.
 
-`close_account_zeroed` verifies that `ID` owns the escrow, zeroes its data, transfers the remaining lamports to the maker, and closes the account. The non-zeroing `close_with_recipient` fails the `require_zeroed_before_close` lint unless the whole data buffer is cleared first with `self.escrow.try_borrow_mut()?.fill(0);`.
+## Cancel: aborting an open offer
+
+`Cancel` lets the recorded `maker` (and only the `maker`) unwind an unfilled escrow: it validates the maker signature and escrow PDA, creates `maker_ata_a` idempotently if the maker closed it after `Make`, transfers the full vault balance back to the maker, closes the vault, and closes the escrow with `close_account_zeroed`.
 
 ## Entrypoint
 
-<br>
-
-The entrypoint ties everything together with a simple match:
+Because `EscrowInstruction` carries `#[discriminator(entrypoint)]`, the entire BPF entrypoint is one macro call:
 
 ```rust
 #[cfg(feature = "bpf-entrypoint")]
 pub mod entrypoint {
-	use pina::*;
-
 	use super::*;
 
-	nostd_entrypoint!(process_instruction);
-
-	#[inline(always)]
-	pub fn process_instruction(
-		program_id: &Address,
-		accounts: &mut [AccountView],
-		data: &[u8],
-	) -> ProgramResult {
-		let instruction: EscrowInstruction = parse_instruction(program_id, &ID, data)?;
-
-		match instruction {
-			EscrowInstruction::Make => {
-				MakeAccounts::try_from((program_id, accounts))?.process(data)
-			}
-			EscrowInstruction::Take => {
-				TakeAccounts::try_from((program_id, accounts))?.process(data)
-			}
-		}
-	}
+	dispatch_entrypoint!(EscrowInstruction);
 }
 ```
 
-## Testing
+`dispatch_entrypoint!` reads the instruction discriminator first via SIMD-0321, slices the exact accounts for the matched route via SIMD-0449, checks writability and duplicate-mutable aliasing, and calls the corresponding `Accounts` processor.
 
-<br>
+## Testing
 
 Unit tests verify discriminator stability, seed construction, and program ID validation:
 
@@ -420,15 +394,16 @@ mod tests {
 	fn instruction_discriminators_are_stable() {
 		assert_eq!(EscrowInstruction::Make as u8, 1);
 		assert_eq!(EscrowInstruction::Take as u8, 2);
+		assert_eq!(EscrowInstruction::Cancel as u8, 3);
 	}
 
 	#[test]
 	fn seeds_build_expected_seed_arrays() {
 		let maker = Address::new_from_array([3u8; 32]);
-		let seed = PodU64::from(42);
+		let seed = 42u64;
 		let bump = 7u8;
 
-		let seeds = EscrowState::seeds(&maker, u64::from(seed));
+		let seeds = EscrowState::seeds(&maker, seed);
 		assert_eq!(seeds.as_slices().len(), 3);
 
 		let seeds_with_bump = seeds.with_bump(bump);
@@ -445,14 +420,12 @@ mod tests {
 }
 ```
 
-For full integration tests, use `mollusk-svm` to simulate transactions with real token accounts and verify the entire Make/Take flow end-to-end.
+Run `pina test` (or `examples/escrow_program`'s Surfpool and Mollusk suites) to simulate full transactions with real token accounts and verify Make, Take, Cancel, and adversarial rejection cases end to end.
 
 ## Key takeaways
 
-<br>
-
-- **PDA vaults** hold tokens on behalf of the program. Only the program can sign for them using `invoke_signed`.
-- **Validation-first** -- check every account before performing any mutation.
+- **PDA vaults** hold tokens on behalf of the program. Only the program can sign for them using `invoke_signed_with_program`.
+- **Validation-first** — check every account, mint policy, and offer invariant before performing any mutation or CPI.
+- **Observed-delta accounting** — measure the vault balance before and after token transfers rather than assuming the requested amount arrived intact.
 - **Typed CPI builders** in the `token` feature eliminate raw account-meta boilerplate.
-- **Zero-copy state** with `#[account]` avoids serialization overhead.
-- **Feature-gated entrypoints** let the same crate serve as both an on-chain program and a testable library.
+- **Dispatch-first entrypoints** with `#[discriminator(entrypoint)]` + `dispatch_entrypoint!` keep binary size and compute overhead minimal.

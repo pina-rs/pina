@@ -32,7 +32,7 @@ use pina::Program;
 /// - **SPL Token & Token-2022 escrows ([`AssetVault`])** — permissionless
 /// per-mint asset registration, variable-amount token deposits, and
 /// join-split token withdrawals.
-/// - **128-byte compressed Groth16 proofs** — decompressed on-chain via
+/// - **192-byte compressed Groth16 proofs** — decompressed on-chain via
 /// `sol_alt_bn128_compression` before the four-pairing check.
 /// - **Relayer & fee-payer decoupling** — optional relayer address and fee
 /// bound into the Groth16 statement so users can pay fees out of shielded

@@ -18,35 +18,42 @@ use pina_cli::GenerationMode;
 	version,
 	about = "Build, test, inspect, and generate artifacts for Pina Solana programs",
 	long_about = "Build, test, inspect, and generate artifacts for Pina Solana programs.\n\nUse \
-	              'pina init' to start a program, 'pina lint' for the official security lint set, \
-	              'pina build' for its SBF binary and IDL, 'pina test' for SBF integration, 'pina \
-	              test --unit' for the fast native/Mollusk loop, 'pina dev' for a persistent \
-	              Surfpool network, 'pina generate' for selected client ecosystems, 'pina \
-	              rehearse' to replay real traffic against an upgrade, 'pina deploy' for explicit \
-	              cluster deployment, and 'pina verify' for deployed-program verification. Use \
-	              'pina cpi' for standalone CPI crates, 'pina import' to adopt \
-	              another program's IDL as one, 'pina doctor' for agent-readable diagnostics, \
-	              'pina tools' for managed external tools such as Surfpool, 'pina keys' for \
-	              program identity, and 'pina completions' for shell integration. Low-level IDL, \
-	              profiling, and terminal documentation remain available.",
+	              'pina init' to start a program, 'pina lint' for the 27-rule security lint set, \
+	              'pina locks' and 'pina map' to inspect account locking and program topology, \
+	              'pina spec' to scaffold formal-verification specs (Kani, qedsvm, CVLR), 'pina \
+	              migrations' and 'pina abi' for versioned on-chain account migrations, 'pina \
+	              build' for SBF binaries and IDLs, 'pina test' for SBF integration, 'pina test \
+	              --unit' for the fast native/Mollusk loop, 'pina dev' for a persistent Surfpool \
+	              network, 'pina generate' for typed clients (Rust, Solana Kit, TypeScript, Dart, \
+	              CPI crates, CLIs), 'pina rehearse' to replay real traffic against an upgrade, \
+	              'pina deploy' for explicit cluster deployment, and 'pina verify' for \
+	              deployed-program verification. Use 'pina cpi' for standalone CPI crates, 'pina \
+	              import' to adopt another program's IDL, 'pina profile' for static and DWARF \
+	              trace CU profiling, 'pina explain' to decode errors, 'pina doctor' for \
+	              agent-readable diagnostics, 'pina tools' for managed tools such as Surfpool, \
+	              'pina keys' for program identity, 'pina skill' and 'pina docs' for offline \
+	              agent and reference docs, 'pina snapshot' for CLI surface contracts, and 'pina \
+	              completions' for shell integration.",
 	next_line_help = true,
 	arg_required_else_help = true,
 	after_help = "Examples:\n  pina init counter_program\n  cd counter_program && pina build\n  \
 	              pina lint\n  pina tools install surfpool\n  pina test\n  pina test --unit\n  \
 	              pina dev --yes\n  pina generate --client rust --client typescript\n  pina \
-	              doctor --json\n  pina keys\n  pina cpi --idl ./idl.json --output \
-	              ./clients/program-cpi\n  pina import switchboard --program-id \
+	              migrations sync\n  pina doctor --json\n  pina keys\n  pina cpi --idl ./idl.json \
+	              --output ./clients/program-cpi\n  pina import switchboard --program-id \
 	              SBondMDrcV3K4kxZR1HNVT7osZxAHVHgYXL5Ze1oMUv --idl ./idl.json\n  pina idl --path \
 	              ./programs/counter_program --output ./idls/counter_program.json\n  pina profile \
 	              ./target/deploy/counter_program.so --json\n  pina rehearse --network devnet\n  \
 	              pina deploy --cluster localnet --payer ~/.config/solana/id.json \
 	              --upgrade-authority ~/.config/solana/id.json --dry-run\n\nAgent discovery:\n  \
-	              Run 'pina <command> --help' for command-specific inputs, outputs, and \
-	              examples.\n  Run 'pina docs' to list the bundled architecture and IDL reference \
-	              topics.\n  Run 'pina skill read pina' to read the bundled agent skill, or 'pina \
-	              skill install --dir <directory>' to install it for an agent runtime.\n  For \
-	              deployment verification, run 'pina verify --help' and then inspect the selected \
-	              leaf command."
+	              Run 'pina skill' to list all bundled agent skill topics (pina, project-setup, \
+	              program-authoring, migrations, cli-and-codegen, testing).\n  Run 'pina skill \
+	              read <topic>' to print raw Markdown for any topic offline, or 'pina skill \
+	              install --dir <directory>' to install the full skill.\n  Run 'pina docs' to \
+	              list bundled architecture, IDL, and validation reference topics.\n  Run 'pina \
+	              <command> --help' for inputs, outputs, exit codes, and '--json' support.\n  For \
+	              deployment verification, run 'pina verify --help' and inspect the selected leaf \
+	              command."
 )]
 pub(crate) struct Cli {
 	#[command(subcommand)]
@@ -1309,7 +1316,7 @@ pub(crate) enum ProfileCommands {
 		              costs 1 CU. The runtime charges syscalls separately; they are listed by name \
 		              and call site but their charges are not included.\n\nSetup:\n  Enable \
 		              tracing in the program's Cargo.toml:\n    [dev-dependencies]\n    \
-		              mollusk-svm = { version = \"0.15\", features = [\"register-tracing\"] }"
+		              mollusk-svm = { version = \"0.16\", features = [\"register-tracing\"] }"
 	)]
 	Trace {
 		/// Directory inside the project to discover.
@@ -1706,8 +1713,8 @@ pub(crate) enum AbiCommands {
 		/// Which document to describe.
 		#[arg(long, value_parser = ["manifest", "publications"], default_value = "manifest")]
 		document: String,
-		/// Document version to describe. Defaults to the version this build
-		/// writes; any version this build can still read is also accepted.
+		/// Document version to verify. Defaults to the current ABI version this
+		/// build writes; requesting any other version fails closed.
 		#[arg(long, value_name = "MAJOR.MINOR")]
 		version: Option<String>,
 	},
@@ -1833,10 +1840,10 @@ pub(crate) enum MigrationCommands {
 		/// versions stay frozen because the deployment may still have gone live.
 		#[arg(long)]
 		abandon: bool,
-		/// Pin receipts a 0.20 ledger records without their schema hashes to
-		/// what migrations/manifest.json records now. Run it only after
-		/// confirming with version control that the manifest still describes
-		/// what those receipts made live.
+		/// Pin legacy receipts recorded without schema hashes to what
+		/// migrations/manifest.json records now. Run it only after confirming
+		/// with version control that the manifest still describes what those
+		/// receipts made live.
 		#[arg(long, conflicts_with = "abandon")]
 		pin_legacy: bool,
 		/// Emit a machine-readable result.

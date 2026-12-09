@@ -1,18 +1,15 @@
-//! Procedural macros for Pina programs.
-//!
-//! Expansion code is organized by macro so each generated contract can be
-//! reviewed independently. Public entry points stay here because procedural
-//! macros must be exported from the crate root.
+//! <!-- {=cratePinaMacrosOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (alias-checked positional, optional, nested, and `remaining` account parsers with optional `#[pina(validate(...))]` rules).<!-- {/cratePinaMacrosOverview} -->
 //!
 //! ## Macro index
 //!
-//! - [`macro@account`] defines fixed or compact account data.
-//! - [`macro@instruction`] defines instruction data.
+//! - [`macro@account`] defines fixed or compact account data (and optional `migrations`).
+//! - [`macro@instruction`] defines fixed or compact instruction data (and optional `migrations`).
 //! - [`macro@event`] defines event data.
-//! - [`derive@Accounts`] parses instruction accounts.
-//! - [`macro@discriminator`] defines typed discriminator enums.
-//! - [`macro@pda`] defines typed PDA seeds and loaders.
-//! - [`macro@error`] maps custom errors to Solana program errors.
+//! - [`derive@Accounts`] parses instruction accounts (shared, mutable, optional, nested, and `remaining`).
+//! - [`macro@discriminator`] defines typed discriminator enums and optional `entrypoint` routing.
+//! - [`macro@pda`] defines typed PDA seeds and checked loaders.
+//! - [`macro@error`] maps custom errors to Solana program errors with reserved-range checks.
 //!
 //! Enable the `validation` feature to use `#[pina(validate(...))]` with the
 //! first four macros. The generated code is allocation-free syntactic sugar

@@ -7,6 +7,10 @@
 		"name": "pinaBpfProgram",
 		"publicKey": "2nYtoevJCC8AFjdsfmkf8y1jN2nN9k4jVtD7G3f5n1Qe",
 		"version": "0.0.0",
+		"docs": [
+			"Minimal BPF entrypoint and generated CPI consumption example built with",
+			"Pina."
+		],
 		"accounts": [
 			{
 				"kind": "accountNode",

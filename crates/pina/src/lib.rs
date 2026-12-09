@@ -1,55 +1,36 @@
 //! # pina
 //!
-//! A performant Solana smart contract framework built on top of
-//! [`pinocchio`](https://docs.rs/pinocchio) — a lightweight alternative to
-//! `solana-program` that massively reduces dependency bloat and compute units.
-//!
-//! ## Features
-//!
-//! - **Zero-copy account deserialization** via `pinapod` — no heap allocation.
-//! - **Compact dynamic accounts** *(optional)* with checked trailing vectors
-//!   and typed, rent-adjusting creation/reallocation helpers.
-//! - **`no_std` compatible** — designed for on-chain deployment to the SBF
-//!   target.
-//! - **Discriminator system** — every account, instruction, and event type
-//!   carries a discriminator as its first field, enabling safe type
-//!   identification.
-//! - **Validation chaining** — chain assertions on `AccountView` references
-//!   (e.g. `account.assert_signer()?.assert_writable()?.assert_owner(&id)?`).
-//! - **Declarative validation** *(optional)* — generate allocation-free
-//!   `PinaValidate` implementations for accounts, instructions, events, and
-//!   instruction account lists.
-//! - **Proc-macro sugar** — `#[account]`, `#[instruction]`, `#[event]`,
-//!   `#[error]`, `#[discriminator]`, and `#[derive(Accounts)]` reduce
-//!   boilerplate.
-//! - **CPI helpers** — account creation, PDA allocation, and token operations.
+//! <!-- {=cratePinaOverview|trim|linePrefix:"//! ":true} -->
+//! `pina` is a `no_std`, allocation-free Solana smart contract framework built on `pinocchio` and `pinapod`. It provides discriminator-first zero-copy account, instruction, and event layouts, composable `AccountView` validation chains, borrow-guarded typed account loaders, typed CPI builders, framework-managed ABI migrations, and opt-in token, validation, introspection, Ed25519, SHA-512, and post-quantum verification modules.<!-- {/cratePinaOverview} -->
 //!
 //! ## Crate features
 //!
-//! - `logs` *(default)* — enables on-chain logging via `solana-program-log`,
-//!   including [`emit_event`] and the generated `#[event]` `emit` helper.
-//! - `derive` *(default)* — enables the `pina_macros` proc-macro crate.
-//! - `compact` — enables compact account schemas, checked loaders, and typed
-//!   account APIs. This also enables `derive`.
-//! - `floats` — enables IEEE-754 `f32` and `f64` schema fields, stored as
-//!   their bit pattern through `PodF32` and `PodF64`. This also enables
-//!   `derive`.
-//! - `fixed` — enables fixed-point `FixedI*<Frac>` and `FixedU*<Frac>` schema
-//!   fields from the pinned `fixed` crate, re-exported as `pina::fixed`. This
-//!   also enables `derive`.
-//! - `validation` — enables `PinaValidate` and declarative
-//!   `#[pina(validate(...))]` rules. This also enables `derive`.
-//! - `token` — enables SPL token / token-2022 helpers and associated token
-//!   account utilities.
-//! - `memo` — enables memo program helpers.
-//! - `account-resize` — enables raw realloc helpers on top of Pinocchio's safe
-//!   resize support. Enable it with `compact` for typed compact-account creation
-//!   and reallocation.
-//! - `sha512` — enables native SHA-512 hashing (`pina::sha512`) backed by
-//!   SIMD-0512's `sol_sha512` syscall on SBF.
-//! - `ed25519` — enables allocation-free, strict in-program Ed25519 signature
-//!   verification (`pina::ed25519`) using `sol_sha512` and
-//!   `sol_curve_multiscalar_mul` on SBF. Implies `sha512`.
+//! <!-- {=pinaFeatureFlags|linePrefix:"//! ":true} -->
+//!
+//!
+//! | Feature                        | Default | Description                                                                          |
+//! | ------------------------------ | ------- | ------------------------------------------------------------------------------------ |
+//! | `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)     |
+//! | `logs`                         | Yes     | Enables static, allocation-free on-chain logging via `solana-program-log`            |
+//! | `verbose-logs`                 | No      | Adds formatted diagnostics and `file:line:column` caller locations (implies `logs`)  |
+//! | `alloc`                        | No      | Enables the heap allocator and `nostd_entrypoint_alloc!`                             |
+//! | `compact`                      | No      | Enables compact schemas, checked loaders, and typed patch APIs (implies `derive`)    |
+//! | `floats`                       | No      | Enables IEEE-754 `f32`/`f64` schema fields via `PodF32`/`PodF64` (implies `derive`)  |
+//! | `fixed`                        | No      | Enables fixed-point `FixedI*`/`FixedU*` schema fields via `pina::fixed` (`derive`)   |
+//! | `validation`                   | No      | Enables declarative, allocation-free `#[pina(validate(...))]` rules (`derive`)       |
+//! | `token`                        | No      | Enables SPL Token, Token-2022, and Associated Token Account helpers                  |
+//! | `memo`                         | No      | Enables SPL Memo program CPI helpers via `pina::memo`                                |
+//! | `account-resize`               | No      | Enables account reallocation, compact resize builders, and the `Migrate` route       |
+//! | `create-account-allow-prefund` | No      | Uses a single-CPI PDA creation sequence requiring SIMD-0312                          |
+//! | `const-rent`                   | No      | Exposes `default_rent()` and `minimum_balance_const()` using legacy rent constants   |
+//! | `sha512`                       | No      | Enables native SHA-512 hashing via `pina::sha512` (`sol_sha512`, SIMD-0512)          |
+//! | `ed25519`                      | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` (implies `sha512`) |
+//! | `quantum`                      | No      | Enables `pina::quantum` post-quantum identity, staging, and `Keccak-f[1600]`         |
+//! | `quantum-winternitz`           | No      | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`)         |
+//! | `quantum-xmss`                 | No      | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`)        |
+//! | `quantum-falcon`               | No      | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`)      |
+//! | `quantum-mldsa`                | No      | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`)          |
+//! <!-- {/pinaFeatureFlags} -->
 
 #![no_std]
 // Kani injects `feature(register_tool)` while compiling proof harnesses.
@@ -745,9 +726,6 @@ macro_rules! log {
 ///
 /// `use pina::prelude::*;` is the recommended import style inside on-chain
 /// modules that want validation traits without long import lists.
-///
-/// <!-- {=pinaMdtManagedDocNote|trim|linePrefix:"/// ":true} -->
-/// This section is synchronized by `mdt` from `api-docs.t.md`.<!-- {/pinaMdtManagedDocNote} -->
 pub mod prelude {
 	#[cfg(feature = "logs")]
 	pub use solana_program_log::Logger;

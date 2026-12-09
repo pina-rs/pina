@@ -1,6 +1,6 @@
 //! Todo program example built with pina.
 //!
-//! This example demonstrates a compact PDA-backed account with three
+//! This example demonstrates a fixed-size PDA-backed account with three
 //! instruction paths:
 //! - `Initialize`: creates a todo account for an authority.
 //! - `ToggleCompleted`: flips the completion flag.

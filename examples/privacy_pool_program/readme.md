@@ -46,7 +46,7 @@ A programmable, tiered-disclosure privacy pool: a multi-asset UTXO shielded-pool
 | `DepositToken`            | Escrows a variable amount of SPL/Token-2022 tokens, updates the frontier tree, emits encrypted note.    |
 | `WithdrawToken`           | Verifies a join-split proof for `asset_id(mint)`, pays recipient + relayer in tokens, emits change.     |
 | `SetPolicy`               | Configures Custom Ring policy flags (`POLICY_PAUSED`, `POLICY_REQUIRE_COSIGNER`) and co-signer address. |
-| `VerifyPolicy`            | Verifies a 128-byte compressed Custom Ring ZK policy proof on `VK_SLOT_POLICY` (composable via CPI).    |
+| `VerifyPolicy`            | Verifies a 192-byte compressed Custom Ring ZK policy proof on `VK_SLOT_POLICY` (composable via CPI).    |
 
 A note is `(secret, nullifier_seed, amount, asset_id, view_pubkey)`. Its commitment is `Poseidon(Poseidon(secret, nullifier_seed), Poseidon(asset_id, amount))`, its tree leaf is `Poseidon(commitment, address_hash(view_pubkey))`, and its nullifier is `Poseidon(nullifier_seed, secret)` (or `0` for dummy inputs).
 

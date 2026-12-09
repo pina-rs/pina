@@ -114,10 +114,10 @@ Solana execution is deterministic across validators, but IEEE-754 does not make 
 
 The two features have very different costs, which is part of why they are separate:
 
-- **`floats` adds no crates.** `PodF32`/`PodF64` are four- and eight-byte wrappers in `pinapod`, which Pina already depends on. A program that enables the feature without using it links nothing extra, and the `pina` rlib stays byte-identical (609,304 bytes when measured).
-- **`fixed` adds two `no_std` crates** to the dependency graph — `fixed =1.30.0` and its only dependency `typenum`. Compiling them costs about 9.5 seconds once, and about 0.4 seconds on a cached rebuild. A program that only stores `f32`/`f64` fields can leave this out entirely.
-- The `fixed` crate is heavily generic: its own rlib is large (about 28 MB with debug metadata), but only the fixed-point types a program actually instantiates are monomorphized into the final SBF binary. A program that uses one `FixedU64<U16>` field pays for exactly that instantiation.
-- The exact `=1.30.0` pin is deliberate: Pina's generated code and pinapod's `ZcField` implementations expand against `fixed`'s type-level contracts, so mixed versions cannot be allowed to coexist. Pina re-exports the pinned instance as `pina::fixed`; derive your schema fields from that path and the version question disappears.
+- **`floats` adds no crates.** `PodF32`/`PodF64` are four- and eight-byte wrappers in `pinapod`, which Pina already depends on. A program that enables the feature without using it links nothing extra, and the `pina` rlib stays byte-identical.
+- **`fixed` adds two `no_std` crates** to the dependency graph — `fixed` (`^1.29.0`) and its only dependency `typenum`. A program that only stores `f32`/`f64` fields can leave this out entirely.
+- The `fixed` crate is heavily generic, but only the fixed-point types a program actually instantiates are monomorphized into the final SBF binary. A program that uses one `FixedU64<U16>` field pays for exactly that instantiation.
+- Import fixed-point types from `pina::fixed` rather than adding a separate `fixed` dependency directly, so your program always shares the exact `fixed` version PinaPod implements `ZcField` for.
 
 ## Security notes
 

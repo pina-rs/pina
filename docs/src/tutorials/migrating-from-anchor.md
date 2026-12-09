@@ -1,10 +1,8 @@
 # Migrating from Anchor
 
-<br>
-
 This guide maps common Anchor patterns to their Pina equivalents. If you have an existing Anchor program and want to rewrite it with Pina for lower compute usage and smaller binaries, this is the reference to follow.
 
-The repository includes several Anchor parity example programs (ports of Anchor's own test suite, without the `anchor_` prefix) that demonstrate direct parity with Anchor's behavior. These are referenced throughout this guide.
+The repository includes several Anchor parity example programs (ports of Anchor's own test suite) that demonstrate direct parity with Anchor's behavior. These are referenced throughout this guide.
 
 ## A counter in both frameworks
 
@@ -50,8 +48,6 @@ The Pina fixture declares the seeds and stored bump on `CounterState`. Its typed
 
 ## Program structure
 
-<br>
-
 ### Anchor
 
 ```rust
@@ -86,7 +82,7 @@ use pina::*;
 
 declare_id!("Fg6PaFpoGXk...");
 
-#[discriminator]
+#[discriminator(entrypoint)]
 pub enum MyInstruction {
 	Initialize = 0,
 }
@@ -96,7 +92,7 @@ pub struct InitializeInstruction {}
 
 #[derive(Accounts, Debug)]
 pub struct InitializeAccounts<'a> {
-	pub user: &'a AccountView,
+	pub user: &'a mut AccountView,
 	pub my_account: &'a mut AccountView,
 	pub system_program: &'a AccountView,
 }
@@ -104,8 +100,8 @@ pub struct InitializeAccounts<'a> {
 impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = InitializeInstruction::try_from_bytes(data)?;
-		self.user.assert_signer()?.assert_writable()?;
-		self.my_account.assert_empty()?.assert_writable()?;
+		self.user.assert_signer()?;
+		self.my_account.assert_empty()?;
 		self.system_program.assert_address(&system::ID)?;
 		// ...
 		Ok(())
@@ -115,25 +111,23 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 
 Key differences:
 
-- **No `#[program]` module.** Pina uses explicit discriminator enums; `#[discriminator(entrypoint)]` generates a router, or you can write a manual `match`.
-- **No `Context<T>`.** The entrypoint receives `&mut [AccountView]`, `#[derive(Accounts)]` maps that mutable slice into typed fields, and the processor receives raw `data: &[u8]`.
-- **Constraints are code, not attributes.** Validation happens inside `process` via chained assertions rather than `#[account(...)]` attribute directives.
+- **No `#[program]` module.** Pina uses explicit discriminator enums; `#[discriminator(entrypoint)]` + `dispatch_entrypoint!` generates the router, or you can write a manual `match`.
+- **No `Context<T>`.** `#[derive(Accounts)]` maps the entrypoint accounts into typed fields (enforcing writability and non-aliasing on every `&'a mut AccountView`), and the processor receives raw `data: &[u8]`.
+- **Explicit account checks, optional declarative field rules.** Account permissions are checked directly in `process` via chained assertions (and inferred into the Codama IDL automatically), while field bounds and cross-field invariants can be declared directly on schemas with `#[pina(validate(...))]` (requires the `validation` feature).
 
 ## Account constraints to validation chains
 
-<br>
-
-Anchor expresses constraints as attributes on account fields. Pina uses explicit method calls on `AccountView` references.
+Anchor expresses constraints as attributes on account fields. Pina combines typed `&'a mut AccountView` fields with explicit assertion chains and optional `#[pina(validate(...))]` schema rules.
 
 | Anchor attribute                  | Pina equivalent                                                                            |
 | --------------------------------- | ------------------------------------------------------------------------------------------ |
 | `Signer<'info>`                   | `account.assert_signer()?`                                                                 |
-| `#[account(mut)]`                 | `account.assert_writable()?`                                                               |
+| `#[account(mut)]`                 | `&'a mut AccountView` (checked at parse time) or `account.assert_writable()?`              |
 | `#[account(owner = program)]`     | `account.assert_owner(&program_id)?`                                                       |
 | `#[account(address = KEY)]`       | `account.assert_address(&KEY)?`                                                            |
-| `#[account(seeds = [...], bump)]` | `account.assert_seeds_with_bump(seeds, &ID)?`                                              |
+| `#[account(seeds = [...], bump)]` | `Type::load_pda` / `Type::load_pda_mut` or `account.assert_seeds_with_bump(seeds, &ID)?`   |
 | `#[account(init, ...)]`           | `account.assert_empty()?` then canonical `CreateProgramAccount { ... }.invoke::<MyData>()` |
-| `#[account(constraint = expr)]`   | Write the check directly in `process` and return an error                                  |
+| `#[account(constraint = expr)]`   | `#[pina(validate(...))]` on schema fields or an explicit check inside `process`            |
 | `Account<'info, T>`               | `account.as_account::<T>(&owner)?` or `account.as_account_mut::<T>(&owner)?`               |
 
 Pina's assertion methods return the same reference type they receive, so shared chains stay shared and mutable chains stay mutable. Typed loaders perform their own validation; do not precede them with `assert_type`:
@@ -144,11 +138,9 @@ let mut counter = self.counter.as_account_mut::<CounterState>(&ID)?;
 
 For a fixed account with a stored `#[pda(bump = ...)]`, prefer its generated `Type::load_pda` or `Type::load_pda_mut` method. These methods also validate the PDA address. Keep `assert_type` for the narrower case where the handler only validates an existing fixed account and never accesses typed fields.
 
-See `examples/counter_program` for a complete PDA creation and validation example, and `examples/duplicate_mutable_accounts` for explicit duplicate-account safety checks.
+See `examples/counter_program` for a complete PDA creation and validation example, and `examples/duplicate_mutable_accounts_program` for explicit duplicate-account safety checks.
 
 ## Account data: Borsh to Pod
-
-<br>
 
 ### Anchor (Borsh)
 
@@ -169,8 +161,8 @@ Anchor uses Borsh serialization by default. The `#[account]` macro adds an 8-byt
 #[account(discriminator = MyAccountType)]
 pub struct MyAccount {
 	pub authority: Address,
-	pub value: PodU64,
-	pub active: PodBool,
+	pub value: u64,
+	pub active: bool,
 }
 ```
 
@@ -185,7 +177,7 @@ Pina uses PinaPod-validated zero-copy layouts. Fixed accounts reserve the full c
 | `Vec<T>`                   | `Vec<T, N>`      | Choose an element capacity; compact accounts store only active elements |
 | `Option<T>`                | `Option<T>`      | `T` must have a supported fixed representation                          |
 
-PinaPod's generated storage wrappers keep every field alignment one and provide recursive validation. Direct `Pod*` wrappers still convert to and from native types with `From`:
+PinaPod's generated storage wrappers keep every field alignment one and provide recursive validation. Direct `Pod*` wrappers (`PodU64`, `PodBool`, etc.) also remain available and convert to and from native types with `From`:
 
 ```rust
 // Creating Pod values
@@ -200,8 +192,6 @@ let b: bool = active.into();
 The `#[account]` macro's discriminator is a single `u8` (or configurable width) rather than Anchor's 8-byte hash. This saves 7 bytes per account.
 
 ## Discriminators
-
-<br>
 
 ### Anchor
 
@@ -351,8 +341,6 @@ Historical events are immutable, so Pina versions events instead of migrating th
 
 ## Errors
 
-<br>
-
 ### Anchor
 
 ```rust
@@ -371,21 +359,20 @@ Anchor assigns error codes starting at 6000 and provides `#[msg]` for error mess
 #[error]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MyError {
+	/// Value is too large.
 	ValueTooLarge = 6000,
 }
 ```
 
-Pina's `#[error]` macro generates `From<MyError> for ProgramError` using `ProgramError::Custom(code)`. You choose the numeric code explicitly. To return an error:
+Pina's `#[error]` macro generates `From<MyError> for ProgramError` using `ProgramError::Custom(code)`. You choose the numeric code explicitly, and the doc comment becomes the error message in the generated Codama IDL. To return an error:
 
 ```rust
 return Err(MyError::ValueTooLarge.into());
 ```
 
-See `examples/custom_errors` for a complete parity port of Anchor's error handling, including guard helpers like `require_eq` and `require_gt`.
+See `examples/custom_errors_program` for a complete parity port of Anchor's error handling, including guard helpers like `require_eq` and `require_gt`.
 
 ## Events
-
-<br>
 
 ### Anchor
 
@@ -419,7 +406,7 @@ pub struct MyEvent {
 
 // Emit the event to the `Program data:` transaction log.
 MyEvent::emit(|event| {
-	event.data = 5;
+	event.data.set(5);
 	event.label = *b"hello\0\0\0";
 	Ok(())
 })?;
@@ -433,11 +420,9 @@ Pina events are native PinaPod schemas with explicit discriminators, like accoun
 pina = { version = "...", features = ["logs", "derive"] }
 ```
 
-See `examples/events` for the full parity port.
+See `examples/events_program` for the full parity port.
 
 ## CPI (Cross-Program Invocation)
-
-<br>
 
 ### Anchor
 
@@ -470,8 +455,6 @@ Pina's CPI helpers (enabled with `features = ["token"]`) are typed instruction b
 See `examples/escrow_program` for CPI usage with both token transfers and ATA creation.
 
 ## Account creation
-
-<br>
 
 ### Anchor
 
@@ -508,45 +491,24 @@ Space is automatically computed from `MyData::SIZE` for the PDA builder. For `Cr
 
 Use `invoke::<MyData>()` when the discriminator plus zeroed fields is already a valid complete value. Use `invoke_with` when creation must set fields before final PinaPod validation. If the payer also needs PDA signer seeds, use `invoke_signed_with::<MyData>(signers, initialize)`.
 
-## no_std and the entrypoint
+## `no_std` and the entrypoint
 
-<br>
-
-Anchor programs use `#[program]` which generates the entrypoint. Pina programs are `#![no_std]` and use a feature-gated entrypoint module:
+Anchor programs use `#[program]` which generates the entrypoint. Pina programs are `#![no_std]` and use a feature-gated entrypoint module. With `#[discriminator(entrypoint)]` on your instruction enum, `dispatch_entrypoint!` wires the entire router in one line:
 
 ```rust
 #![no_std]
 
 #[cfg(feature = "bpf-entrypoint")]
 pub mod entrypoint {
-	use pina::*;
-
 	use super::*;
 
-	nostd_entrypoint!(process_instruction);
-
-	#[inline(always)]
-	pub fn process_instruction(
-		program_id: &Address,
-		accounts: &mut [AccountView],
-		data: &[u8],
-	) -> ProgramResult {
-		let instruction: MyInstruction = parse_instruction(program_id, &ID, data)?;
-
-		match instruction {
-			MyInstruction::Initialize => {
-				InitializeAccounts::try_from((program_id, accounts))?.process(data)
-			}
-		}
-	}
+	dispatch_entrypoint!(MyInstruction);
 }
 ```
 
-The feature gate means tests compile without BPF entrypoint overhead. The `nostd_entrypoint!` macro wires up the BPF program entrypoint, a minimal panic handler, and a no-allocation stub.
+For manual routing (or custom dispatch logic), use `nostd_entrypoint!(process_instruction)` with `parse_instruction`. The `bpf-entrypoint` feature gate keeps tests free of BPF entrypoint overhead, and both entrypoint macros install a minimal panic handler and a no-allocation stub.
 
 ## Testing
-
-<br>
 
 ### Anchor
 
@@ -554,7 +516,7 @@ Anchor programs are typically tested with TypeScript/Mocha tests that run agains
 
 ### Pina
 
-Pina programs are tested as regular Rust libraries:
+Pina programs run fast host unit tests directly in Rust, instruction-level SVM tests with `mollusk-svm`, and compiled-SBF transaction suites with `pina_test` (Surfpool) — all orchestrated through `pina test`:
 
 ```rust
 #[cfg(test)]
@@ -569,26 +531,24 @@ mod tests {
 }
 ```
 
-For integration tests, use `mollusk-svm` (a Solana SVM simulator) instead of a full validator:
+For unit-level Solana VM simulation, add `mollusk-svm` as a dev-dependency:
 
 ```toml
 [dev-dependencies]
 mollusk-svm = { workspace = true }
 ```
 
-This gives you fast, deterministic tests without network I/O.
+This gives you fast, deterministic tests without network I/O, and `pina_test` adds full transaction-level Surfpool tests against your compiled `.so`.
 
 ## Migration checklist
 
-<br>
-
 1. Replace `anchor_lang::prelude::*` with `use pina::*`.
-2. Convert `#[account]` structs from Borsh to Pod types (`PodU64`, `PodBool`, `Address`, fixed-size arrays).
+2. Convert `#[account]` structs from Borsh to PinaPod schemas (native scalars, `Address`, fixed arrays, bounded `String<N>` / `Vec<T, N>`, or `Pod*` wrappers).
 3. Define explicit `#[discriminator]` enums for instructions and accounts.
-4. Replace `#[account(...)]` constraint attributes with validation chain calls in `process`.
+4. Replace `#[account(...)]` constraint attributes with `&'a mut AccountView` fields, validation chains in `process`, and optional `#[pina(validate(...))]` schema rules.
 5. Replace `Context<T>` with `#[derive(Accounts)]` structs and `ProcessAccountInfos`.
 6. Replace `CpiContext` patterns with Pina's typed CPI instruction builders.
 7. Replace `#[error_code]` with `#[error]` and explicit numeric codes.
-8. Replace `#[event]` + `emit!` with Pina's Pod-based event structs.
-9. Add `#![no_std]` and the `bpf-entrypoint` feature gate.
-10. Port TypeScript tests to Rust using `mollusk-svm` or native unit tests.
+8. Replace `#[event]` + `emit!` with `#[event]` + `MyEvent::emit(|event| ...)`.
+9. Add `#![no_std]` and the `bpf-entrypoint` feature gate with `dispatch_entrypoint!` (or `nostd_entrypoint!`).
+10. Port tests to Rust unit tests, `mollusk-svm`, and `pina_test` (Surfpool) run via `pina test`.

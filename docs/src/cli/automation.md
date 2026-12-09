@@ -4,58 +4,55 @@ The CLI help and stream contracts are designed to let an agent discover capabili
 
 ## Discovery protocol
 
-Use this sequence before constructing a command:
+Every `pina` binary embeds its complete agent skill (`pina skill`) and reference docs (`pina docs`) in addition to self-describing `--help` output. Even when `@pina-rs/skill` is not installed in your agent runtime, start with:
 
 ```bash
 pina --version
 pina --help
+pina skill                     # list all 6 bundled skill topics
+pina skill read pina           # read SKILL.md (raw Markdown, task router)
 pina <command> --help
 ```
 
-For client generation, inspect the command and its ecosystems:
+Load focused skill topics on demand as raw Markdown with no ANSI styling:
+
+```bash
+pina skill read project-setup
+pina skill read program-authoring
+pina skill read migrations
+pina skill read cli-and-codegen
+pina skill read testing
+```
+
+For command-specific flags, exit codes, and JSON contracts, always inspect `--help` on the exact command and leaf subcommand before constructing an invocation:
 
 ```bash
 pina generate --help
-```
-
-For deployment verification, inspect the group and selected leaf:
-
-```bash
+pina migrations --help
+pina abi schema --help
 pina verify --help
 pina verify check --help
 pina verify record --help
-```
-
-For project testing and a persistent local network:
-
-```bash
 pina lint --help
+pina locks --help
+pina map --help
+pina spec --help
 pina test --help
 pina dev --help
 pina rehearse --help
-```
-
-For project diagnostics, failed transactions, and identity:
-
-```bash
+pina deploy --help
 pina doctor --help
 pina explain --help
 pina keys --help
 ```
 
-For write-lock contention between instructions, and its interactive map:
-
-```bash
-pina locks --help
-pina map --help
-```
-
-For framework and extractor constraints:
+For bundled terminal reference topics:
 
 ```bash
 pina docs
 pina docs pina-overview
 pina docs pina-idl
+pina docs pina-validation
 ```
 
 Do not infer flags from examples alone. The command-specific `--help` output is the authoritative interface and includes defaults, output routing, requirements, and examples.
@@ -167,15 +164,23 @@ pina deploy \
 jq -e '.rehearsal.schemaVersion == 1 and .rehearsal.summary.total > .rehearsal.summary.skipped and .rehearsal.summary.stateChanged == 0 and .rehearsal.summary.outcomeChanged == 0' /tmp/deploy-plan.json
 ```
 
+Inspect migration state and ABI JSON Schemas without mutating files:
+
+```bash
+pina migrations status --json | jq .
+pina abi schema --document manifest > /tmp/manifest.schema.json
+pina spec --format json > /tmp/spec.json
+```
+
 ## Automation rules
 
 - Check the exit status before consuming output.
-- Run `pina lint` before review; use `--fix` only when working-tree edits are authorized and always inspect the diff.
-- Treat stderr as diagnostics and progress, not as part of IDL JSON.
+- Prefer `pina skill read <topic>` over guessing framework conventions or macro syntax.
+- Run `pina lint` (or `pina lint --json`) before review; use `--fix` only when working-tree edits are authorized and always inspect the diff.
+- Treat stderr as diagnostics and progress, not as part of JSON stdout.
 - Use explicit paths; relative paths depend on the process working directory.
 - Create the parent of an `idl --output` file before invoking the command.
-- Treat Codama output roots as replaceable generated directories.
-- Use repeated `--example` flags instead of assuming comma-separated parsing.
+- Treat Codama generated directories (`src/generated/**`) as replaceable outputs; prefer default `auto` mode and never pass `--mode overwrite` without review.
 - Inspect `pina docs` before requesting a topic.
 - Never use the input `.so` path as the profile output path.
 - Treat exit code `2` from `verify check`, `verify record`, or `verify program` as a verified hash mismatch, not an operational failure. Treat exit code `3` from `verify program` as `unverified` (no matching provenance found).

@@ -22,7 +22,7 @@ The GitHub CI workflow verifies:
   - `account-resize-only` (`build:pina:account-resize-only` + `test:pina:account-resize-only`)
   - `all-features` (`build:pina:all-features` + `test:pina:all-features`)
 - `test:program-e2e` (Example program tests, SBF builds, mollusk-svm integration tests, and BPF artifact verification)
-- `test:idl` (regenerate `codama/idls` and the Rust, JavaScript, and Dart clients; validate every output; and fail on any diff)
+- `test:idl` (regenerate `codama/idls` and the Rust, Rust-Kit, JavaScript/TypeScript, and Dart clients; validate every output; and fail on any diff)
 - `windows-cli` (portability: the `pina_cli` test suite on `x86_64-pc-windows-msvc`)
 - `pina-test` (`verify:pina-test` for the published Surfpool test harness)
 - `fuzz` (`test:fuzz:smoke` for every fuzz target, with artifacts uploaded)
@@ -63,10 +63,6 @@ Every program is deployed at its declared ID and is exercised with a malformed d
 | Compact account lifecycle     | `compact_accounts_program` proves header-only creation, atomic patch growth and shrink, exact rent adjustment, and rollback for bounds and authority failures.                     |
 
 The broader Pina examples also run their purpose-built Mollusk, LiteSVM, and Quasar tests in `test:program-e2e`; these cover PDA derivation, ownership, token-account, arithmetic/range, initialization, and unauthorized-mutation flows that need program-specific state setup. Surfpool complements those tests with a full, deployed SBF boundary check. It provides evidence that the listed invariants hold for the tested attacks; it is not a proof that no other attack exists.
-
-### Previously-tracked audit finding
-
-An earlier revision of the `security/06-duplicate-mutable-accounts/secure` fixture checked distinct, program-owned balances but did not require that its signer matches the source balance's stored owner, so an unrelated signer could debit a victim's logical balance into an attacker's destination. That authorization invariant is now enforced: `validate_source_authority` rejects a signer that does not match the source balance's stored owner with `LedgerError::UnauthorizedSigner`, and dedicated regression tests cover both the unauthorized-transfer rejection and the legitimate owner path.
 
 ## Performance regression policy
 
@@ -122,7 +118,7 @@ devenv shell -- report:cu:compare:main
 
 The local comparison writes artifacts to `target/cu/`, including a Markdown summary, copied ELFs, and machine-readable JSON.
 
-See [Compute-unit performance](./compute-unit-performance.md) for the exact PinaPod v0.2 migration results and approval rationale.
+See [Compute-unit performance](./compute-unit-performance.md) for the full measurement and policy details.
 
 ## Coverage
 
@@ -138,7 +134,7 @@ The `docs-pages` workflow publishes the mdBook and the landing page to GitHub Pa
 
 - Trigger: pushes to `main` that touch docs + GitHub Release `published`
 - Build command: `docs:build` (output in `docs/book`). It builds the book, then `scripts/docs/build-landing.ts` renders `docs/landing/` over the book's root `index.html`, filling the version, benchmark chart, and capability matrix from `Cargo.toml`, the generated tables in [Framework comparison](./framework-comparison.md), and the readme.
-- Deploy target: GitHub Pages at the custom domain `https://pina.rs/`, configured in the repository's Pages settings. Old `https://pina-rs.github.io/pina/` links, including the ABI schema `$id` URLs, redirect to the same path on `pina.rs`.
+- Deploy target: GitHub Pages at the custom domain `https://pina.rs/`, configured in the repository's Pages settings.
 
 ## CLI and npm releases
 
@@ -148,7 +144,7 @@ The `publish` workflow builds and uploads the `pina` CLI binary for all supporte
 - Build scope: the `pina` CLI (`crates/pina_cli`), plus the prebuilt `pina_lint_driver` on targets whose runner can host the matching nightly toolchain
 - Artifacts: `pina-<target>-<tag>` archives containing `pina` and, where available, `pina_lint_driver`, with `sha256`/`sha512` checksums, attested with build provenance
 
-The same workflow builds, uploads, and attests the CLI archives — including the prebuilt `pina_lint_driver`, whose lints are statically compiled in from `pina_lints` — then publishes the crates. `pina lint` runs the driver bundled next to the CLI, so no separate tool or lint-bundle release jobs remain in the workflow. The driver cannot be cross-compiled (`rustc-dev` ships compiler libraries only for the toolchain's own host), so targets without a matching runner ship CLI-only archives; on those platforms `pina lint` fails with guidance toward the prebuilt channels or `PINA_LINT_DRIVER_PATH`.
+The same workflow builds, uploads, and attests the CLI archives — including the prebuilt `pina_lint_driver`, whose lints are statically compiled in from `pina_lints` — then publishes the crates. `pina lint` runs the driver bundled next to the CLI. The driver cannot be cross-compiled (`rustc-dev` ships compiler libraries only for the toolchain's own host), so targets without a matching runner ship CLI-only archives; on those platforms `pina lint` fails with guidance toward the prebuilt channels or `PINA_LINT_DRIVER_PATH`.
 
 `crates/pina_cli/lints.json` (schema version 3) is the catalog of lint names and default levels used to validate the `[lints]` configuration in `pina.toml`. A test in `pina_lints` keeps the catalog in sync with the registered lints.
 
@@ -159,7 +155,7 @@ After attestation, the publish job downloads those same archives and fills the p
 - Windows arm64 and x64
 - FreeBSD x64
 
-The same trusted-publishing workflow also publishes `@pina-rs/codama-nodes` and `@pina-rs/skill`. Dry-run package inspection verifies the CLI launchers, native binaries, Codama CommonJS/ESM/type entrypoints, and skill runtime files before any registry write.
+The same trusted-publishing workflow also publishes `@pina-rs/codama-nodes`, `@pina-rs/codama-renderer-cpi`, `@pina-rs/codama-renderer-cli`, and `@pina-rs/skill`. Dry-run package inspection verifies the CLI launchers, native binaries, Codama CommonJS/ESM/type entrypoints, and skill runtime files before any registry write.
 
 ## Release workflow
 

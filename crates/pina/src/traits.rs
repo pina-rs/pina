@@ -503,8 +503,7 @@ pub trait PinaValidate {
 ///
 /// <!-- {=pinaValidationChainSnippet|trim|linePrefix:"/// ":true} -->
 /// Validation methods are intentionally chainable: `account.assert_signer()?.assert_writable()?.assert_owner(&program_id)?`.<!-- {/pinaValidationChainSnippet} -->
-/// <!-- {=pinaMdtManagedDocNote|trim|linePrefix:"/// ":true} -->
-/// This section is synchronized by `mdt` from `api-docs.t.md`.<!-- {/pinaMdtManagedDocNote} -->
+///
 /// # Examples
 ///
 /// ```ignore

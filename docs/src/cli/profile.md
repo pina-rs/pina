@@ -123,7 +123,7 @@ Mollusk records traces only when its `register-tracing` feature is enabled, so d
 
 ```toml
 [dev-dependencies]
-mollusk-svm = { version = "0.15", features = ["register-tracing"] }
+mollusk-svm = { version = "0.16", features = ["register-tracing"] }
 ```
 
 Tests must load the program by name (for example `Mollusk::new(&program_id, "my_program")`), so the run can point `SBF_OUT_DIR` at the traced build. A copy of the program in `tests/fixtures/` takes precedence over `SBF_OUT_DIR` and is reported as traces from another build. When no trace is recorded, the error shows the exact dependency line for the program's manifest.

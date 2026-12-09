@@ -1,10 +1,5 @@
-//! Codama renderer that generates standalone clap-based CLI crates.
-//!
-//! The renderer consumes a Codama root node and
-//! emits a complete Rust binary crate: one clap subcommand per instruction,
-//! typed flags for instruction arguments, PDA derivation for defaulted
-//! accounts, a `fetch` command per state account, and shared RPC, keypair, and
-//! send/simulate plumbing.
+//! <!-- {=cratePinaCliRendererOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_cli_renderer` renders standalone clap-based Rust CLI applications from Codama JSON IDLs. Each generated binary exposes typed subcommands for every instruction (including automatic PDA derivation and computed CU budgets), `fetch` commands for every account type, Transaction v1 submission by default, and structured byte-input loaders (`@file`, `base64:`, `hex:` / `0x`, base58).<!-- {/cratePinaCliRendererOverview} -->
 
 #![allow(missing_docs)]
 mod emit;

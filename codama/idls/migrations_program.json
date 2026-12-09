@@ -8,6 +8,10 @@
 		"publicKey": "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
 		"version": "0.0.0",
 		"docs": [
+			"End-to-end reference for Pina's framework-managed ABI migrations across",
+			"fixed accounts, compact accounts, manual-handler migrations, versioned",
+			"instructions, and versioned events.",
+			"",
 			"Instruction discriminator.",
 			"",
 			"The reserved `Migrate` instruction's ladder is derived from the manifest:",

@@ -9,7 +9,7 @@ import 'commands/commands.dart';
 CommandRunner<void> buildRunner() {
   return CommandRunner<void>(
       'migrations-program-cli',
-      "Instruction discriminator.\n\nThe reserved `Migrate` instruction's ladder is derived from the manifest:\none optional slot per enveloped account contract, in identity-sorted\norder — `[payer, systemProgram, state, manualState, compactState]` — the\nsame order generated clients compose. An explicit `migrations(State, ...)`\nlist remains available when a program needs several same-contract slots in\none sweep under a shared lamport budget.",
+      "End-to-end reference for Pina's framework-managed ABI migrations across\nfixed accounts, compact accounts, manual-handler migrations, versioned\ninstructions, and versioned events.\n\nInstruction discriminator.\n\nThe reserved `Migrate` instruction's ladder is derived from the manifest:\none optional slot per enveloped account contract, in identity-sorted\norder — `[payer, systemProgram, state, manualState, compactState]` — the\nsame order generated clients compose. An explicit `migrations(State, ...)`\nlist remains available when a program needs several same-contract slots in\none sweep under a shared lamport budget.",
     )
     ..argParser.addOption(
       'url',

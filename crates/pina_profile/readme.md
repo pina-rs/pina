@@ -8,9 +8,11 @@
 	>
 </p>
 
-Static CU (Compute Unit) profiler for Solana SBF programs.
+<!-- {=cratePinaProfileOverview} -->
 
-Analyzes compiled `.so` ELF binaries to estimate per-function compute unit costs without requiring a running validator.
+`pina_profile` provides static and trace-driven compute-unit profiling for compiled Solana SBF `.so` binaries: per-function static CU estimation from decoded SBF opcodes and syscalls, saved-baseline regression comparison (`pina profile compare`), DWARF line-table attribution from Mollusk register traces (`pina profile trace`), folded flamegraph stacks, and logical-PC exports for external sBPF bytecode verifiers.
+
+<!-- {/cratePinaProfileOverview} -->
 
 <!-- {=crateReadmeBadgeRow:"pina_profile"} -->
 
@@ -27,38 +29,45 @@ Analyzes compiled `.so` ELF binaries to estimate per-function compute unit costs
 ## Usage
 
 ```sh
+# Static SBF bytecode analysis
 pina profile target/deploy/my_program.so
 pina profile target/deploy/my_program.so --json
 pina profile target/deploy/my_program.so --output report.json
+
+# Saved-baseline regression comparison
+pina profile compare target/deploy/my_program.so --baseline ./cu-baseline.json
+
+# DWARF line-table + Mollusk register-trace profiling
+pina profile trace
+pina profile trace --filter increment --instruction increment
+pina profile trace --folded > stacks.folded
+pina profile trace --export-pcs ./target/pina/trace/pcs
 ```
 
-## How it works
+## Static profiling and baseline comparison
 
-Solana's SBF instruction set has deterministic CU costs. This tool:
+Solana's SBF instruction set has deterministic per-opcode CU costs. The static profiler:
 
-1. Parses the ELF binary to extract `.text` sections
-2. Decodes each 8-byte SBF instruction's opcode
-3. Estimates CU cost using an opcode-aware cost model:
-   - Regular instructions (ALU, memory, branch): 1 CU each
-   - Syscall instructions (`call imm` with src_reg=0): 100 CU each
-4. Outputs a summary (text or JSON) with per-function breakdowns
+1. Parses the ELF binary to extract `.text` sections.
+2. Decodes each 8-byte SBF instruction's opcode.
+3. Estimates CU cost using an opcode-aware cost model (1 CU per regular ALU/memory/branch instruction, 100 CU per syscall).
+4. Outputs per-function breakdowns in text or JSON, or compares against a saved `Baseline` document via `pina profile compare` with configurable regression thresholds.
 
-Function names are demangled without the legacy `::h<hash>` suffix, so a function keeps its name across rebuilds. The stripped copy `cargo build-sbf --sbf-out-dir` publishes keeps only exported symbols, so the profiler borrows the full symbol table from the unstripped linker output under `<target>/sbpfv3-solana-solana/release/` (or the older `sbpf-solana-solana` and `sbf-solana-solana` triples) when its `.text` is byte-identical, and otherwise falls back to the exported `.dynsym` entries.
+Function names are demangled without the legacy `::h<hash>` suffix so symbols stay stable across rebuilds. For stripped deploy artifacts (`target/deploy/<lib>.so`), `pina_profile` recovers full symbols from the unstripped intermediate under `<target>/sbpfv3-solana-solana/release/` (or `sbpf-solana-solana` / `sbf-solana-solana`) whenever `.text` is byte-identical.
 
-## Trace-driven profiles
+## Trace-driven profiles and verifier exports
 
-`pina profile trace` uses the dynamic half of this crate. Mollusk's `register-tracing` feature records one register set per executed SBF instruction, and each instruction costs exactly 1 CU:
+`pina profile trace` executes the dynamic half of this crate. Mollusk's `register-tracing` feature records one register snapshot per executed SBF instruction (1 CU each):
 
-- `trace` reads the `.regs`/`.insns` files Mollusk writes to `SBF_TRACE_DIR`.
-- `dwarf` maps a program counter to its function (symbol table, demangled) and to the inlined frames and source line DWARF records for it.
-- `trace_report` rebuilds call stacks from `call`, `callx`, and `exit`, names syscalls from their murmur3 call keys (`syscalls`), reads the instruction discriminator through the SIMD-0321 `r2` pointer, and aggregates executed instructions per line, function, and stack.
-- `trace_output` renders the report as text, versioned JSON, or folded stacks.
+- `trace` reads the `.regs` / `.insns` files Mollusk writes to `SBF_TRACE_DIR`.
+- `dwarf` maps program counters to demangled functions, inlined frames, and source lines via DWARF line tables.
+- `trace_report` reconstructs call stacks from `call`/`callx`/`exit`, resolves murmur3 syscall keys (`syscalls`), reads instruction discriminators via SIMD-0321 `r2`, and aggregates executed instructions by line, function, and stack.
+- `trace_output` renders text, versioned JSON, folded flamegraph stacks (`--folded`), self-contained interactive HTML icicle reports, and logical-PC exports (`--export-pcs`) for external sBPF bytecode verifiers.
 
-Syscall charges are made separately by the runtime and are not part of a trace, so syscalls are reported as invocation counts at their call sites.
+Runtime syscall charges are reported as invocation counts at their call sites rather than added to the executed instruction total.
 
 ## Static profile limitations
 
-- **Static analysis only** — does not account for runtime branching or loops
-- **Flat syscall cost** — all syscalls estimated at 100 CU regardless of actual cost
-- **Best-effort symbol resolution** — a stripped binary without its unstripped intermediate reports only its exported symbols (usually `entrypoint`)
-- **No path analysis** — CU is the sum of all instructions, not worst-case path
+- **Static analysis only** — does not model runtime branching or loop counts (use `pina profile trace` for dynamic execution).
+- **Flat syscall estimate** — estimates 100 CU per static syscall regardless of actual runtime cost.
+- **Best-effort symbol recovery** — a stripped binary without its unstripped intermediate reports only exported `.dynsym` entries.

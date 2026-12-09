@@ -22,8 +22,8 @@ This section captures the durable architectural decisions behind Pina's public m
 | [ADR 0007](./0007-first-class-versioned-abi.md)          | Proposed | Make migrations a generated, on-demand, versioned ABI compatibility boundary.                                                                                           |
 | [ADR 0008](./0008-migration-ux-and-legacy-adoption.md)   | Proposed | Reserve a migration instruction, add client migrate-first flow, and support adopting migrations on already-launched programs.                                           |
 | [ADR 0009](./0009-abi-document-versioning.md)            | Accepted | Give `pina_abi` its own release line, pin a committed `abiVersion` to it, reset the document to stored facts, and publish generated JSON Schemas.                       |
-| [ADR 0010](./0010-lean-entrypoint-strategy.md)           | Accepted | Bound the entrypoint account array per program and keep pinocchio as a library; ADR 0011 proposes revisiting its rejection of a dispatcher.                             |
-| [ADR 0011](./0011-dispatch-first-entrypoint.md)          | Proposed | Dispatch on the SIMD-0321 instruction-data pointer before reading accounts, parse only the routed instruction's accounts, and re-verify stored-bump PDAs with `sha256`. |
+| [ADR 0010](./0010-lean-entrypoint-strategy.md)           | Accepted | Bound the legacy entrypoint account array per program and keep pinocchio as a library; ADR 0011 supersedes its rejection of a dispatcher.                               |
+| [ADR 0011](./0011-dispatch-first-entrypoint.md)          | Accepted | Dispatch on the SIMD-0321 instruction-data pointer before reading accounts, parse only the routed instruction's accounts, and re-verify stored-bump PDAs with `sha256`. |
 | [ADR 0012](./0012-process-wire-facts.md)                 | Accepted | Judge instruction account slots on wire facts only; `defaultValue` and `pda` client hints never block a version.                                                        |
 
 ## How to use this section

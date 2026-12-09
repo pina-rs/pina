@@ -1,3 +1,6 @@
+//! <!-- {=cratePinaCodamaRendererOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_codama_renderer` renders off-chain Rust client crates from Codama JSON IDLs using Pina's discriminator-first, PinaPod-validated layouts for both fixed and compact accounts, versioned migration envelopes, PDA seed helpers, and recorded compute-unit limits.<!-- {/cratePinaCodamaRendererOverview} -->
+
 #![allow(missing_docs)]
 pub mod compute_units;
 mod error;

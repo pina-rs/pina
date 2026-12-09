@@ -67,7 +67,7 @@ Historical events are immutable, so Pina versions events instead of migrating th
 
 <!-- {=pinaCloseAccountGuidance} -->
 
-Closing guidance under Pinocchio 0.11:
+Closing accounts safely:
 
 - `close_with_recipient(&ID, recipient)` verifies that `ID` owns the account, transfers its lamports, and closes the account handle. It does not zero or resize account data.
 - When stale bytes must be invalidated, use `close_account_zeroed(&ID, recipient)` or `CloseAccountZeroed { account, recipient, program_id: &ID }.invoke()`. When the close must stay separate, clear the whole data buffer with `account.try_borrow_mut()?.fill(0);` before `close_with_recipient(&ID, recipient)`.
@@ -81,23 +81,25 @@ Closing guidance under Pinocchio 0.11:
 
 - **Always call `assert_signer()`** before trusting authority accounts
 - **Use Pina's token loaders directly** because they delegate canonical owner and layout validation to the corresponding checked upstream parser before returning typed state
-- **Use `as_associated_token_account()`** when reading a canonical ATA because it validates the runtime owner, derived address, stored current authority, and stored mint together; enforce state, delegate, close-authority, and extension policy separately
+- **Use `as_associated_token_account()`** when reading a canonical ATA because it validates the runtime owner, derived address, stored current authority, and stored mint together; enforce state, delegate, close-authority, and extension policy (`assert_no_extensions()` / `assert_extensions_allowed()`) separately
 - **Skip `assert_associated_token_address()` when the same account feeds an `associated_token_account::instructions::Create` or `CreateIdempotent` CPI**, because that program derives the identical seeds and returns `InvalidSeeds` on a mismatch; reserve the assertion for validation-only paths that never reach an ATA instruction
 - **Create accounts through the typed creation builders**, which reject targets whose storage is not zeroed with `AccountAlreadyInitialized`
 - **Use `invoke_with` or `invoke_signed_with`** when fixed-account creation must establish nonzero values before final PinaPod validation
 - **Use `invoke_with_bump` or `invoke_signed_with_bump` when the account stores its own bump**, and store the bump they pass to the initializer; a stored bump that does not derive the account's address makes every later `load_pda` fail with `InvalidSeeds`
 - **Use generated `load_pda` or `load_pda_mut`** when a fixed stored-bump PDA handler needs a typed guard, so recursive content and the PDA address are validated once
 - **Use generated `with_stored_bump_pda`** when a compact stored-bump PDA handler needs a compact view and the address is already established, so the layout and stored-bump PDA address are validated during the same borrow
-- **Use generated `load_checked_pda` / `load_checked_pda_mut` instead of `load_pda*`, or `with_checked_pda` instead of `with_stored_bump_pda`,** when an untrusted caller chooses which account the handler loads; they search for the canonical bump and so reject a shadow account created at a noncanonical bump, which a stored-bump check alone cannot detect
+- **Use generated `load_checked_pda` / `load_checked_pda_mut` instead of `load_pda*`, or `with_checked_pda` instead of `with_stored_bump_pda`,** when an untrusted caller chooses which account the handler loads; they search for the canonical bump and reject any shadow account created at a noncanonical bump
 - **Validate dynamic program accounts** with Pina's `assert_program()` before explicitly unverified CPI invocations; static and self-verifying CPI APIs need no redundant assertion
 - **Use `as_account::<T>()` or `as_account_mut::<T>()`** when a handler needs fixed-account fields; these guard-backed loaders check the owner, discriminator, exact size, and nested values
 - **Reserve `assert_type::<T>()` for validation-only paths** that do not need typed fields, and never treat it as proof for a later raw cast
 - **Use `send_owned(&ID, amount, recipient)`** for direct lamport debits; it verifies that the program owns the sender before mutation
 - **Use `close_account_zeroed(&ID, recipient)` or `CloseAccountZeroed { account, recipient, program_id: &ID }.invoke()`** when stale account bytes must be invalidated before close; when the close must stay separate, clear the whole buffer with `account.try_borrow_mut()?.fill(0);` before `close_with_recipient(&ID, recipient)`
+- **Pair every `Instructions`-sysvar authorization check with `pina::introspection::assert_top_level_instruction()`** so nested CPIs cannot spoof companion instructions
 - **Use `CreateProgramAccount` or `CreateCompactProgramAccount` for canonical PDA creation**; their explicit-bump variants also reject noncanonical bumps without separate seed assertions
 - **Reserve `CreateProgramAccountWithUncheckedBump` for seed namespaces that already bind uniqueness**; it checks the supplied bump derives the account's address but does not prove it canonical
 - **Keep `assert_seeds()` / `assert_canonical_bump()` for validation-only paths** that are not immediately followed by a checked creation builder
 - **Give each account type its own seed namespace** so PDAs cannot collide across account types
+- **Never close stateful post-quantum accounts** (Winternitz/XMSS): enforce monotonicity with `assert_monotonic_leaf` and guard against replay with `assert_stateful_account_non_closable`
 
 <!-- {/pinaSecurityBestPractices} -->
 

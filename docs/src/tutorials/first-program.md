@@ -1,19 +1,13 @@
 # Your First Program
 
-<br>
-
 This tutorial walks through building a minimal Solana program from scratch using Pina. By the end you will have a working on-chain program that logs a greeting, complete with tests.
 
 ## Prerequisites
-
-<br>
 
 - A working development environment (see [Getting Started](../getting-started.md)).
 - Basic familiarity with Rust and the Solana account model.
 
 ## Project setup
-
-<br>
 
 The quickest start is `pina init hello_solana_program`, which writes everything below plus tests, a pinned toolchain, and client configuration. To see each piece, create the crate by hand instead:
 
@@ -40,8 +34,6 @@ The `bpf-entrypoint` feature gates the on-chain entrypoint so that test builds d
 
 ## Step 1: Declare a program ID
 
-<br>
-
 Every Solana program has a unique address. `declare_id!` parses a base58 string into a constant `ID` of type `Address`:
 
 ```rust
@@ -67,8 +59,6 @@ extern crate std;
 
 ## Step 2: Define an instruction discriminator
 
-<br>
-
 Pina programs use discriminator enums to identify instruction variants. The `#[discriminator]` macro generates `TryFrom<u8>` and the framework's `IntoDiscriminator` trait:
 
 ```rust
@@ -82,8 +72,6 @@ The numeric value (`0`) becomes the first byte of the serialized instruction dat
 
 ## Step 3: Define instruction data
 
-<br>
-
 The `#[instruction]` macro creates a native PinaPod schema whose first field is an auto-injected discriminator byte. Tests initialize caller-owned zeroed storage and configure the generated `HelloInstructionDataZc` view:
 
 ```rust
@@ -94,8 +82,6 @@ pub struct HelloInstructionData {}
 This instruction has no extra payload -- it only needs the discriminator byte to be identified.
 
 ## Step 4: Define an accounts struct
-
-<br>
 
 `#[derive(Accounts)]` generates a `TryFromAccountInfos` implementation that maps positional accounts from the transaction into named fields:
 
@@ -109,8 +95,6 @@ pub struct HelloAccounts<'a> {
 If a transaction supplies fewer accounts than the struct declares, `TryFrom` returns `ProgramError::NotEnoughAccountKeys`.
 
 ## Step 5: Implement the processor
-
-<br>
 
 The `ProcessAccountInfos` trait defines the `process` method that contains your instruction logic:
 
@@ -129,15 +113,11 @@ impl<'a> ProcessAccountInfos<'a> for HelloAccounts<'a> {
 
 ## Step 6: Wire up the entrypoint
 
-<br>
-
 The entrypoint module is gated behind `bpf-entrypoint` so it only compiles for on-chain builds:
 
 ```rust
 #[cfg(feature = "bpf-entrypoint")]
 pub mod entrypoint {
-	use pina::*;
-
 	use super::*;
 
 	nostd_entrypoint!(process_instruction);
@@ -161,9 +141,10 @@ pub mod entrypoint {
 
 `nostd_entrypoint!` wires up the BPF entrypoint, a minimal panic handler, and a no-allocation stub. `parse_instruction` reads the discriminator byte, verifies the program ID matches, and returns the typed enum variant.
 
-## The complete program
+> [!TIP]
+> As your program grows, switch to `#[discriminator(entrypoint)]` with `dispatch_entrypoint!(HelloInstruction);`. It generates the router automatically and dispatches on the instruction discriminator before walking accounts, cutting both deployed binary size and compute units.
 
-<br>
+## The complete program
 
 Putting it all together (this matches `examples/hello_solana_program/src/lib.rs` in the repository):
 
@@ -206,8 +187,6 @@ impl<'a> ProcessAccountInfos<'a> for HelloAccounts<'a> {
 
 #[cfg(feature = "bpf-entrypoint")]
 pub mod entrypoint {
-	use pina::*;
-
 	use super::*;
 
 	nostd_entrypoint!(process_instruction);
@@ -231,21 +210,17 @@ pub mod entrypoint {
 
 ## Building for SBF
 
-<br>
-
 Compile the program for the Solana SBF target with the Agave CLI's `cargo-build-sbf` 4.4 or newer, which provides the SBF toolchain and linker. The `--arch v3` flag requests SBPF v3 even when an older driver would default to v0:
 
 ```bash
 pina build
 # or, without the IDL refresh:
-cargo build-sbf --arch v3 --sbf-out-dir target/deploy -F bpf-entrypoint
+cargo build-sbf --arch v3 --sbf-out-dir target/deploy -F bpf-entrypoint --lto
 ```
 
 `pina build` also enables fat LTO for a `cdylib`-only crate and writes the program's IDL next to the artifact.
 
 ## Writing tests
-
-<br>
 
 Tests run against the native Rust library (without `bpf-entrypoint`). You can verify discriminator values, instruction serialization, and program ID validity without needing a full Solana validator:
 
@@ -284,13 +259,11 @@ mod tests {
 }
 ```
 
-For full integration tests that simulate the Solana runtime, add `mollusk-svm` as a dev-dependency and use its transaction builder to invoke your program's `process_instruction` function.
+Run both host unit tests and compiled-SBF runtime tests with `pina test`. For unit-level Solana VM simulation, use `mollusk-svm`; for transaction-level integration tests against the compiled `.so`, use `pina_test` (Surfpool).
 
 ## Next steps
 
-<br>
-
 - Add on-chain state with `#[account]` -- see the `counter_program` example.
-- Handle multiple instructions by adding more variants to your discriminator enum.
+- Handle multiple instructions by adding more variants to your discriminator enum and switching to `#[discriminator(entrypoint)]` + `dispatch_entrypoint!`.
 - Add PDA-based accounts with canonical `CreateProgramAccount`; use `invoke_with_bump` when the account stores its bump.
 - Follow the [Token Escrow Tutorial](./token-escrow.md) for a production-shaped exercise with token transfers and CPI, then apply the [Production Readiness](../production-readiness.md) gate before deployment.

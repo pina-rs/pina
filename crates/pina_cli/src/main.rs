@@ -56,7 +56,7 @@ where
 }
 
 /// Fast-path trivial invocations (`--version`, `-V`, `docs [topic]`) before
-/// constructing the full 25-subcommand Clap command tree.
+/// constructing the full Clap command tree.
 fn try_fast_path() -> bool {
 	match match_fast_action(std::env::args_os()) {
 		Some(FastAction::Version) => {

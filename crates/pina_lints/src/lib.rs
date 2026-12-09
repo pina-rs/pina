@@ -1,23 +1,15 @@
-//! Pina's official security lints.
-//!
-//! This crate is Pina's self-contained replacement for the Dylint lint setup:
-//! every security, performance, and IDL lint that Pina ships lives here, is
-//! importable from one place, and is registered by a single
-//! [`register_all_lints`] entry point.
+//! <!-- {=cratePinaLintsOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_lints` implements Pina's 27 compiler security lints and the `pina_lint_driver` binary executed by `pina lint`. The driver links the complete catalog directly into one rustc wrapper so programs are audited at compile time for missing signer/owner checks, unsafe account closes, borrow-guard leaks across CPIs, unverified program/sysvar handles, post-quantum replay hazards, and IDL-extraction pitfalls.<!-- {/cratePinaLintsOverview} -->
 //!
 //! # Structure
 //!
-//! The crate mirrors the Dylint library structure:
-//!
-//! - Each lint lives in its own module under [`lints`] and declares itself with
-//!   the Dylint-style [`declare_late_lint!`] or [`declare_pre_expansion_lint!`]
-//!   macros.
-//! - Unlike Dylint, the lints are compiled into the crate instead of being
-//!   distributed as separate cdylib packages. The crate still builds as a
-//!   cdylib and exports the Dylint-compatible `register_lints` symbol, so any
-//!   Dylint driver can load it as a single "pina" library.
+//! - Each lint lives in its own module under [`lints`], declares itself with
+//!   [`declare_late_lint!`] or [`declare_pre_expansion_lint!`], and is
+//!   registered centrally by [`register_all_lints`].
+//! - The crate builds as both a library and a `cdylib` exporting
+//!   `register_lints`.
 //! - The bundled `pina_lint_driver` binary is a `rustc` wrapper that registers
-//!   every lint in this crate without dynamic loading, so `pina lint` needs no
+//!   every lint statically without dynamic loading, so `pina lint` needs no
 //!   external lint tooling.
 //!
 //! # Importing lints
@@ -28,16 +20,15 @@
 //! use pina_lints::lints::require_consistent_token_program;
 //! ```
 //!
-//! The full catalog is available through [`LINTS`] for tooling that wants to
-//! validate lint names or default levels.
+//! The full catalog is available through [`LINTS`] and [`LINT_NAMES`] for
+//! tooling that validates lint names or default levels.
 //!
 //! # Configuration
 //!
 //! Lint levels are configured in the project's `pina.toml` under the `[lints]`
 //! table. The Pina CLI reads that table and passes the result to
-//! `pina_lint_driver` through the `PINA_LINT_LEVELS` environment variable; the
-//! driver forwards the levels to `rustc` as `--allow`, `--warn`, or `--deny`
-//! arguments.
+//! `pina_lint_driver` through `PINA_LINT_LEVELS`; the driver forwards the
+//! levels to `rustc` as `--allow`, `--warn`, or `--deny` arguments.
 
 // The lint passes and driver link against the Rust compiler's unstable
 // `rustc_private` crates. Enabling that requires nightly features, so the

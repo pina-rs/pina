@@ -61,6 +61,6 @@ Cost model:
 Setup:
   Enable tracing in the program's Cargo.toml:
     [dev-dependencies]
-    mollusk-svm = { version = "0.15", features = ["register-tracing"] }
+    mollusk-svm = { version = "0.16", features = ["register-tracing"] }
 
 ----- stderr -----

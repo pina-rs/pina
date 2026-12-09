@@ -1,6 +1,6 @@
 # Pina CLI
 
-The `pina` command scaffolds programs, extracts Codama IDLs, renders clients, reads bundled reference material, profiles compiled SBF binaries, and plans explicit deployments. It is designed for both interactive use and scripted or agent-driven discovery.
+The `pina` command scaffolds programs, audits security invariants, manages ABI migrations, extracts Codama IDLs, renders clients and CLIs, profiles compiled SBF binaries, rehearses upgrades against live traffic, and plans explicit deployments. It is designed for both interactive development and offline, scriptable agent discovery.
 
 ## Install
 
@@ -29,96 +29,91 @@ The shortcut runs `cargo run -p pina_cli -- ...` against the checked-out source.
 
 ## Command map
 
-| Command                                | Purpose                                                        | Primary output                            |
-| -------------------------------------- | -------------------------------------------------------------- | ----------------------------------------- |
-| [`pina init`](./init.md)               | Create a project-aware program scaffold                        | Files plus next steps                     |
-| [`pina lint`](./lint.md)               | Run the official security lints via the lint driver            | Compiler diagnostics and optional fixes   |
-| [`pina locks`](./locks.md)             | Report write-lock hotspots and conflicting instructions        | Text or JSON                              |
-| [`pina map`](./map.md)                 | Chart instructions, account locks, and conflicts               | Self-contained HTML or JSON               |
-| [`pina spec`](./spec.md)               | Generate formal Spec Cards and verifier skeletons              | Markdown, Kani, qedoverlay, CVLR, or JSON |
-| [`pina build`](./build.md)             | Build SBF, optionally with deterministic verification inputs   | SBF, IDL, and optional build-record files |
-| [`pina verify`](./verify.md)           | Compare deployments and record verified source                 | Status or transaction                     |
-| [`pina generate`](./generate.md)       | Generate configured client ecosystems                          | Generated clients                         |
-| [`pina cpi`](./cpi.md)                 | Generate a standalone Pina CPI crate from an IDL               | Rust crate                                |
-| [`pina import`](./import.md)           | Import a foreign program's IDL as a CPI crate                  | Rust crate with provenance                |
-| [`pina test`](./test.md)               | Run native/Mollusk or SBF/Surfpool tests                       | Test runner output                        |
-| [`pina dev`](./dev.md)                 | Start an offline Surfpool watch/redeploy loop                  | Surfpool UI and logs                      |
-| [`pina idl`](./idl.md)                 | Extract a Codama root-node IDL                                 | JSON                                      |
-| [`pina docs`](./docs.md)               | List or render bundled terminal docs                           | Terminal text                             |
-| [`pina keys`](./keys.md)               | Inspect or explicitly change program identity                  | Text or JSON                              |
-| [`pina doctor`](./doctor.md)           | Diagnose project and toolchain readiness                       | Text or JSON                              |
-| [`pina tools`](./tools.md)             | Install and inspect Pina-managed external tools                | Text, JSON, or resolved path              |
-| [`pina explain`](./explain.md)         | Explain which account check failed in a transaction            | Text or JSON                              |
-| [`pina completions`](./completions.md) | Generate a shell completion script                             | Shell script                              |
-| [`pina profile`](./profile.md)         | Estimate SBF compute cost, or trace it per line from tests     | Text, JSON, folded stacks, or HTML        |
-| [`pina rehearse`](./rehearse.md)       | Replay real traffic against an upgrade before shipping it      | Text or JSON                              |
-| [`pina deploy`](./deploy.md)           | Plan and execute an explicit cluster deployment                | Plan or JSON                              |
-| [`pina generate`](./generate.md)       | Generate IDLs and Rust, CPI, JavaScript, Dart, and CLI clients | Generated directories                     |
+| Command                                | Purpose                                                                 | Primary output                                |
+| -------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------- |
+| [`pina init`](./init.md)               | Create a project-aware program scaffold                                 | Files plus next steps                         |
+| [`pina lint`](./lint.md)               | Run the 27-rule security lint catalog via `pina_lint_driver`            | Compiler diagnostics and optional fixes       |
+| [`pina locks`](./locks.md)             | Report write-lock hotspots and conflicting instructions                 | Text or JSON                                  |
+| [`pina map`](./map.md)                 | Chart instructions, account locks, and conflicts                        | Self-contained HTML or JSON                   |
+| [`pina spec`](./spec.md)               | Generate formal Spec Cards and verifier skeletons                       | Markdown, Kani, qedoverlay, CVLR, or JSON     |
+| [`pina build`](./build.md)             | Build SBF, optionally with air-gapped verifiable container builds       | SBF, IDL, and optional build-record files     |
+| [`pina migrations`](./migrations.md)   | Track schema versions, transitions, and cluster publication receipts    | Manifest, transition files, text, or JSON     |
+| [`pina abi`](./abi.md)                 | Print Draft 2020-12 JSON Schemas for `manifest` and `publications`      | JSON Schema                                   |
+| [`pina verify`](./verify.md)           | Compare deployments, audit build graphs, and anchor verified provenance | Status, JSON, or transaction                  |
+| [`pina generate`](./generate.md)       | Generate IDLs and Rust, Solana Kit, CPI, TS, Dart, and CLI clients      | Generated client directories                  |
+| [`pina cpi`](./cpi.md)                 | Generate a standalone `no_std` Pina CPI crate from an IDL               | Rust crate                                    |
+| [`pina import`](./import.md)           | Import a foreign program's IDL as a CPI crate with provenance           | Rust crate with provenance                    |
+| [`pina test`](./test.md)               | Run native/Mollusk or SBF/Surfpool tests and record CU budgets          | Test runner output and `compute-units.json`   |
+| [`pina dev`](./dev.md)                 | Start an offline Surfpool watch/redeploy loop                           | Surfpool UI and logs                          |
+| [`pina idl`](./idl.md)                 | Generate, fetch, diff, and publish canonical Codama IDLs                | JSON or transaction plan                      |
+| [`pina docs`](./docs.md)               | List or render bundled terminal reference docs                          | Terminal text                                 |
+| [`pina skill`](./skill.md)             | List, read (raw Markdown), or install the bundled Pina agent skill      | Raw Markdown or installed skill directory     |
+| [`pina snapshot`](./snapshot.md)       | Print or save a normalized JSON snapshot of the CLI surface             | JSON or `.monochange/cli-snapshots/pina.json` |
+| [`pina keys`](./keys.md)               | Inspect or explicitly change program identity                           | Text or JSON                                  |
+| [`pina doctor`](./doctor.md)           | Diagnose project and toolchain readiness                                | Text or JSON                                  |
+| [`pina tools`](./tools.md)             | Install and inspect Pina-managed external tools                         | Text, JSON, or resolved path                  |
+| [`pina explain`](./explain.md)         | Explain which account check failed in a transaction                     | Text or JSON                                  |
+| [`pina completions`](./completions.md) | Generate a shell completion script                                      | Shell script                                  |
+| [`pina profile`](./profile.md)         | Estimate SBF CU statically, compare baselines, or trace per line        | Text, JSON, folded stacks, HTML, or PCs       |
+| [`pina rehearse`](./rehearse.md)       | Replay real traffic against an upgrade before shipping it               | Text or JSON                                  |
+| [`pina deploy`](./deploy.md)           | Plan, buffer, deploy, or finalize an explicit cluster deployment        | Plan or JSON                                  |
 
 ## Discover the interface
 
-The help tree is intentionally self-describing:
+The help tree is intentionally self-describing, and every binary embeds the complete agent skill and reference docs:
 
 ```bash
 pina --help
-pina build --help
-pina verify --help
-pina verify check --help
-pina verify record --help
-pina verify submit --help
-pina verify status --help
-pina generate --help
-pina cpi --help
-pina idl --help
-pina docs --help
-pina init --help
-pina lint --help
-pina locks --help
-pina map --help
-pina spec --help
-pina keys --help
-pina doctor --help
-pina tools --help
-pina explain --help
-pina completions --help
-pina profile --help
-pina rehearse --help
-pina deploy --help
+pina skill                     # list all 6 bundled agent skill topics
+pina skill read pina           # read SKILL.md as raw Markdown offline
+pina docs                      # list bundled terminal reference topics
+pina <command> --help          # inspect inputs, outputs, exit codes, and --json
+pina verify --help             # inspect all verification subcommands
+pina migrations --help         # inspect all migration subcommands
+pina abi --help                # inspect ABI schema subcommands
 ```
 
-Long help includes the input contract, output behavior, defaults, and copyable examples. Run `pina docs` with no topic to discover the bundled architecture references.
+Long help includes the input contract, output behavior, defaults, and copyable examples.
 
 ## Streams and exit codes
 
-| Command           | stdout                            | stderr                                                  |
-| ----------------- | --------------------------------- | ------------------------------------------------------- |
-| `idl`             | JSON when `--output` is omitted   | Progress, extraction counts, errors                     |
-| `docs`            | Topic index or rendered Markdown  | Errors                                                  |
-| `init`            | Created path and next steps       | Errors                                                  |
-| `lint`            | Completion summary                | Cargo progress and lint diagnostics                     |
-| `locks`           | Lock report or JSON               | Errors and denied hotspots                              |
-| `map`             | Written HTML path, or JSON        | Progress and errors                                     |
-| `spec`            | Rendered spec, or written path    | Progress (with `--output`) and errors                   |
-| `build`           | Published artifact summary        | Cargo output and errors                                 |
-| `verify check`    | Matching hash                     | Mismatch hashes and errors                              |
-| `verify record`   | Upstream streamed progress        | Upstream diagnostics and errors                         |
-| `generate`        | IDL and client summary            | Renderer output and errors                              |
-| `cpi`             | Generated crate summary           | Conversion and renderer errors                          |
-| `test`            | Child test-runner output          | Build output and errors                                 |
-| `dev`             | Surfpool UI and logs              | Build output and errors                                 |
-| `keys`            | Identity report or change summary | Errors                                                  |
-| `doctor`          | Diagnostic report                 | Errors                                                  |
-| `tools`           | Install summary, status, or path  | PATH fallback warnings and errors                       |
-| `explain`         | Explanation report                | Errors                                                  |
-| `completions`     | Completion script                 | Errors                                                  |
-| `profile`         | Report when `--output` is omitted | Errors; `trace` adds build and test output and warnings |
-| `rehearse`        | Rehearsal report (text or JSON)   | Progress and errors                                     |
-| `deploy`          | Plan, rehearsal, and completion   | Confirmation, progress, errors                          |
-| `codama generate` | Completion summary                | Errors and renderer failures                            |
+| Command          | stdout                                         | stderr                                                  |
+| ---------------- | ---------------------------------------------- | ------------------------------------------------------- |
+| `idl`            | JSON (`generate`/`fetch`) or diff/plan summary | Progress, extraction counts, errors                     |
+| `docs`           | Topic index or rendered Markdown               | Errors                                                  |
+| `skill`          | Topic index, raw Markdown, or install summary  | Errors                                                  |
+| `snapshot`       | Normalized CLI surface JSON                    | Errors                                                  |
+| `init`           | Created path and next steps                    | Errors                                                  |
+| `lint`           | Completion summary or `--explain` / `--json`   | Cargo progress and lint diagnostics                     |
+| `locks`          | Lock report or JSON                            | Errors and denied hotspots                              |
+| `map`            | Written HTML path, or JSON                     | Progress and errors                                     |
+| `spec`           | Rendered spec, or written path                 | Progress (with `--output`) and errors                   |
+| `build`          | Published artifact summary                     | Cargo output and errors                                 |
+| `migrations`     | Migration summary, status, inspect, or JSON    | Prompts, progress, and errors                           |
+| `abi schema`     | Draft 2020-12 JSON Schema                      | Errors                                                  |
+| `verify`         | Verification result, JSON, or exported plan    | Mismatch diagnostics, progress, and errors              |
+| `generate`       | IDL and client summary                         | Renderer output and errors                              |
+| `cpi` / `import` | Generated crate summary                        | Conversion and renderer errors                          |
+| `test`           | Child test-runner output                       | Build output and errors                                 |
+| `dev`            | Surfpool UI and logs                           | Build output and errors                                 |
+| `keys`           | Identity report or change summary              | Errors                                                  |
+| `doctor`         | Diagnostic report                              | Errors                                                  |
+| `tools`          | Install summary, status, or path               | PATH fallback warnings and errors                       |
+| `explain`        | Explanation report                             | Errors                                                  |
+| `completions`    | Completion script                              | Errors                                                  |
+| `profile`        | Report when `--output` is omitted              | Errors; `trace` adds build and test output and warnings |
+| `rehearse`       | Rehearsal report (text or JSON)                | Progress and errors                                     |
+| `deploy`         | Plan, rehearsal, and completion                | Confirmation, progress, errors                          |
 
-Successful commands exit with code `0`. Operational failures exit with code `1`. Completed comparisons that find a difference exit with code `2`: verification hash mismatches, `profile compare` regressions, and `rehearse` behaviour changes. `rehearse` exits with code `3` when it could compare no transaction. `deploy --rehearse` stops before sending anything with the same codes: `2` for behaviour changes, and `3` when nothing was compared or the program is not deployed yet. Invalid command-line syntax is rejected by Clap with a non-zero usage error before an operation begins.
+Exit code conventions:
 
-For reliable automation, capture stdout only when the command documents it as machine-readable. See [Automation and Agent Usage](./automation.md) for a compact discovery protocol.
+- `0`: command succeeded (and any comparison matched with no regressions or drift).
+- `1`: operational error (I/O, RPC failure, invalid configuration, build/test failure).
+- `2`: completed comparison detected a difference or regression — hash mismatch in `verify check` / `verify record` / `verify program`, IDL divergence in `idl diff`, CU regression in `profile compare`, or behavior change in `rehearse` / `deploy --rehearse`.
+- `3`: inconclusive comparison — `verify program` found no matching provenance (`unverified`), or `rehearse` / `deploy --rehearse` had no comparable transactions (including a first deployment).
+- Invalid command-line syntax is rejected by Clap with a non-zero usage error before execution begins.
+
+For reliable automation, capture stdout only when the command documents it as machine-readable. See [Automation and Agent Usage](./automation.md) for a complete agent discovery and scripting protocol.
 
 ## Path behavior
 
@@ -126,14 +121,20 @@ Relative paths are resolved from the process working directory. Project-aware co
 
 ## Environment
 
-Project-aware commands read `pina.toml` and respect standard Cargo variables such as `CARGO_TARGET_DIR` and `CARGO`. The CLI also reads these Pina-specific optional environment variables:
+Project-aware commands read `pina.toml` and respect standard Cargo variables such as `CARGO_TARGET_DIR` and `CARGO`. The CLI also reads these Pina-specific environment variables:
 
-| Variable                  | Used by                                                        | Meaning                                                                   |
-| ------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `PINA_TEMPLATES_DIR`      | `pina docs`                                                    | Directory containing custom `<topic>.t.md` files                          |
-| `PINA_SURFPOOL`           | `pina test`, `pina dev`, `pina rehearse`, `pina doctor/tools`  | Surfpool executable override (checked before managed cache and `PATH`)    |
-| `PINA_SURFPOOL_CACHE_DIR` | `pina tools`, `pina test`, `pina dev`, `pina rehearse`, doctor | Managed cache root for pinned Surfpool binaries installed by `pina tools` |
+| Variable                  | Used by                                                        | Meaning                                                                    |
+| ------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `PINA_TEMPLATES_DIR`      | `pina docs`                                                    | Directory containing custom `<topic>.t.md` files                           |
+| `PINA_SURFPOOL`           | `pina test`, `pina dev`, `pina rehearse`, `pina doctor/tools`  | Surfpool executable override (checked before managed cache and `PATH`)     |
+| `PINA_SURFPOOL_CACHE_DIR` | `pina tools`, `pina test`, `pina dev`, `pina rehearse`, doctor | Managed cache root for pinned Surfpool binaries installed by `pina tools`  |
+| `PINA_LINT_NO_DEPS`       | `pina_lint_driver` (`pina lint`)                               | Restrict security linting to workspace crates (skip dependency crates)     |
+| `PINA_LINT_LEVELS`        | `pina_lint_driver` (`pina lint`)                               | Forwarded `[lints]` table overrides from `pina.toml`                       |
+| `PINA_LINT_ONLY`          | `pina_lint_driver`                                             | Restrict a direct driver invocation to a single lint                       |
+| `PINA_LINT_LIST`          | `pina_lint_driver`                                             | Print the compiled lint catalog instead of compiling                       |
+| `PINA_CU_RECORD_FILE`     | `pina test --record-compute-units` / `pina_test`               | JSONL file path where `pina_test` appends simulated instruction CU samples |
+| `PINA_CU_PROGRAM`         | `pina test --record-compute-units` / `pina_test`               | Program name tagged onto recorded compute-unit samples                     |
 
 No configuration file is required for an unambiguous Cargo package. `pina init` creates a small `pina.toml` so every tool and agent discovers the same program and client choices.
 
-Agents that maintain Pina projects can install the companion [`@pina-rs/skill`](../agent-skill.md) package.
+Coding agents can read the bundled skill offline with `pina skill read pina` or install it via [`pina skill install`](./skill.md) / [`@pina-rs/skill`](../agent-skill.md).

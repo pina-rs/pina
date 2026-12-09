@@ -46,7 +46,7 @@ install:all
 
 See `pina init --help` for options like `--path` and `--force`. The [CLI reference](./cli/index.md) documents every command, output contract, and automation workflow.
 
-For agent-assisted project work, install the [Pina skill](./agent-skill.md).
+For agent-assisted project work, read or install the bundled [agent skill](./agent-skill.md) directly with `pina skill` (or install `@pina-rs/skill`).
 
 pnpm is pinned by the root `package.json` `packageManager` field. `devenv shell` provides Node.js 24.
 
@@ -56,7 +56,7 @@ pnpm is pinned by the root `package.json` `packageManager` field. `devenv shell`
 
 ```bash
 cargo build --all-features
-cargo test
+cargo test --workspace --all-features
 ```
 
 <!-- {/buildAndTestCommands} -->

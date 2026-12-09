@@ -1,24 +1,46 @@
 # Program Authoring
 
-## Data and instruction types
+## Schema, discriminator, PDA, and error macros
 
-Use Pina's macros for their specific wire contracts:
+Use Pina's macros for their exact wire and validation contracts:
 
-- `#[discriminator]` defines explicit discriminator bytes.
-- `#[account]` creates discriminator-first, validated zero-copy account storage.
-- `#[instruction]` creates typed instruction data with a discriminator-first wire layout.
-- `#[event]` creates typed event data and generates an `emit` helper that writes it to the `Program data:` transaction log.
-- `#[error]` maps program errors without an ad hoc conversion layer.
-- `#[pda]` defines PDA constructors and seed helpers.
-- `#[derive(Accounts)]` converts the ordered account slice into a typed instruction account set.
+- `#[discriminator]` — defines explicit discriminator values (`primitive = u8` default; `u16`, `u32`, `u64` supported). Add `entrypoint` to generate `process_instruction`, `MAX_INSTRUCTION_ACCOUNTS`, and automatic reserved `Migrate` routing (`migrations(...)`, `migrations_max_lamports`, `program_id`, `skip_program_id_check`, `maximum_accounts`, `inline`, plus per-variant `#[dispatch(accounts = ...)]`).
+- `#[account(discriminator = Enum)]` — defines discriminator-first, PinaPod-validated zero-copy storage (`*Zc` view). Supports `compact` (with `compact` feature), `migrations` / `migrations = false`, and `validate(with = fn)` (with `validation` feature).
+- `#[instruction(discriminator = Enum::Variant)]` — defines typed instruction payloads (`*Zc` view). Supports `compact` (`#[instruction(..., compact)]`), `migrations`, and `validate(with = fn)`.
+- `#[event(discriminator = Enum)]` — defines typed event records and generates `emit(|event| ...)` writing `[discriminator][optional version][payload]` to the `Program data:` transaction log (requires `logs` feature). Supports `migrations` and `validate(with = fn)`.
+- `#[error]` — maps explicit error discriminants `< 0xFFFF_0000` (`pina::RESERVED_ERROR_CODE_START`) to `ProgramError::Custom(code)`. Pina reserves `0xFFFF_0000..=0xFFFF_FFFF` for `PinaProgramError` and enforces this at compile time.
+- `#[pda(seeds = [...], bump = field)]` — generates `<Type>Seeds`, `<Type>SeedsWithBump`, `seeds(...)`, `find_pda` / `try_find_pda` (and `find_pda_const` / `try_find_pda_const` for all-constant seeds), `assert_seeds`, `assert_stored_bump`, fixed loaders (`load_pda`, `load_pda_mut`, `load_checked_pda`, `load_checked_pda_mut`), and compact loaders (`with_stored_bump_pda`, `with_checked_pda`).
+- `#[derive(Accounts)]` — converts `(program_id, accounts)` via `AccountsCursor` into named `&'a AccountView`, `&'a mut AccountView`, `Option<&'a AccountView>`, `Option<&'a mut AccountView>`, nested `Accounts` structs, or trailing `#[pina(remaining)]` slices (with `distinct = false` only when a doc comment explains aliasing safety, and `#[pina(unique)]` for full pairwise distinctness).
 
-Use explicit discriminator values. Reordering enum variants must not change existing wire values.
+Always assign explicit discriminator values so reordering enum variants never alters wire bytes.
 
-Fixed-layout storage fields must satisfy PinaPod's representation and validation rules. Pina schemas accept native numeric and boolean fields, `Address`, byte arrays, bounded `String<N>` and `Vec<T, N>`, and fixed `Option<T>` values. The derive maps native fields to alignment-one storage wrappers.
+## Pod numeric, float, fixed-point, and collection types
 
-Use `PodString<N, PFX>` or `PodVec<T, N, PFX>` when a wire layout needs an explicit prefix width. `PFX` is `1`, `2`, `4`, or `8` bytes. Keep the prefix in the type declaration instead of adding a macro attribute.
+Fixed schemas accept native integers (`u8`–`u128`, `i8`–`i128`), `bool`, `Address`, `[T; N]` arrays (literal or `const` item lengths), `String<N>` (`PodString<N, 1>`), `Vec<T, N>` (`PodVec<T, N, 2>`), `PodString<N, PFX>` / `PodVec<T, N, PFX>` (`PFX` in `1`, `2`, `4`, `8`), and `Option<T>` for fixed `T`. PinaPod maps multi-byte primitives to alignment-one little-endian wrappers (`PodU16`–`PodU128`, `PodI16`–`PodI128`, `PodBool`).
 
-Compact accounts place fixed fields first and one or more dynamic tails last. They support `Option<T>` for fixed `T`, `String<N>`, `Vec<T, N>` for fixed `T`, `Option<String<N>>`, `Option<Vec<T, N>>` for fixed `T`, and `Vec<String<M>, N>`. Apply compact changes through the generated patch and `UpdateResizableAccount`; do not coordinate a mutable view, `commit`, and raw reallocation at the call site.
+<!-- {=podArithmeticDescription} -->
+
+Pod integer types deliberately omit Rust's `+`, `-`, `*`, and `/` operators so every on-chain arithmetic operation states its overflow contract explicitly and never panics unexpectedly. Decode and encode values with `.get()` and `.set()` (or `.get_volatile()` and `.set_volatile()` across CPI boundaries), and pick overflow behavior per call:
+
+- `checked_add`, `checked_sub`, `checked_mul`, `checked_div` (and `checked_neg` on signed pods) — return `Option<Self>`, returning `None` on overflow, underflow, or division by zero.
+- `wrapping_add`, `wrapping_sub`, `wrapping_mul` (and `wrapping_neg` on signed pods) — modular two's-complement arithmetic.
+- `saturating_add`, `saturating_sub`, `saturating_mul` — clamp at `MIN` / `MAX`.
+
+Each Pod integer type provides `ZERO`, `MIN`, and `MAX` constants and `From` conversions with its native integer type.
+
+<!-- {/podArithmeticDescription} -->
+
+### Floats and fixed-point fields
+
+- **`floats` feature**: enables `f32` and `f64` fields backed by `PodF32`/`PodF64` (stored as little-endian IEEE-754 bit patterns; bitwise `PartialEq`/`Eq`/`Hash`, no `Ord` or arithmetic operators). Best for opaque sensor readings or interoperability; avoid consensus-sensitive on-chain float math because SBF has no FPU.
+- **`fixed` feature**: enables `FixedI8/16/32/64/128<Frac>` and `FixedU8/16/32/64/128<Frac>` re-exported from `pina::fixed` (`from_bits`/`to_bits`, `from_num`, `checked_*`). Preferred for deterministic fractional math, pricing, and accounting.
+
+## Compact accounts and compact instructions
+
+Enable `compact` (plus `account-resize` for resizing/patching) when variable-length fields should occupy only their active bytes on-chain:
+
+- **Compact accounts (`#[account(discriminator = Enum, compact)]`)**: place fixed header fields first and one or more dynamic tails last (`String<N>`, `Vec<T, N>`, `Option<String<N>>`, `Option<Vec<T, N>>`, `Vec<String<M>, N>`; fixed `Option<T>` stays in the header). Capacities accept integer literals or module-scoped `const` items.
+- Apply compact mutations atomically through the generated `*Patch` and `UpdateResizableAccount`; never manually coordinate views, `commit`, and raw reallocation at the call site:
 
 ```rust
 UpdateResizableAccount {
@@ -33,19 +55,10 @@ UpdateResizableAccount {
 .invoke::<Journal>()?;
 ```
 
-Compact instructions (`#[instruction(..., compact)]`, requiring the `compact` feature) use the same fixed-header + dynamic-tail wire format for instruction payloads so variable-length memos or post-quantum signatures transmit only their active bytes with exact wire-length validation (`try_from_bytes`) and zero trailing padding. `Vec<u8, N>` and `PodVec<u8, N, PFX>` fields lower to native byte buffers (`Uint8Array` in TypeScript, `Uint8List` in Dart, `Vec<u8>` in Rust) instead of per-element byte arrays.
+- **Compact instructions (`#[instruction(discriminator = Enum::Variant, compact)]`)**: uses the same fixed-header + dynamic-tail wire format for instruction payloads so variable-length memos or post-quantum signatures transmit only active bytes with exact wire-length validation (`try_from_bytes`) and zero trailing padding.
+- **Byte buffers**: `Vec<u8, N>` and `PodVec<u8, N, PFX>` lower to native byte buffers (`Uint8Array` in TypeScript, `Uint8List` in Dart, `Vec<u8>` in Rust) and accept `@<file>`, `base64:`, `hex:`/`0x`, and base58 in generated CLIs.
 
-### Post-quantum readiness (`pina::quantum` & stack-height introspection)
-
-- Pair Instructions-sysvar authorization checks (`assert_current_instruction_program_id`, `assert_preceding_instruction_program_id`, `with_instruction_at`, `with_preceding_instruction`, `get_instruction_program_id`, `get_preceding_instruction_program_id`, `hash_instructions_sysvar_excluding`, `hash_instructions_sysvar_excluding_ix_data`, and `hash_instructions_sysvar_excluding_current_ix_data`) with `pina::introspection::assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level precompile or companion verifier instructions.
-- Use `hash_instructions_sysvar_excluding_current_ix_data` for single-syscall SHA-256 transaction-digest signing over the Instructions sysvar while excluding the current instruction's signature slice.
-- Avoid assuming every `is_signer` account is an Ed25519 on-curve keypair (`is_on_curve`); PDA authorities and future post-quantum account-abstraction wallets sign off-curve.
-- Enable the opt-in `quantum` feature (plus `quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, or `quantum-mldsa` as needed) for domain-separated identity commitments (`SignatureScheme`, `hash_identity`, `assert_identity_commitment`, `domain_digest`), `> 10 KiB` staged prepared-key accounts (`CreateStagedProgramAccount`, `GrowStagedProgramAccount`, `aligned_subslice_mut`, `assert_staged_ready`), and stateful OTS/XMSS replay guards (`assert_monotonic_leaf`, `assert_stateful_account_non_closable`).
-- `pina lint` enforces post-quantum safety across handlers via `require_stack_height_for_sysvar_auth`, `deny_closing_stateful_pq_account`, `warn_large_zc_stack_copy`, `warn_on_curve_signer_assumption`, and `warn_unversioned_ec_signature_verify` (see `security/13-quantum-key-exposure/` for insecure/secure patterns).
-
-## Account validation
-
-### Declarative validation
+## Declarative and manual validation
 
 <!-- {=pinaValidationOverview} -->
 
@@ -53,7 +66,7 @@ Pina's opt-in `validation` feature adds allocation-free application validation t
 
 ```toml
 [dependencies]
-pina = { version = "0.15", features = ["validation"] }
+pina = { version = "0.26.0", features = ["validation"] }
 ```
 
 Each annotated macro generates a `PinaValidate` implementation with `fn validate(&self) -> ProgramResult`. Validation fails fast with the first Solana `ProgramError`; it does not allocate, collect an error tree, deserialize into a second value, or use dynamic dispatch.
@@ -188,151 +201,62 @@ Codama generation supports both styles. `pina idl` reads declarative `signer` an
 
 <!-- {/pinaValidationAlternativesAndCodegen} -->
 
-<!-- {=pinaValidationExampleGuide} -->
+## Typed account loaders and PDA discipline
 
-## Complete Boundary-Validation Example
+Follow this precedence order so data and PDA addresses are validated exactly once under a single borrow guard:
 
-The `examples/validation_program` project uses the feature across every supported macro boundary:
+1. **Fixed stored-bump PDA**: `Type::load_pda` / `Type::load_pda_mut` (fast single SHA-256 derivation when the account was created canonically and its namespace prevents shadow accounts), or `Type::load_checked_pda` / `Type::load_checked_pda_mut` (full canonical bump search whenever an untrusted caller selects the account).
+2. **Compact stored-bump PDA**: `Type::with_stored_bump_pda` or `Type::with_checked_pda` (closure-scoped borrow).
+3. **Non-PDA fixed account**: `account.as_account::<T>(&ID)?` (`LoadedAccount<'a, T>`) or `account.as_account_mut::<T>(&ID)?` (`LoadedAccountMut<'a, T>`).
+4. **Non-PDA compact account**: `account.with_compact_account::<T, _>(&ID, |view| ...)`.
+5. **Validation-only (no field reads)**: `assert_type::<T>(&ID)` or `assert_compact_type::<T>(&ID)`. Never call `assert_type` before a typed loader.
 
-| Boundary             | Example coverage                                                                             |
-| -------------------- | -------------------------------------------------------------------------------------------- |
-| Instruction data     | Numeric bounds, bounded strings, exact vector lengths, custom errors, and a cross-field hook |
-| Instruction accounts | Signer, writable, owner, program, empty, non-empty, distinct-account rules, and struct hooks |
-| Stored account state | Numeric bounds and a hook that keeps the minimum no greater than the maximum                 |
-| Events               | Numeric, string, and vector constraints plus a hook that rejects duplicate approvals         |
-
-The processor also keeps one policy rule explicit because it combines decoded instruction data with loaded account state. That distinction is intentional: annotations validate one received value or account list, while ordinary Rust remains the clearest place for rules spanning multiple boundaries.
-
-Run its native and deployed-program tests from the repository root:
-
-```bash
-devenv shell -- cargo test -p validation_program
-devenv shell -- pina test --project examples/validation_program
-```
-
-The existing `events_program` also enables `validation` and applies event rules without changing its transport-focused structure. It is the smaller reference for adding validation to an established program.
-
-<!-- {/pinaValidationExampleGuide} -->
-
-### Low-level validation
-
-Validate before reading or mutating account data. A typical chain is:
-
-```rust
-account
-	.assert_signer()?
-	.assert_writable()?
-	.assert_owner(program_id)?;
-```
-
-Add address, program, sysvar, seed, emptiness, or type assertions when the instruction relies on them. Do not assume a typed cast proves ownership or that a signer proves authority over stored state.
-
-Important cases:
-
-- Check the invoked program's address before CPI.
-- Check an account is empty before initialization.
-- Check program ownership before changing its lamports.
-- Require writability before resize or mutation.
-- Validate the exact sysvar address before reading sysvar data.
-- Reject duplicate mutable aliases unless the instruction explicitly supports them.
-- Bind an authority signer to the authority stored in program state.
+Always `drop(guard)` before invoking a CPI that touches the same account (`deny_account_borrows_across_cpi` enforces this at compile time). Use distinct byte-string seed prefixes per account type; changing seeds alters PDA addresses and breaks existing accounts.
 
 ## Emitting events
 
-`#[event]` generates an `emit` helper alongside `try_from_bytes`. Emit through it rather than building record bytes by hand:
+`#[event]` generates an `emit` helper (requiring the default `logs` feature):
 
 ```rust
 TransferEvent::emit(|event| {
-	event.amount = amount;
+	event.amount.set(amount);
 	event.authority = *authority;
 	Ok(())
 })?;
 ```
 
-`emit` builds the `[discriminator][schema version][payload]` record through the same generated `initialize` path that `try_from_bytes` validates, then writes it to the `Program data:` transaction log that the generated Rust, TypeScript, and Dart decoders read. Propagate its error with `?`: a failed emission is a bug worth surfacing, not a record worth dropping.
+`emit` initializes and validates `[discriminator][optional version][payload]` through the same checked path as `try_from_bytes` and writes it to the `Program data:` log. Always propagate its error with `?`. Keep event records small and avoid emitting inside loops scaled by untrusted input.
 
-Emission needs Pina's `logs` feature, which is on by default. A program that disables default features must add it explicitly, or `emit` returns `ProgramError::UnsupportedSysvar`:
+## Account-management and CPI builders
 
-```toml
-pina = { version = "...", features = ["logs", "derive"] }
-```
+Construct account-lifecycle operations and generated CPIs as documented instruction structs, then call `.invoke()` or `.invoke_signed(signers)` (or `*_with_rent` when passing a cached `&Rent`):
 
-Emission is a log write. It does not affect program state or transaction success, and the runtime caps total log output per transaction, so keep emitted records small and avoid emitting inside loops that scale with untrusted input.
+| Operation                                                | Builder                                                   | Feature gate                 |
+| -------------------------------------------------------- | --------------------------------------------------------- | ---------------------------- |
+| Create a regular account                                 | `CreateAccount`                                           | —                            |
+| Derive canonical bump and create typed fixed PDA         | `CreateProgramAccount`                                    | —                            |
+| Validate canonical supplied bump and create fixed PDA    | `CreateProgramAccountWithBump`                            | —                            |
+| Validate supplied bump derivation (non-canonical ok)     | `CreateProgramAccountWithUncheckedBump`                   | —                            |
+| Derive canonical bump and create compact PDA from patch  | `CreateCompactProgramAccount`                             | `compact` + `account-resize` |
+| Validate canonical bump and create compact PDA           | `CreateCompactProgramAccountWithBump`                     | `compact` + `account-resize` |
+| Derive canonical bump and allocate untyped PDA           | `AllocateAccount`                                         | —                            |
+| Allocate untyped PDA with any valid bump                 | `AllocateAccountWithNonCanonicalBump`                     | —                            |
+| Reallocate non-compact bytes and adjust rent             | `ReallocAccount` / `ReallocAccountZeroed`                 | `account-resize`             |
+| Apply compact patch, resize, and adjust rent atomically  | `UpdateResizableAccount`                                  | `compact` + `account-resize` |
+| Resize compact allocation without applying a patch       | `ReallocCompactAccount`                                   | `compact` + `account-resize` |
+| Close account and return lamports                        | `CloseAccount`                                            | —                            |
+| Zero account bytes, close, and return lamports           | `CloseAccountZeroed`                                      | —                            |
+| Migrate stale enveloped account inline                   | `MigrateAccount` / `MigrateContext`                       | `account-resize`             |
+| Create / grow staged `> 10 KiB` post-quantum key account | `CreateStagedProgramAccount` / `GrowStagedProgramAccount` | `quantum` + `account-resize` |
 
-## PDAs
+Fixed PDA invocation forms:
 
-Use a stable, type-specific byte-string namespace as the first seed. Prefer canonical bump derivation and validation. Do not reuse one seed namespace for unrelated account types.
+- `invoke::<T>()` / `invoke_signed::<T>(signers)` — writes discriminator and leaves payload bytes zero (use only when all-zero payload is valid).
+- `invoke_with::<T>(|state| ...)` / `invoke_signed_with::<T>(signers, |state| ...)` — populates `&mut T::Zc` before final PinaPod validation.
+- `invoke_with_bump::<T>(|state, bump| ...)` / `invoke_signed_with_bump::<T>(signers, |state, bump| ...)` — passes the derived canonical bump directly to the initializer.
+- `invoke_fresh_with*` — forces strict `CreateAccount` and rejects pre-funded targets even when `create-account-allow-prefund` (SIMD-0312) is enabled.
 
-Seed changes alter addresses. Treat them as migrations, not refactors.
-
-## Account-management instruction builders
-
-Pina models account creation, PDA allocation, reallocation, and close operations as values. Construct the documented struct with every input visible, then call `.invoke()` for transaction-level signers or `.invoke_signed(signers)` when another CPI account must sign through program-derived seeds.
-
-```rust
-CreateAccount {
-	from: payer,
-	to: new_account,
-	space: 128,
-	owner: program_id,
-}
-.invoke()?;
-```
-
-Do not introduce wrapper functions around removed helpers such as `create_account(...)`, `create_program_account::<T>(...)`, or `realloc_account(...)`. Use the matching builder:
-
-| Operation                                              | Builder                               |
-| ------------------------------------------------------ | ------------------------------------- |
-| Create a regular account                               | `CreateAccount`                       |
-| Derive and create a typed canonical PDA                | `CreateProgramAccount`                |
-| Validate a canonical bump and create a typed PDA       | `CreateProgramAccountWithBump`        |
-| Derive and create a compact canonical PDA from a patch | `CreateCompactProgramAccount`         |
-| Create a compact PDA with a canonical supplied bump    | `CreateCompactProgramAccountWithBump` |
-| Derive and allocate an untyped canonical PDA           | `AllocateAccount`                     |
-| Allocate an untyped PDA with any valid bump            | `AllocateAccountWithNonCanonicalBump` |
-| Reallocate while balancing rent                        | `ReallocAccount`                      |
-| Reallocate with explicit zero-initialization intent    | `ReallocAccountZeroed`                |
-| Apply a checked compact patch and adjust rent          | `UpdateResizableAccount`              |
-| Resize compact bytes without applying a patch          | `ReallocCompactAccount`               |
-| Close and return lamports                              | `CloseAccount`                        |
-| Zero bytes, close, and return lamports                 | `CloseAccountZeroed`                  |
-
-Typed PDA creation places the account type on the invocation method:
-
-```rust
-let (address, bump) = CreateProgramAccount {
-	account: state_account,
-	payer,
-	owner: program_id,
-	seeds,
-}
-.invoke::<State>()?;
-```
-
-Choose the fixed-account invocation method by initialization contract:
-
-- `invoke::<T>()` and `invoke_signed::<T>(signers)` write the discriminator and leave all other bytes at zero. Use them only if final validation accepts that representation.
-- `invoke_with::<T>(initialize)` and `invoke_signed_with::<T>(signers, initialize)` configure `&mut T::Zc` before final validation. The closure returns `Result<(), PinaPodError>`.
-- `invoke_with_bump::<T>(initialize)` and `invoke_signed_with_bump::<T>(signers, initialize)` also pass the derived canonical bump to the initializer. Use these methods when the account stores its bump.
-
-Prefer the closure form when the account has required nonzero initial values. It is mandatory for an advanced manual `PinaAccount` whose storage includes a nonzero-only enum. Do not infer from this escape hatch that Pina's `#[account]` macro accepts arbitrary custom enum fields; the macro grammar remains closed.
-
-Compact creation uses a generated patch instead of a fixed initializer closure. Pass the patch to `invoke`, or construct it from the derived canonical bump with `invoke_with_bump`:
-
-```rust
-CreateCompactProgramAccount {
-	account: journal,
-	payer,
-	owner: &ID,
-	seeds,
-	space: Journal::MIN_SIZE,
-}
-.invoke_with_bump::<Journal, _>(|bump| JournalPatch::new().bump(bump))?;
-```
-
-Canonical PDA builders derive and validate the target address once and return `(Address, u8)`. Explicit-bump creation builders require the supplied bump to equal the canonical bump before moving lamports. Do not precede these builders with `assert_canonical_bump` or `assert_seeds_with_bump`; that repeats the derivation. Both forms automatically append the target PDA signer to additional signers supplied by the caller. Typed creation builders reject a target whose storage holds any nonzero byte with `AccountAlreadyInitialized`, so do not precede them with a manual `assert_empty()` call.
-
-`AllocateAccountWithNonCanonicalBump` is the low-level compatibility path for an existing protocol that deliberately uses a valid noncanonical PDA. It allocates untyped bytes and does not initialize a Pina account. Prefer `AllocateAccount` for new namespaces.
+Canonical PDA creation builders derive/verify the address once, automatically append the PDA signer, and reject initialized targets with `AccountAlreadyInitialized` — do not precede them with redundant `assert_canonical_bump` or `assert_empty` checks.
 
 <!-- {=accountReallocationContract} -->
 
@@ -413,11 +337,9 @@ For growth, call `invoke` before writing the longer representation. For shrinkag
 
 <!-- {/reallocCompactAccountExample} -->
 
-Close builders intentionally expose only `.invoke()`. They perform checked direct account mutation rather than a CPI, so signer seeds would have no effect.
+Close builders expose only `.invoke()` (checked direct mutation, no CPI). Prefer `CloseAccountZeroed` (or `close_account_zeroed`) whenever stale data must not remain observable within the transaction (`require_zeroed_before_close` enforces this). Use `send_owned(&ID, amount, recipient)` for direct lamport transfers so program ownership is always verified before debiting.
 
-All reallocation builders use `rent_account` for the account that funds growth and receives shrink refunds. Lower-level builders take an explicit `target_size`; `UpdateResizableAccount` derives it from the patch.
-
-Generated CPI modules follow the same shape. Construct the generated instruction struct using its documented public account and data fields, then invoke it with the validated program account:
+Generated CPI crates follow the same struct-builder contract:
 
 ```rust
 instructions::Update {
@@ -427,21 +349,38 @@ instructions::Update {
 .invoke_signed(&program, signers)?;
 ```
 
-Do not add free convenience constructors to generated CPI modules. Keeping accounts and instruction data visible at construction makes privilege and wire-data review possible at the call site.
+## Token, Token-2022, ATA, and Memo CPIs
 
-## Initialization, resize, and close
+Enable `token` for `pina::token`, `pina::token_2022`, and `pina::associated_token_account` (and `memo` for `pina::memo`):
 
-Initialization must prove that the target is empty and that its derived address is correct before invoking a create or allocation builder. Resize operations must validate authority, owner, address, writability, and the requested bounds before invoking a reallocation builder.
+- Validate the token program (`self.token_program.assert_addresses(&[token::ID, token_2022::ID])?`), then load mints and token accounts with `as_token_mint_for_program`, `as_token_account_for_program`, or `as_associated_token_account`.
+- Enforce Token-2022 extension policy explicitly via `.assert_no_extensions()?` or `.assert_extensions_allowed(&[...])?` so transfer fees, permanent delegates, or transfer hooks cannot surprise protocol accounting.
+- Measure observed vault balance deltas before and after transfer CPIs (and use `token::verified::reconcile_debit` / `reconcile_credit_at_most`) rather than crediting a requested instruction amount. Always reload token accounts after CPI (`require_post_cpi_balance_reload`).
+- Invoke token transfers with `token::instructions::TransferChecked::new(...).invoke_with_program(&token_program)?` (or `invoke_signed_with_program`). Drop all account borrow guards before invoking CPIs.
 
-When closing an account, choose `CloseAccount` or `CloseAccountZeroed` according to the data-erasure requirement. Zero account data before transferring lamports when stale bytes must not remain observable.
+## Sysvars, introspection, Ed25519, SHA-512, and post-quantum crypto
+
+### Sysvars and instruction introspection (`pina::introspection`)
+
+- Prefer checked Pinocchio sysvar loaders (`Clock::from_account_view`, `Rent::from_account_view`, `Instructions::try_from`) over raw byte constructors; reserve `assert_sysvar(&pina_sdk_ids::sysvar::<name>::ID)` for deliberate raw reads.
+- Always pair `Instructions`-sysvar authorization helpers (`assert_current_instruction_program_id`, `assert_preceding_instruction_program_id`, `with_instruction_at`, `with_preceding_instruction`, `get_instruction_program_id`, `get_preceding_instruction_program_id`, `hash_instructions_sysvar_excluding*`) with `pina::introspection::assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level companion instructions.
+- Use `hash_instructions_sysvar_excluding_current_ix_data` for single-syscall SHA-256 transaction-digest signing over the `Instructions` sysvar while excluding the current instruction's signature slice.
+
+### Native SHA-512 (`sha512`) and strict in-program Ed25519 (`ed25519`)
+
+- `pina::sha512::{hash, hashv}` invokes Solana's native `sol_sha512` syscall (SIMD-0512) on SBF (up to `MAX_HASH_SLICES = 16`).
+- `pina::ed25519::{verify, verify_slices, is_valid, is_valid_slices}` performs strict RFC 8032 in-program Ed25519 verification (`sol_sha512` + `sol_curve_multiscalar_mul`, ~3.8–4.6k CU per signature), rejecting non-canonical scalars/coordinates and all 8 small-order torsion points without requiring the Ed25519 precompile or `Instructions` sysvar introspection.
+
+### Post-quantum primitives (`quantum` + verifier sub-features)
+
+- Never assume `is_signer` implies an on-curve Ed25519 key (`is_on_curve`): PDA authorities and post-quantum account-abstraction wallets sign off-curve.
+- Enable `quantum` plus only the verifier sub-features needed (`quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, `quantum-mldsa`) for:
+  - Domain-separated identity commitments (`SignatureScheme`, `hash_identity`, `assert_identity_commitment`, `domain_digest`, `verify_by_scheme`, `PqVerifier`).
+  - Staged `> 10 KiB` prepared verifying-key accounts (`CreateStagedProgramAccount`, `GrowStagedProgramAccount`, `write_staged_chunk`, `aligned_offset`, `aligned_subslice` / `aligned_subslice_mut`, `assert_staged_ready`, `StagedAccountStatus`).
+  - Stateful one-time/XMSS replay protection (`assert_monotonic_leaf`, `assert_stateful_account_non_closable`). Never close stateful Winternitz or XMSS accounts.
+  - Native permutation helpers (`keccak_p1600`, `keccak_f1600`).
+- `pina lint` enforces post-quantum safety via `require_stack_height_for_sysvar_auth`, `deny_closing_stateful_pq_account`, `warn_large_zc_stack_copy`, `warn_on_curve_signer_assumption`, and `warn_unversioned_ec_signature_verify` (see `security/13-quantum-key-exposure/`, `examples/quantum_vault_program/`, and `examples/falcon_vault_program/`).
 
 ## Compatibility review
 
-Regenerate and inspect the IDL after changing:
-
-- a public account, instruction, event, error, or PDA declaration;
-- discriminator values;
-- field order, field type, or fixed capacity;
-- account ordering, signer/writable constraints, or known addresses.
-
-If a change moves bytes or addresses, state that explicitly and require the user's approval when it was not already part of the request.
+Regenerate and inspect the IDL (`pina generate`) after changing any public account, instruction, event, error, PDA declaration, discriminator value, field layout/capacity, or account ordering/constraint. State every wire-breaking change explicitly and get user approval before proceeding.

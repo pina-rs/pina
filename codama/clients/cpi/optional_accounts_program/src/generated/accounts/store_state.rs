@@ -13,7 +13,7 @@ use crate::generated_types::*;
 
 /// On-chain store state touched through the optional mutable slot.
 ///
-/// Layout (10 bytes): 1 discriminator + 1 bump + 8 count.
+/// Layout (11 bytes): 1 discriminator + 1 migration version + 1 bump + 8 count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreState {
 	pub bump: u8,

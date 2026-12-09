@@ -1,3 +1,7 @@
+//! End-to-end reference for Pina's framework-managed ABI migrations across
+//! fixed accounts, compact accounts, manual-handler migrations, versioned
+//! instructions, and versioned events.
+
 #![allow(missing_docs)]
 #![cfg_attr(not(feature = "fuzzing"), no_std)]
 

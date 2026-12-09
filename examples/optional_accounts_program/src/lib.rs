@@ -60,7 +60,7 @@ pub enum OptionalAccountKind {
 
 /// On-chain store state touched through the optional mutable slot.
 ///
-/// Layout (10 bytes): 1 discriminator + 1 bump + 8 count.
+/// Layout (11 bytes): 1 discriminator + 1 migration version + 1 bump + 8 count.
 #[account(discriminator = OptionalAccountKind)]
 #[pda(seeds = [SEED_STORE, authority: Address], bump = bump)]
 pub struct StoreState {

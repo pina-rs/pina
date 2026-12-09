@@ -136,7 +136,7 @@ The document types derive `schemars::JsonSchema`, so the schema is generated fro
 - Canonical artifacts are checked in at `crates/pina_abi/schemas/manifest.schema.json` and `publications.schema.json`, regenerated and drift-checked in CI the way Codama IDL fixtures are.
 - Each version's schema is frozen inside its fixture directory, so the schema for any historical shape stays printable.
 - Every version's schema is hosted at a permanent URL under this book: `https://pina-rs.github.io/pina/abi/schemas/<version>/manifest.schema.json`, with `$id` set to that URL. Every `0.N` version keeps its URL permanently.
-- `pina abi schema [--document manifest|publications] [--version <major.minor>]` prints the JSON with stable output, so editors, CI jobs, and non-Rust toolchains can validate a document without trusting the bytes:
+- `pina abi schema [--document manifest|publications] [--version <major.minor>]` prints the JSON Schema for the current `ABI_VERSION` with stable output (passing any other `--version` fails closed and points to the frozen fixture directory), so editors, CI jobs, and non-Rust toolchains can validate a document without trusting the bytes:
 
 ```sh
 pina abi schema --document manifest > manifest.schema.json

@@ -85,17 +85,18 @@ export function getProfileStateDiscriminator2Bytes(): ReadonlyUint8Array {
  * `ProfileAccountType::ProfileState`.
  * - `initialize` and `try_from_bytes` helpers for caller-owned storage.
  *
- * Layout (240 bytes total):
+ * Layout (241 bytes total):
  * ```text
- * | offset | size | field          |
- * |--------|------|----------------|
- * | 0      | 1    | discriminator  |
- * | 1      | 1    | bump           |
- * | 2      | 33   | name (`String<32>`)  |
- * | 35     | 129  | bio (`String<128>`)  |
- * | 164    | 66   | tags (`Vec<u64, 8>`) |
- * | 230    | 9    | favorite_tag (PodOption<PodU64>) |
- * | 239    | 1    | active (PodBool) |
+ * | offset | size | field                            |
+ * |--------|------|----------------------------------|
+ * | 0      | 1    | discriminator                    |
+ * | 1      | 1    | migration_version                |
+ * | 2      | 1    | bump                             |
+ * | 3      | 33   | name (`String<32>`)              |
+ * | 36     | 129  | bio (`String<128>`)              |
+ * | 165    | 66   | tags (`Vec<u64, 8>`)             |
+ * | 231    | 9    | favorite_tag (PodOption<PodU64>) |
+ * | 240    | 1    | active (PodBool)                 |
  * ```
  */
 export type ProfileState = {

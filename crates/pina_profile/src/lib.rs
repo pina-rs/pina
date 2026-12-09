@@ -1,9 +1,5 @@
-//! Compute-unit profiler for Solana SBF programs.
-//!
-//! The static profiler analyzes compiled `.so` ELF binaries to estimate
-//! per-function compute unit costs without running them. The dynamic
-//! profiler ([`trace_report`]) attributes every instruction of a recorded
-//! Mollusk register trace to a source line and call stack.
+//! <!-- {=cratePinaProfileOverview|trim|linePrefix:"//! ":true} -->
+//! `pina_profile` provides static and trace-driven compute-unit profiling for compiled Solana SBF `.so` binaries: per-function static CU estimation from decoded SBF opcodes and syscalls, saved-baseline regression comparison (`pina profile compare`), DWARF line-table attribution from Mollusk register traces (`pina profile trace`), folded flamegraph stacks, and logical-PC exports for external sBPF bytecode verifiers.<!-- {/cratePinaProfileOverview} -->
 
 #![allow(missing_docs)]
 pub mod compare;
@@ -48,7 +44,6 @@ pub use output::OutputFormat;
 /// Returns a [`ProfileError`] if the file cannot be read, is not a valid ELF,
 /// or contains no SBF text sections.
 pub fn profile_program(path: &Path) -> Result<ProgramProfile, ProfileError> {
-	// Read the binary file
 	let data = std::fs::read(path).map_err(|e| {
 		ProfileError::Io {
 			path: path.to_path_buf(),
@@ -56,7 +51,6 @@ pub fn profile_program(path: &Path) -> Result<ProgramProfile, ProfileError> {
 		}
 	})?;
 
-	// Parse ELF and analyze functions
 	let mut elf_info = elf::parse_elf(&data, path)?;
 
 	if elf_info.symbol_table == elf::SymbolTable::Dynamic

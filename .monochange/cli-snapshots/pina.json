@@ -3,7 +3,7 @@
 	"kind": "cli-surface",
 	"tool": {
 		"name": "pina",
-		"version": "0.25.1"
+		"version": "0.26.0"
 	},
 	"provenance": {
 		"extractor": "clap",
@@ -1207,7 +1207,7 @@
 							"canonical_name": "--pin-legacy",
 							"hidden": false,
 							"global": false,
-							"summary": "Pin receipts a 0.20 ledger records without their schema hashes to what migrations/manifest.json records now. Run it only after confirming with version control that the manifest still describes what those receipts made live",
+							"summary": "Pin legacy receipts recorded without schema hashes to what migrations/manifest.json records now. Run it only after confirming with version control that the manifest still describes what those receipts made live",
 							"value": {
 								"kind": "flag",
 								"required": false,
@@ -1304,7 +1304,7 @@
 							"canonical_name": "--version",
 							"hidden": false,
 							"global": false,
-							"summary": "Document version to describe. Defaults to the version this build writes; any version this build can still read is also accepted",
+							"summary": "Document version to verify. Defaults to the current ABI version this build writes; requesting any other version fails closed",
 							"value": {
 								"kind": "string",
 								"required": false,

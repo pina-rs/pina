@@ -19,6 +19,10 @@ use clap::Subcommand;
 use context::CliContext;
 use solana_sdk::pubkey::Pubkey;
 
+/// End-to-end reference for Pina's framework-managed ABI migrations across
+/// fixed accounts, compact accounts, manual-handler migrations, versioned
+/// instructions, and versioned events.
+///
 /// Instruction discriminator.
 ///
 /// The reserved `Migrate` instruction's ladder is derived from the manifest:

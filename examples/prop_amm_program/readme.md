@@ -1,47 +1,26 @@
 # `prop_amm_program`
 
-<br>
-
-A Pina-native port of Anchor `anchor-next` benchmark example `bench/programs/prop-amm/anchor-v2`.
+A Pina-native port of Anchor's `prop-amm` benchmark example.
 
 ## What it covers
-
-<br>
 
 - A minimal oracle account with explicit discriminator-first Pod layout.
 - Non-PDA account initialization via `CreateAccount { ... }.invoke()`.
 - Global update-authority checks modeled after Anchor `prop-amm` v2.
 - Authority rotation validated against stored account state.
 - Native unit tests plus Mollusk e2e coverage.
-- A standalone generated CPI crate at `codama/clients/cpi/prop_amm_program`, consumed by `pina_bpf` for both signer and PDA-signed CPI paths.
+- A standalone generated CPI crate at `codama/clients/cpi/prop_amm_program`, consumed by `pina_bpf_program` for both signer and PDA-signed CPI paths.
 
 ## Important adaptation notes
 
-<br>
-
-This example is a semantic port, not a byte-for-byte benchmark clone.
-
-Notably, it does **not** port Anchor v2's handwritten assembly fast path from:
-
-- `bench/programs/prop-amm/anchor-v2/src/asm/entrypoint.s`
-
-Pina keeps the implementation fully Rust-based and aligned with the workspace's `unsafe_code = "deny"` and `unstable_features = "deny"` constraints.
+This example is a semantic port, not a byte-for-byte benchmark clone. It keeps the implementation 100% safe Rust aligned with the workspace's `unsafe_code = "deny"` and `unstable_features = "deny"` constraints rather than porting handwritten assembly entrypoints.
 
 ## Run
-
-<br>
 
 ```bash
 cd examples/prop_amm_program
 pina test --unit
 pina test
+pina build
 pina generate
-```
-
-## Optional SBF build
-
-<br>
-
-```bash
-cargo build --release --target bpfel-unknown-none -p prop_amm_program -Z build-std -F bpf-entrypoint
 ```
