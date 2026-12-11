@@ -293,10 +293,10 @@ packages:
     dependency: "direct main"
     description:
       name: solana_kit_accounts
-      sha256: "51a249be4070c42c39cddd9ce3e28f71da042b7499a87bbb8b2eabfa6b0c18e8"
+      sha256: "7b14ffdd8709c2d4aebd69289ab1c80a2a5bae93a5b89c671b027060c90517be"
       url: "https://pub.dev"
     source: hosted
-    version: "0.11.2"
+    version: "0.11.3"
   solana_kit_address:
     dependency: transitive
     description:
