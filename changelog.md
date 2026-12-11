@@ -4,6 +4,35 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.26.1](https://github.com/pina-rs/pina/releases/tag/v0.26.1) (2026-12-11)
+
+Grouped release for `core`.
+
+### Fixes
+
+#### Clear inherited git state before the hermetic rebuild
+
+_Packages:_ 🟢 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #792](https://github.com/pina-rs/pina/pull/792)
+
+`pina verify --rebuild` clones and inspects a foreign repository, but it inherited whatever `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and the other variables `git rev-parse --local-env-vars` lists. Git exports those to hooks and child processes so a hook can find the repository it was invoked for, so a rebuild started from a git hook — or any shell that already exports them — pointed its `git init`/`add`/`fetch`/`checkout` at the invoking repository instead of the temporary clone, and failed with `fatal: this operation must be run in a work tree`.
+
+`run_git` now clears the local git environment through the same `sanitize_git_environment` helper the verifiable-build path already uses, so the clone is hermetic regardless of the caller. The `verify_program` unit test that creates its own fixture repository clears the same variables, matching what `git help hooks` prescribes for hooks that operate on a foreign repository.
+
+### Documentation
+
+#### Revamp documentation, MDT templates, skill, and website
+
+_Packages:_ ⚪ _pina_, ⚪ _pina_cli_, ⚪ _pina_lints_, ⚪ _pina_macros_, ⚪ _pina_cli_renderer_, ⚪ _pina_codama_renderer_, ⚪ _pina_cpi_renderer_, ⚪ _pina_profile_, ⚪ _pina_sdk_ids_, ⚪ _pina_test_, ⚪ _pina_codama_renderer_cpi_, ⚪ _pina_codama_renderer_cli_, ⚪ _pina_cli_npm_, ⚪ _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #791](https://github.com/pina-rs/pina/pull/791)
+
+- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).
+- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.
+- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.
+- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6).
+
 ## [0.26.0](https://github.com/pina-rs/pina/releases/tag/v0.26.0) (2026-12-04)
 
 Grouped release for `core`.
