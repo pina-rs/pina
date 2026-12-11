@@ -26,6 +26,7 @@ use serde_json::Value;
 use solana_address::Address;
 
 use crate::project::Project;
+use crate::project::sanitize_git_environment;
 use crate::rehearse::rpc::JsonRpc;
 use crate::solana_loader::DeployedProgramBinary;
 use crate::solana_loader::fetch_deployed_program;
@@ -424,10 +425,16 @@ fn run_git(
 	args: &[&str],
 	step: &'static str,
 ) -> Result<String, VerifyProgramError> {
-	let output = Command::new(git_bin)
+	let mut command = Command::new(git_bin);
+	command
 		.args(args)
 		.current_dir(cwd)
-		.env("GIT_TERMINAL_PROMPT", "0")
+		.env("GIT_TERMINAL_PROMPT", "0");
+	// The hermetic rebuild clones a foreign repository, but git exports the
+	// invoking repository's GIT_DIR and friends to hooks and child processes.
+	// Clear them so an inherited hook environment cannot redirect the clone.
+	sanitize_git_environment(&mut command);
+	let output = command
 		.output()
 		.map_err(|source| rebuild_io_error(step, &source))?;
 	if !output.status.success() {
@@ -2478,15 +2485,20 @@ mod tests {
 		fs::create_dir_all(&src_repo).unwrap();
 		fs::write(src_repo.join("README.md"), b"hello\n").unwrap();
 		let run = |args: &[&str]| {
-			let out = Command::new("git")
+			let mut command = Command::new("git");
+			command
 				.args(args)
 				.current_dir(&src_repo)
+				// Git exports its local environment to hooks so a hook can find
+				// the repository it was invoked for. These commands create and
+				// inspect a foreign repository, so that inherited state must not
+				// apply; `git help hooks` prescribes clearing it.
 				.env("GIT_AUTHOR_NAME", "test")
 				.env("GIT_AUTHOR_EMAIL", "test@example.com")
 				.env("GIT_COMMITTER_NAME", "test")
-				.env("GIT_COMMITTER_EMAIL", "test@example.com")
-				.output()
-				.unwrap();
+				.env("GIT_COMMITTER_EMAIL", "test@example.com");
+			sanitize_git_environment(&mut command);
+			let out = command.output().unwrap();
 			assert!(
 				out.status.success(),
 				"{args:?}: {}",
