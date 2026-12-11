@@ -188,9 +188,11 @@ fn refuses_symlink_output_without_modifying_target() {
 	assert_eq!(fs::read(&victim).expect("read victim"), b"do not touch");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn preserves_non_utf8_output_path_bytes_on_stdout() {
+	// APFS and HFS+ require UTF-8 file names and reject this one with EILSEQ,
+	// so the scenario only exists on a filesystem that accepts arbitrary bytes.
 	use std::ffi::OsStr;
 	use std::os::unix::ffi::OsStrExt;
 
