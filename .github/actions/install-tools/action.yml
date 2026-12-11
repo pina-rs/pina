@@ -6,11 +6,11 @@ inputs:
     required: false
     default: ""
   monochange:
-    description: "Install pinned monochange v0.21.0 binary"
+    description: "Install pinned monochange v0.26.0 binary"
     required: false
     default: "false"
   mdt:
-    description: "Install pinned mdt v0.9.7 binary"
+    description: "Install pinned mdt v0.9.10 binary"
     required: false
     default: "false"
   nixfmt:
@@ -119,16 +119,16 @@ runs:
 
         if [[ "$INSTALL_MONOCHANGE" == "true" ]]; then
           install_tar_bin \
-            "https://github.com/monochange/monochange/releases/download/v0.21.0/monochange-x86_64-unknown-linux-musl-v0.21.0.tar.gz" \
-            "96bcd4357a2e89167551022ca5e1243155465658f227f79b2a87dff33e066553" \
+            "https://github.com/monochange/monochange/releases/download/v0.26.0/monochange-x86_64-unknown-linux-musl-v0.26.0.tar.gz" \
+            "c58ffc059d3a3b2fd2dae306b25263098df0be134f12f3d18511dde04823a56c" \
             "monochange"
           ln -sf "$bin_dir/monochange" "$bin_dir/mc"
         fi
 
         if [[ "$INSTALL_MDT" == "true" ]]; then
           install_tar_bin \
-            "https://github.com/ifiokjr/mdt/releases/download/v0.9.7/mdt-x86_64-unknown-linux-musl-v0.9.7.tar.gz" \
-            "e3935ae2287b07b1a6ab10264f78aefbe624838967401c20548ff7c91049cc60" \
+            "https://github.com/ifiokjr/mdt/releases/download/v0.9.10/mdt-x86_64-unknown-linux-musl-v0.9.10.tar.gz" \
+            "fe1533a1106d8daf8817fc683674863c870280daf8971fab789439e3c77cf48c" \
             "mdt"
         fi
 
