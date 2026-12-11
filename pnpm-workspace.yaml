@@ -36,6 +36,7 @@ minimumReleaseAgeExclude:
   - "@solana/surfpool-darwin-x64@1.6.0 || 1.7.0 || 1.8.0"
   - "@solana/surfpool-linux-x64-gnu@1.6.0 || 1.7.0 || 1.8.0"
   - "@solana/surfpool@1.6.0 || 1.7.0 || 1.8.0"
+  - codama-renderers-dart@0.5.8
 
 onlyBuiltDependencies:
   - esbuild
