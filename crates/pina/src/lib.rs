@@ -102,6 +102,10 @@ pub use entry::RouteAccounts;
 pub use impls::__load_account_inlined;
 #[doc(hidden)]
 pub use impls::__load_account_mut_inlined;
+#[doc(hidden)]
+pub use impls::__load_pda_inlined;
+#[doc(hidden)]
+pub use impls::__load_pda_mut_inlined;
 /// Re-export all proc macros from `pina_macros` when the `derive` feature is
 /// enabled.
 #[cfg(feature = "derive")]

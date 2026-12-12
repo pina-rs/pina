@@ -26,13 +26,8 @@ use pinocchio::instruction::InstructionAccount;
 use pinocchio::instruction::InstructionView;
 use pinocchio::sysvars::Sysvar;
 use pinocchio::sysvars::rent::Rent;
-use pinocchio_system::instructions::CreateAccount as SystemCreateAccount;
 #[cfg(feature = "create-account-allow-prefund")]
 use pinocchio_system::instructions::CreateAccountAllowPrefund as SystemCreateAccountAllowPrefund;
-#[cfg(feature = "create-account-allow-prefund")]
-use pinocchio_system::instructions::Funding;
-#[cfg(feature = "account-resize")]
-use pinocchio_system::instructions::Transfer as SystemTransfer;
 
 use crate::AccountInfoValidation;
 use crate::CloseAccountWithRecipient;
@@ -302,14 +297,14 @@ impl CreateAccount<'_, '_> {
 	) -> ProgramResult {
 		let rent = rent.map_or_else(Rent::get, Ok)?;
 
-		SystemCreateAccount {
-			from: self.from,
-			to: self.to,
-			lamports: rent.try_minimum_balance(space)?,
-			space: self.space,
-			owner: self.owner,
-		}
-		.invoke_signed(signers)
+		invoke_system_create_account(
+			self.from,
+			self.to,
+			rent.try_minimum_balance(space)?,
+			self.space,
+			self.owner,
+			signers,
+		)
 	}
 }
 
@@ -1903,13 +1898,14 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 
 		#[cfg(feature = "create-account-allow-prefund")]
 		{
-			let target = PrefundTarget {
-				account: *self.account,
-				payer: *self.payer,
-				owner: self.owner,
-				space: self.space,
-			};
-			create_account_allow_prefund(&target, all_signers, min_balance)
+			create_account_allow_prefund(
+				*self.account,
+				*self.payer,
+				self.space,
+				self.owner,
+				all_signers,
+				min_balance,
+			)
 		}
 	}
 
@@ -2064,14 +2060,16 @@ pub(crate) fn invoke_system_transfer(
 	}
 }
 
-/// Invokes a 1-account (`Allocate`, `Assign`) or 2-account (`CreateAccount`
-/// when `data_len == 52`, `Transfer` when `data_len == 12`) System Program
-/// CPI after verifying every participating account is unborrowed.
+/// Invokes a 1-account (`Allocate`, `Assign`, `CreateAccountAllowPrefund` with
+/// zero shortfall) or 2-account (`CreateAccount` / `CreateAccountAllowPrefund`
+/// when `data_len == 52`, `Transfer` when `data_len == 12`) System Program CPI
+/// after verifying every participating account is unborrowed.
 ///
 /// Packs `data_len` (low 8 bits, `<= 52`) and `signers_len` (upper bits) into
 /// `lens` and passes the optional second account as a nullable
-/// `*mut RuntimeAccount` so all 5 arguments fit in SBF registers `r1..r5` with
-/// zero stack-spilled arguments and zero caller-side `AccountView` stack spills.
+/// `*const RuntimeAccount` so all 5 arguments fit in SBF registers `r1..r5`
+/// with zero stack-spilled arguments and zero caller-side `AccountView` stack
+/// spills.
 ///
 /// Returns `true` on success and `false` when a participating account is
 /// currently borrowed (`ProgramError::AccountBorrowFailed`).
@@ -2147,6 +2145,7 @@ unsafe fn invoke_system_cpi(
 	true
 }
 
+#[cfg(any(test, not(feature = "create-account-allow-prefund")))]
 struct PrefundTarget<'a> {
 	account: AccountView,
 	payer: AccountView,
@@ -2155,28 +2154,50 @@ struct PrefundTarget<'a> {
 }
 
 /// Funds (if needed), allocates, and assigns a system account in one
-/// SIMD-0312 `CreateAccountAllowPrefund` CPI.
+/// SIMD-0312 `CreateAccountAllowPrefund` CPI, sharing [`invoke_system_cpi`]
+/// with `Transfer` and `CreateAccount`.
 #[cfg(feature = "create-account-allow-prefund")]
+#[inline(always)]
+#[allow(unsafe_code)]
 fn create_account_allow_prefund(
-	target: &PrefundTarget<'_>,
+	account: AccountView,
+	payer: AccountView,
+	space: u64,
+	owner: &Address,
 	signers: &[Signer<'_, '_>],
 	min_balance: u64,
 ) -> ProgramResult {
-	let current_lamports = target.account.lamports();
-	let funding = prefund_shortfall(min_balance, current_lamports).map(|lamports| {
-		Funding {
-			from: &target.payer,
-			lamports,
-		}
-	});
+	let current_lamports = account.lamports();
+	let (lamports, funding_ptr) = match prefund_shortfall(min_balance, current_lamports) {
+		Some(lamports) => (lamports, payer.account_ptr()),
+		None => (0, core::ptr::null()),
+	};
 
-	SystemCreateAccountAllowPrefund {
-		to: &target.account,
-		space: target.space,
-		owner: target.owner,
-		funding,
+	let mut data = core::mem::MaybeUninit::<[u8; 52]>::uninit();
+	let dst = data.as_mut_ptr().cast::<u8>();
+	let lens = pack_cpi_lens(52, signers.len());
+	// SAFETY: Every byte in `0..52` is initialized before `invoke_system_cpi`
+	// reads `data_len = 52` bytes from `dst`, and `funding_ptr` is either null
+	// or a valid `RuntimeAccount` pointer from `payer`.
+	let ok = unsafe {
+		core::ptr::copy_nonoverlapping(
+			SystemCreateAccountAllowPrefund::DISCRIMINATOR
+				.to_le_bytes()
+				.as_ptr(),
+			dst,
+			4,
+		);
+		core::ptr::copy_nonoverlapping(lamports.to_le_bytes().as_ptr(), dst.add(4), 8);
+		core::ptr::copy_nonoverlapping(space.to_le_bytes().as_ptr(), dst.add(12), 8);
+		core::ptr::copy_nonoverlapping(owner.as_ref().as_ptr(), dst.add(20), crate::ADDRESS_BYTES);
+		invoke_system_cpi(account, funding_ptr, dst, signers.as_ptr(), lens)
+	};
+
+	if pinocchio::hint::likely(ok) {
+		Ok(())
+	} else {
+		Err(ProgramError::AccountBorrowFailed)
 	}
-	.invoke_signed(signers)
 }
 
 /// Funds (if needed), allocates, and assigns a pre-funded system account using
@@ -2827,12 +2848,7 @@ fn realloc_grow_validated(
 	let lamports = target_minimum_balance.saturating_sub(account.lamports());
 
 	if lamports > 0 {
-		SystemTransfer {
-			from: rent_account,
-			to: account,
-			lamports,
-		}
-		.invoke_signed(signers)?;
+		invoke_system_transfer(rent_account, account, lamports, signers)?;
 	}
 
 	// Resize the account data. The runtime zero-initializes new bytes.
@@ -5160,5 +5176,44 @@ mod tests {
 			self_close.close_account_zeroed(&owner, &mut same_recipient),
 			Err(ProgramError::InvalidArgument)
 		);
+
+		// `CreateAccount` routes through `invoke_system_create_account`.
+		CreateAccount {
+			from: &from,
+			to: &to,
+			space: 8,
+			owner: &owner,
+		}
+		.invoke_signed_with_rent(&[], test_rent())
+		.unwrap();
+
+		#[cfg(feature = "create-account-allow-prefund")]
+		{
+			// SIMD-0312 `create_account_allow_prefund`: zero shortfall (1-account)
+			// and non-zero shortfall (2-account) both succeed on unborrowed views.
+			create_account_allow_prefund(prefunded_view, from, 8, &owner, &[], 50).unwrap();
+			create_account_allow_prefund(prefunded_view, from, 8, &owner, &[], 100).unwrap();
+
+			// Borrowed target rejects both 1-account and 2-account paths.
+			{
+				let mut target_alias = prefunded_view;
+				let _borrow = target_alias.try_borrow_mut().unwrap();
+				assert_eq!(
+					create_account_allow_prefund(prefunded_view, from, 8, &owner, &[], 50),
+					Err(ProgramError::AccountBorrowFailed)
+				);
+			}
+
+			// Borrowed payer rejects when shortfall > 0, succeeds when shortfall == 0.
+			{
+				let mut payer_alias = from;
+				let _borrow = payer_alias.try_borrow_mut().unwrap();
+				create_account_allow_prefund(prefunded_view, from, 8, &owner, &[], 50).unwrap();
+				assert_eq!(
+					create_account_allow_prefund(prefunded_view, from, 8, &owner, &[], 100),
+					Err(ProgramError::AccountBorrowFailed)
+				);
+			}
+		}
 	}
 }

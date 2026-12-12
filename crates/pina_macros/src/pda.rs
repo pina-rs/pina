@@ -305,18 +305,12 @@ pub(crate) fn expand(
 					#crate_path::Ref<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_view = *account;
-					let state = #crate_path::__load_account_inlined::<Self>(account, program_id)?;
-					if !#crate_path::is_derived_address(
-						account_view.address(),
+					#crate_path::__load_pda_inlined::<Self, _>(
+						account,
 						&Self::seeds(#(#seed_param_names,)*).as_slices(),
-						state.#bump_field,
 						program_id,
-					) {
-						return Err(#crate_path::ProgramError::InvalidSeeds);
-					}
-
-					Ok(state)
+						|state| state.#bump_field,
+					)
 				}
 
 				#[doc = #load_mut_doc]
@@ -329,19 +323,12 @@ pub(crate) fn expand(
 					#crate_path::RefMut<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_view = *account;
-					let state =
-						#crate_path::__load_account_mut_inlined::<Self>(account, program_id)?;
-					if !#crate_path::is_derived_address(
-						account_view.address(),
+					#crate_path::__load_pda_mut_inlined::<Self, _>(
+						account,
 						&Self::seeds(#(#seed_param_names,)*).as_slices(),
-						state.#bump_field,
 						program_id,
-					) {
-						return Err(#crate_path::ProgramError::InvalidSeeds);
-					}
-
-					Ok(state)
+						|state| state.#bump_field,
+					)
 				}
 
 				#[doc = #checked_doc]
