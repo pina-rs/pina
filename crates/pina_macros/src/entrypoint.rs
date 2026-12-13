@@ -750,35 +750,33 @@ pub(crate) fn expand_with_envelope_gate(
 			bounded_above: bool,
 			invalid: &proc_macro2::TokenStream,
 		) -> proc_macro2::TokenStream {
-			let len = hi - lo;
-			if len == 2 {
-				let c0 = quote::format_ident!("__PINA_DISC_{lo}");
-				let b0 = &bodies[lo];
-				let b1 = &bodies[lo + 1];
-				if bounded_above {
-					quote!(if __pina_disc == #c0 { #b0 } else { #b1 })
-				} else {
+			match &bodies[lo..hi] {
+				[b0, b1] => {
+					let c0 = quote::format_ident!("__PINA_DISC_{lo}");
+					if bounded_above {
+						quote!(if __pina_disc == #c0 { #b0 } else { #b1 })
+					} else {
+						let c1 = quote::format_ident!("__PINA_DISC_{}", lo + 1);
+						quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else { #invalid })
+					}
+				}
+				[b0, b1, b2] => {
+					let c0 = quote::format_ident!("__PINA_DISC_{lo}");
 					let c1 = quote::format_ident!("__PINA_DISC_{}", lo + 1);
-					quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else { #invalid })
+					if bounded_above {
+						quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else { #b2 })
+					} else {
+						let c2 = quote::format_ident!("__PINA_DISC_{}", lo + 2);
+						quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else if __pina_disc == #c2 { #b2 } else { #invalid })
+					}
 				}
-			} else if len == 3 {
-				let c0 = quote::format_ident!("__PINA_DISC_{lo}");
-				let c1 = quote::format_ident!("__PINA_DISC_{}", lo + 1);
-				let b0 = &bodies[lo];
-				let b1 = &bodies[lo + 1];
-				let b2 = &bodies[lo + 2];
-				if bounded_above {
-					quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else { #b2 })
-				} else {
-					let c2 = quote::format_ident!("__PINA_DISC_{}", lo + 2);
-					quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else if __pina_disc == #c2 { #b2 } else { #invalid })
+				slice => {
+					let mid = lo + slice.len() / 2;
+					let cmid = quote::format_ident!("__PINA_DISC_{mid}");
+					let left = recurse(bodies, lo, mid, true, invalid);
+					let right = recurse(bodies, mid, hi, bounded_above, invalid);
+					quote!(if __pina_disc < #cmid { #left } else { #right })
 				}
-			} else {
-				let mid = lo + len / 2;
-				let cmid = quote::format_ident!("__PINA_DISC_{mid}");
-				let left = recurse(bodies, lo, mid, true, invalid);
-				let right = recurse(bodies, mid, hi, bounded_above, invalid);
-				quote!(if __pina_disc < #cmid { #left } else { #right })
 			}
 		}
 		recurse
@@ -1948,6 +1946,20 @@ mod tests {
 
 	#[test]
 	fn dense_zero_based_dispatch_tree_covers_all_leaf_shapes_and_fallbacks() {
+		let assert_tree_handlers = |expanded: &str, split_marker: &str, handlers: &[&str]| {
+			let start = expanded
+				.find(split_marker)
+				.unwrap_or_else(|| panic!("missing split marker `{split_marker}`"));
+			let tree = &expanded[start..];
+			let mut cursor = 0;
+			for handler in handlers {
+				let rel = tree[cursor..]
+					.find(handler)
+					.unwrap_or_else(|| panic!("dispatch tree missing `{handler}` in order"));
+				cursor += rel + handler.len();
+			}
+		};
+
 		// 4 routes: splits into (2 bounded, 2 unbounded).
 		let four_impl = expand_with(
 			quote!(entrypoint),
@@ -1960,15 +1972,13 @@ mod tests {
 				}
 			),
 		);
-		assert!(four_impl.contains("if__pina_disc<__PINA_DISC_2"));
 		assert!(four_impl.contains("if__pina_disc==__PINA_DISC_0"));
 		assert!(four_impl.contains("elseif__pina_disc==__PINA_DISC_3"));
-		for handler in ["AAccounts", "BAccounts", "CAccounts", "DAccounts"] {
-			assert!(
-				four_impl.contains(handler),
-				"4-route dispatch must reference `{handler}`"
-			);
-		}
+		assert_tree_handlers(
+			&four_impl,
+			"if__pina_disc<__PINA_DISC_2",
+			&["AAccounts", "BAccounts", "CAccounts", "DAccounts"],
+		);
 
 		// 6 routes with implicit discriminants: splits into (3 bounded, 3 unbounded).
 		let six_impl = expand_with(
@@ -1984,22 +1994,20 @@ mod tests {
 				}
 			),
 		);
-		assert!(six_impl.contains("if__pina_disc<__PINA_DISC_3"));
 		assert!(six_impl.contains("elseif__pina_disc==__PINA_DISC_1"));
 		assert!(six_impl.contains("elseif__pina_disc==__PINA_DISC_5"));
-		for handler in [
-			"AAccounts",
-			"BAccounts",
-			"CAccounts",
-			"DAccounts",
-			"EAccounts",
-			"FAccounts",
-		] {
-			assert!(
-				six_impl.contains(handler),
-				"6-route dispatch must reference `{handler}`"
-			);
-		}
+		assert_tree_handlers(
+			&six_impl,
+			"if__pina_disc<__PINA_DISC_3",
+			&[
+				"AAccounts",
+				"BAccounts",
+				"CAccounts",
+				"DAccounts",
+				"EAccounts",
+				"FAccounts",
+			],
+		);
 
 		// 8 routes stays on the dense binary tree; 9 routes falls back to `match`
 		// so LLVM can emit an O(1) jump table.

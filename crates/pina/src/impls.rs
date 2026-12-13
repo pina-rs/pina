@@ -1119,14 +1119,9 @@ impl AsTokenAccount for AccountView {
 		self.assert_associated_token_address(wallet, mint, token_program)?;
 		let token_account = crate::token::TokenAccountRef::from_account_view(self, token_program)?;
 
-		let (stored_owner, stored_mint) = match &token_account {
-			crate::token::TokenAccountRef::Legacy(account) => (account.owner(), account.mint()),
-			crate::token::TokenAccountRef::Token2022(account) => {
-				(account.base.owner(), account.base.mint())
-			}
-		};
-
-		if pinocchio::hint::unlikely(stored_owner != wallet || stored_mint != mint) {
+		if pinocchio::hint::unlikely(
+			token_account.owner() != wallet || token_account.mint() != mint,
+		) {
 			#[cfg(feature = "logs")]
 			log_invalid_ata_state();
 
@@ -1193,7 +1188,7 @@ fn is_same_account(a: AccountView, b: AccountView) -> bool {
 	}
 }
 
-#[inline(never)]
+#[inline(always)]
 #[allow(unsafe_code)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn close_after_owner_and_writable_check<const ZERO_DATA: bool>(

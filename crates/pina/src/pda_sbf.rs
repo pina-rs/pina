@@ -85,9 +85,20 @@ pub(crate) unsafe fn sha256_seed_slices_matches_address(
 	}
 }
 
-#[inline(always)]
+/// Hashes `[prefix, program_id, PDA_MARKER]` via `sol_sha256` and compares the
+/// 32-byte digest against `address`.
+///
+/// Outlined with `#[inline(never)]` so every [`is_derived_address`] call site
+/// shares one copy of the descriptor setup, `sol_sha256` syscall, and 32-byte
+/// digest comparison (~216 B saved per call site) while taking only 4 SBF
+/// argument registers (`prefix_ptr`, `prefix_len`, `program_id`, `address`).
+///
+/// # Safety
+///
+/// `prefix_ptr` must be valid for reads of `prefix_len` bytes.
+#[inline(never)]
 #[allow(unsafe_code)]
-unsafe fn sbf_sha256_verify_3_inline(
+unsafe fn sbf_verify_pda_3(
 	prefix_ptr: *const u8,
 	prefix_len: u64,
 	program_id: &Address,
@@ -118,30 +129,6 @@ unsafe fn sbf_sha256_verify_3_inline(
 		);
 		derived.assume_init_ref() == address.as_array()
 	}
-}
-
-/// Hashes `[prefix, program_id, PDA_MARKER]` via `sol_sha256` and compares the
-/// 32-byte digest against `address`.
-///
-/// Outlined with `#[inline(never)]` so generic [`is_derived_address`] shapes
-/// and [`sbf_verify_pda_short_addr_addr`] share one copy of the descriptor
-/// setup, `sol_sha256` syscall, and 32-byte digest comparison while taking
-/// only 4 SBF argument registers (`prefix_ptr`, `prefix_len`, `program_id`,
-/// `address`).
-///
-/// # Safety
-///
-/// `prefix_ptr` must be valid for reads of `prefix_len` bytes.
-#[inline(never)]
-#[allow(unsafe_code)]
-unsafe fn sbf_verify_pda_3(
-	prefix_ptr: *const u8,
-	prefix_len: u64,
-	program_id: &Address,
-	address: &Address,
-) -> bool {
-	// SAFETY: Caller upholds `prefix_ptr[..prefix_len]` validity.
-	unsafe { sbf_sha256_verify_3_inline(prefix_ptr, prefix_len, program_id, address) }
 }
 
 /// Out-of-line verifier for the common two-seed `[short prefix (<= 7 B),
@@ -181,7 +168,28 @@ unsafe fn sbf_verify_pda_short_prefix_addr(
 		base.cast::<[u8; 8]>().write(prefix_and_len.to_le_bytes());
 		core::ptr::copy_nonoverlapping(seed_addr, base.add(prefix_len), crate::ADDRESS_BYTES);
 		*base.add(prefix_len + crate::ADDRESS_BYTES) = bump;
-		sbf_sha256_verify_3_inline(base.cast_const(), total_len as u64, program_id, address)
+
+		let descriptors = [
+			SolBytes {
+				addr: base.cast_const(),
+				len: total_len as u64,
+			},
+			SolBytes {
+				addr: program_id.as_ref().as_ptr(),
+				len: crate::ADDRESS_BYTES as u64,
+			},
+			SolBytes {
+				addr: solana_address::PDA_MARKER.as_ptr(),
+				len: solana_address::PDA_MARKER.len() as u64,
+			},
+		];
+		let mut derived = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
+		solana_sha256_hasher::sol_sha256(
+			descriptors.as_ptr().cast::<u8>(),
+			descriptors.len() as u64,
+			derived.as_mut_ptr().cast::<u8>(),
+		);
+		derived.assume_init_ref() == address.as_array()
 	}
 }
 
@@ -210,7 +218,7 @@ unsafe fn sbf_verify_pda_prefix8_addr(
 		base.cast::<[u8; 8]>().write(prefix_word.to_le_bytes());
 		core::ptr::copy_nonoverlapping(seed_addr, base.add(8), crate::ADDRESS_BYTES);
 		*base.add(8 + crate::ADDRESS_BYTES) = bump;
-		sbf_verify_pda_3(base.cast_const(), TOTAL_LEN as u64, program_id, address)
+		sbf_verify_pda_3(base, TOTAL_LEN as u64, program_id, address)
 	}
 }
 
@@ -254,44 +262,7 @@ unsafe fn sbf_verify_pda_short_addr_addr<const PREFIX_LEN: usize>(
 			crate::ADDRESS_BYTES,
 		);
 		*base.add(PREFIX_LEN + crate::ADDRESS_BYTES * 2) = bump;
-		sbf_verify_pda_3(base.cast_const(), total_len as u64, program_id, address)
-	}
-}
-
-/// Out-of-line verifier for the three-seed `[8-byte prefix, 32-byte address,
-/// 8-byte word]` PDA shape (e.g. `b"proposal"` + treasury + `id: u64`).
-///
-/// Shares one outlined kernel across all call sites while IPSCCP folds
-/// `prefix_word` and `program_id` away (leaving 4 register arguments `r1..r4`)
-/// and passes the 8-byte seed directly in a register without stack spilling.
-///
-/// # Safety
-///
-/// `seed_addr` must be valid for reads of [`crate::ADDRESS_BYTES`] (32) bytes.
-#[inline(never)]
-#[allow(unsafe_code)]
-unsafe fn sbf_verify_pda_prefix8_addr_u64(
-	prefix_word: u64,
-	seed_addr: *const u8,
-	seed_word: u64,
-	bump: u8,
-	program_id: &Address,
-	address: &Address,
-) -> bool {
-	const TOTAL_LEN: usize = 8 + crate::ADDRESS_BYTES + 8 + 1;
-	let mut buf = core::mem::MaybeUninit::<[u8; TOTAL_LEN]>::uninit();
-	let base = buf.as_mut_ptr().cast::<u8>();
-
-	// SAFETY: Writes bytes `0..8`, `8..40`, `40..48`, and `48` of the 49-byte
-	// `buf`, initializing all `TOTAL_LEN` bytes before `sbf_verify_pda_3`.
-	unsafe {
-		base.cast::<[u8; 8]>().write(prefix_word.to_le_bytes());
-		core::ptr::copy_nonoverlapping(seed_addr, base.add(8), crate::ADDRESS_BYTES);
-		base.add(8 + crate::ADDRESS_BYTES)
-			.cast::<[u8; 8]>()
-			.write(seed_word.to_le_bytes());
-		*base.add(8 + crate::ADDRESS_BYTES + 8) = bump;
-		sbf_verify_pda_3(base.cast_const(), TOTAL_LEN as u64, program_id, address)
+		sbf_verify_pda_3(base, total_len as u64, program_id, address)
 	}
 }
 
@@ -727,29 +698,6 @@ pub(crate) fn is_derived_address<const N: usize>(
 					)
 				}
 			}
-		};
-	}
-
-	if N == 3
-		&& seeds[0].len() == 8
-		&& seeds[1].len() == crate::ADDRESS_BYTES
-		&& seeds[2].len() == 8
-	{
-		// SAFETY: `seeds[0].len() == 8`, `seeds[1].len() == 32`, and
-		// `seeds[2].len() == 8`.
-		return unsafe {
-			let prefix_word =
-				u64::from_le_bytes(seeds[0].as_ptr().cast::<[u8; 8]>().read_unaligned());
-			let seed_word =
-				u64::from_le_bytes(seeds[2].as_ptr().cast::<[u8; 8]>().read_unaligned());
-			sbf_verify_pda_prefix8_addr_u64(
-				prefix_word,
-				seeds[1].as_ptr(),
-				seed_word,
-				bump,
-				program_id,
-				address,
-			)
 		};
 	}
 
