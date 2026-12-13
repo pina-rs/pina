@@ -805,13 +805,22 @@ const KECCAK_RC: [u64; KECCAK_F1600_ROUNDS] = [
 	0x8000_0000_8000_8008,
 ];
 
-const KECCAK_RHO: [u32; 24] = [
-	1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44,
-];
-
-const KECCAK_PI: [usize; 24] = [
-	10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
-];
+#[inline(always)]
+fn keccak_chi_row(
+	dst: &mut [u64; KECCAK_P1600_LANES],
+	offset: usize,
+	b0: u64,
+	b1: u64,
+	b2: u64,
+	b3: u64,
+	b4: u64,
+) {
+	dst[offset] = b0 ^ ((!b1) & b2);
+	dst[offset + 1] = b1 ^ ((!b2) & b3);
+	dst[offset + 2] = b2 ^ ((!b3) & b4);
+	dst[offset + 3] = b3 ^ ((!b4) & b0);
+	dst[offset + 4] = b4 ^ ((!b0) & b1);
+}
 
 /// Execute the `Keccak-p[1600, rounds]` permutation in place on a 25-lane
 /// little-endian state, matching the SIMD-0579 `sol_keccak_p1600` interface.
@@ -828,61 +837,84 @@ pub fn keccak_p1600(state: &mut [u64; KECCAK_P1600_LANES], rounds: usize) -> Pro
 	}
 
 	let start_round = KECCAK_F1600_ROUNDS - rounds;
-	let mut round = start_round;
-	while round < KECCAK_F1600_ROUNDS {
+	let mut s = *state;
+
+	for &rc in &KECCAK_RC[start_round..] {
 		// Theta
-		let mut cols = [0u64; 5];
-		let mut col = 0;
-		while col < 5 {
-			cols[col] =
-				state[col] ^ state[col + 5] ^ state[col + 10] ^ state[col + 15] ^ state[col + 20];
-			col += 1;
-		}
-		col = 0;
-		while col < 5 {
-			let theta = cols[(col + 4) % 5] ^ cols[(col + 1) % 5].rotate_left(1);
-			let mut row = 0;
-			while row < 25 {
-				state[col + row] ^= theta;
-				row += 5;
-			}
-			col += 1;
-		}
+		let c0 = s[0] ^ s[5] ^ s[10] ^ s[15] ^ s[20];
+		let c1 = s[1] ^ s[6] ^ s[11] ^ s[16] ^ s[21];
+		let c2 = s[2] ^ s[7] ^ s[12] ^ s[17] ^ s[22];
+		let c3 = s[3] ^ s[8] ^ s[13] ^ s[18] ^ s[23];
+		let c4 = s[4] ^ s[9] ^ s[14] ^ s[19] ^ s[24];
 
-		// Rho and Pi
-		let mut last = state[1];
-		let mut step = 0;
-		while step < 24 {
-			let dest = KECCAK_PI[step];
-			let tmp = state[dest];
-			state[dest] = last.rotate_left(KECCAK_RHO[step]);
-			last = tmp;
-			step += 1;
-		}
+		let d0 = c4 ^ c1.rotate_left(1);
+		let d1 = c0 ^ c2.rotate_left(1);
+		let d2 = c1 ^ c3.rotate_left(1);
+		let d3 = c2 ^ c4.rotate_left(1);
+		let d4 = c3 ^ c0.rotate_left(1);
 
-		// Chi
-		let mut row = 0;
-		while row < 25 {
-			let lanes = [
-				state[row],
-				state[row + 1],
-				state[row + 2],
-				state[row + 3],
-				state[row + 4],
-			];
-			let mut chi_col = 0;
-			while chi_col < 5 {
-				state[row + chi_col] =
-					lanes[chi_col] ^ ((!lanes[(chi_col + 1) % 5]) & lanes[(chi_col + 2) % 5]);
-				chi_col += 1;
-			}
-			row += 5;
-		}
+		let mut next = [0u64; KECCAK_P1600_LANES];
 
-		// Iota
-		state[0] ^= KECCAK_RC[round];
-		round += 1;
+		// Row 0: Theta XOR + Rho + Pi + Chi + Iota
+		keccak_chi_row(
+			&mut next,
+			0,
+			s[0] ^ d0,
+			(s[6] ^ d1).rotate_left(44),
+			(s[12] ^ d2).rotate_left(43),
+			(s[18] ^ d3).rotate_left(21),
+			(s[24] ^ d4).rotate_left(14),
+		);
+		next[0] ^= rc;
+
+		// Row 1
+		keccak_chi_row(
+			&mut next,
+			5,
+			(s[3] ^ d3).rotate_left(28),
+			(s[9] ^ d4).rotate_left(20),
+			(s[10] ^ d0).rotate_left(3),
+			(s[16] ^ d1).rotate_left(45),
+			(s[22] ^ d2).rotate_left(61),
+		);
+
+		// Row 2
+		keccak_chi_row(
+			&mut next,
+			10,
+			(s[1] ^ d1).rotate_left(1),
+			(s[7] ^ d2).rotate_left(6),
+			(s[13] ^ d3).rotate_left(25),
+			(s[19] ^ d4).rotate_left(8),
+			(s[20] ^ d0).rotate_left(18),
+		);
+
+		// Row 3
+		keccak_chi_row(
+			&mut next,
+			15,
+			(s[4] ^ d4).rotate_left(27),
+			(s[5] ^ d0).rotate_left(36),
+			(s[11] ^ d1).rotate_left(10),
+			(s[17] ^ d2).rotate_left(15),
+			(s[23] ^ d3).rotate_left(56),
+		);
+
+		// Row 4
+		keccak_chi_row(
+			&mut next,
+			20,
+			(s[2] ^ d2).rotate_left(62),
+			(s[8] ^ d3).rotate_left(55),
+			(s[14] ^ d4).rotate_left(39),
+			(s[15] ^ d0).rotate_left(41),
+			(s[21] ^ d1).rotate_left(2),
+		);
+
+		s = next;
 	}
+
+	*state = s;
 
 	Ok(())
 }

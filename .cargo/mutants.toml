@@ -63,10 +63,17 @@ exclude_globs = [
 	"crates/pina/src/verification/**",
 ]
 
-# `log_remap_custom_error` and `__log_remap_custom_error` only call
-# `solana-program-log`, whose host build compiles to `core::hint::black_box`
-# with no observable effect under host `cargo test`.
-exclude_re = ["^crates/pina/src/utils\\.rs:.*log_remap_custom_error"]
+# `log_remap_custom_error`, `__log_remap_custom_error`, and `log_invalid_ata_state`
+# only call `solana-program-log`, whose host build compiles to
+# `core::hint::black_box` with no observable effect under host `cargo test`.
+# The `assume_*` helpers only emit `core::hint::assert_unchecked` optimizer
+# assumptions over already-verified invariants, so replacing their body with
+# `()` is behaviorally equivalent under host tests.
+exclude_re = [
+	"^crates/pina/src/utils\\.rs:.*log_remap_custom_error",
+	"^crates/pina/src/impls\\.rs:.*log_invalid_ata_state",
+	"^crates/pina/src/impls\\.rs:.*assume_account_owner_and_writable",
+]
 
 # Emit the JSON report for CI post-processing.
 output = "target/mutants"

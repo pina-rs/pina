@@ -561,17 +561,10 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         pina::Ref<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = pina::__load_account_inlined::<Self>(account, program_id)?;
-        if !pina::is_derived_address(
-            account_view.address(),
-            &Self::seeds(authority).as_slices(),
-            state.bump,
-            program_id,
-        ) {
-            return Err(pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        pina::__load_pda_inlined::<
+            Self,
+            _,
+        >(account, &Self::seeds(authority).as_slices(), program_id, |state| state.bump)
     }
     /**Mutably load and validate `CounterState` and its stored-bump PDA address in one pass.
 
@@ -585,17 +578,10 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         pina::RefMut<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = pina::__load_account_mut_inlined::<Self>(account, program_id)?;
-        if !pina::is_derived_address(
-            account_view.address(),
-            &Self::seeds(authority).as_slices(),
-            state.bump,
-            program_id,
-        ) {
-            return Err(pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        pina::__load_pda_mut_inlined::<
+            Self,
+            _,
+        >(account, &Self::seeds(authority).as_slices(), program_id, |state| state.bump)
     }
     /**Load and validate `CounterState`, its canonical PDA address, and its stored `bump` in one pass.
 
@@ -1580,17 +1566,15 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::__load_account_inlined::<Self>(account, program_id)?;
-        if !::pina::is_derived_address(
-            account_view.address(),
+        ::pina::__load_pda_inlined::<
+            Self,
+            _,
+        >(
+            account,
             &Self::seeds(authority, amount, side, tag, width, height).as_slices(),
-            state.bump,
             program_id,
-        ) {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+            |state| state.bump,
+        )
     }
     /**Mutably load and validate `AllSeedState` and its stored-bump PDA address in one pass.
 
@@ -1609,17 +1593,15 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::__load_account_mut_inlined::<Self>(account, program_id)?;
-        if !::pina::is_derived_address(
-            account_view.address(),
+        ::pina::__load_pda_mut_inlined::<
+            Self,
+            _,
+        >(
+            account,
             &Self::seeds(authority, amount, side, tag, width, height).as_slices(),
-            state.bump,
             program_id,
-        ) {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+            |state| state.bump,
+        )
     }
     /**Load and validate `AllSeedState`, its canonical PDA address, and its stored `bump` in one pass.
 
@@ -2554,17 +2536,10 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::__load_account_inlined::<Self>(account, program_id)?;
-        if !::pina::is_derived_address(
-            account_view.address(),
-            &Self::seeds(owner).as_slices(),
-            state.bump,
-            program_id,
-        ) {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        ::pina::__load_pda_inlined::<
+            Self,
+            _,
+        >(account, &Self::seeds(owner).as_slices(), program_id, |state| state.bump)
     }
     /**Mutably load and validate `TodoState` and its stored-bump PDA address in one pass.
 
@@ -2578,17 +2553,10 @@ Re-derives the address from the stored `bump` with `sha256` and compares it, wit
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::__load_account_mut_inlined::<Self>(account, program_id)?;
-        if !::pina::is_derived_address(
-            account_view.address(),
-            &Self::seeds(owner).as_slices(),
-            state.bump,
-            program_id,
-        ) {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        ::pina::__load_pda_mut_inlined::<
+            Self,
+            _,
+        >(account, &Self::seeds(owner).as_slices(), program_id, |state| state.bump)
     }
     /**Load and validate `TodoState`, its canonical PDA address, and its stored `bump` in one pass.
 

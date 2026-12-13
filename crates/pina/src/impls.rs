@@ -805,6 +805,125 @@ pub fn __load_account_mut_inlined<'account, T: PinaAccount>(
 	.map_err(|(_guard, error)| error)
 }
 
+/// Re-establishes for the optimizer that `account` is still owned by
+/// `program_id`, has `expected_data_len`, and (when `ASSUME_WRITABLE` is true)
+/// is writable after a read-only syscall (such as `sol_sha256` inside PDA
+/// verification) that LLVM must otherwise treat as clobbering all memory.
+///
+/// Uses branchless per-word `assert_unchecked` calls so every load is purely
+/// ephemeral and dead-eliminated when no subsequent check reads `owner`,
+/// `data_len`, or `is_writable`.
+///
+/// # Safety
+///
+/// Caller must have verified `account.owned_by(program_id)`,
+/// `account.data_len() == expected_data_len`, and (when `ASSUME_WRITABLE` is
+/// true) `account.is_writable()`, with no intervening mutation to `account`'s
+/// header.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn assume_account_owner_and_writable<const ASSUME_WRITABLE: bool>(
+	account: AccountView,
+	program_id: &Address,
+	expected_data_len: usize,
+) {
+	// SAFETY: Upheld by caller. Both `(*account.account_ptr()).owner` and
+	// `program_id` point to `ADDRESS_BYTES` (32) valid bytes.
+	unsafe {
+		if const { ASSUME_WRITABLE } {
+			core::hint::assert_unchecked(account.is_writable());
+		}
+		core::hint::assert_unchecked(account.data_len() == expected_data_len);
+		let owner_ptr = (&raw const (*account.account_ptr()).owner).cast::<[u8; 8]>();
+		let expected_ptr = program_id.as_array().as_ptr().cast::<[u8; 8]>();
+		core::hint::assert_unchecked(
+			u64::from_ne_bytes(owner_ptr.read()) == u64::from_ne_bytes(expected_ptr.read()),
+		);
+		core::hint::assert_unchecked(
+			u64::from_ne_bytes(owner_ptr.add(1).read())
+				== u64::from_ne_bytes(expected_ptr.add(1).read()),
+		);
+		core::hint::assert_unchecked(
+			u64::from_ne_bytes(owner_ptr.add(2).read())
+				== u64::from_ne_bytes(expected_ptr.add(2).read()),
+		);
+		core::hint::assert_unchecked(
+			u64::from_ne_bytes(owner_ptr.add(3).read())
+				== u64::from_ne_bytes(expected_ptr.add(3).read()),
+		);
+	}
+}
+
+/// Inlined stored-bump PDA loader used by `#[pda]`'s `load_pda`.
+///
+/// Validates ownership, fixed size, borrow, discriminator, and stored-bump PDA
+/// derivation, then re-establishes the verified owner and size facts across
+/// `is_derived_address` so subsequent operations such as `close_account_zeroed`
+/// do not re-verify the 32-byte owner or `data_len`.
+#[doc(hidden)]
+#[inline(always)]
+#[allow(unsafe_code)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __load_pda_inlined<'account, T: PinaAccount, const N: usize>(
+	account: &'account AccountView,
+	seeds: &[&[u8]; N],
+	program_id: &Address,
+	read_bump: impl FnOnce(&T::Zc) -> u8,
+) -> Result<Ref<'account, T::Zc>, ProgramError> {
+	let account_view = *account;
+	let state = __load_account_inlined::<T>(account, program_id)?;
+	let bump = read_bump(&state);
+	if !crate::is_derived_address(account_view.address(), seeds, bump, program_id) {
+		return Err(ProgramError::InvalidSeeds);
+	}
+	// SAFETY: `__load_account_inlined` verified `account_view.owned_by(program_id)`
+	// and `account_view.data_len() == size_of::<T::Zc>()` and holds an active
+	// borrow (`state`) preventing any safe mutation of `account_view`'s header
+	// during `read_bump`; `account` is a shared reference and
+	// `is_derived_address` only reads memory and hashes into a stack-local
+	// digest, so `*account` still points to the same `RuntimeAccount`.
+	unsafe {
+		core::hint::assert_unchecked(account.account_ptr() == account_view.account_ptr());
+		assume_account_owner_and_writable::<false>(account_view, program_id, size_of::<T::Zc>());
+	}
+	Ok(state)
+}
+
+/// Inlined mutable stored-bump PDA loader used by `#[pda]`'s `load_pda_mut`.
+///
+/// Validates writability, ownership, fixed size, mutable borrow, discriminator,
+/// and stored-bump PDA derivation, then re-establishes the verified owner,
+/// size, and writability facts across `is_derived_address` so subsequent
+/// operations such as `send_owned` do not re-verify the 32-byte owner or
+/// `is_writable`.
+#[doc(hidden)]
+#[inline(always)]
+#[allow(unsafe_code)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __load_pda_mut_inlined<'account, T: PinaAccount, const N: usize>(
+	account: &'account mut AccountView,
+	seeds: &[&[u8]; N],
+	program_id: &Address,
+	read_bump: impl FnOnce(&T::Zc) -> u8,
+) -> Result<RefMut<'account, T::Zc>, ProgramError> {
+	let account_view = *account;
+	let state = __load_account_mut_inlined::<T>(account, program_id)?;
+	let bump = read_bump(&state);
+	if !crate::is_derived_address(account_view.address(), seeds, bump, program_id) {
+		return Err(ProgramError::InvalidSeeds);
+	}
+	// SAFETY: `__load_account_mut_inlined` verified `account_view.is_writable()`,
+	// `account_view.owned_by(program_id)`, and
+	// `account_view.data_len() == size_of::<T::Zc>()` and holds an active
+	// mutable borrow (`state`) preventing any safe mutation of `account_view`'s
+	// header during `read_bump`; `is_derived_address` only reads memory and
+	// hashes into a stack-local digest.
+	unsafe {
+		assume_account_owner_and_writable::<true>(account_view, program_id, size_of::<T::Zc>());
+	}
+	Ok(state)
+}
+
 #[cfg(feature = "compact")]
 impl AsCompactAccount for AccountView {
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -956,6 +1075,7 @@ impl AsTokenAccount for AccountView {
 		crate::token::TokenAccountRef::from_account_view(self, token_program)
 	}
 
+	#[inline]
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
 	fn as_token_2022_mint(
 		&self,
@@ -966,6 +1086,7 @@ impl AsTokenAccount for AccountView {
 		crate::token_2022::state::StateWithExtensions::<crate::token_2022::state::Mint>::from_account_view(self)
 	}
 
+	#[inline]
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
 	fn as_token_2022_account(
 		&self,
@@ -992,15 +1113,26 @@ impl AsTokenAccount for AccountView {
 		self.assert_associated_token_address(wallet, mint, token_program)?;
 		let token_account = crate::token::TokenAccountRef::from_account_view(self, token_program)?;
 
-		if token_account.owner() != wallet || token_account.mint() != mint {
-			log!("Could not load associated token account: stored owner or mint does not match");
-			log_caller();
+		if pinocchio::hint::unlikely(
+			token_account.owner() != wallet || token_account.mint() != mint,
+		) {
+			#[cfg(feature = "logs")]
+			log_invalid_ata_state();
 
 			return Err(ProgramError::InvalidAccountData);
 		}
 
 		Ok(token_account)
 	}
+}
+
+#[cfg(all(feature = "token", feature = "logs"))]
+#[cold]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn log_invalid_ata_state() {
+	log!("Could not load associated token account: stored owner or mint does not match");
+	log_caller();
 }
 
 #[inline(always)]
@@ -1275,5 +1407,207 @@ mod tests {
 		let result = checked_close_balance(u64::MAX, 0)
 			.unwrap_or_else(|err| panic!("expected valid close: {err:?}"));
 		assert_eq!(result, u64::MAX);
+	}
+
+	#[test]
+	#[allow(unsafe_code)]
+	fn load_pda_inlined_and_mut_cover_owner_writable_and_seed_checks() {
+		use core::mem::size_of;
+
+		use pinocchio::account::NOT_BORROWED;
+		use pinocchio::account::RuntimeAccount;
+		use pinocchio::entrypoint::NON_DUP_MARKER;
+
+		#[repr(C)]
+		#[derive(Clone, Copy, Debug)]
+		struct DummyStateZc {
+			disc: u8,
+			bump: u8,
+		}
+
+		impl pinapod::ZcValidate for DummyStateZc {
+			const TRIVIALLY_VALID: bool = true;
+
+			fn validate_ref(_: &Self) -> Result<(), pinapod::PinaPodError> {
+				Ok(())
+			}
+		}
+
+		// SAFETY: `DummyStateZc` is `#[repr(C)]`, alignment 1, no padding, all bit patterns valid.
+		unsafe impl pinapod::ZcElem for DummyStateZc {}
+
+		struct DummyState;
+
+		impl pinapod::PinaPod for DummyState {}
+
+		// SAFETY: `DummyStateZc` is the complete fixed representation of `DummyState`.
+		unsafe impl pinapod::PinaPodFixed for DummyState {
+			type Zc = DummyStateZc;
+		}
+
+		impl crate::HasDiscriminator for DummyState {
+			type Type = u8;
+
+			const VALUE: u8 = 7;
+		}
+
+		impl PinaAccount for DummyState {
+			fn write_zc_discriminator(value: &mut Self::Zc) {
+				value.disc = <Self as crate::HasDiscriminator>::VALUE;
+			}
+		}
+
+		let mut dummy_zc = DummyStateZc { disc: 0, bump: 0 };
+		DummyState::write_zc_discriminator(&mut dummy_zc);
+		assert_eq!(dummy_zc.disc, 7);
+		assert!(<DummyStateZc as pinapod::ZcValidate>::validate_ref(&dummy_zc).is_ok());
+
+		#[repr(C, align(8))]
+		struct RawAccount {
+			header: RuntimeAccount,
+			data: [u8; 8],
+		}
+
+		fn make_account(
+			address: Address,
+			owner: Address,
+			writable: bool,
+			disc: u8,
+			bump: u8,
+		) -> RawAccount {
+			RawAccount {
+				header: RuntimeAccount {
+					borrow_state: NOT_BORROWED,
+					is_signer: 0,
+					is_writable: u8::from(writable),
+					executable: 0,
+					padding: [0; 4],
+					address,
+					owner,
+					lamports: 100,
+					data_len: size_of::<DummyStateZc>() as u64,
+				},
+				data: [disc, bump, 0, 0, 0, 0, 0, 0],
+			}
+		}
+
+		let program_id = Address::new_from_array([0xAA; 32]);
+		let other_owner = Address::new_from_array([0xBB; 32]);
+		let (pda, bump) = crate::try_find_program_address(&[b"unit-pda"], &program_id).unwrap();
+		let seeds: [&[u8]; 1] = [b"unit-pda"];
+
+		fn dummy_bump(state: &DummyStateZc) -> u8 {
+			state.bump
+		}
+
+		// Read-only valid PDA (`was_writable == false`).
+		let mut readonly_raw = make_account(pda, program_id, false, 7, bump);
+		let mut readonly_view =
+			unsafe { AccountView::new_unchecked((&raw mut readonly_raw).cast::<RuntimeAccount>()) };
+		let state =
+			__load_pda_inlined::<DummyState, 1>(&readonly_view, &seeds, &program_id, dummy_bump)
+				.unwrap();
+		assert_eq!(state.bump, bump);
+		drop(state);
+
+		// Read-only fails mutable PDA load.
+		assert_eq!(
+			__load_pda_mut_inlined::<DummyState, 1>(
+				&mut readonly_view,
+				&seeds,
+				&program_id,
+				dummy_bump,
+			)
+			.unwrap_err(),
+			ProgramError::InvalidAccountData
+		);
+
+		// Writable valid PDA (`was_writable == true`) succeeds for both `load_pda` and `load_pda_mut`.
+		let mut writable_raw = make_account(pda, program_id, true, 7, bump);
+		let mut writable_view =
+			unsafe { AccountView::new_unchecked((&raw mut writable_raw).cast::<RuntimeAccount>()) };
+		let state =
+			__load_pda_inlined::<DummyState, 1>(&writable_view, &seeds, &program_id, dummy_bump)
+				.unwrap();
+		assert_eq!(state.bump, bump);
+		drop(state);
+
+		let mut state_mut = __load_pda_mut_inlined::<DummyState, 1>(
+			&mut writable_view,
+			&seeds,
+			&program_id,
+			dummy_bump,
+		)
+		.unwrap();
+		assert_eq!(state_mut.bump, bump);
+		state_mut.bump = bump.wrapping_sub(1);
+		drop(state_mut);
+
+		// Wrong stored bump triggers `InvalidSeeds` on both `load_pda` and `load_pda_mut`.
+		assert_eq!(
+			__load_pda_inlined::<DummyState, 1>(&writable_view, &seeds, &program_id, dummy_bump)
+				.unwrap_err(),
+			ProgramError::InvalidSeeds
+		);
+		assert_eq!(
+			__load_pda_mut_inlined::<DummyState, 1>(
+				&mut writable_view,
+				&seeds,
+				&program_id,
+				dummy_bump,
+			)
+			.unwrap_err(),
+			ProgramError::InvalidSeeds
+		);
+
+		// Wrong owner fails `__load_account_inlined` inside `__load_pda_inlined`.
+		let mut wrong_owner_raw = make_account(pda, other_owner, true, 7, bump);
+		let wrong_owner_view = unsafe {
+			AccountView::new_unchecked((&raw mut wrong_owner_raw).cast::<RuntimeAccount>())
+		};
+		assert_eq!(
+			__load_pda_inlined::<DummyState, 1>(&wrong_owner_view, &seeds, &program_id, dummy_bump)
+				.unwrap_err(),
+			ProgramError::InvalidAccountOwner
+		);
+
+		// Active borrow rejects `close_with_recipient` and `close_account_zeroed`.
+		let mut close_raw = make_account(pda, program_id, true, 7, bump);
+		close_raw.header.borrow_state = NON_DUP_MARKER;
+		let mut recipient_raw = make_account(other_owner, program_id, true, 7, bump);
+		let mut close_view =
+			unsafe { AccountView::new_unchecked((&raw mut close_raw).cast::<RuntimeAccount>()) };
+		let close_alias = close_view;
+		let mut recipient_view = unsafe {
+			AccountView::new_unchecked((&raw mut recipient_raw).cast::<RuntimeAccount>())
+		};
+		{
+			let _borrow = close_alias.try_borrow().unwrap();
+			assert_eq!(
+				close_view.close_with_recipient(&program_id, &mut recipient_view),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+			assert_eq!(
+				close_view.close_account_zeroed(&program_id, &mut recipient_view),
+				Err(ProgramError::AccountBorrowFailed)
+			);
+		}
+		close_view
+			.close_account_zeroed(&program_id, &mut recipient_view)
+			.unwrap();
+		assert_eq!(&close_raw.data[..size_of::<DummyStateZc>()], &[0, 0]);
+		assert_eq!(close_raw.header.lamports, 0);
+		assert_eq!(recipient_raw.header.lamports, 200);
+
+		let mut close_raw_plain = make_account(pda, program_id, true, 7, bump);
+		close_raw_plain.header.borrow_state = NON_DUP_MARKER;
+		let mut close_view_plain = unsafe {
+			AccountView::new_unchecked((&raw mut close_raw_plain).cast::<RuntimeAccount>())
+		};
+		close_view_plain
+			.close_with_recipient(&program_id, &mut recipient_view)
+			.unwrap();
+		assert_eq!(close_raw_plain.header.lamports, 0);
+		assert_eq!(recipient_raw.header.lamports, 300);
 	}
 }
