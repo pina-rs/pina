@@ -806,9 +806,9 @@ pub fn __load_account_mut_inlined<'account, T: PinaAccount>(
 }
 
 /// Re-establishes for the optimizer that `account` is still owned by
-/// `program_id`, has `expected_data_len`, and retains `was_writable` after a
-/// read-only syscall (such as `sol_sha256` inside PDA verification) that LLVM
-/// must otherwise treat as clobbering all memory.
+/// `program_id`, has `expected_data_len`, and (when `ASSUME_WRITABLE` is true)
+/// is writable after a read-only syscall (such as `sol_sha256` inside PDA
+/// verification) that LLVM must otherwise treat as clobbering all memory.
 ///
 /// Uses branchless per-word `assert_unchecked` calls so every load is purely
 /// ephemeral and dead-eliminated when no subsequent check reads `owner`,
@@ -817,21 +817,22 @@ pub fn __load_account_mut_inlined<'account, T: PinaAccount>(
 /// # Safety
 ///
 /// Caller must have verified `account.owned_by(program_id)`,
-/// `account.data_len() == expected_data_len`, and
-/// `account.is_writable() == was_writable`, with no intervening mutation to
-/// `account`'s header.
+/// `account.data_len() == expected_data_len`, and (when `ASSUME_WRITABLE` is
+/// true) `account.is_writable()`, with no intervening mutation to `account`'s
+/// header.
 #[inline(always)]
 #[allow(unsafe_code)]
-unsafe fn assume_account_owner_and_writable(
+unsafe fn assume_account_owner_and_writable<const ASSUME_WRITABLE: bool>(
 	account: AccountView,
 	program_id: &Address,
 	expected_data_len: usize,
-	was_writable: bool,
 ) {
 	// SAFETY: Upheld by caller. Both `(*account.account_ptr()).owner` and
 	// `program_id` point to `ADDRESS_BYTES` (32) valid bytes.
 	unsafe {
-		core::hint::assert_unchecked(account.is_writable() == was_writable);
+		if const { ASSUME_WRITABLE } {
+			core::hint::assert_unchecked(account.is_writable());
+		}
 		core::hint::assert_unchecked(account.data_len() == expected_data_len);
 		let owner_ptr = (&raw const (*account.account_ptr()).owner).cast::<[u8; 8]>();
 		let expected_ptr = program_id.as_array().as_ptr().cast::<[u8; 8]>();
@@ -856,10 +857,9 @@ unsafe fn assume_account_owner_and_writable(
 /// Inlined stored-bump PDA loader used by `#[pda]`'s `load_pda`.
 ///
 /// Validates ownership, fixed size, borrow, discriminator, and stored-bump PDA
-/// derivation, then re-establishes the verified owner, size, and writability
-/// facts across `is_derived_address` so subsequent operations such as
-/// `close_account_zeroed` do not re-verify the 32-byte owner, `data_len`, or
-/// `is_writable`.
+/// derivation, then re-establishes the verified owner and size facts across
+/// `is_derived_address` so subsequent operations such as `close_account_zeroed`
+/// do not re-verify the 32-byte owner or `data_len`.
 #[doc(hidden)]
 #[inline(always)]
 #[allow(unsafe_code)]
@@ -871,7 +871,6 @@ pub fn __load_pda_inlined<'account, T: PinaAccount, const N: usize>(
 	read_bump: impl FnOnce(&T::Zc) -> u8,
 ) -> Result<Ref<'account, T::Zc>, ProgramError> {
 	let account_view = *account;
-	let was_writable = account_view.is_writable();
 	let state = __load_account_inlined::<T>(account, program_id)?;
 	let bump = read_bump(&state);
 	if !crate::is_derived_address(account_view.address(), seeds, bump, program_id) {
@@ -885,12 +884,7 @@ pub fn __load_pda_inlined<'account, T: PinaAccount, const N: usize>(
 	// digest, so `*account` still points to the same `RuntimeAccount`.
 	unsafe {
 		core::hint::assert_unchecked(account.account_ptr() == account_view.account_ptr());
-		assume_account_owner_and_writable(
-			account_view,
-			program_id,
-			size_of::<T::Zc>(),
-			was_writable,
-		);
+		assume_account_owner_and_writable::<false>(account_view, program_id, size_of::<T::Zc>());
 	}
 	Ok(state)
 }
@@ -925,7 +919,7 @@ pub fn __load_pda_mut_inlined<'account, T: PinaAccount, const N: usize>(
 	// header during `read_bump`; `is_derived_address` only reads memory and
 	// hashes into a stack-local digest.
 	unsafe {
-		assume_account_owner_and_writable(account_view, program_id, size_of::<T::Zc>(), true);
+		assume_account_owner_and_writable::<true>(account_view, program_id, size_of::<T::Zc>());
 	}
 	Ok(state)
 }
@@ -1150,14 +1144,13 @@ pub(crate) fn checked_send_balances(
 	if pinocchio::hint::unlikely(current < lamports) {
 		return Err(ProgramError::InsufficientFunds);
 	}
-	if pinocchio::hint::unlikely(lamports > !recipient_balance) {
+	let new_balance = current.wrapping_sub(lamports);
+	let new_recipient_balance = recipient_balance.wrapping_add(lamports);
+	if pinocchio::hint::unlikely(new_recipient_balance < recipient_balance) {
 		return Err(ProgramError::ArithmeticOverflow);
 	}
 
-	Ok((
-		current.wrapping_sub(lamports),
-		recipient_balance.wrapping_add(lamports),
-	))
+	Ok((new_balance, new_recipient_balance))
 }
 
 #[inline(always)]
