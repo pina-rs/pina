@@ -1158,11 +1158,12 @@ pub(crate) fn checked_close_balance(
 	sender_balance: u64,
 	recipient_balance: u64,
 ) -> Result<u64, ProgramError> {
-	if pinocchio::hint::unlikely(sender_balance > !recipient_balance) {
+	let new_balance = recipient_balance.wrapping_add(sender_balance);
+	if pinocchio::hint::unlikely(new_balance < recipient_balance) {
 		return Err(ProgramError::ArithmeticOverflow);
 	}
 
-	Ok(recipient_balance.wrapping_add(sender_balance))
+	Ok(new_balance)
 }
 
 #[inline(always)]
@@ -1182,15 +1183,17 @@ fn is_same_account(a: AccountView, b: AccountView) -> bool {
 }
 
 #[inline(always)]
-#[allow(unsafe_code)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
-fn close_after_owner_and_writable_check<const ZERO_DATA: bool>(
-	account: &mut AccountView,
-	recipient: &mut AccountView,
-) -> ProgramResult {
+fn checked_close_recipient_balance(
+	account: AccountView,
+	program_id: &Address,
+	recipient: AccountView,
+) -> Result<u64, ProgramError> {
+	validate_writable(account)?;
+	validate_owner(account, program_id)?;
 	recipient.assert_writable()?;
 
-	if pinocchio::hint::unlikely(is_same_account(*account, *recipient)) {
+	if pinocchio::hint::unlikely(is_same_account(account, recipient)) {
 		log_restated_failure!(
 			"Could not close account: recipient must differ from account",
 			"address: {}",
@@ -1200,38 +1203,14 @@ fn close_after_owner_and_writable_check<const ZERO_DATA: bool>(
 		return Err(ProgramError::InvalidArgument);
 	}
 
-	let new_balance =
-		checked_close_balance(account.lamports(), recipient.lamports()).inspect_err(|_| {
-			log_restated_failure!(
-				"Could not close account: lamport overflow",
-				"address: {}",
-				account.address().as_ref()
-			);
-			log_caller();
-		})?;
-	account.check_borrow_mut()?;
-	let data_len = if const { ZERO_DATA } {
-		account.data_len()
-	} else {
-		0
-	};
-	recipient.set_lamports(new_balance);
-
-	// SAFETY: `account.check_borrow_mut()?` verified no active borrows exist
-	// on `account`, and the `is_same_account` check above verified `recipient`
-	// is distinct from `account`. Zeroing the account data buffer through
-	// `write_bytes` shares the program's single `memset` routine and keeps data
-	// zeroing separate from `close_unchecked`'s 48-byte header clear across
-	// SIMD-0193 direct-mapping boundaries.
-	unsafe {
-		if const { ZERO_DATA } {
-			let data_ptr = account.data_mut_ptr();
-			core::ptr::write_bytes(data_ptr, 0, data_len);
-		}
-		account.close_unchecked();
-	}
-
-	Ok(())
+	checked_close_balance(account.lamports(), recipient.lamports()).inspect_err(|_| {
+		log_restated_failure!(
+			"Could not close account: lamport overflow",
+			"address: {}",
+			account.address().as_ref()
+		);
+		log_caller();
+	})
 }
 
 impl LamportTransfer for AccountView {
@@ -1322,9 +1301,10 @@ impl CloseAccountWithRecipient for AccountView {
 		program_id: &Address,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
-		validate_writable(*self)?;
-		validate_owner(*self, program_id)?;
-		close_after_owner_and_writable_check::<false>(self, recipient)
+		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
+		self.check_borrow_mut()?;
+		recipient.set_lamports(new_balance);
+		self.close()
 	}
 
 	#[inline(always)]
@@ -1334,9 +1314,15 @@ impl CloseAccountWithRecipient for AccountView {
 		program_id: &Address,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
-		validate_writable(*self)?;
-		validate_owner(*self, program_id)?;
-		close_after_owner_and_writable_check::<true>(self, recipient)
+		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
+
+		{
+			let mut data = self.try_borrow_mut()?;
+			data.fill(0);
+		}
+
+		recipient.set_lamports(new_balance);
+		self.close()
 	}
 }
 
