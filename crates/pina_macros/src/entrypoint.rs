@@ -723,76 +723,7 @@ pub(crate) fn expand_with_envelope_gate(
 			}
 		}
 	};
-	let dense_zero_based = !has_envelope_gate
-		&& (4..=8).contains(&routes.len())
-		&& item_enum
-			.variants
-			.iter()
-			.enumerate()
-			.all(|(index, variant)| {
-				match &variant.discriminant {
-					None => true,
-					Some((
-						_,
-						Expr::Lit(syn::ExprLit {
-							lit: syn::Lit::Int(lit),
-							..
-						}),
-					)) => lit.base10_parse::<usize>().ok() == Some(index),
-					Some(_) => false,
-				}
-			});
-	let build_dense_tree = {
-		fn recurse(
-			bodies: &[proc_macro2::TokenStream],
-			lo: usize,
-			hi: usize,
-			bounded_above: bool,
-			invalid: &proc_macro2::TokenStream,
-		) -> proc_macro2::TokenStream {
-			match &bodies[lo..hi] {
-				[b0, b1] => {
-					let c0 = quote::format_ident!("__PINA_DISC_{lo}");
-					if bounded_above {
-						quote!(if __pina_disc == #c0 { #b0 } else { #b1 })
-					} else {
-						let c1 = quote::format_ident!("__PINA_DISC_{}", lo + 1);
-						quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else { #invalid })
-					}
-				}
-				[b0, b1, b2] => {
-					let c0 = quote::format_ident!("__PINA_DISC_{lo}");
-					let c1 = quote::format_ident!("__PINA_DISC_{}", lo + 1);
-					if bounded_above {
-						quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else { #b2 })
-					} else {
-						let c2 = quote::format_ident!("__PINA_DISC_{}", lo + 2);
-						quote!(if __pina_disc == #c0 { #b0 } else if __pina_disc == #c1 { #b1 } else if __pina_disc == #c2 { #b2 } else { #invalid })
-					}
-				}
-				slice => {
-					let mid = lo + slice.len() / 2;
-					let cmid = quote::format_ident!("__PINA_DISC_{mid}");
-					let left = recurse(bodies, lo, mid, true, invalid);
-					let right = recurse(bodies, mid, hi, bounded_above, invalid);
-					quote!(if __pina_disc < #cmid { #left } else { #right })
-				}
-			}
-		}
-		recurse
-	};
-	let dispatch_first_bodies = routes
-		.iter()
-		.map(|route| dispatch_route_body(route, false))
-		.collect::<Vec<_>>();
-	let dispatch_direct_bodies = routes
-		.iter()
-		.map(|route| dispatch_route_body(route, true))
-		.collect::<Vec<_>>();
-
-	let build_dispatch_body = |arms: &[proc_macro2::TokenStream],
-	                           bodies: &[proc_macro2::TokenStream],
-	                           resolve_before_match: bool| {
+	let build_dispatch_body = |arms: &[proc_macro2::TokenStream], resolve_before_match: bool| {
 		let resolve_input = resolve_before_match.then(|| quote!(let input = input.resolve();));
 		if has_envelope_gate {
 			quote! {
@@ -810,24 +741,6 @@ pub(crate) fn expand_with_envelope_gate(
 				}
 			}
 		} else {
-			let invalid = quote! {
-				#crate_path::__log_remap_custom_error(
-					#crate_path::PinaProgramError::InvalidDiscriminator as u32,
-				);
-				#crate_path::__error_to_u64(#crate_path::ProgramError::InvalidInstructionData)
-			};
-			let dispatch_switch = if dense_zero_based {
-				build_dense_tree(bodies, 0, bodies.len(), false, &invalid)
-			} else {
-				quote! {
-					match __pina_disc {
-						#(#arms),*
-						_ => {
-							#invalid
-						}
-					}
-				}
-			};
 			quote! {
 				#program_id_check_dispatch
 				let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
@@ -836,13 +749,20 @@ pub(crate) fn expand_with_envelope_gate(
 				};
 				#resolve_input
 				#(#primitive_disc_consts)*
-				#dispatch_switch
+				match __pina_disc {
+					#(#arms),*
+					_ => {
+						#crate_path::__log_remap_custom_error(
+							#crate_path::PinaProgramError::InvalidDiscriminator as u32,
+						);
+						#crate_path::__error_to_u64(#crate_path::ProgramError::InvalidInstructionData)
+					}
+				}
 			}
 		}
 	};
-	let dispatch_body = build_dispatch_body(&dispatch_first_arms, &dispatch_first_bodies, false);
-	let dispatch_direct_body =
-		build_dispatch_body(&dispatch_direct_arms, &dispatch_direct_bodies, shared_walk);
+	let dispatch_body = build_dispatch_body(&dispatch_first_arms, false);
+	let dispatch_direct_body = build_dispatch_body(&dispatch_direct_arms, shared_walk);
 
 	let implementation = quote! {
 		impl #enum_name {
@@ -1942,123 +1862,6 @@ mod tests {
 		let disabled =
 			CapacityTestArg::from_bool(false).unwrap_or_else(|error| panic!("bool: {error}"));
 		assert!(!disabled.is_enabled());
-	}
-
-	#[test]
-	fn dense_zero_based_dispatch_tree_covers_all_leaf_shapes_and_fallbacks() {
-		let assert_tree_handlers = |expanded: &str, split_marker: &str, handlers: &[&str]| {
-			let start = expanded
-				.find(split_marker)
-				.unwrap_or_else(|| panic!("missing split marker `{split_marker}`"));
-			let tree = &expanded[start..];
-			let mut cursor = 0;
-			for handler in handlers {
-				let rel = tree[cursor..]
-					.find(handler)
-					.unwrap_or_else(|| panic!("dispatch tree missing `{handler}` in order"));
-				cursor += rel + handler.len();
-			}
-		};
-
-		// 4 routes: splits into (2 bounded, 2 unbounded).
-		let four_impl = expand_with(
-			quote!(entrypoint),
-			quote!(
-				pub enum FourIx {
-					A = 0,
-					B = 1,
-					C = 2,
-					D = 3,
-				}
-			),
-		);
-		assert!(four_impl.contains("if__pina_disc==__PINA_DISC_0"));
-		assert!(four_impl.contains("elseif__pina_disc==__PINA_DISC_3"));
-		assert_tree_handlers(
-			&four_impl,
-			"if__pina_disc<__PINA_DISC_2",
-			&["AAccounts", "BAccounts", "CAccounts", "DAccounts"],
-		);
-
-		// 6 routes with implicit discriminants: splits into (3 bounded, 3 unbounded).
-		let six_impl = expand_with(
-			quote!(entrypoint),
-			quote!(
-				pub enum SixIx {
-					A,
-					B,
-					C,
-					D,
-					E,
-					F,
-				}
-			),
-		);
-		assert!(six_impl.contains("elseif__pina_disc==__PINA_DISC_1"));
-		assert!(six_impl.contains("elseif__pina_disc==__PINA_DISC_5"));
-		assert_tree_handlers(
-			&six_impl,
-			"if__pina_disc<__PINA_DISC_3",
-			&[
-				"AAccounts",
-				"BAccounts",
-				"CAccounts",
-				"DAccounts",
-				"EAccounts",
-				"FAccounts",
-			],
-		);
-
-		// 8 routes stays on the dense binary tree; 9 routes falls back to `match`
-		// so LLVM can emit an O(1) jump table.
-		let eight_impl = expand_with(
-			quote!(entrypoint),
-			quote!(
-				pub enum EightIx {
-					A,
-					B,
-					C,
-					D,
-					E,
-					F,
-					G,
-					H,
-				}
-			),
-		);
-		assert!(eight_impl.contains("if__pina_disc<__PINA_DISC_4"));
-
-		let nine_impl = expand_with(
-			quote!(entrypoint),
-			quote!(
-				pub enum NineIx {
-					A,
-					B,
-					C,
-					D,
-					E,
-					F,
-					G,
-					H,
-					I,
-				}
-			),
-		);
-		assert!(nine_impl.contains("match__pina_disc"));
-
-		// Non-literal discriminant falls back to standard `match __pina_disc`.
-		let non_lit_impl = expand_with(
-			quote!(entrypoint),
-			quote!(
-				pub enum NonLitIx {
-					A = BASE,
-					B = 1,
-					C = 2,
-					D = 3,
-				}
-			),
-		);
-		assert!(non_lit_impl.contains("match__pina_disc"));
 	}
 
 	fn ladder_of(name: &str) -> Path {

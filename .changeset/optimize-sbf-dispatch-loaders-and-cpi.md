@@ -3,8 +3,8 @@ pina: fix
 pina_macros: fix
 ---
 
-# Optimize SBF dispatch, loaders, and PDA checks
+# Optimize SBF PDA loaders, token loaders, and Keccak
 
-- Emit balanced unsigned binary-split dispatch trees for dense zero-based instruction discriminators (`4..=8` routes) in `#[discriminator(entrypoint)]`, eliminating dead leaf branches and hoisted error paths while preserving jump-table codegen for larger routers.
-- Fuse PDA verification and account loading via `__load_pda_inlined` / `__load_pda_mut_inlined`, route `close_with_recipient` and `close_account_zeroed` through a shared post-check helper, optimize Token-2022 owner checks and account loaders, and deduplicate ATA state validation.
+- Fuse stored-bump PDA verification and account loading via `__load_pda_inlined` / `__load_pda_mut_inlined`, preserving verified owner, size, and writability assumptions across `is_derived_address`.
+- Optimize Token-2022 mint/account loaders, outline cold ATA mismatch logging, simplify checked lamport overflow guards, and share `close_with_recipient` / `close_account_zeroed` post-check logic.
 - Unroll `keccak_p1600` to reduce SBF compute units and binary size across post-quantum programs.

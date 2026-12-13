@@ -73,7 +73,6 @@ exclude_re = [
 	"^crates/pina/src/utils\\.rs:.*log_remap_custom_error",
 	"^crates/pina/src/impls\\.rs:.*log_invalid_ata_state",
 	"^crates/pina/src/impls\\.rs:.*assume_account_owner_and_writable",
-	"^crates/pina/src/entry\\.rs:.*assume_(prechecked_mut|nonzero_status_if_exhaustive)",
 ]
 
 # Emit the JSON report for CI post-processing.

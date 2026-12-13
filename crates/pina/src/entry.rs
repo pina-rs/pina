@@ -1433,12 +1433,9 @@ fn inline_count_mismatch_status(count: usize, expected: usize) -> u64 {
 }
 
 #[cold]
-#[inline(always)]
+#[inline(never)]
 fn direct_not_writable_status(account: AccountView) -> u64 {
-	#[cfg(feature = "logs")]
-	crate::impls::log_not_writable(account);
-	#[cfg(not(feature = "logs"))]
-	let _ = account;
+	let _ = crate::impls::validate_writable(account);
 	builtin_program_error_to_u64(ProgramError::InvalidAccountData)
 }
 
@@ -1458,8 +1455,7 @@ pub(crate) fn direct_validate_mut_aliasing_64_status(
 		let next_mask = mask_i >> 1;
 		if (mask_i & 1) != 0 {
 			if !account_i.is_writable() {
-				#[cfg(feature = "logs")]
-				crate::impls::log_not_writable(account_i);
+				let _ = crate::impls::validate_writable(account_i);
 				return builtin_program_error_to_u64(ProgramError::InvalidAccountData);
 			}
 			let mut rem = rest;
@@ -1689,35 +1685,10 @@ unsafe fn validate_exact_direct_shared_or_inline<const SLOTS: usize, const MUT_M
 		if pinocchio::hint::likely(fast_ok) {
 			return pinocchio::SUCCESS;
 		}
-		// SAFETY: `input` and `accounts_ptr` belong to the loader input.
-		let err = unsafe { validate_exact_direct_shared(accounts_ptr, SLOTS, MUT_MASK, input) };
-		// SAFETY: For `K <= 2`, the inline fast path checks exact account
-		// count, every mutable slot's writability, and exact `!=` when
-		// `K == 2`, so `fast_ok == false` guarantees the cold fallback
-		// returns a non-zero error status.
-		unsafe { assume_nonzero_status_if_exhaustive::<MUT_MASK>(err) };
-		return err;
 	}
 
 	// SAFETY: `input` and `accounts_ptr` belong to the loader input.
 	unsafe { validate_exact_direct_shared(accounts_ptr, SLOTS, MUT_MASK, input) }
-}
-
-/// Re-establishes for the optimizer that a fallback validator returned a
-/// non-zero error status whenever `MUT_MASK` has at most 2 mutable slots (so
-/// the preceding inline check was exhaustive).
-///
-/// # Safety
-///
-/// When `MUT_MASK.count_ones() <= 2`, caller must guarantee `status !=
-/// pinocchio::SUCCESS`.
-#[inline(always)]
-#[allow(unsafe_code)]
-unsafe fn assume_nonzero_status_if_exhaustive<const MUT_MASK: u64>(status: u64) {
-	if const { MUT_MASK.count_ones() <= 2 } {
-		// SAFETY: Upheld by caller.
-		unsafe { core::hint::assert_unchecked(status != pinocchio::SUCCESS) };
-	}
 }
 
 /// Inline boolean fast-path predicate for `2 <= K = MUT_MASK.count_ones() <= 4`.
@@ -1761,26 +1732,16 @@ fn validate_exact_direct_inline_fast<const MUT_MASK: u64>(accounts: &[AccountVie
 /// Used directly by [`DirectEntrypointInput::parse_exact_route_with_mut`] and
 /// verified exhaustively by Kani against [`direct_validate_mut_aliasing_64_status`].
 #[inline(always)]
-#[allow(unsafe_code)]
 pub(crate) fn validate_exact_direct_inline<const MUT_MASK: u64>(accounts: &[AccountView]) -> u64 {
 	if const { MUT_MASK.is_power_of_two() } {
 		let account = accounts[const { crate::traits::nth_set_bit(MUT_MASK, 0) }];
 		if pinocchio::hint::unlikely(!account.is_writable()) {
-			let err = direct_not_writable_status(account);
-			// SAFETY: `direct_not_writable_status` always returns
-			// `InvalidAccountData` (`!= SUCCESS`), and `MUT_MASK` has 1 bit.
-			unsafe { assume_nonzero_status_if_exhaustive::<MUT_MASK>(err) };
-			return err;
+			return direct_not_writable_status(account);
 		}
 	} else if const { MUT_MASK != 0 }
 		&& pinocchio::hint::unlikely(!validate_exact_direct_inline_fast::<MUT_MASK>(accounts))
 	{
-		let err = direct_validate_mut_aliasing_64_status(accounts, MUT_MASK);
-		// SAFETY: For `K == 2`, `validate_exact_direct_inline_fast` checks
-		// both slots' writability and exact `a != b`, so `false` guarantees
-		// the exact validator returns a non-zero error status.
-		unsafe { assume_nonzero_status_if_exhaustive::<MUT_MASK>(err) };
-		return err;
+		return direct_validate_mut_aliasing_64_status(accounts, MUT_MASK);
 	}
 
 	pinocchio::SUCCESS
@@ -1795,40 +1756,6 @@ pub(crate) fn precheck_direct_mut_64_shared(accounts: &mut [AccountView], mut_ma
 	// SAFETY: `accounts` is a valid mutable slice of `accounts.len()`
 	// `AccountView`s pointing to valid `RuntimeAccount` headers.
 	unsafe { validate_exact_direct_slice_shared(accounts.as_mut_ptr(), accounts.len(), mut_mask) }
-}
-
-/// Re-establishes for the optimizer that every slot marked in `MUT_MASK` is
-/// writable and pairwise distinct after a prechecked route validation returns
-/// `pinocchio::SUCCESS` (including through the out-of-line fallback).
-///
-/// # Safety
-///
-/// Caller must have verified `accounts.len() == SLOTS`, that every slot marked
-/// in `MUT_MASK` is writable, and that all marked slots point to distinct
-/// `RuntimeAccount` records.
-#[inline(always)]
-#[allow(unsafe_code)]
-unsafe fn assume_prechecked_mut<const SLOTS: usize, const MUT_MASK: u64>(accounts: &[AccountView]) {
-	// SAFETY: Upheld by caller's verified route precheck.
-	unsafe {
-		core::hint::assert_unchecked(accounts.len() == SLOTS);
-		if const { MUT_MASK.count_ones() <= 4 } {
-			let mut mask_i = MUT_MASK;
-			while mask_i != 0 {
-				let i = mask_i.trailing_zeros() as usize;
-				let acc_i = *accounts.get_unchecked(i);
-				core::hint::assert_unchecked(acc_i.is_writable());
-				let mut mask_j = mask_i & (mask_i - 1);
-				while mask_j != 0 {
-					let j = mask_j.trailing_zeros() as usize;
-					let acc_j = *accounts.get_unchecked(j);
-					core::hint::assert_unchecked(acc_i.account_ptr() != acc_j.account_ptr());
-					mask_j &= mask_j - 1;
-				}
-				mask_i &= mask_i - 1;
-			}
-		}
-	}
 }
 
 /// Pre-resolved SIMD-0449 account-pointer slice used by multi-route
@@ -1944,13 +1871,9 @@ impl<'a> ResolvedDirectInput<'a> {
 				return Err(status);
 			}
 			// SAFETY: `self.accounts_ptr` is `NonNull`, and the checks above
-			// verified `accounts_len == SLOTS` and that every slot in `MUT_MASK`
-			// is writable and pairwise distinct.
+			// verified `accounts_len == SLOTS`.
 			unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
 			let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
-			unsafe {
-				assume_prechecked_mut::<SLOTS, MUT_MASK>(accounts);
-			}
 			return Ok(RouteAccounts {
 				accounts,
 				dup_flags: 0,
@@ -4475,123 +4398,6 @@ mod tests {
 				assert_eq!(actual, expected, "count={count}, shared={shared}");
 			}
 		}
-	}
-
-	#[test]
-	fn direct_exact_route_covers_empty_and_non_empty_data_across_shared_inline_and_five_mut() {
-		let mut single = MaybeUninit::<AccountView>::uninit();
-
-		// Empty and non-empty instruction data across SHARED=true, SHARED=false inline,
-		// and MUT_MASK.count_ones() >= 5.
-		for ix_data in [&[][..], &[0x42][..]] {
-			let two_mut = [
-				Slot::WritableAccount {
-					address: 1,
-					data_len: 0,
-				},
-				Slot::WritableAccount {
-					address: 2,
-					data_len: 0,
-				},
-			];
-			let (mut words, ix_off, ptr_off, _) = serialize_direct(&two_mut, ix_data);
-			let route = direct_input_from(&mut words, ix_off, ptr_off, None)
-				.resolve()
-				.parse_exact_route_with_mut::<2, true, 0b11>(&mut single)
-				.unwrap();
-			assert_eq!(route.accounts.len(), 2);
-
-			let (mut words, ix_off, ptr_off, _) = serialize_direct(&two_mut, ix_data);
-			let route = direct_input_from(&mut words, ix_off, ptr_off, None)
-				.resolve()
-				.parse_exact_route_with_mut::<2, false, 0b11>(&mut single)
-				.unwrap();
-			assert_eq!(route.accounts.len(), 2);
-
-			let five_mut = [
-				Slot::WritableAccount {
-					address: 1,
-					data_len: 0,
-				},
-				Slot::WritableAccount {
-					address: 2,
-					data_len: 0,
-				},
-				Slot::WritableAccount {
-					address: 3,
-					data_len: 0,
-				},
-				Slot::WritableAccount {
-					address: 4,
-					data_len: 0,
-				},
-				Slot::WritableAccount {
-					address: 5,
-					data_len: 0,
-				},
-			];
-			let (mut words, ix_off, ptr_off, _) = serialize_direct(&five_mut, ix_data);
-			let route = direct_input_from(&mut words, ix_off, ptr_off, None)
-				.resolve()
-				.parse_exact_route_with_mut::<5, false, 0b1_1111>(&mut single)
-				.unwrap();
-			assert_eq!(route.accounts.len(), 5);
-		}
-
-		// K == 1 and K == 2 error paths on both SHARED=true and SHARED=false.
-		let ro_one = [Slot::Account {
-			address: 1,
-			data_len: 0,
-		}];
-		for shared in [false, true] {
-			let (mut words, ix_off, ptr_off, _) = serialize_direct(&ro_one, &[1]);
-			let resolved = direct_input_from(&mut words, ix_off, ptr_off, None).resolve();
-			let err = if shared {
-				resolved
-					.parse_exact_route_with_mut::<1, true, 0b1>(&mut single)
-					.err()
-					.unwrap()
-			} else {
-				resolved
-					.parse_exact_route_with_mut::<1, false, 0b1>(&mut single)
-					.err()
-					.unwrap()
-			};
-			assert_ne!(err, pinocchio::SUCCESS);
-		}
-
-		let dup_two = [
-			Slot::WritableAccount {
-				address: 1,
-				data_len: 0,
-			},
-			Slot::Duplicate(0),
-		];
-		for shared in [false, true] {
-			let (mut words, ix_off, ptr_off, _) = serialize_direct(&dup_two, &[1]);
-			let resolved = direct_input_from(&mut words, ix_off, ptr_off, None).resolve();
-			let err = if shared {
-				resolved
-					.parse_exact_route_with_mut::<2, true, 0b11>(&mut single)
-					.err()
-					.unwrap()
-			} else {
-				resolved
-					.parse_exact_route_with_mut::<2, false, 0b11>(&mut single)
-					.err()
-					.unwrap()
-			};
-			assert_ne!(err, pinocchio::SUCCESS);
-		}
-
-		// Count mismatch on SHARED=true K<=2 path.
-		let (mut words, ix_off, ptr_off, _) = serialize_direct(&ro_one, &[1]);
-		let err = direct_input_from(&mut words, ix_off, ptr_off, None)
-			.resolve()
-			.parse_exact_route_with_mut::<2, true, 0b11>(&mut single)
-			.err()
-			.unwrap();
-		assert_ne!(err, pinocchio::SUCCESS);
 	}
 
 	proptest::proptest! {
