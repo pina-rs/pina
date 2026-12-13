@@ -34,10 +34,10 @@
 		"codama": "^1.11.0"
 	},
 	"devDependencies": {
-		"@types/node": "^26.6.6",
+		"@types/node": "^26.6.11",
 		"tsup": "^9.0.0",
 		"typescript": "^7.0.2",
-		"vitest": "^5.1.0"
+		"vitest": "^5.1.2"
 	},
 	"engines": {
 		"node": ">=18"
