@@ -214,48 +214,46 @@ unsafe fn sbf_verify_pda_prefix8_addr(
 	}
 }
 
-/// Out-of-line verifier for the three-seed `[short prefix (<= 7 B), 32-byte
-/// address, 32-byte address]` PDA shape (e.g. `b"member"`, `b"pool"`).
+/// Out-of-line verifier for the common three-seed `[short prefix (<= 7 B),
+/// 32-byte address, 32-byte address]` PDA shape (e.g. `b"member"`, `b"pool"`).
 ///
-/// Keeps compile-time `prefix_and_len` (`prefix | (len << 56)`) separate from
-/// runtime `bump` so LLVM's IPSCCP constant-folds both `prefix_and_len` and
-/// `program_id` away — leaving 4 register arguments (`r1..r4`) and zero caller
-/// bit-packing while sharing [`sbf_verify_pda_3`] to avoid duplicating the
-/// SHA-256 kernel in multi-PDA programs.
+/// Packs the `<= 7`-byte prefix in bits `0..56` and `bump` in bits `56..64` of
+/// `prefix_and_bump` while passing `PREFIX_LEN` as a const generic so all five
+/// arguments fit in SBF registers `r1..r5`, every buffer offset folds at compile
+/// time, and the SHA-256 syscall and digest comparison share [`sbf_verify_pda_3`].
 ///
 /// # Safety
 ///
-/// `(prefix_and_len >> 56)` must be `<= 7`, and both `seed_addr0` and
-/// `seed_addr1` must be valid for reads of [`crate::ADDRESS_BYTES`] (32) bytes.
+/// `PREFIX_LEN` must be `<= 7`, and both `seed_addr0` and `seed_addr1` must be
+/// valid for reads of [`crate::ADDRESS_BYTES`] (32) bytes.
 #[inline(never)]
 #[allow(unsafe_code)]
-unsafe fn sbf_verify_pda_short_addr_addr(
-	prefix_and_len: u64,
+unsafe fn sbf_verify_pda_short_addr_addr<const PREFIX_LEN: usize>(
+	prefix_and_bump: u64,
 	seed_addr0: *const u8,
 	seed_addr1: *const u8,
-	bump: u8,
 	program_id: &Address,
 	address: &Address,
 ) -> bool {
-	let prefix_len = (prefix_and_len >> 56) as usize;
-	let total_len = prefix_len + crate::ADDRESS_BYTES * 2 + 1;
+	let bump = (prefix_and_bump >> 56) as u8;
+	let total_len = PREFIX_LEN + crate::ADDRESS_BYTES * 2 + 1;
 	let mut buf = core::mem::MaybeUninit::<[u8; 8 + crate::ADDRESS_BYTES * 2 + 1]>::uninit();
 	let base = buf.as_mut_ptr().cast::<u8>();
 
-	// SAFETY: Caller guarantees `prefix_len <= 7`, so `base..base+8` lies inside
-	// `buf`, `seed_addr0` overwrites bytes `prefix_len..prefix_len+32` (covering
-	// the packed length byte), `seed_addr1` initializes the next 32 bytes, and
-	// `base+prefix_len+64` (`<= 71`) stores `bump`, initializing all
-	// `total_len` bytes before `sbf_verify_pda_3`.
+	// SAFETY: Caller guarantees `PREFIX_LEN <= 7`, so `base..base+8` lies inside
+	// `buf`, `seed_addr0` overwrites bytes `PREFIX_LEN..PREFIX_LEN+32` (covering
+	// the packed bump byte), `seed_addr1` initializes the next 32 bytes, and
+	// `base+PREFIX_LEN+64` (`<= 71`) stores `bump`, initializing all `total_len`
+	// bytes before `sbf_verify_pda_3`.
 	unsafe {
-		base.cast::<[u8; 8]>().write(prefix_and_len.to_le_bytes());
-		core::ptr::copy_nonoverlapping(seed_addr0, base.add(prefix_len), crate::ADDRESS_BYTES);
+		base.cast::<[u8; 8]>().write(prefix_and_bump.to_le_bytes());
+		core::ptr::copy_nonoverlapping(seed_addr0, base.add(PREFIX_LEN), crate::ADDRESS_BYTES);
 		core::ptr::copy_nonoverlapping(
 			seed_addr1,
-			base.add(prefix_len + crate::ADDRESS_BYTES),
+			base.add(PREFIX_LEN + crate::ADDRESS_BYTES),
 			crate::ADDRESS_BYTES,
 		);
-		*base.add(prefix_len + crate::ADDRESS_BYTES * 2) = bump;
+		*base.add(PREFIX_LEN + crate::ADDRESS_BYTES * 2) = bump;
 		sbf_verify_pda_3(base.cast_const(), total_len as u64, program_id, address)
 	}
 }
@@ -285,7 +283,7 @@ unsafe fn sbf_verify_pda_prefix8_addr_u64(
 	let base = buf.as_mut_ptr().cast::<u8>();
 
 	// SAFETY: Writes bytes `0..8`, `8..40`, `40..48`, and `48` of the 49-byte
-	// `buf`, initializing all `TOTAL_LEN` bytes before `sol_sha256`.
+	// `buf`, initializing all `TOTAL_LEN` bytes before `sbf_verify_pda_3`.
 	unsafe {
 		base.cast::<[u8; 8]>().write(prefix_word.to_le_bytes());
 		core::ptr::copy_nonoverlapping(seed_addr, base.add(8), crate::ADDRESS_BYTES);
@@ -293,7 +291,7 @@ unsafe fn sbf_verify_pda_prefix8_addr_u64(
 			.cast::<[u8; 8]>()
 			.write(seed_word.to_le_bytes());
 		*base.add(8 + crate::ADDRESS_BYTES + 8) = bump;
-		sbf_sha256_verify_3_inline(base.cast_const(), TOTAL_LEN as u64, program_id, address)
+		sbf_verify_pda_3(base.cast_const(), TOTAL_LEN as u64, program_id, address)
 	}
 }
 
@@ -649,18 +647,86 @@ pub(crate) fn is_derived_address<const N: usize>(
 			k -= 1;
 			prefix_word = (prefix_word << 8) | u64::from(prefix[k]);
 		}
-		let prefix_and_len = prefix_word | ((prefix_len as u64) << 56);
+		let prefix_and_bump = prefix_word | (u64::from(bump) << 56);
+		let addr0 = seeds[1].as_ptr();
+		let addr1 = seeds[2].as_ptr();
 		// SAFETY: `seeds[1].len() == seeds[2].len() == ADDRESS_BYTES` (32),
-		// and `prefix_len <= 7`.
+		// and each match arm passes the exact `prefix_len <= 7`.
 		return unsafe {
-			sbf_verify_pda_short_addr_addr(
-				prefix_and_len,
-				seeds[1].as_ptr(),
-				seeds[2].as_ptr(),
-				bump,
-				program_id,
-				address,
-			)
+			match prefix_len {
+				0 => {
+					sbf_verify_pda_short_addr_addr::<0>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+				1 => {
+					sbf_verify_pda_short_addr_addr::<1>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+				2 => {
+					sbf_verify_pda_short_addr_addr::<2>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+				3 => {
+					sbf_verify_pda_short_addr_addr::<3>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+				4 => {
+					sbf_verify_pda_short_addr_addr::<4>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+				5 => {
+					sbf_verify_pda_short_addr_addr::<5>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+				6 => {
+					sbf_verify_pda_short_addr_addr::<6>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+				_ => {
+					sbf_verify_pda_short_addr_addr::<7>(
+						prefix_and_bump,
+						addr0,
+						addr1,
+						program_id,
+						address,
+					)
+				}
+			}
 		};
 	}
 

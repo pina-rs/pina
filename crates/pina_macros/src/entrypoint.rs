@@ -724,7 +724,7 @@ pub(crate) fn expand_with_envelope_gate(
 		}
 	};
 	let dense_zero_based = !has_envelope_gate
-		&& routes.len() >= 4
+		&& (4..=8).contains(&routes.len())
 		&& item_enum
 			.variants
 			.iter()
@@ -1963,6 +1963,12 @@ mod tests {
 		assert!(four_impl.contains("if__pina_disc<__PINA_DISC_2"));
 		assert!(four_impl.contains("if__pina_disc==__PINA_DISC_0"));
 		assert!(four_impl.contains("elseif__pina_disc==__PINA_DISC_3"));
+		for handler in ["AAccounts", "BAccounts", "CAccounts", "DAccounts"] {
+			assert!(
+				four_impl.contains(handler),
+				"4-route dispatch must reference `{handler}`"
+			);
+		}
 
 		// 6 routes with implicit discriminants: splits into (3 bounded, 3 unbounded).
 		let six_impl = expand_with(
@@ -1981,6 +1987,56 @@ mod tests {
 		assert!(six_impl.contains("if__pina_disc<__PINA_DISC_3"));
 		assert!(six_impl.contains("elseif__pina_disc==__PINA_DISC_1"));
 		assert!(six_impl.contains("elseif__pina_disc==__PINA_DISC_5"));
+		for handler in [
+			"AAccounts",
+			"BAccounts",
+			"CAccounts",
+			"DAccounts",
+			"EAccounts",
+			"FAccounts",
+		] {
+			assert!(
+				six_impl.contains(handler),
+				"6-route dispatch must reference `{handler}`"
+			);
+		}
+
+		// 8 routes stays on the dense binary tree; 9 routes falls back to `match`
+		// so LLVM can emit an O(1) jump table.
+		let eight_impl = expand_with(
+			quote!(entrypoint),
+			quote!(
+				pub enum EightIx {
+					A,
+					B,
+					C,
+					D,
+					E,
+					F,
+					G,
+					H,
+				}
+			),
+		);
+		assert!(eight_impl.contains("if__pina_disc<__PINA_DISC_4"));
+
+		let nine_impl = expand_with(
+			quote!(entrypoint),
+			quote!(
+				pub enum NineIx {
+					A,
+					B,
+					C,
+					D,
+					E,
+					F,
+					G,
+					H,
+					I,
+				}
+			),
+		);
+		assert!(nine_impl.contains("match__pina_disc"));
 
 		// Non-literal discriminant falls back to standard `match __pina_disc`.
 		let non_lit_impl = expand_with(

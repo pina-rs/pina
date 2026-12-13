@@ -805,6 +805,23 @@ const KECCAK_RC: [u64; KECCAK_F1600_ROUNDS] = [
 	0x8000_0000_8000_8008,
 ];
 
+#[inline(always)]
+fn keccak_chi_row(
+	dst: &mut [u64; KECCAK_P1600_LANES],
+	offset: usize,
+	b0: u64,
+	b1: u64,
+	b2: u64,
+	b3: u64,
+	b4: u64,
+) {
+	dst[offset] = b0 ^ ((!b1) & b2);
+	dst[offset + 1] = b1 ^ ((!b2) & b3);
+	dst[offset + 2] = b2 ^ ((!b3) & b4);
+	dst[offset + 3] = b3 ^ ((!b4) & b0);
+	dst[offset + 4] = b4 ^ ((!b0) & b1);
+}
+
 /// Execute the `Keccak-p[1600, rounds]` permutation in place on a 25-lane
 /// little-endian state, matching the SIMD-0579 `sol_keccak_p1600` interface.
 ///
@@ -839,64 +856,60 @@ pub fn keccak_p1600(state: &mut [u64; KECCAK_P1600_LANES], rounds: usize) -> Pro
 		let mut next = [0u64; KECCAK_P1600_LANES];
 
 		// Row 0: Theta XOR + Rho + Pi + Chi + Iota
-		let b0 = s[0] ^ d0;
-		let b1 = (s[6] ^ d1).rotate_left(44);
-		let b2 = (s[12] ^ d2).rotate_left(43);
-		let b3 = (s[18] ^ d3).rotate_left(21);
-		let b4 = (s[24] ^ d4).rotate_left(14);
-		next[0] = (b0 ^ ((!b1) & b2)) ^ rc;
-		next[1] = b1 ^ ((!b2) & b3);
-		next[2] = b2 ^ ((!b3) & b4);
-		next[3] = b3 ^ ((!b4) & b0);
-		next[4] = b4 ^ ((!b0) & b1);
+		keccak_chi_row(
+			&mut next,
+			0,
+			s[0] ^ d0,
+			(s[6] ^ d1).rotate_left(44),
+			(s[12] ^ d2).rotate_left(43),
+			(s[18] ^ d3).rotate_left(21),
+			(s[24] ^ d4).rotate_left(14),
+		);
+		next[0] ^= rc;
 
 		// Row 1
-		let b0 = (s[3] ^ d3).rotate_left(28);
-		let b1 = (s[9] ^ d4).rotate_left(20);
-		let b2 = (s[10] ^ d0).rotate_left(3);
-		let b3 = (s[16] ^ d1).rotate_left(45);
-		let b4 = (s[22] ^ d2).rotate_left(61);
-		next[5] = b0 ^ ((!b1) & b2);
-		next[6] = b1 ^ ((!b2) & b3);
-		next[7] = b2 ^ ((!b3) & b4);
-		next[8] = b3 ^ ((!b4) & b0);
-		next[9] = b4 ^ ((!b0) & b1);
+		keccak_chi_row(
+			&mut next,
+			5,
+			(s[3] ^ d3).rotate_left(28),
+			(s[9] ^ d4).rotate_left(20),
+			(s[10] ^ d0).rotate_left(3),
+			(s[16] ^ d1).rotate_left(45),
+			(s[22] ^ d2).rotate_left(61),
+		);
 
 		// Row 2
-		let b0 = (s[1] ^ d1).rotate_left(1);
-		let b1 = (s[7] ^ d2).rotate_left(6);
-		let b2 = (s[13] ^ d3).rotate_left(25);
-		let b3 = (s[19] ^ d4).rotate_left(8);
-		let b4 = (s[20] ^ d0).rotate_left(18);
-		next[10] = b0 ^ ((!b1) & b2);
-		next[11] = b1 ^ ((!b2) & b3);
-		next[12] = b2 ^ ((!b3) & b4);
-		next[13] = b3 ^ ((!b4) & b0);
-		next[14] = b4 ^ ((!b0) & b1);
+		keccak_chi_row(
+			&mut next,
+			10,
+			(s[1] ^ d1).rotate_left(1),
+			(s[7] ^ d2).rotate_left(6),
+			(s[13] ^ d3).rotate_left(25),
+			(s[19] ^ d4).rotate_left(8),
+			(s[20] ^ d0).rotate_left(18),
+		);
 
 		// Row 3
-		let b0 = (s[4] ^ d4).rotate_left(27);
-		let b1 = (s[5] ^ d0).rotate_left(36);
-		let b2 = (s[11] ^ d1).rotate_left(10);
-		let b3 = (s[17] ^ d2).rotate_left(15);
-		let b4 = (s[23] ^ d3).rotate_left(56);
-		next[15] = b0 ^ ((!b1) & b2);
-		next[16] = b1 ^ ((!b2) & b3);
-		next[17] = b2 ^ ((!b3) & b4);
-		next[18] = b3 ^ ((!b4) & b0);
-		next[19] = b4 ^ ((!b0) & b1);
+		keccak_chi_row(
+			&mut next,
+			15,
+			(s[4] ^ d4).rotate_left(27),
+			(s[5] ^ d0).rotate_left(36),
+			(s[11] ^ d1).rotate_left(10),
+			(s[17] ^ d2).rotate_left(15),
+			(s[23] ^ d3).rotate_left(56),
+		);
 
 		// Row 4
-		let b0 = (s[2] ^ d2).rotate_left(62);
-		let b1 = (s[8] ^ d3).rotate_left(55);
-		let b2 = (s[14] ^ d4).rotate_left(39);
-		let b3 = (s[15] ^ d0).rotate_left(41);
-		let b4 = (s[21] ^ d1).rotate_left(2);
-		next[20] = b0 ^ ((!b1) & b2);
-		next[21] = b1 ^ ((!b2) & b3);
-		next[22] = b2 ^ ((!b3) & b4);
-		next[23] = b3 ^ ((!b4) & b0);
-		next[24] = b4 ^ ((!b0) & b1);
+		keccak_chi_row(
+			&mut next,
+			20,
+			(s[2] ^ d2).rotate_left(62),
+			(s[8] ^ d3).rotate_left(55),
+			(s[14] ^ d4).rotate_left(39),
+			(s[15] ^ d0).rotate_left(41),
+			(s[21] ^ d1).rotate_left(2),
+		);
 
 		s = next;
 	}

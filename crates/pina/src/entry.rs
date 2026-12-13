@@ -1661,52 +1661,10 @@ unsafe fn validate_exact_direct_inline_fast_and_resize<const SLOTS: usize, const
 	true
 }
 
-/// Cold fallback for [`validate_exact_direct_shared_or_inline`] when the
-/// inline fast path already ran and failed (either `accounts_len != expected`,
-/// a mutable slot is read-only, or mutable slots are non-ascending/aliased).
-///
-/// Skips re-running the linear fast-path loop and goes straight to exact count
-/// checking and [`direct_validate_mut_aliasing_64_status`]. Under
-/// `account-resize`, if non-ascending distinct slots (`K >= 3`) pass exact
-/// validation after the inline loop bailed out early, completes original
-/// `data_len` recording before returning [`pinocchio::SUCCESS`].
-#[cold]
-#[inline(never)]
-#[allow(unsafe_code)]
-#[expect(
-	clippy::cast_ptr_alignment,
-	reason = "the loader 8-byte aligns its input region, including accounts_len"
-)]
-unsafe fn validate_exact_direct_cold_fallback(
-	accounts_ptr: *mut AccountView,
-	expected: usize,
-	mut_mask: u64,
-	input: *mut u8,
-) -> u64 {
-	// SAFETY: `input` begins with the 8-byte aligned `accounts_len`.
-	let accounts_len = unsafe { *input.cast::<u64>() } as usize;
-	if accounts_len != expected {
-		return inline_count_mismatch_status(accounts_len, expected);
-	}
-
-	// SAFETY: `accounts_len == expected` valid `AccountView`s exist at `accounts_ptr`.
-	let accounts = unsafe { core::slice::from_raw_parts(accounts_ptr, expected) };
-	let status = direct_validate_mut_aliasing_64_status(accounts, mut_mask);
-
-	#[cfg(feature = "account-resize")]
-	if status == pinocchio::SUCCESS {
-		// SAFETY: `expected` valid pointers exist at `accounts_ptr` and no
-		// references to any `RuntimeAccount` header exist.
-		unsafe { init_original_data_lengths_inline(accounts_ptr, expected) };
-	}
-
-	status
-}
-
 /// Validates an exact route on a shared multi-route router (`SHARED == true`),
 /// inlining the fused count + resize + writability/monotonicity fast path for
 /// small routes (`SLOTS <= 4` or `!account-resize`) with cold fallback to
-/// [`validate_exact_direct_cold_fallback`].
+/// [`validate_exact_direct_shared`].
 #[inline(always)]
 #[allow(unsafe_code)]
 #[expect(
@@ -1732,20 +1690,34 @@ unsafe fn validate_exact_direct_shared_or_inline<const SLOTS: usize, const MUT_M
 			return pinocchio::SUCCESS;
 		}
 		// SAFETY: `input` and `accounts_ptr` belong to the loader input.
-		let err =
-			unsafe { validate_exact_direct_cold_fallback(accounts_ptr, SLOTS, MUT_MASK, input) };
-		if const { MUT_MASK.count_ones() <= 2 } {
-			// SAFETY: For `K <= 2`, the inline fast path checks exact account
-			// count, every mutable slot's writability, and exact `!=` when
-			// `K == 2`, so `fast_ok == false` guarantees the cold fallback
-			// returns a non-zero error status.
-			unsafe { core::hint::assert_unchecked(err != pinocchio::SUCCESS) };
-		}
+		let err = unsafe { validate_exact_direct_shared(accounts_ptr, SLOTS, MUT_MASK, input) };
+		// SAFETY: For `K <= 2`, the inline fast path checks exact account
+		// count, every mutable slot's writability, and exact `!=` when
+		// `K == 2`, so `fast_ok == false` guarantees the cold fallback
+		// returns a non-zero error status.
+		unsafe { assume_nonzero_status_if_exhaustive::<MUT_MASK>(err) };
 		return err;
 	}
 
 	// SAFETY: `input` and `accounts_ptr` belong to the loader input.
 	unsafe { validate_exact_direct_shared(accounts_ptr, SLOTS, MUT_MASK, input) }
+}
+
+/// Re-establishes for the optimizer that a fallback validator returned a
+/// non-zero error status whenever `MUT_MASK` has at most 2 mutable slots (so
+/// the preceding inline check was exhaustive).
+///
+/// # Safety
+///
+/// When `MUT_MASK.count_ones() <= 2`, caller must guarantee `status !=
+/// pinocchio::SUCCESS`.
+#[inline(always)]
+#[allow(unsafe_code)]
+unsafe fn assume_nonzero_status_if_exhaustive<const MUT_MASK: u64>(status: u64) {
+	if const { MUT_MASK.count_ones() <= 2 } {
+		// SAFETY: Upheld by caller.
+		unsafe { core::hint::assert_unchecked(status != pinocchio::SUCCESS) };
+	}
 }
 
 /// Inline boolean fast-path predicate for `2 <= K = MUT_MASK.count_ones() <= 4`.
@@ -1796,20 +1768,18 @@ pub(crate) fn validate_exact_direct_inline<const MUT_MASK: u64>(accounts: &[Acco
 		if pinocchio::hint::unlikely(!account.is_writable()) {
 			let err = direct_not_writable_status(account);
 			// SAFETY: `direct_not_writable_status` always returns
-			// `InvalidAccountData` (`!= SUCCESS`).
-			unsafe { core::hint::assert_unchecked(err != pinocchio::SUCCESS) };
+			// `InvalidAccountData` (`!= SUCCESS`), and `MUT_MASK` has 1 bit.
+			unsafe { assume_nonzero_status_if_exhaustive::<MUT_MASK>(err) };
 			return err;
 		}
 	} else if const { MUT_MASK != 0 }
 		&& pinocchio::hint::unlikely(!validate_exact_direct_inline_fast::<MUT_MASK>(accounts))
 	{
 		let err = direct_validate_mut_aliasing_64_status(accounts, MUT_MASK);
-		if const { MUT_MASK.count_ones() == 2 } {
-			// SAFETY: For `K == 2`, `validate_exact_direct_inline_fast` checks
-			// both slots' writability and exact `a != b`, so `false` guarantees
-			// the exact validator returns a non-zero error status.
-			unsafe { core::hint::assert_unchecked(err != pinocchio::SUCCESS) };
-		}
+		// SAFETY: For `K == 2`, `validate_exact_direct_inline_fast` checks
+		// both slots' writability and exact `a != b`, so `false` guarantees
+		// the exact validator returns a non-zero error status.
+		unsafe { assume_nonzero_status_if_exhaustive::<MUT_MASK>(err) };
 		return err;
 	}
 
@@ -1861,32 +1831,6 @@ unsafe fn assume_prechecked_mut<const SLOTS: usize, const MUT_MASK: u64>(account
 	}
 }
 
-/// Reads the first instruction byte (if non-empty) before a route validation
-/// call so [`assume_saved_b0`] can prove to the optimizer that validation did
-/// not modify the disjoint instruction-data region.
-#[inline(always)]
-#[allow(unsafe_code)]
-unsafe fn read_saved_b0(data_ptr: *const u8, data_len: usize) -> u8 {
-	if data_len != 0 {
-		// SAFETY: Caller guarantees `data_ptr` is valid for `data_len` bytes.
-		unsafe { *data_ptr }
-	} else {
-		0
-	}
-}
-
-/// Re-establishes that `*data_ptr == saved_b0` after an out-of-line account
-/// validation call that cannot touch the disjoint instruction-data region.
-#[inline(always)]
-#[allow(unsafe_code)]
-unsafe fn assume_saved_b0(data_ptr: *const u8, data_len: usize, saved_b0: u8) {
-	if data_len != 0 {
-		// SAFETY: Caller guarantees `data_ptr` is valid for `data_len` bytes
-		// and its first byte was not mutated since `read_saved_b0`.
-		unsafe { core::hint::assert_unchecked(*data_ptr == saved_b0) };
-	}
-}
-
 /// Pre-resolved SIMD-0449 account-pointer slice used by multi-route
 /// (`SHARED_WALK == true`) generated routers so [`align_account_pointers`] is
 /// computed once before the route `match` instead of being duplicated in every
@@ -1895,8 +1839,6 @@ unsafe fn assume_saved_b0(data_ptr: *const u8, data_len: usize, saved_b0: u8) {
 pub struct ResolvedDirectInput<'a> {
 	input: *mut u8,
 	accounts_ptr: core::ptr::NonNull<AccountView>,
-	data_ptr: *const u8,
-	data_len: usize,
 	_marker: PhantomData<&'a mut [AccountView]>,
 }
 
@@ -1992,8 +1934,6 @@ impl<'a> ResolvedDirectInput<'a> {
 		}
 
 		let accounts_ptr = self.accounts_ptr.as_ptr();
-		// SAFETY: `self.data_ptr` is valid for `self.data_len` bytes.
-		let saved_b0 = unsafe { read_saved_b0(self.data_ptr, self.data_len) };
 
 		if const { SHARED } {
 			// SAFETY: `self.input` and `accounts_ptr` belong to the loader input.
@@ -2003,14 +1943,10 @@ impl<'a> ResolvedDirectInput<'a> {
 			if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
 				return Err(status);
 			}
-			// SAFETY: `self.accounts_ptr` is `NonNull`, the checks above
-			// verified `accounts_len == SLOTS`, every slot in `MUT_MASK` is
-			// writable and pairwise distinct, and account-header validation
-			// never writes to the disjoint instruction-data region.
-			unsafe {
-				core::hint::assert_unchecked(!accounts_ptr.is_null());
-				assume_saved_b0(self.data_ptr, self.data_len, saved_b0);
-			}
+			// SAFETY: `self.accounts_ptr` is `NonNull`, and the checks above
+			// verified `accounts_len == SLOTS` and that every slot in `MUT_MASK`
+			// is writable and pairwise distinct.
+			unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
 			let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
 			unsafe {
 				assume_prechecked_mut::<SLOTS, MUT_MASK>(accounts);
@@ -2028,13 +1964,9 @@ impl<'a> ResolvedDirectInput<'a> {
 			if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
 				return Err(status);
 			}
-			// SAFETY: `self.accounts_ptr` is `NonNull`,
-			// `validate_exact_direct_shared` verified `accounts_len == SLOTS`,
-			// and never writes to the disjoint instruction-data region.
-			unsafe {
-				core::hint::assert_unchecked(!accounts_ptr.is_null());
-				assume_saved_b0(self.data_ptr, self.data_len, saved_b0);
-			}
+			// SAFETY: `self.accounts_ptr` is `NonNull`, and
+			// `validate_exact_direct_shared` verified `accounts_len == SLOTS`.
+			unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
 			let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
 			return Ok(RouteAccounts {
 				accounts,
@@ -2060,13 +1992,6 @@ impl<'a> ResolvedDirectInput<'a> {
 		if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
 			return Err(status);
 		}
-		// SAFETY: `validate_exact_direct_inline` verified every slot in
-		// `MUT_MASK` is writable and pairwise distinct and never writes to the
-		// disjoint instruction-data region.
-		unsafe {
-			assume_saved_b0(self.data_ptr, self.data_len, saved_b0);
-			assume_prechecked_mut::<SLOTS, MUT_MASK>(accounts);
-		}
 
 		Ok(RouteAccounts {
 			accounts,
@@ -2091,8 +2016,6 @@ impl<'a> ResolvedDirectInput<'a> {
 pub struct DirectEntrypointInput<'a> {
 	input: *mut u8,
 	program_id_ptr: *mut u8,
-	data_ptr: *const u8,
-	data_len: usize,
 	_marker: PhantomData<&'a mut [AccountView]>,
 }
 
@@ -2109,8 +2032,6 @@ impl<'a> DirectEntrypointInput<'a> {
 			ResolvedDirectInput {
 				input: self.input,
 				accounts_ptr,
-				data_ptr: self.data_ptr,
-				data_len: self.data_len,
 				_marker: PhantomData,
 			}
 		}
@@ -2302,7 +2223,10 @@ pub unsafe fn __process_entrypoint_direct(
 		(program_id, accounts, data)
 	};
 
-	__result_to_u64::<false>(process_instruction(program_id, accounts, data))
+	match process_instruction(program_id, accounts, data) {
+		Ok(()) => pinocchio::SUCCESS,
+		Err(error) => program_error_to_u64(error),
+	}
 }
 
 /// Dispatch-first entrypoint using SIMD-0321 (`r2`) and SIMD-0449 (direct
@@ -2345,8 +2269,6 @@ pub unsafe fn __dispatch_entrypoint_direct<R: DispatchReturn>(
 			DirectEntrypointInput {
 				input,
 				program_id_ptr,
-				data_ptr: instruction_data.cast_const(),
-				data_len: ix_data_len,
 				_marker: PhantomData,
 			},
 		)
@@ -3683,14 +3605,11 @@ mod tests {
 				accounts_ptr.add(i).write(b);
 				accounts_ptr.add(j).write(a);
 			}
-			let ix_ptr = base.add(ix_offset);
-			let ix_len = *ix_ptr.sub(size_of::<u64>()).cast::<u64>() as usize;
-			let program_id_ptr = ix_ptr.add(ix_len);
+			let ix_len = *base.add(ix_offset).sub(size_of::<u64>()).cast::<u64>() as usize;
+			let program_id_ptr = base.add(ix_offset + ix_len);
 			DirectEntrypointInput {
 				input: base,
 				program_id_ptr,
-				data_ptr: ix_ptr.cast_const(),
-				data_len: ix_len,
 				_marker: PhantomData,
 			}
 		}
