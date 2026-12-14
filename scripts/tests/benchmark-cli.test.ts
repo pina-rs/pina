@@ -97,7 +97,73 @@ writeFileSync(output, JSON.stringify({ results }));
 		assert.ok("exit_codes" in result);
 		assert.deepEqual(result.exit_codes, Array(8).fill(0));
 	}
+	assert.ok("binarySize" in report && report.binarySize !== null);
+	assert.deepEqual(report.binarySize, {
+		baseBytes: 37,
+		headBytes: 37,
+		deltaBytes: 0,
+		percentChange: 0,
+		status: "unchanged",
+	});
+	assert.match(readFileSync(markdown, "utf8"), /Binary size unchanged/u);
 	assert.match(readFileSync(markdown, "utf8"), /No advisory regressions/u);
+
+	const largerBinary = join(root, "pina-large");
+	writeFileSync(
+		largerBinary,
+		`#!/usr/bin/env node\n// ${"x".repeat(2048)}\nprocess.exit(0);\n`,
+		{ mode: 0o755 },
+	);
+	execFileSync(
+		process.execPath,
+		[
+			fileURLToPath(new URL("../benchmark-cli.ts", import.meta.url)),
+			"--base-bin",
+			largerBinary,
+			"--head-bin",
+			binary,
+			"--markdown-output",
+			markdown,
+			"--json-output",
+			json,
+		],
+		{
+			cwd: root,
+			env: { ...process.env, PINA_HYPERFINE_BIN: hyperfine },
+			encoding: "utf8",
+		},
+	);
+	const shrunk: { binarySize: { status: string; deltaBytes: number } } = JSON
+		.parse(readFileSync(json, "utf8"));
+	assert.equal(shrunk.binarySize.status, "improved");
+	assert.ok(shrunk.binarySize.deltaBytes < 0);
+	assert.match(readFileSync(markdown, "utf8"), /🚀 Binary size -/u);
+
+	execFileSync(
+		process.execPath,
+		[
+			fileURLToPath(new URL("../benchmark-cli.ts", import.meta.url)),
+			"--base-bin",
+			binary,
+			"--head-bin",
+			largerBinary,
+			"--markdown-output",
+			markdown,
+			"--json-output",
+			json,
+		],
+		{
+			cwd: root,
+			env: { ...process.env, PINA_HYPERFINE_BIN: hyperfine },
+			encoding: "utf8",
+		},
+	);
+	const grown: { binarySize: { status: string; deltaBytes: number } } = JSON
+		.parse(readFileSync(json, "utf8"));
+	assert.equal(grown.binarySize.status, "regressed");
+	assert.ok(grown.binarySize.deltaBytes > 0);
+	assert.match(readFileSync(markdown, "utf8"), /⚠️ Binary size \+/u);
+
 	for (const sample of ["failed", "missing", "invalid"]) {
 		writeFileSync(markdown, "stale successful report");
 		writeFileSync(json, "stale successful data");

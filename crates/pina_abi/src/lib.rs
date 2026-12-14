@@ -126,9 +126,8 @@ pub fn sha256_bytes(bytes: impl AsRef<[u8]>) -> String {
 }
 
 /// Program-wide integer encoding for every migration version envelope.
-#[derive(
-	Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum MigrationVersionType {
 	/// One byte, supporting versions 0 through 255.
@@ -196,9 +195,8 @@ impl std::str::FromStr for MigrationVersionType {
 }
 
 /// Kind of versioned data contract.
-#[derive(
-	Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum ContractKind {
 	/// Program-owned persisted account data.
@@ -430,6 +428,7 @@ impl std::fmt::Display for ContractKind {
 // too. The name list comes from `ContractKind::config_name`, the same source
 // the deserializer resolves through `from_config_name`, so the schema can never
 // accept a spelling the reader rejects.
+#[cfg(feature = "schema")]
 impl schemars::JsonSchema for MigrationAuto {
 	fn schema_name() -> std::borrow::Cow<'static, str> {
 		"MigrationAuto".into()
@@ -455,7 +454,8 @@ impl schemars::JsonSchema for MigrationAuto {
 }
 
 /// Physical layout family used by a contract.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum LayoutKind {
 	/// Fixed-size `PinaPod` layout.
@@ -472,7 +472,8 @@ pub enum LayoutKind {
 ///
 /// This descriptor is **derived, not stored**: a document records the field
 /// schema, and [`DataSchema::physical`] recomputes the descriptor on load.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(
 	tag = "kind",
 	rename_all = "camelCase",
@@ -494,7 +495,8 @@ pub enum PhysicalLayout {
 }
 
 /// Payload-relative location of one fixed field.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct FixedFieldLayout {
@@ -505,7 +507,8 @@ pub struct FixedFieldLayout {
 
 /// Payload-relative header location and optional tail metadata for one compact
 /// field.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct CompactFieldLayout {
@@ -517,7 +520,8 @@ pub struct CompactFieldLayout {
 }
 
 /// Dynamic compact-tail representation in declaration order.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct CompactTailLayout {
@@ -531,7 +535,8 @@ pub struct CompactTailLayout {
 }
 
 /// Logical payload encoded by one compact tail.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum CompactTailKind {
 	String,
@@ -687,7 +692,8 @@ impl ContractIdentity {
 /// byte-level descriptor is derived on load rather than stored, so a document
 /// cannot disagree with its own derivation and a layout change is a deliberate,
 /// visible version event instead of a silently reinterpreted cache.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct DataSchema {
@@ -817,7 +823,8 @@ impl DataSchema {
 }
 
 /// One named ABI field.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct FieldSchema {
@@ -828,7 +835,8 @@ pub struct FieldSchema {
 }
 
 /// Stable instruction account and authorization contract.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ProcessContract {
@@ -920,7 +928,8 @@ pub fn classify_process_transition(
 // frozen per `abiVersion`, so the compatibility rule is documented on
 // `same_wire` instead: `default_value` and `pda` are client hints that are
 // recorded but never compared.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ProcessAccount {
@@ -963,7 +972,8 @@ impl ProcessAccount {
 }
 
 /// Account-list compatibility proved for an adjacent instruction version.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum ProcessTransitionKind {
 	/// Every slot keeps its wire facts and position. Client hints may differ.
@@ -977,7 +987,8 @@ pub enum ProcessTransitionKind {
 /// This is re-derived by [`classify_process_transition`] on load rather than
 /// stored, so a document cannot claim a compatibility relationship its own
 /// account lists do not prove.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ProcessTransition {
@@ -987,7 +998,8 @@ pub struct ProcessTransition {
 }
 
 /// How a checked-in adjacent transition is implemented.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum TransitionMode {
 	/// Pina proved and generated the complete conversion.
@@ -997,9 +1009,8 @@ pub enum TransitionMode {
 }
 
 /// One field rename carried by an adjacent transition.
-#[derive(
-	Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
-)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct RenameMapping {
@@ -1015,7 +1026,8 @@ pub struct RenameMapping {
 /// Adjacency, the neighbouring schema and process hashes, and the account-list
 /// proof are all derived on load rather than stored as a second copy of the
 /// same invariant.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
@@ -1035,7 +1047,8 @@ pub struct Transition {
 /// stored. Schema and process hashes are computed from the decoded content, so
 /// they are not stored either; publication receipts compute their pins from the
 /// same functions when a deployment is recorded.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct SchemaVersion {
@@ -1066,7 +1079,8 @@ impl SchemaVersion {
 }
 
 /// Complete history for one discriminator identity.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct ContractHistory {
@@ -1370,7 +1384,8 @@ impl ContractHistory {
 }
 
 /// Checked-in source of truth for every migration-aware data contract.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct MigrationManifest {
@@ -1383,9 +1398,12 @@ pub struct MigrationManifest {
 	pub auto: MigrationAuto,
 	/// Every recorded history, keyed by its identity's [`ContractIdentity::key`].
 	#[serde(deserialize_with = "deserialize_contracts")]
-	#[schemars(extend("propertyNames" = {
-		"pattern": "^(account|instruction|event):(1|2|4|8):([0-9a-f]{2})+$"
-	}))]
+	#[cfg_attr(
+		feature = "schema",
+		schemars(extend("propertyNames" = {
+			"pattern": "^(account|instruction|event):(1|2|4|8):([0-9a-f]{2})+$"
+		}))
+	)]
 	pub contracts: BTreeMap<String, ContractHistory>,
 }
 
@@ -1762,7 +1780,8 @@ pub fn encode_publication_ledger(ledger: &PublicationLedger) -> Result<Vec<u8>, 
 }
 
 /// One published schema pinned by a receipt.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct PublishedSchema {
@@ -1778,7 +1797,8 @@ pub struct PublishedSchema {
 /// Entry `n` pins version `n`, and the pins cover every version up to and
 /// including the highest one made live, so that version is the position of the
 /// last pin rather than a stored number. Serialized as the bare list of pins.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct PublishedContract {
 	/// Schema and transition pins in version order.
@@ -1812,7 +1832,8 @@ impl PublishedContract {
 ///
 /// The program a receipt deployed is the manifest's `programId`: the ledger
 /// belongs to the manifest beside it and never names another program.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct PublicationReceipt {
@@ -1833,7 +1854,8 @@ pub struct PublicationReceipt {
 ///
 /// A pending record means the named versions may already be live. Pina freezes
 /// them until the exact deployment is completed into a receipt.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct PendingPublication {
@@ -1855,7 +1877,8 @@ pub struct PendingPublication {
 /// Receipts are appended in deployment order. The file lives in version
 /// control, which is what keeps it append-only: a hash chain over the receipts
 /// could be recomputed by anyone able to edit them, so none is stored.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct PublicationLedger {
@@ -2683,6 +2706,7 @@ impl AbiDocument {
 }
 
 /// Generate the JSON Schema for one ABI document.
+#[cfg(feature = "schema")]
 pub fn document_schema(kind: AbiDocument) -> serde_json::Value {
 	match kind {
 		AbiDocument::Manifest => serde_json::to_value(schemars::schema_for!(MigrationManifest)),
@@ -2701,6 +2725,7 @@ pub fn schema_url(kind: AbiDocument, version: &str) -> String {
 }
 
 /// Render one document's schema as canonical pretty-printed JSON with `$id`.
+#[cfg(feature = "schema")]
 pub fn render_document_schema(kind: AbiDocument) -> Result<String, String> {
 	let mut schema = document_schema(kind);
 	if let Some(object) = schema.as_object_mut() {
@@ -3771,6 +3796,7 @@ mod tests {
 		assert_eq!(fixed_type_size("Vec<FixedU64<U16>, 4, 2>"), None);
 	}
 
+	#[cfg(feature = "schema")]
 	#[test]
 	fn document_schemas_cover_both_documents_and_name_themselves() {
 		for kind in AbiDocument::ALL {
@@ -4409,6 +4435,7 @@ mod tests {
 			// an older fixture keeps its own frozen schema alongside it. The
 			// recorded version decides, because decoding walks every fixture to
 			// the current version.
+			#[cfg(feature = "schema")]
 			if recorded == ABI_VERSION {
 				for kind in AbiDocument::ALL {
 					let schema_path = directory.join(kind.schema_file_name());
@@ -4432,6 +4459,7 @@ mod tests {
 	///
 	/// A consumer validating against the published schema would otherwise admit
 	/// a document this build rejects, which is worse than no schema at all.
+	#[cfg(feature = "schema")]
 	#[test]
 	fn auto_schema_enumerates_the_kinds_the_reader_accepts() {
 		let schema = document_schema(AbiDocument::Manifest);
@@ -4477,6 +4505,7 @@ mod tests {
 
 	/// The checked-in schema artifact must equal what this build generates, so
 	/// the published schema cannot drift from the types that enforce it.
+	#[cfg(feature = "schema")]
 	#[test]
 	fn checked_in_schema_artifacts_match_the_generated_schema() {
 		for (kind, checked_in) in [
@@ -4504,6 +4533,7 @@ mod tests {
 	/// The schema's own `required` list must name exactly the keys a document of
 	/// that shape carries, so a consumer validating against it accepts what the
 	/// tool writes and rejects a document missing a field.
+	#[cfg(feature = "schema")]
 	#[test]
 	fn schema_required_fields_match_a_written_document() {
 		let manifest = account_manifest(fixed_schema(&[("value", "u64")]));

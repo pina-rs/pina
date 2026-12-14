@@ -181,9 +181,18 @@ fn init_scaffolds_the_production_release_profile() {
 		"the scaffold should keep the size-oriented LTO settings: {manifest}"
 	);
 	assert!(
-		manifest.contains("[profile.release.build-override]"),
-		"build scripts and proc macros should not run at the deployed program's opt-level: \
-		 {manifest}"
+		manifest.contains("[profile.release.build-override]\nopt-level = 0\n"),
+		"build scripts and proc macros should build at opt-level = 0 instead of the deployed \
+		 program's settings: {manifest}"
+	);
+	let build_override = manifest
+		.split("[profile.release.build-override]")
+		.nth(1)
+		.and_then(|section| section.split("\n[").next())
+		.unwrap_or("");
+	assert!(
+		!build_override.contains("opt-level = 3") && !build_override.contains("codegen-units = 1"),
+		"build-override must not inherit opt-level = 3 or codegen-units = 1: {build_override}"
 	);
 	// The crate-type must stay cdylib-only, because a second lib/rlib target
 	// makes rustc refuse LTO and costs 20-35% of program size.

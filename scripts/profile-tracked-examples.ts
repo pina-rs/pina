@@ -91,6 +91,7 @@ function main(): number {
 		"cargo",
 		[
 			"build",
+			"--release",
 			"--quiet",
 			"--locked",
 			"-p",
@@ -136,7 +137,7 @@ function main(): number {
 			const targetDirectory = resolveCargoTargetDir(workspaceRoot);
 			pinaBinary = join(
 				targetDirectory,
-				"debug",
+				"release",
 				process.platform === "win32" ? "pina.exe" : "pina",
 			);
 		}

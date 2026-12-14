@@ -11,7 +11,7 @@ description = "Static and trace-driven CU profiler for Solana SBF programs"
 
 [dependencies]
 gimli = { workspace = true, features = ["read", "std"] }
-object = { default-features = false, features = ["read", "elf", "std"], workspace = true }
+object = { default-features = false, features = ["read_core", "elf", "std"], workspace = true }
 rustc-demangle = { workspace = true }
 serde = { workspace = true, features = ["derive"], default-features = true }
 serde_json = { workspace = true, default-features = true }

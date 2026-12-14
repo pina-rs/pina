@@ -317,7 +317,7 @@ pub fn harden_generated_clients(
 				source,
 			}
 		})?;
-		let root: RootNode = serde_json::from_str(&idl_source)
+		let root = crate::parse_codama_root(&idl_source)
 			.map_err(|error| js_validation_error(idl_path, error.to_string()))?;
 		let capacity_index = CompactCapacityIndex::read(&root.program)
 			.map_err(|error| js_validation_error(idl_path, error))?;

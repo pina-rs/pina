@@ -552,7 +552,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/performance-build/cli/base-bin
-          key: ${{ runner.os }}-perf-cli-base-bin-v1-${{ github.event.pull_request.base.sha }}
+          key: ${{ runner.os }}-perf-cli-base-bin-v2-${{ github.event.pull_request.base.sha }}
 
       - name: create base worktree
         if: ${{ steps.base-cli-cache.outputs.cache-hit != 'true' }}
@@ -572,15 +572,21 @@ jobs:
           # symbols for anything the PR added to pina_profile.
           mkdir -p ./target/performance-build/cli/base-bin ./target/performance-build/cli/head-bin
           if [[ "$BASE_CACHE_HIT" != "true" ]]; then
+            base_manifest="$GITHUB_WORKSPACE/../pina-performance-base/Cargo.toml"
+            if grep -q '^\[profile\.dist\]' "$base_manifest"; then
+              base_profile=dist
+            else
+              base_profile=release
+            fi
             CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/performance-build/cli/base-target" \
-              cargo build --release --locked -p pina_cli \
-              --manifest-path "$GITHUB_WORKSPACE/../pina-performance-base/Cargo.toml"
-            cp ./target/performance-build/cli/base-target/release/pina \
+              cargo build --profile "$base_profile" --locked -p pina_cli \
+              --manifest-path "$base_manifest"
+            cp "./target/performance-build/cli/base-target/${base_profile}/pina" \
               ./target/performance-build/cli/base-bin/pina
           fi
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/performance-build/cli/head-target" \
-            cargo build --release --locked -p pina_cli
-          cp ./target/performance-build/cli/head-target/release/pina \
+            cargo build --profile dist --locked -p pina_cli
+          cp ./target/performance-build/cli/head-target/dist/pina \
             ./target/performance-build/cli/head-bin/pina
         shell: bash
 

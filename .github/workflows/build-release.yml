@@ -118,7 +118,7 @@ jobs:
         with:
           bin: pina
           manifest-path: crates/pina_cli/Cargo.toml
-          profile: release
+          profile: dist
           # The checkout is pinned above. This action only builds local files;
           # the publisher promotes the attested inventory to the draft release.
           ref: ${{ inputs.sha }}

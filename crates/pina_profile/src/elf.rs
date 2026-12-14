@@ -16,14 +16,17 @@
 use std::path::Path;
 
 use object::Architecture;
-use object::BinaryFormat;
+use object::Endianness;
 use object::Object;
 use object::ObjectSection;
 use object::ObjectSegment;
 use object::ObjectSymbol;
 use object::SymbolKind;
+use object::read::elf::ElfFile64;
 
 use crate::ProfileError;
+
+const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
 
 /// Directories, relative to the Cargo target directory, where `cargo build-sbf`
 /// leaves the unstripped linker output of a release build.
@@ -75,6 +78,27 @@ pub struct ElfInfo {
 	pub symbol_table: SymbolTable,
 }
 
+/// Parse a 64-bit ELF object directly, rejecting non-ELF inputs without
+/// linking parsers for other binary formats.
+pub(crate) fn parse_elf64<'data>(
+	data: &'data [u8],
+	path: &Path,
+) -> Result<ElfFile64<'data, Endianness>, ProfileError> {
+	if !data.starts_with(ELF_MAGIC) {
+		return Err(ProfileError::Elf {
+			path: path.to_path_buf(),
+			message: "expected ELF format".to_owned(),
+		});
+	}
+
+	ElfFile64::<Endianness>::parse(data).map_err(|e| {
+		ProfileError::Elf {
+			path: path.to_path_buf(),
+			message: e.to_string(),
+		}
+	})
+}
+
 /// Parse an ELF binary and extract profiling-relevant information.
 ///
 /// # Errors
@@ -82,21 +106,7 @@ pub struct ElfInfo {
 /// Returns [`ProfileError::Elf`] when the data is not an SBF/BPF ELF and
 /// [`ProfileError::NoTextSection`] when it has no `.text` section.
 pub fn parse_elf(data: &[u8], path: &Path) -> Result<ElfInfo, ProfileError> {
-	// Parse the ELF file
-	let obj = object::File::parse(data).map_err(|e| {
-		ProfileError::Elf {
-			path: path.to_path_buf(),
-			message: e.to_string(),
-		}
-	})?;
-
-	// Validate this is an ELF targeting SBF/BPF.
-	if obj.format() != BinaryFormat::Elf {
-		return Err(ProfileError::Elf {
-			path: path.to_path_buf(),
-			message: format!("expected ELF format, got {:?}", obj.format()),
-		});
-	}
+	let obj = parse_elf64(data, path)?;
 
 	match obj.architecture() {
 		Architecture::Bpf | Architecture::Sbf => {}
@@ -240,8 +250,8 @@ pub fn unstripped_symbols(path: &Path, stripped: &ElfInfo) -> Option<Vec<Symbol>
 /// Returns [`ProfileError::Elf`] when the executable segment cannot be read,
 /// and [`ProfileError::NoTextSection`] when the ELF has no executable
 /// segment.
-fn executable_text_segment<'data>(
-	obj: &object::File<'data, &'data [u8]>,
+fn executable_text_segment(
+	obj: &ElfFile64<'_, Endianness>,
 	path: &Path,
 ) -> Result<(u64, Vec<u8>), ProfileError> {
 	for segment in obj.segments() {
@@ -274,12 +284,9 @@ fn executable_text_segment<'data>(
 /// ELF or contains no unresolved `sol_*` syscalls.
 #[must_use]
 pub fn find_dynamic_syscall_relocations(data: &[u8]) -> Vec<String> {
-	let Ok(obj) = object::File::parse(data) else {
+	let Ok(obj) = ElfFile64::<Endianness>::parse(data) else {
 		return Vec::new();
 	};
-	if obj.format() != BinaryFormat::Elf {
-		return Vec::new();
-	}
 
 	let mut syscalls = std::collections::BTreeSet::new();
 	for symbol in obj.symbols().chain(obj.dynamic_symbols()) {
@@ -296,6 +303,8 @@ pub fn find_dynamic_syscall_relocations(data: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+	use object::BinaryFormat;
+
 	use super::*;
 
 	#[test]
@@ -312,13 +321,21 @@ mod tests {
 	}
 
 	#[test]
+	fn parse_elf_rejects_truncated_elf_header() {
+		let truncated = b"\x7fELF\x02\x01";
+		let result = parse_elf(truncated, Path::new("truncated.so"));
+		let error = result.expect_err("a truncated ELF header should fail parsing");
+		assert!(!error.to_string().contains("expected ELF format"));
+	}
+
+	#[test]
 	fn parse_elf_rejects_a_non_elf_binary() {
 		use object::write::Object;
 
 		let mut writer = Object::new(
-			object::BinaryFormat::MachO,
-			object::Architecture::X86_64,
-			object::Endianness::Little,
+			BinaryFormat::MachO,
+			Architecture::X86_64,
+			Endianness::Little,
 		);
 		let section = writer.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
 		writer.set_section_data(section, vec![0u8; 8], 8);
@@ -335,11 +352,7 @@ mod tests {
 	fn parse_elf_rejects_an_elf_with_the_wrong_architecture() {
 		use object::write::Object;
 
-		let mut writer = Object::new(
-			object::BinaryFormat::Elf,
-			object::Architecture::X86_64,
-			object::Endianness::Little,
-		);
+		let mut writer = Object::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
 		let section = writer.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
 		writer.set_section_data(section, vec![0u8; 8], 8);
 		let bytes = writer.write().expect("write x86-64 ELF");
@@ -353,14 +366,9 @@ mod tests {
 
 	#[test]
 	fn text_symbols_skips_empty_and_out_of_range_names() {
-		use object::read::ObjectSymbol;
 		use object::write::Object;
 
-		let mut writer = Object::new(
-			object::BinaryFormat::Elf,
-			object::Architecture::Sbf,
-			object::Endianness::Little,
-		);
+		let mut writer = Object::new(BinaryFormat::Elf, Architecture::Sbf, Endianness::Little);
 		let section = writer.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
 		writer.set_section_data(section, vec![0u8; 64], 8);
 		for &(name, offset, size) in &[
@@ -372,7 +380,7 @@ mod tests {
 				name: name.as_bytes().to_vec(),
 				value: offset,
 				size,
-				kind: object::SymbolKind::Text,
+				kind: SymbolKind::Text,
 				scope: object::SymbolScope::Dynamic,
 				weak: false,
 				section: object::write::SymbolSection::Section(section),
@@ -380,7 +388,7 @@ mod tests {
 			});
 		}
 		let bytes = writer.write().expect("write ELF with edge-case symbols");
-		let obj = object::File::parse(bytes.as_slice()).expect("parse ELF");
+		let obj = ElfFile64::<Endianness>::parse(bytes.as_slice()).expect("parse ELF");
 		let symbols = text_symbols(obj.symbols(), &(0..64));
 		assert_eq!(
 			symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),

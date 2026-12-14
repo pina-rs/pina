@@ -4,6 +4,8 @@ use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use cap_fs_ext::FollowSymlinks;
 use cap_fs_ext::OpenOptionsFollowExt;
@@ -12,13 +14,14 @@ use cap_std::fs::Dir;
 use cap_std::fs::File;
 use cap_std::fs::Metadata;
 use cap_std::fs::OpenOptions;
-use cap_tempfile::TempFile;
 
 use super::helpers::rust_string_literal;
 use super::helpers::snake;
 use crate::ScaffoldDependency;
 use crate::error::RenderError;
 use crate::error::Result;
+
+static TEMP_README_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Opens and pins the crate output directory for capability-relative writes.
 pub(crate) fn open_crate_dir(crate_dir: &Path) -> Result<Dir> {
@@ -74,15 +77,36 @@ pub(crate) fn write_readme(crate_dir: &Dir, crate_path: &Path, content: &str) ->
 	let path = crate_path.join("README.md");
 	// Atomic replacement also leaves an external hard-link target untouched and
 	// cannot follow a link installed after the no-follow read above.
-	let file = TempFile::new(crate_dir).map_err(|source| write_file_error(&path, source))?;
-	replace_readme(file, &path, content)
+	let nonce = TEMP_README_COUNTER.fetch_add(1, Ordering::Relaxed);
+	let temp_name = format!(".README.md.pina-tmp-{}-{nonce}", std::process::id());
+	let mut options = OpenOptions::new();
+	options
+		.write(true)
+		.create_new(true)
+		.follow(FollowSymlinks::No);
+	let file = crate_dir
+		.open_with(&temp_name, &options)
+		.map_err(|source| write_file_error(&path, source))?;
+
+	replace_readme(file, crate_dir, &temp_name, &path, content)
 }
 
-fn replace_readme(mut file: TempFile<'_>, path: &Path, content: &str) -> Result<()> {
-	file.write_all(content.as_bytes())
-		.map_err(|source| write_file_error(path, source))?;
-	file.replace("README.md")
-		.map_err(|source| write_file_error(path, source))
+fn replace_readme(
+	mut file: File,
+	crate_dir: &Dir,
+	temp_name: &str,
+	path: &Path,
+	content: &str,
+) -> Result<()> {
+	let result = file.write_all(content.as_bytes()).and_then(|()| {
+		drop(file);
+		crate_dir.rename(temp_name, crate_dir, "README.md")
+	});
+
+	result.map_err(|source| {
+		let _ = crate_dir.remove_file(temp_name);
+		write_file_error(path, source)
+	})
 }
 
 /// Scaffolds a standalone CPI crate for the rendered program.
@@ -323,10 +347,11 @@ mod tests {
 			Err(RenderError::ReadFile { path, .. }) if path == readme
 		));
 
-		let mut replacement = TempFile::new(&handle).unwrap();
-		*replacement.as_file_mut() = handle.open("README.md").unwrap();
+		let temp_name = ".README.md.pina-tmp-test";
+		handle.write(temp_name, b"stale").unwrap();
+		let read_only = handle.open("README.md").unwrap();
 		assert!(matches!(
-			replace_readme(replacement, &readme, "provenance"),
+			replace_readme(read_only, &handle, temp_name, &readme, "provenance"),
 			Err(RenderError::WriteFile { path, .. }) if path == readme
 		));
 		assert_eq!(fs::read_to_string(readme).unwrap(), "original");

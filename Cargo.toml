@@ -252,7 +252,6 @@ base64 = { default-features = false, version = "^0.23.1" }
 bs58 = { default-features = false, version = "^0.5.1" }
 cap-fs-ext = { default-features = false, version = "^4.0" }
 cap-std = { default-features = false, version = "^4.0" }
-cap-tempfile = { default-features = false, version = "^4.0" }
 cargo_metadata = { default-features = false, version = "^0.23" }
 clap = { default-features = false, version = "^4", features = ["derive", "std"] }
 clap_complete = { default-features = false, version = "^4" }
@@ -446,3 +445,15 @@ tabs-in-doc-comments = "allow"
 too_many_lines = "allow"
 wildcard_dependencies = "deny"
 wildcard_imports = "allow"
+
+# Release profile for distributed `pina` CLI binaries (`build-release.yml` and
+# `performance.yml`). Kept separate from `[profile.release]` so workspace
+# tests with `#[should_panic]` and `pina_lint_driver` (dynamically linked
+# against `librustc_driver`) keep unwinding, and SBF targets keep explicit
+# per-program flags.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
