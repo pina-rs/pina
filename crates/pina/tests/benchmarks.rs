@@ -962,6 +962,52 @@ fn benchmark_simd0449_entrypoint_dispatch() {
 	);
 }
 
+#[cfg(feature = "ed25519")]
+#[test]
+fn benchmark_ed25519_verify_batch_16() {
+	use ed25519_dalek::Signer as _;
+	use ed25519_dalek::SigningKey;
+
+	const BATCH_ITERATIONS: u32 = 100;
+	let message = b"pina:multisig:approve:v1:benchmark";
+	let mut pks = Vec::with_capacity(16);
+	let mut sigs = Vec::with_capacity(16);
+	for i in 0..16_u8 {
+		let mut seed = [0_u8; 32];
+		seed[0] = i.wrapping_add(1);
+		seed[31] = 0x5a ^ i;
+		let sk = SigningKey::from_bytes(&seed);
+		pks.push(Address::new_from_array(sk.verifying_key().to_bytes()));
+		sigs.push(sk.sign(message).to_bytes());
+	}
+	let pk_refs: Vec<&Address> = pks.iter().collect();
+	let sig_refs: Vec<&pina::ed25519::Signature> = sigs.iter().collect();
+
+	// Warm up
+	for _ in 0..5 {
+		assert!(pina::ed25519::is_valid_batch_same_message(
+			black_box(&pk_refs),
+			black_box(message),
+			black_box(&sig_refs),
+		));
+	}
+
+	let start = Instant::now();
+	for _ in 0..BATCH_ITERATIONS {
+		let ok = pina::ed25519::is_valid_batch_same_message(
+			black_box(&pk_refs),
+			black_box(message),
+			black_box(&sig_refs),
+		);
+		assert!(black_box(ok));
+	}
+	let elapsed = start.elapsed();
+	let avg_ns = elapsed.as_nanos() / u128::from(BATCH_ITERATIONS);
+	eprintln!(
+		"[BENCH] ed25519 verify_batch_same_message (16 sigs): total={elapsed:?}, avg={avg_ns}ns ({BATCH_ITERATIONS} iterations)"
+	);
+}
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

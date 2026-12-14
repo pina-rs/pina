@@ -24,15 +24,6 @@ pub struct Groth16Key {
 	pub ic1: [u8; 64],
 }
 
-/// Concatenate a G₁ point (64 bytes) and a G₂ point (128 bytes) into one
-/// pairing input element.
-pub fn pairing_element(g1: &[u8; 64], g2: &[u8; 128]) -> [u8; 192] {
-	let mut element = [0_u8; 192];
-	element[..64].copy_from_slice(g1);
-	element[64..].copy_from_slice(g2);
-	element
-}
-
 /// Compute the zero-hash chain for empty subtrees: `zero[0] = 0`,
 /// `zero[ℓ] = H(zero[ℓ−1], zero[ℓ−1])`.
 #[cfg(any(test, feature = "prover"))]
@@ -59,19 +50,50 @@ pub fn verify_groth16_compressed(
 	proof_c: &[u8; 32],
 	statement_hash_le: &[u8; 32],
 ) -> Result<bool, ProgramError> {
+	verify_groth16_compressed_parts(
+		&key.alpha_g1,
+		&key.beta_g2,
+		&key.gamma_g2,
+		&key.delta_g2,
+		&key.ic0,
+		&key.ic1,
+		proof_a,
+		proof_b,
+		proof_c,
+		statement_hash_le,
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_groth16_compressed_parts(
+	alpha_g1: &[u8; 64],
+	beta_g2: &[u8; 128],
+	gamma_g2: &[u8; 128],
+	delta_g2: &[u8; 128],
+	ic0: &[u8; 64],
+	ic1: &[u8; 64],
+	proof_a: &[u8; 32],
+	proof_b: &[u8; 128],
+	proof_c: &[u8; 32],
+	statement_hash_le: &[u8; 32],
+) -> Result<bool, ProgramError> {
 	let a = g1_decompress_be(proof_a)?;
 	let c = g1_decompress_be(proof_c)?;
 
 	let mut scalar_be = *statement_hash_le;
 	scalar_be.reverse();
-	let product = g1_mul(&key.ic1, &scalar_be)?;
-	let accumulator = g1_add(&key.ic0, &product)?;
+	let product = g1_mul(ic1, &scalar_be)?;
+	let accumulator = g1_add(ic0, &product)?;
 
 	let mut pairing_input = [0_u8; 768];
-	pairing_input[..192].copy_from_slice(&pairing_element(&a, proof_b));
-	pairing_input[192..384].copy_from_slice(&pairing_element(&accumulator, &key.gamma_g2));
-	pairing_input[384..576].copy_from_slice(&pairing_element(&c, &key.delta_g2));
-	pairing_input[576..].copy_from_slice(&pairing_element(&key.alpha_g1, &key.beta_g2));
+	pairing_input[0..64].copy_from_slice(&a);
+	pairing_input[64..192].copy_from_slice(proof_b);
+	pairing_input[192..256].copy_from_slice(&accumulator);
+	pairing_input[256..384].copy_from_slice(gamma_g2);
+	pairing_input[384..448].copy_from_slice(&c);
+	pairing_input[448..576].copy_from_slice(delta_g2);
+	pairing_input[576..640].copy_from_slice(alpha_g1);
+	pairing_input[640..768].copy_from_slice(beta_g2);
 	pairing_check(&pairing_input)
 }
 

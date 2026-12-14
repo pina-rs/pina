@@ -251,14 +251,16 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeDomainAccounts<'a> {
 		let args = AuthorizeDomainIx::try_from_bytes(data)?;
 		self.vault.assert_writable()?;
 
-		let identity_hash = {
-			let vault = self.vault.as_account::<Vault>(&ID)?;
-			vault.identity_hash
-		};
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
-
+		let vault_address = *self.vault.address();
 		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
+		if !is_derived_address(
+			&vault_address,
+			&[SEED_VAULT, &vault.identity_hash],
+			vault.bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 		let digest = domain_digest(
 			&ID,
 			b"authorize-falcon",
@@ -284,12 +286,16 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeIntrospectedAccounts<'a> {
 		self.vault.assert_writable()?;
 		self.instructions_sysvar.assert_sysvar(&INSTRUCTIONS_ID)?;
 
-		let identity_hash = {
-			let vault = self.vault.as_account::<Vault>(&ID)?;
-			vault.identity_hash
-		};
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
+		let vault_address = *self.vault.address();
+		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
+		if !is_derived_address(
+			&vault_address,
+			&[SEED_VAULT, &vault.identity_hash],
+			vault.bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 
 		let sig_len = args.signature().len();
 		let sig_start = data
@@ -302,7 +308,6 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeIntrospectedAccounts<'a> {
 			sig_len,
 		)?;
 
-		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
 		Falcon512PreparedVerifier::verify(&vault.prepared_key, &digest, args.signature())?;
 
 		let next_count = vault
@@ -324,14 +329,16 @@ impl<'a> ProcessAccountInfos<'a> for RotateProofSchemeAccounts<'a> {
 		self.authority.assert_signer()?;
 		self.vault.assert_writable()?;
 
-		let identity_hash = {
-			let vault = self.vault.as_account::<Vault>(&ID)?;
-			vault.identity_hash
-		};
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
-
+		let vault_address = *self.vault.address();
 		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
+		if !is_derived_address(
+			&vault_address,
+			&[SEED_VAULT, &vault.identity_hash],
+			vault.bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 		if self.authority.address() != &vault.close_authority {
 			return Err(FalconVaultError::Unauthorized.into());
 		}
@@ -348,12 +355,23 @@ impl<'a> ProcessAccountInfos<'a> for CloseVaultAccounts<'a> {
 		self.vault.assert_writable()?;
 		self.recipient.assert_writable()?;
 
-		let (scheme_byte, identity_hash, close_authority) = {
+		let (scheme_byte, identity_hash, bump, close_authority) = {
 			let vault = self.vault.as_account::<Vault>(&ID)?;
-			(vault.scheme, vault.identity_hash, vault.close_authority)
+			(
+				vault.scheme,
+				vault.identity_hash,
+				vault.bump,
+				vault.close_authority,
+			)
 		};
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
+		if !is_derived_address(
+			self.vault.address(),
+			&[SEED_VAULT, &identity_hash],
+			bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 		if self.authority.address() != &close_authority {
 			return Err(FalconVaultError::Unauthorized.into());
 		}

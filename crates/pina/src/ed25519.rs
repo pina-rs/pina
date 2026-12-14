@@ -32,6 +32,22 @@ pub const PUBLIC_KEY_BYTES: usize = 32;
 /// leaving up to 14 slices for zero-copy domain-separated message construction.
 pub const MAX_MESSAGE_SLICES: usize = sha512::MAX_HASH_SLICES - 2;
 
+/// Maximum number of signatures verified in a single Curve25519 Edwards
+/// multiscalar multiplication (`2 * MAX_BATCH_MSM_SIZE + 1 = 33` terms).
+///
+/// Larger batches are automatically chunked in windows of `MAX_BATCH_MSM_SIZE`
+/// to keep the SBF stack frame comfortably below the 4 KiB per-frame limit.
+pub const MAX_BATCH_MSM_SIZE: usize = 16;
+
+/// Domain separator for deterministic Fiat-Shamir batch verification weights.
+const BATCH_TRANSCRIPT_DOMAIN: &[u8] = b"pina:ed25519:batch:v1";
+
+/// Compressed RFC 8032 Ed25519 basepoint `B` (`y = 4/5 mod p`, even `x`).
+pub(crate) const ED25519_BASEPOINT: [u8; 32] = [
+	0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+	0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
+];
+
 /// A 64-byte Ed25519 signature (`R[0..32] || s[32..64]`).
 pub type Signature = [u8; SIGNATURE_BYTES];
 
@@ -121,31 +137,146 @@ pub fn is_valid_slices(pubkey: &Address, messages: &[&[u8]], signature: &Signatu
 	}
 
 	let pubkey_bytes = pubkey.as_array();
-	let mut r_bytes = [0_u8; 32];
-	let mut s_bytes = [0_u8; 32];
-	r_bytes.copy_from_slice(&signature[..32]);
-	s_bytes.copy_from_slice(&signature[32..]);
+	let sig_chunks = signature.as_chunks::<32>().0;
+	let r_bytes = &sig_chunks[0];
+	let s_bytes = &sig_chunks[1];
 
-	// Reject non-canonical pubkey encodings, small-order pubkeys/R points, and
-	// non-canonical `s >= L`. Non-canonical `R` encodings are rejected by exact
-	// byte equality against the canonically compressed `expected_r` below.
-	if !is_canonical_y(pubkey_bytes)
-		|| is_small_order(pubkey_bytes)
-		|| is_small_order(&r_bytes)
-		|| !is_canonical_scalar(&s_bytes)
-	{
+	if !validate_signature_inputs(pubkey_bytes, r_bytes, s_bytes) {
 		return false;
 	}
 
 	let mut hash_inputs: [&[u8]; sha512::MAX_HASH_SLICES] = [&[]; sha512::MAX_HASH_SLICES];
-	hash_inputs[0] = &r_bytes;
+	hash_inputs[0] = r_bytes;
 	hash_inputs[1] = pubkey_bytes;
-	hash_inputs[2..2 + messages.len()].copy_from_slice(messages);
+	for (dst, &msg) in hash_inputs[2..].iter_mut().zip(messages) {
+		*dst = msg;
+	}
 
-	let digest = sha512::hashv_unchecked(&hash_inputs[..2 + messages.len()]);
+	let count = (2 + messages.len()).min(sha512::MAX_HASH_SLICES);
+	let digest = sha512::hashv_unchecked(&hash_inputs[..count]);
 	let k_bytes = scalar_reduce_wide(&digest);
 
-	verify_curve_equation(pubkey_bytes, &r_bytes, &s_bytes, &k_bytes)
+	verify_curve_equation(pubkey_bytes, r_bytes, s_bytes, &k_bytes)
+}
+
+/// Verify a batch of Ed25519 signatures over the same single message slice
+/// using one combined Curve25519 Edwards multiscalar multiplication per window
+/// of up to [`MAX_BATCH_MSM_SIZE`] signatures.
+///
+/// Enforces canonical `y < p` and rejects all 8 small-order torsion points on
+/// every public key `A_i` and commitment `R_i`, rejects non-canonical scalars
+/// `s_i >= L`, derives deterministic 128-bit Fiat-Shamir mixing weights bound
+/// to the message and all `(A_i, R_i, s_i)` pairs, and checks the cofactored
+/// RFC 8032 §5.1.7 / ZIP-215 batch equation (`8 * P == O`). Single-signature
+/// batches delegate directly to [`is_valid_slices`]. Empty batches succeed
+/// vacuously (`Ok(())`).
+///
+/// # Errors
+///
+/// Returns [`ProgramError::InvalidArgument`] if `pubkeys.len() !=
+/// signatures.len()`, if any signature fails canonical / non-torsion checks,
+/// or if the batch equation fails.
+pub fn verify_batch_same_message(
+	pubkeys: &[&Address],
+	message: &[u8],
+	signatures: &[&Signature],
+) -> ProgramResult {
+	verify_batch_same_message_slices(pubkeys, &[message], signatures)
+}
+
+/// Verify a batch of Ed25519 signatures over the same sequence of message
+/// slices without allocating or copying the message into a contiguous buffer.
+///
+/// See [`verify_batch_same_message`] for validation and soundness semantics.
+///
+/// # Errors
+///
+/// Returns [`ProgramError::InvalidArgument`] if `pubkeys.len() !=
+/// signatures.len()`, if `messages.len() > MAX_MESSAGE_SLICES`, if any
+/// signature fails canonical / non-torsion checks, or if the batch equation
+/// fails.
+pub fn verify_batch_same_message_slices(
+	pubkeys: &[&Address],
+	messages: &[&[u8]],
+	signatures: &[&Signature],
+) -> ProgramResult {
+	if is_valid_batch_same_message_slices(pubkeys, messages, signatures) {
+		Ok(())
+	} else {
+		Err(ProgramError::InvalidArgument)
+	}
+}
+
+/// Return whether every `(pubkey, signature)` pair in the batch is valid over
+/// `message`.
+#[must_use]
+pub fn is_valid_batch_same_message(
+	pubkeys: &[&Address],
+	message: &[u8],
+	signatures: &[&Signature],
+) -> bool {
+	is_valid_batch_same_message_slices(pubkeys, &[message], signatures)
+}
+
+/// Minimum chunk size where a single Curve25519 Edwards multiscalar
+/// multiplication beats sequential 2-term MSMs on Solana's compute-unit
+/// schedule (`2273 + 758 * (M - 1)`).
+const MIN_BATCH_MSM_SIZE: usize = 4;
+
+/// Return whether a chunk of `count` signatures should use the single-MSM
+/// batch verifier instead of sequential 2-term MSMs.
+const fn should_use_batch_msm(count: usize) -> bool {
+	count >= MIN_BATCH_MSM_SIZE
+}
+
+/// Return whether every `(pubkey, signature)` pair in the batch is valid over
+/// the concatenation of `messages`.
+///
+/// Folds windows of `MIN_BATCH_MSM_SIZE..=MAX_BATCH_MSM_SIZE` signatures into
+/// a single Curve25519 Edwards multiscalar multiplication syscall
+/// (`sol_curve_multiscalar_mul`), saving compute units on multi-signature
+/// batches while delegating smaller chunks (`< 4`) to [`is_valid_slices`]
+/// where sequential 2-term MSMs are cheaper.
+#[inline(never)]
+#[must_use]
+pub fn is_valid_batch_same_message_slices(
+	pubkeys: &[&Address],
+	messages: &[&[u8]],
+	signatures: &[&Signature],
+) -> bool {
+	if pubkeys.len() != signatures.len() || messages.len() > MAX_MESSAGE_SLICES {
+		return false;
+	}
+
+	for (chunk_pks, chunk_sigs) in pubkeys
+		.chunks(MAX_BATCH_MSM_SIZE)
+		.zip(signatures.chunks(MAX_BATCH_MSM_SIZE))
+	{
+		let valid = if should_use_batch_msm(chunk_pks.len()) {
+			verify_batch_chunk(chunk_pks, messages, chunk_sigs)
+		} else {
+			chunk_pks
+				.iter()
+				.zip(chunk_sigs)
+				.all(|(pk, sig)| is_valid_slices(pk, messages, sig))
+		};
+		if !valid {
+			return false;
+		}
+	}
+
+	true
+}
+
+/// Validate canonical `y < p` and non-torsion on both `pubkey` and `r_bytes`,
+/// plus canonical `s < L` on `s_bytes`.
+#[inline(never)]
+fn validate_signature_inputs(pubkey: &[u8; 32], r_bytes: &[u8; 32], s_bytes: &[u8; 32]) -> bool {
+	is_canonical_y(pubkey)
+		&& is_canonical_y(r_bytes)
+		&& !is_small_order(pubkey)
+		&& !is_small_order(r_bytes)
+		&& is_canonical_scalar(s_bytes)
 }
 
 /// Return whether the compressed Edwards point's `y` coordinate is strictly
@@ -161,7 +292,7 @@ fn is_canonical_y(point: &[u8; 32]) -> bool {
 /// Return whether `point` matches any of Ed25519's 8 small-order torsion
 /// points (regardless of sign bit, which also catches non-canonical negative
 /// zero encodings of `(0, 1)` and `(0, -1)`).
-fn is_small_order(point: &[u8; 32]) -> bool {
+pub(crate) fn is_small_order(point: &[u8; 32]) -> bool {
 	let y_top = point[31] & 0x7f;
 
 	match point[0] {
@@ -200,45 +331,44 @@ fn is_canonical_scalar(scalar: &[u8; 32]) -> bool {
 	u128::from_le_bytes(low) < L_LOW
 }
 
-/// Reduce a 512-bit little-endian integer modulo the Ed25519 subgroup order
-/// `L = 2^252 + c` using three native 64-bit folds (`2^252 == -c mod L`).
-///
-/// Uses only 32-bit limbs with 64-bit products (zero `u128` software
-/// multiplication on SBF, zero heap allocation, zero `unsafe`).
+/// Convert 8 little-endian `u32` limbs into a 32-byte little-endian array.
+fn limbs_to_bytes(limbs: &[u32; 8]) -> [u8; 32] {
+	let mut out = [0_u8; 32];
+	for (dst, &value) in out.as_chunks_mut::<4>().0.iter_mut().zip(limbs) {
+		*dst = value.to_le_bytes();
+	}
+	out
+}
+
+/// Convert a 32-byte little-endian array into 8 `u32` limbs.
+fn bytes_to_limbs(bytes: &[u8; 32]) -> [u32; 8] {
+	let mut out = [0_u32; 8];
+	for (dst, chunk) in out.iter_mut().zip(bytes.as_chunks::<4>().0) {
+		*dst = u32::from_le_bytes(*chunk);
+	}
+	out
+}
+
+/// Compute `(pos - neg) mod L` when both `pos` and `neg` are in `[0, L)`.
 #[inline(never)]
-fn scalar_reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
-	let mut w = [0_u32; 16];
-	for (i, slot) in w.iter_mut().enumerate() {
-		let off = i * 4;
-		*slot = u32::from_le_bytes([wide[off], wide[off + 1], wide[off + 2], wide[off + 3]]);
+fn sub_mod_l(pos: &[u32; 8], neg: &[u32; 8]) -> [u32; 8] {
+	if cmp_256(pos, neg) >= 0 {
+		sub_256(pos, neg)
+	} else {
+		let lifted = add_256(pos, &L_LIMBS);
+		sub_256(&lifted, neg)
 	}
+}
 
-	// Split X = x0 + 2^252 * x1, with x0 < 2^252 and x1 < 2^260.
-	// The low 4 bits (`>> 28`) and high 28 bits (`<< 4`) are disjoint, so `+`
-	// merges them without overflow.
-	let x0 = [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7] & LIMB7_MASK];
-	let mut x1 = [0_u32; 9];
-	for j in 0..8 {
-		x1[j] = (w[7 + j] >> 28) + (w[8 + j] << 4);
-	}
-	x1[8] = w[15] >> 28;
-
-	// Fold 1: p1 = x1 * c < 2^385; split p1 = y0 + 2^252 * y1 (y1 < 2^133).
-	let mut p1 = [0_u32; 13];
-	mul_by_c(&x1, &mut p1);
-	let y0 = [
-		p1[0],
-		p1[1],
-		p1[2],
-		p1[3],
-		p1[4],
-		p1[5],
-		p1[6],
-		p1[7] & LIMB7_MASK,
-	];
+/// Reduce a 13-limb little-endian integer `p < 2^385` modulo the Ed25519
+/// subgroup order `L = 2^252 + c` using two native 64-bit folds
+/// (`2^252 == -c mod L`).
+#[inline(never)]
+fn reduce_384_limbs(p: &[u32; 13]) -> [u32; 8] {
+	let y0 = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7] & LIMB7_MASK];
 	let mut y1 = [0_u32; 5];
 	for k in 0..5 {
-		y1[k] = (p1[7 + k] >> 28) + (p1[8 + k] << 4);
+		y1[k] = (p[7 + k] >> 28) + (p[8 + k] << 4);
 	}
 
 	// Fold 2: p2 = y1 * c < 2^258; split p2 = z0 + 2^252 * z1 (z1 < 64).
@@ -260,33 +390,46 @@ fn scalar_reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
 	let mut p3 = [0_u32; 8];
 	mul_by_c(&[z1], &mut p3[..5]);
 
-	// X == (x0 + z0) - (y0 + p3) (mod L).
-	// Both sums are < 2^253 < 2 * L, so they fit in 8 u32 limbs without overflow
-	// and need at most one subtraction of `L` to enter `[0, L)`.
-	let mut pos = add_256(&x0, &z0);
-	let mut neg = add_256(&y0, &p3);
-
+	// p = y0 + 2^252 * y1 == (y0 + p3) - z0 (mod L).
+	// `y0 + p3 < 2^252 + 2^131 < 2 * L`, while `z0 < 2^252 < L`.
+	let mut pos = add_256(&y0, &p3);
 	reduce_mod_l(&mut pos);
-	reduce_mod_l(&mut neg);
+	sub_mod_l(&pos, &z0)
+}
 
-	// Both `pos` and `neg` are now in `[0, L)`.
-	let reduced = if cmp_256(&pos, &neg) >= 0 {
-		sub_256(&pos, &neg)
-	} else {
-		let lifted = add_256(&pos, &L_LIMBS);
-		sub_256(&lifted, &neg)
-	};
-
-	let mut out = [0_u8; 32];
-	for (limb, &value) in reduced.iter().enumerate() {
-		let bytes = value.to_le_bytes();
-		let off = limb * 4;
-		out[off] = bytes[0];
-		out[off + 1] = bytes[1];
-		out[off + 2] = bytes[2];
-		out[off + 3] = bytes[3];
+/// Reduce a 512-bit little-endian integer modulo `L` and return 8 limbs.
+#[inline(never)]
+fn scalar_reduce_wide_limbs(wide: &[u8; 64]) -> [u32; 8] {
+	let mut w = [0_u32; 16];
+	for (slot, chunk) in w.iter_mut().zip(wide.as_chunks::<4>().0) {
+		*slot = u32::from_le_bytes(*chunk);
 	}
-	out
+
+	// Split X = x0 + 2^252 * x1, with x0 < 2^252 < L and x1 < 2^260.
+	// The low 4 bits (`>> 28`) and high 28 bits (`<< 4`) are disjoint, so `+`
+	// merges them without overflow.
+	let x0 = [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7] & LIMB7_MASK];
+	let mut x1 = [0_u32; 9];
+	for j in 0..8 {
+		x1[j] = (w[7 + j] >> 28) + (w[8 + j] << 4);
+	}
+	x1[8] = w[15] >> 28;
+
+	// Fold 1: p1 = x1 * c < 2^385; X == x0 - p1 (mod L).
+	let mut p1 = [0_u32; 13];
+	mul_by_c(&x1, &mut p1);
+	let neg = reduce_384_limbs(&p1);
+	sub_mod_l(&x0, &neg)
+}
+
+/// Reduce a 512-bit little-endian integer modulo the Ed25519 subgroup order
+/// `L = 2^252 + c` using three native 64-bit folds (`2^252 == -c mod L`).
+///
+/// Uses only 32-bit limbs with 64-bit products (zero `u128` software
+/// multiplication on SBF, zero heap allocation, zero `unsafe`).
+#[inline(never)]
+fn scalar_reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
+	limbs_to_bytes(&scalar_reduce_wide_limbs(wide))
 }
 
 /// Multiply a little-endian integer `a` by `L_LOW_LIMBS` (4 limbs) into
@@ -297,12 +440,13 @@ fn mul_by_c(a: &[u32], out: &mut [u32]) {
 	for (i, &limb) in a.iter().enumerate() {
 		let ai = u64::from(limb);
 		let mut carry = 0_u64;
-		for (j, &c_limb) in L_LOW_LIMBS.iter().enumerate() {
-			let product = ai * u64::from(c_limb) + u64::from(out[i + j]) + carry;
-			out[i + j] = product as u32;
+		let (head, tail) = out[i..].split_at_mut(4);
+		for (slot, &c_limb) in head.iter_mut().zip(&L_LOW_LIMBS) {
+			let product = ai * u64::from(c_limb) + u64::from(*slot) + carry;
+			*slot = product as u32;
 			carry = product >> 32;
 		}
-		out[i + 4] = carry as u32;
+		tail[0] = carry as u32;
 	}
 }
 
@@ -398,8 +542,239 @@ fn host_verify_curve_equation(
 	expected_r.compress().to_bytes() == *r_bytes
 }
 
+/// Derive a 64-byte Fiat-Shamir transcript seed committing to the domain
+/// separator, message slices, and every `(pubkey, signature)` pair in the chunk.
+#[inline(never)]
+fn batch_transcript_seed(
+	pubkeys: &[&Address],
+	messages: &[&[u8]],
+	signatures: &[&Signature],
+) -> [u8; sha512::HASH_BYTES] {
+	let mut seed = {
+		let mut hash_inputs: [&[u8]; sha512::MAX_HASH_SLICES] = [&[]; sha512::MAX_HASH_SLICES];
+		hash_inputs[0] = BATCH_TRANSCRIPT_DOMAIN;
+		for (dst, &msg) in hash_inputs[1..].iter_mut().zip(messages) {
+			*dst = msg;
+		}
+		sha512::hashv_unchecked(&hash_inputs[..=messages.len()])
+	};
+
+	// Mix up to 7 `(pubkey, signature)` pairs per SHA-512 call (1 + 2 * 7 = 15
+	// slices <= `sha512::MAX_HASH_SLICES`).
+	for (pk_chunk, sig_chunk) in pubkeys.chunks(7).zip(signatures.chunks(7)) {
+		let next_seed = {
+			let mut hash_inputs: [&[u8]; sha512::MAX_HASH_SLICES] = [&[]; sha512::MAX_HASH_SLICES];
+			hash_inputs[0] = &seed;
+			let mut slice_count = 1;
+			for (pair, (pk, sig)) in hash_inputs[1..]
+				.as_chunks_mut::<2>()
+				.0
+				.iter_mut()
+				.zip(pk_chunk.iter().zip(sig_chunk))
+			{
+				pair[0] = pk.as_array();
+				pair[1] = *sig;
+				slice_count += 2;
+			}
+			sha512::hashv_unchecked(&hash_inputs[..slice_count])
+		};
+		seed = next_seed;
+	}
+
+	seed
+}
+
+/// Compute `acc += zi * x` across 8 aligned `u32` limbs, propagating any carry
+/// across the remaining tail of `acc` (`acc.len() >= 8`).
+#[inline(never)]
+#[allow(clippy::cast_possible_truncation)]
+fn mul_add_limb(acc: &mut [u32], zi: u32, x: &[u32; 8]) {
+	let zi = u64::from(zi);
+	let mut carry = 0_u64;
+	let (head, tail) = acc.split_at_mut(8);
+	for (slot, &xj) in head.iter_mut().zip(x) {
+		let product = zi * u64::from(xj) + u64::from(*slot) + carry;
+		*slot = product as u32;
+		carry = product >> 32;
+	}
+	for slot in tail {
+		if carry == 0 {
+			break;
+		}
+		let sum = u64::from(*slot) + carry;
+		*slot = sum as u32;
+		carry = sum >> 32;
+	}
+}
+
+/// Compute `acc += z * x` where `z` is a 128-bit little-endian integer (4
+/// aligned `u32` limbs) and `x` is a 256-bit little-endian integer (`< L`).
+/// Up to 16 terms fit in 13 `u32` limbs (`16 * 2^128 * L < 2^385`) without
+/// overflow.
+#[inline(never)]
+fn mul_add_u128_u256(acc: &mut [u32; 13], z: &[u32; 4], x: &[u32; 8]) {
+	for (i, &zi) in z.iter().enumerate() {
+		mul_add_limb(&mut acc[i..], zi, x);
+	}
+}
+
+/// Reduce a 13-limb accumulator `< 2^385` modulo `L` into 32 little-endian
+/// bytes using only two 64-bit folds.
+#[inline(never)]
+fn reduce_limbs_13(limbs: &[u32; 13]) -> [u8; 32] {
+	limbs_to_bytes(&reduce_384_limbs(limbs))
+}
+
+/// Derive the next deterministic 128-bit odd Fiat-Shamir weight `z_index`
+/// (`1 <= index < MAX_BATCH_MSM_SIZE`), refreshing `z_block` every 4 indices
+/// (`4, 8, 12`).
+#[inline(always)]
+#[allow(clippy::cast_possible_truncation)]
+fn next_batch_weight(
+	seed: &[u8; sha512::HASH_BYTES],
+	z_block: &mut [u8; sha512::HASH_BYTES],
+	index: usize,
+) -> [u8; 16] {
+	let z_slot = index & 3;
+	if z_slot == 0 {
+		let block_tag = [(index >> 2) as u8];
+		*z_block = sha512::hashv_unchecked(&[seed, &block_tag]);
+	}
+	let mut z_bytes = z_block.as_chunks::<16>().0[z_slot];
+	z_bytes[0] |= 1;
+	z_bytes
+}
+
+/// Verify a chunk of `MIN_BATCH_MSM_SIZE..=MAX_BATCH_MSM_SIZE` signatures over
+/// the same message in one combined Curve25519 Edwards multiscalar
+/// multiplication.
+///
+/// Uses weight `z_0 = 1` for entry 0 and deterministic 128-bit odd Fiat-Shamir
+/// weights `z_1..z_{count-1}` derived from the full chunk transcript (standard
+/// ZIP-215 / Bernstein et al. batch verification with 127-bit soundness).
+#[inline(never)]
+fn verify_batch_chunk(pubkeys: &[&Address], messages: &[&[u8]], signatures: &[&Signature]) -> bool {
+	const MAX_MSM_TERMS: usize = 2 * MAX_BATCH_MSM_SIZE + 1;
+
+	let count = pubkeys.len();
+	let seed = batch_transcript_seed(pubkeys, messages, signatures);
+
+	let mut scalars = [[0_u8; 32]; MAX_MSM_TERMS];
+	let mut points = [[0_u8; 32]; MAX_MSM_TERMS];
+	points[0] = ED25519_BASEPOINT;
+
+	let mut s_acc = [0_u32; 13];
+	let mut z_block = seed;
+	let mut hash_inputs: [&[u8]; sha512::MAX_HASH_SLICES] = [&[]; sha512::MAX_HASH_SLICES];
+	for (dst, &msg) in hash_inputs[2..].iter_mut().zip(messages) {
+		*dst = msg;
+	}
+	let hash_slice_count = 2 + messages.len();
+
+	for (i, (((pk, sig), scalar_pair), point_pair)) in pubkeys
+		.iter()
+		.zip(signatures)
+		.zip(scalars[1..].as_chunks_mut::<2>().0.iter_mut())
+		.zip(points[1..].as_chunks_mut::<2>().0.iter_mut())
+		.enumerate()
+	{
+		let pubkey_bytes = pk.as_array();
+		let sig_chunks = sig.as_chunks::<32>().0;
+		let r_bytes = &sig_chunks[0];
+		let s_bytes = &sig_chunks[1];
+
+		if !validate_signature_inputs(pubkey_bytes, r_bytes, s_bytes) {
+			return false;
+		}
+
+		hash_inputs[0] = r_bytes;
+		hash_inputs[1] = pubkey_bytes;
+		let digest = sha512::hashv_unchecked(&hash_inputs[..hash_slice_count]);
+		let k_limbs = scalar_reduce_wide_limbs(&digest);
+		let s_limbs = bytes_to_limbs(s_bytes);
+
+		let mut neg_a = *pubkey_bytes;
+		neg_a[31] ^= 0x80;
+		point_pair[0] = neg_a;
+
+		let mut neg_r = *r_bytes;
+		neg_r[31] ^= 0x80;
+		point_pair[1] = neg_r;
+
+		if i == 0 {
+			s_acc[..8].copy_from_slice(&s_limbs);
+			scalar_pair[0] = limbs_to_bytes(&k_limbs);
+			let mut one = [0_u8; 32];
+			one[0] = 1;
+			scalar_pair[1] = one;
+			continue;
+		}
+
+		let z_bytes = next_batch_weight(&seed, &mut z_block, i);
+		let mut z_limbs = [0_u32; 4];
+		for (dst, chunk) in z_limbs.iter_mut().zip(z_bytes.as_chunks::<4>().0) {
+			*dst = u32::from_le_bytes(*chunk);
+		}
+
+		mul_add_u128_u256(&mut s_acc, &z_limbs, &s_limbs);
+
+		let mut zk_acc = [0_u32; 13];
+		mul_add_u128_u256(&mut zk_acc, &z_limbs, &k_limbs);
+
+		scalar_pair[0] = reduce_limbs_13(&zk_acc);
+
+		let mut z_scalar = [0_u8; 32];
+		z_scalar[..16].copy_from_slice(&z_bytes);
+		scalar_pair[1] = z_scalar;
+	}
+
+	scalars[0] = reduce_limbs_13(&s_acc);
+	let terms = 1 + 2 * count;
+	verify_batch_curve_equation(&scalars[..terms], &points[..terms])
+}
+
+fn verify_batch_curve_equation(scalars: &[[u8; 32]], points: &[[u8; 32]]) -> bool {
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		crate::ed25519_sbf::verify_batch_curve_equation(scalars, points)
+	}
+
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		host_verify_batch_curve_equation(scalars, points)
+	}
+}
+
+/// Host implementation of `8 * (sum_i scalars[i] * points[i]) == O` using
+/// `curve25519-dalek`.
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+fn host_verify_batch_curve_equation(scalars: &[[u8; 32]], points: &[[u8; 32]]) -> bool {
+	use curve25519_dalek::edwards::CompressedEdwardsY;
+	use curve25519_dalek::edwards::EdwardsPoint;
+	use curve25519_dalek::scalar::Scalar;
+
+	let Some(acc) = scalars
+		.iter()
+		.zip(points.iter())
+		.map(|(scalar, point)| {
+			CompressedEdwardsY(*point)
+				.decompress()
+				.map(|decompressed| Scalar::from_bytes_mod_order(*scalar) * decompressed)
+		})
+		.sum::<Option<EdwardsPoint>>()
+	else {
+		return false;
+	};
+
+	is_small_order(&acc.compress().to_bytes())
+}
+
 #[cfg(test)]
 mod tests {
+	extern crate std;
+
+	use std::vec::Vec;
+
 	use curve25519_dalek::constants::EIGHT_TORSION;
 	use curve25519_dalek::scalar::Scalar;
 	use ed25519_dalek::Signer as _;
@@ -793,5 +1168,329 @@ mod tests {
 				Ok(())
 			);
 		}
+	}
+
+	fn make_batch(count: usize, message: &[u8]) -> (Vec<Address>, Vec<Signature>) {
+		let mut pks = Vec::with_capacity(count);
+		let mut sigs = Vec::with_capacity(count);
+		for i in 0..count {
+			let mut seed = [0_u8; 32];
+			seed[0] = (i as u8).wrapping_add(1);
+			seed[1] = (i as u8).wrapping_mul(37);
+			seed[31] = 0xa5 ^ (i as u8);
+			let sk = SigningKey::from_bytes(&seed);
+			pks.push(Address::new_from_array(sk.verifying_key().to_bytes()));
+			sigs.push(sk.sign(message).to_bytes());
+		}
+		(pks, sigs)
+	}
+
+	#[test]
+	fn verify_batch_same_message_accepts_all_chunk_boundaries() {
+		let message = b"pina:multisig:batch-test:v1";
+		let slices: [&[u8]; 3] = [b"pina:", b"multisig:", b"batch-test:v1"];
+
+		for count in [0, 1, 3, 4, 5, 16, 17] {
+			let (pks, sigs) = make_batch(count, message);
+			let pk_refs: Vec<&Address> = pks.iter().collect();
+			let sig_refs: Vec<&Signature> = sigs.iter().collect();
+
+			assert_eq!(
+				verify_batch_same_message(&pk_refs, message, &sig_refs),
+				Ok(()),
+				"count={count}"
+			);
+			if count == 4 {
+				assert!(is_valid_batch_same_message(&pk_refs, message, &sig_refs));
+				assert_eq!(
+					verify_batch_same_message_slices(&pk_refs, &slices, &sig_refs),
+					Ok(()),
+					"slices count={count}"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn verify_batch_same_message_rejects_mismatched_lengths_and_slice_overflow() {
+		let exact_slices: [&[u8]; MAX_MESSAGE_SLICES] = [b"x"; MAX_MESSAGE_SLICES];
+		let message = [b'x'; MAX_MESSAGE_SLICES];
+		let (pks, sigs) = make_batch(4, &message);
+		let pk_refs: Vec<&Address> = pks.iter().collect();
+		let sig_refs: Vec<&Signature> = sigs.iter().collect();
+
+		// Exact `MAX_MESSAGE_SLICES` boundary must succeed; `MAX_MESSAGE_SLICES + 1` must fail.
+		assert_eq!(
+			verify_batch_same_message_slices(&pk_refs, &exact_slices, &sig_refs),
+			Ok(())
+		);
+		assert_eq!(
+			verify_batch_same_message(&pk_refs[..3], &message, &sig_refs),
+			Err(ProgramError::InvalidArgument)
+		);
+		assert_eq!(
+			verify_batch_same_message(&pk_refs, &message, &sig_refs[..3]),
+			Err(ProgramError::InvalidArgument)
+		);
+
+		let too_many_slices: [&[u8]; MAX_MESSAGE_SLICES + 1] = [b"x"; MAX_MESSAGE_SLICES + 1];
+		assert_eq!(
+			verify_batch_same_message_slices(&pk_refs, &too_many_slices, &sig_refs),
+			Err(ProgramError::InvalidArgument)
+		);
+	}
+
+	#[test]
+	fn verify_batch_same_message_rejects_single_tampered_entry_across_chunks() {
+		let message = b"tamper-batch";
+		// Covers sequential path (`2`), batch path (`4`), and second-chunk rollover (`17 = 16 + 1`).
+		for count in [2, 4, 17] {
+			let (pks, sigs) = make_batch(count, message);
+			let pk_refs: Vec<&Address> = pks.iter().collect();
+			for bad_idx in [0, count - 1] {
+				let mut bad_sigs = sigs.clone();
+				bad_sigs[bad_idx][0] ^= 0x01;
+				let sig_refs: Vec<&Signature> = bad_sigs.iter().collect();
+				assert!(
+					!is_valid_batch_same_message(&pk_refs, message, &sig_refs),
+					"tampered R at {bad_idx} in batch of {count} must fail"
+				);
+
+				let mut bad_s = sigs.clone();
+				bad_s[bad_idx][32] ^= 0x01;
+				let sig_refs_s: Vec<&Signature> = bad_s.iter().collect();
+				assert!(
+					!is_valid_batch_same_message(&pk_refs, message, &sig_refs_s),
+					"tampered s at {bad_idx} in batch of {count} must fail"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn verify_batch_rejects_cancelling_scalar_forgeries_across_all_weight_blocks() {
+		// Forging `s_a' = s_a + 1` and `s_b' = s_b - 1` keeps `k_a, k_b` unchanged
+		// and makes the unweighted error sum to `(+1 - 1) * B == O`. Distinct
+		// Fiat-Shamir weights across slots 0..16 MUST reject every pair.
+		let message = b"cancelling-forgery";
+		let (pks, sigs) = make_batch(16, message);
+		let pk_refs: Vec<&Address> = pks.iter().collect();
+		let one = Scalar::ONE;
+
+		for (idx_a, idx_b) in [(0, 1), (1, 5), (4, 8), (11, 15)] {
+			let mut forged = sigs.clone();
+			let mut sa = [0_u8; 32];
+			let mut sb = [0_u8; 32];
+			sa.copy_from_slice(&forged[idx_a][32..]);
+			sb.copy_from_slice(&forged[idx_b][32..]);
+			let sa_forged = (Scalar::from_bytes_mod_order(sa) + one).to_bytes();
+			let sb_forged = (Scalar::from_bytes_mod_order(sb) - one).to_bytes();
+			forged[idx_a][32..].copy_from_slice(&sa_forged);
+			forged[idx_b][32..].copy_from_slice(&sb_forged);
+
+			let sig_refs: Vec<&Signature> = forged.iter().collect();
+			assert!(
+				!is_valid_batch_same_message(&pk_refs, message, &sig_refs),
+				"cancelling forgery on ({idx_a}, {idx_b}) must be rejected"
+			);
+		}
+	}
+
+	#[test]
+	fn verify_batch_rejects_torsion_non_canonical_and_non_curve_inputs() {
+		let message = b"strict-batch-inputs";
+		let (pks, sigs) = make_batch(4, message);
+
+		// Small-order pubkey and small-order R.
+		for point in &EIGHT_TORSION {
+			let bytes = point.compress().to_bytes();
+
+			let mut bad_pks = pks.clone();
+			bad_pks[1] = Address::new_from_array(bytes);
+			let pk_refs: Vec<&Address> = bad_pks.iter().collect();
+			let sig_refs: Vec<&Signature> = sigs.iter().collect();
+			assert!(!is_valid_batch_same_message(&pk_refs, message, &sig_refs));
+
+			let mut bad_sigs = sigs.clone();
+			bad_sigs[1][..32].copy_from_slice(&bytes);
+			let pk_refs_ok: Vec<&Address> = pks.iter().collect();
+			let sig_refs_bad: Vec<&Signature> = bad_sigs.iter().collect();
+			assert!(!is_valid_batch_same_message(
+				&pk_refs_ok,
+				message,
+				&sig_refs_bad
+			));
+		}
+
+		// Non-canonical y == p = 2^255 - 19 for pubkey and R.
+		let mut non_canonical_y = [0xff_u8; 32];
+		non_canonical_y[0] = 0xed;
+		non_canonical_y[31] = 0x7f;
+
+		let mut bad_pks = pks.clone();
+		bad_pks[2] = Address::new_from_array(non_canonical_y);
+		let pk_refs: Vec<&Address> = bad_pks.iter().collect();
+		let sig_refs: Vec<&Signature> = sigs.iter().collect();
+		assert!(!is_valid_batch_same_message(&pk_refs, message, &sig_refs));
+
+		let mut bad_sigs = sigs.clone();
+		bad_sigs[2][..32].copy_from_slice(&non_canonical_y);
+		let pk_refs_ok: Vec<&Address> = pks.iter().collect();
+		let sig_refs_bad: Vec<&Signature> = bad_sigs.iter().collect();
+		assert!(!is_valid_batch_same_message(
+			&pk_refs_ok,
+			message,
+			&sig_refs_bad
+		));
+
+		// Non-canonical scalar s == L.
+		let mut exact_l = [0_u8; 32];
+		for (i, &limb) in L_LIMBS.iter().enumerate() {
+			exact_l[i * 4..i * 4 + 4].copy_from_slice(&limb.to_le_bytes());
+		}
+		let mut bad_s = sigs.clone();
+		bad_s[1][32..].copy_from_slice(&exact_l);
+		let sig_refs_l: Vec<&Signature> = bad_s.iter().collect();
+		assert!(!is_valid_batch_same_message(
+			&pk_refs_ok,
+			message,
+			&sig_refs_l
+		));
+
+		// Canonical, non-small-order point not on the curve (y = 2) for both A and R.
+		let mut off_curve = [0_u8; 32];
+		off_curve[0] = 2;
+		let mut bad_pks_curve = pks.clone();
+		bad_pks_curve[0] = Address::new_from_array(off_curve);
+		let pk_refs_curve: Vec<&Address> = bad_pks_curve.iter().collect();
+		assert!(!is_valid_batch_same_message(
+			&pk_refs_curve,
+			message,
+			&sig_refs
+		));
+
+		let mut bad_sigs_curve = sigs.clone();
+		bad_sigs_curve[0][..32].copy_from_slice(&off_curve);
+		let sig_refs_curve: Vec<&Signature> = bad_sigs_curve.iter().collect();
+		assert!(!is_valid_batch_same_message(
+			&pk_refs_ok,
+			message,
+			&sig_refs_curve
+		));
+	}
+
+	#[test]
+	fn batch_transcript_weights_and_mul_add_cover_all_boundaries() {
+		assert!(!should_use_batch_msm(0));
+		assert!(!should_use_batch_msm(1));
+		assert!(!should_use_batch_msm(MIN_BATCH_MSM_SIZE - 1));
+		assert!(should_use_batch_msm(MIN_BATCH_MSM_SIZE));
+		assert!(should_use_batch_msm(MIN_BATCH_MSM_SIZE + 1));
+		assert!(should_use_batch_msm(MAX_BATCH_MSM_SIZE));
+
+		// `sub_mod_l` boundary when `pos == neg` must return 0 (not `L`).
+		let sample_limbs = [1, 2, 3, 4, 5, 6, 7, 0];
+		assert_eq!(sub_mod_l(&sample_limbs, &sample_limbs), [0_u32; 8]);
+
+		// `next_batch_weight` refreshes `z_block` with tag `index >> 2` only on
+		// multiples of 4 (`4, 8, 12`) and always forces LSB to 1 whether the
+		// underlying byte is even or odd.
+		let mut seed = [0_u8; sha512::HASH_BYTES];
+		for (i, byte) in seed.iter_mut().enumerate() {
+			*byte = i as u8;
+		}
+		// Slot 1 starts at byte 16 (even: 0x10), slot 2 at byte 32 (even: 0x20),
+		// slot 3 at byte 48 (even: 0x30) — make slot 2 odd to test both parities.
+		seed[32] = 0x21;
+		let mut z_block = seed;
+		for index in 1..MAX_BATCH_MSM_SIZE {
+			let expected_block = if index & 3 == 0 {
+				sha512::hashv_unchecked(&[&seed, &[(index >> 2) as u8]])
+			} else {
+				z_block
+			};
+			let got = next_batch_weight(&seed, &mut z_block, index);
+			assert_eq!(z_block, expected_block, "z_block mismatch at index={index}");
+			let mut expected_weight = expected_block.as_chunks::<16>().0[index & 3];
+			expected_weight[0] |= 1;
+			assert_eq!(got, expected_weight, "weight mismatch at index={index}");
+			assert_eq!(got[0] & 1, 1);
+		}
+
+		let message = b"transcript-sensitivity";
+		let (pks, sigs) = make_batch(16, message);
+		let pk_refs: Vec<&Address> = pks.iter().collect();
+		let sig_refs: Vec<&Signature> = sigs.iter().collect();
+		let base_seed = batch_transcript_seed(&pk_refs, &[message], &sig_refs);
+
+		// Changing message or any pubkey/signature across all 3 transcript blocks
+		// (0..7, 7..14, 14..16) must change the transcript seed.
+		assert_ne!(
+			base_seed,
+			batch_transcript_seed(&pk_refs, &[b"transcript-sensitivitz"], &sig_refs)
+		);
+		for idx in [0, 6, 7, 13, 14, 15] {
+			let mut alt_pks = pks.clone();
+			let mut bytes = *alt_pks[idx].as_array();
+			bytes[0] ^= 1;
+			alt_pks[idx] = Address::new_from_array(bytes);
+			let alt_pk_refs: Vec<&Address> = alt_pks.iter().collect();
+			assert_ne!(
+				base_seed,
+				batch_transcript_seed(&alt_pk_refs, &[message], &sig_refs)
+			);
+
+			let mut alt_sigs = sigs.clone();
+			alt_sigs[idx][63] ^= 1;
+			let alt_sig_refs: Vec<&Signature> = alt_sigs.iter().collect();
+			assert_ne!(
+				base_seed,
+				batch_transcript_seed(&pk_refs, &[message], &alt_sig_refs)
+			);
+		}
+
+		// Carry-propagation stress test for `mul_add_u128_u256` and `reduce_limbs_13`.
+		let mut acc = [
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			u32::MAX,
+			0,
+		];
+		let z = [u32::MAX; 4];
+		let x = [u32::MAX; 8];
+		mul_add_u128_u256(&mut acc, &z, &x);
+		// Verify carry cascaded all the way into limb 12.
+		assert!(acc[12] > 0);
+		let _ = reduce_limbs_13(&acc);
+
+		// Compare `mul_add_u128_u256` + `reduce_limbs_13` against `curve25519_dalek::Scalar`.
+		let mut acc2 = [0_u32; 13];
+		let z1 = [0x1122_3345, 0x5566_7788, 0x99aa_bbcc, 0xddee_ff01];
+		let x1 = [0x37_u8; 32];
+		let z2 = [0xfedc_ba99, 0x7654_3210, 0x0123_4567, 0x89ab_cdef];
+		let x2 = [0x91_u8; 32];
+		mul_add_u128_u256(&mut acc2, &z1, &bytes_to_limbs(&x1));
+		mul_add_u128_u256(&mut acc2, &z2, &bytes_to_limbs(&x2));
+
+		let to_scalar_u128 = |limbs: [u32; 4]| -> Scalar {
+			let mut bytes = [0_u8; 32];
+			for (dst, &limb) in bytes[..16].as_chunks_mut::<4>().0.iter_mut().zip(&limbs) {
+				*dst = limb.to_le_bytes();
+			}
+			Scalar::from_bytes_mod_order(bytes)
+		};
+		let expected = (to_scalar_u128(z1) * Scalar::from_bytes_mod_order(x1)
+			+ to_scalar_u128(z2) * Scalar::from_bytes_mod_order(x2))
+		.to_bytes();
+		assert_eq!(reduce_limbs_13(&acc2), expected);
 	}
 }
