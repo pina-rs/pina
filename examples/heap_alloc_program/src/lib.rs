@@ -53,7 +53,6 @@ extern crate alloc;
 extern crate std;
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::hint::black_box;
 
@@ -130,11 +129,32 @@ fn boxed_round_trip(value: u64) -> u64 {
 /// that only the caller can make.
 #[inline(never)]
 fn fill_and_sum(bytes: u32, fill: u8) -> u64 {
-	let buffer: Vec<u8> = vec![fill; bytes as usize];
+	let len = bytes as usize;
+	// Allocate through a single zero-initialized path (avoiding `vec![fill; len]`,
+	// which branches on `fill == 0` and duplicates the bump allocator inline)
+	// and fill in one `sol_memset` call without `Vec::resize`'s tail-element peel.
+	let mut buffer: Vec<u8> = alloc::vec![0_u8; len];
+	buffer.fill(fill);
+	let slice = black_box(buffer.as_slice());
 
-	black_box(buffer.as_slice())
-		.iter()
-		.fold(0u64, |sum, byte| sum.wrapping_add(u64::from(*byte)))
+	// Sum 8 bytes per iteration using branchless 4x16-bit SWAR lanes:
+	// each pair lane holds at most `2 * 255 = 510`, so multiplying by
+	// `0x0001_0001_0001_0001` folds all four lanes into bits 48..63 without
+	// overflow (`4 * 510 = 2040 <= u16::MAX`).
+	let (chunks, remainder) = slice.as_chunks::<8>();
+	let mut sum = 0_u64;
+
+	for chunk in chunks {
+		let word = u64::from_le_bytes(*chunk);
+		let pairs = (word & 0x00ff_00ff_00ff_00ff) + ((word >> 8) & 0x00ff_00ff_00ff_00ff);
+		sum = sum.wrapping_add(pairs.wrapping_mul(0x0001_0001_0001_0001) >> 48);
+	}
+
+	for &byte in remainder {
+		sum = sum.wrapping_add(u64::from(byte));
+	}
+
+	sum
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +253,13 @@ mod tests {
 	#[test]
 	fn fill_and_sum_returns_bytes_times_fill() {
 		assert_eq!(fill_and_sum(1024, 3), 1024 * 3);
+	}
+
+	#[test]
+	fn fill_and_sum_handles_non_multiple_of_eight_and_tail_only_lengths() {
+		assert_eq!(fill_and_sum(7, 255), 7 * 255);
+		assert_eq!(fill_and_sum(9, 3), 27);
+		assert_eq!(fill_and_sum(15, 0xA5), 15 * 0xA5);
 	}
 
 	#[test]

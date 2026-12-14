@@ -14,6 +14,7 @@
 #![cfg(test)]
 
 use pina::Address;
+use pina::PinaAccount as _;
 use pina::quantum::SignatureScheme;
 use pina::quantum::StagedAccountStatus;
 use pina::quantum::domain_digest;
@@ -380,6 +381,39 @@ fn quantum_vault_verifies_winternitz_xmss_and_staged_mldsa44_on_v1() {
 			)
 			.expect_err("stateful Winternitz vault must not be closable");
 
+		// Mutating only the stored bump on the Winternitz vault must fail with InvalidSeeds.
+		{
+			let mut bad_w_data = account.data.clone();
+			let bad_w = Vault::try_from_bytes_mut(&mut bad_w_data)
+				.unwrap_or_else(|error| panic!("decode mutable Winternitz vault: {error:?}"));
+			bad_w.bump = bad_w.bump.wrapping_add(1);
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					w_vault,
+					program_id(),
+					bad_w_data.clone(),
+				))
+				.unwrap_or_else(|error| panic!("install bad-bump Winternitz vault: {error:?}"));
+			let err = program
+				.send_with_signers(
+					authorize_winternitz_ix(w_vault, w_action_tag, w_pk_bytes, w_sig.as_ref()),
+					&[],
+				)
+				.expect_err("Winternitz vault with wrong stored bump must fail");
+			assert_eq!(
+				err.transaction_error(),
+				Some(pina_test::TransactionError::InstructionError(
+					0,
+					pina_test::InstructionError::InvalidSeeds,
+				))
+			);
+			let after = program.account(&w_vault).unwrap_or_else(|error| {
+				panic!("fetch Winternitz vault after rejection: {error:?}")
+			});
+			assert_eq!(after.data, bad_w_data);
+		}
+
 		// ------------------------------------------------------------------
 		// 2. Stateful 256-leaf XMSS vault (1,037-byte compact signature)
 		// ------------------------------------------------------------------
@@ -470,6 +504,39 @@ fn quantum_vault_verifies_winternitz_xmss_and_staged_mldsa44_on_v1() {
 			)
 			.expect_err("stateful XMSS vault must not be closable");
 
+		// Mutating only the stored bump on the XMSS vault must fail with InvalidSeeds.
+		{
+			let mut bad_x_data = account.data.clone();
+			let bad_x = Vault::try_from_bytes_mut(&mut bad_x_data)
+				.unwrap_or_else(|error| panic!("decode mutable XMSS vault: {error:?}"));
+			bad_x.bump = bad_x.bump.wrapping_add(1);
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					x_vault,
+					program_id(),
+					bad_x_data.clone(),
+				))
+				.unwrap_or_else(|error| panic!("install bad-bump XMSS vault: {error:?}"));
+			let err = program
+				.send_with_signers(
+					authorize_xmss_ix(x_vault, 3, x_pk_bytes, x_sig_2.as_ref()),
+					&[],
+				)
+				.expect_err("XMSS vault with wrong stored bump must fail");
+			assert_eq!(
+				err.transaction_error(),
+				Some(pina_test::TransactionError::InstructionError(
+					0,
+					pina_test::InstructionError::InvalidSeeds,
+				))
+			);
+			let after = program
+				.account(&x_vault)
+				.unwrap_or_else(|error| panic!("fetch XMSS vault after rejection: {error:?}"));
+			assert_eq!(after.data, bad_x_data);
+		}
+
 		// ------------------------------------------------------------------
 		// 3. Stateless ML-DSA-44 vault + staged >20 KiB PreparedVerifyingKey
 		//    (each instruction sent individually via `send_with_signers` so
@@ -533,6 +600,58 @@ fn quantum_vault_verifies_winternitz_xmss_and_staged_mldsa44_on_v1() {
 			)
 			.expect_err("incomplete staged key must not verify signatures");
 
+		// Mutating only the stored bump on the incomplete staged key must fail
+		// both GrowStagedKey and FinalizeStagedKey with InvalidSeeds.
+		{
+			let mut bad_staged = staged_acct.data.clone();
+			bad_staged[2] = bad_staged[2].wrapping_add(1);
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					staged_key,
+					program_id(),
+					bad_staged.clone(),
+				))
+				.unwrap_or_else(|error| {
+					panic!("install bad-bump incomplete staged key: {error:?}")
+				});
+			for (label, ix, signers) in [
+				(
+					"GrowStagedKey",
+					grow_staged_key_ix(authority.pubkey(), staged_key, m_id_hash),
+					vec![&authority as &dyn Signer],
+				),
+				(
+					"FinalizeStagedKey",
+					finalize_staged_key_ix(staged_key, m_id_hash, MLDSA44_PK),
+					Vec::new(),
+				),
+			] {
+				let err = program
+					.send_with_signers(ix, &signers)
+					.expect_err(&format!("{label} must reject mismatched stored bump"));
+				assert_eq!(
+					err.transaction_error(),
+					Some(pina_test::TransactionError::InstructionError(
+						0,
+						pina_test::InstructionError::InvalidSeeds,
+					))
+				);
+				let after = program.account(&staged_key).unwrap_or_else(|error| {
+					panic!("fetch staged key after {label} rejection: {error:?}")
+				});
+				assert_eq!(after.data, bad_staged);
+			}
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					staged_key,
+					program_id(),
+					staged_acct.data.clone(),
+				))
+				.unwrap_or_else(|error| panic!("restore valid incomplete staged key: {error:?}"));
+		}
+
 		// Finalize: expand 1,312-byte raw public key into 4-byte-aligned 20,544-byte PreparedVerifyingKey in place.
 		program
 			.send_with_signers(
@@ -586,6 +705,102 @@ fn quantum_vault_verifies_winternitz_xmss_and_staged_mldsa44_on_v1() {
 			)
 			.expect_err("cross-scheme authorization must fail");
 		assert_custom_error(&mismatch_err, QuantumVaultError::SchemeMismatch as u32);
+
+		// Mutate only `m_vault` stored bump (valid staged key) and verify both
+		// AuthorizeMlDsa44 and CloseVault fail with InvalidSeeds and leave state unchanged.
+		{
+			let mut bad_m_data = m_account.data.clone();
+			let bad_m = Vault::try_from_bytes_mut(&mut bad_m_data)
+				.unwrap_or_else(|error| panic!("decode mutable ML-DSA-44 vault: {error:?}"));
+			bad_m.bump = bad_m.bump.wrapping_add(1);
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					m_vault,
+					program_id(),
+					bad_m_data.clone(),
+				))
+				.unwrap_or_else(|error| panic!("install bad-bump ML-DSA-44 vault: {error:?}"));
+			for (label, ix, signers) in [
+				(
+					"AuthorizeMlDsa44 (vault)",
+					authorize_mldsa44_ix(m_vault, staged_key, 1, MLDSA44_SIG_ACTION1),
+					Vec::new(),
+				),
+				(
+					"CloseVault",
+					close_vault_ix(authority.pubkey(), m_vault, recipient.pubkey()),
+					vec![&authority as &dyn Signer],
+				),
+			] {
+				let err = program
+					.send_with_signers(ix, &signers)
+					.expect_err(&format!("{label} must reject mismatched stored bump"));
+				assert_eq!(
+					err.transaction_error(),
+					Some(pina_test::TransactionError::InstructionError(
+						0,
+						pina_test::InstructionError::InvalidSeeds,
+					))
+				);
+				let after = program.account(&m_vault).unwrap_or_else(|error| {
+					panic!("fetch ML-DSA-44 vault after {label} rejection: {error:?}")
+				});
+				assert_eq!(after.data, bad_m_data);
+			}
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					m_vault,
+					program_id(),
+					m_account.data.clone(),
+				))
+				.unwrap_or_else(|error| panic!("restore valid ML-DSA-44 vault: {error:?}"));
+		}
+
+		// Mutate only `staged_key` stored bump (valid ML-DSA-44 vault) and verify
+		// AuthorizeMlDsa44 fails with InvalidSeeds and leaves both accounts unchanged.
+		{
+			let mut bad_ready = ready_acct.data.clone();
+			bad_ready[2] = bad_ready[2].wrapping_add(1);
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					staged_key,
+					program_id(),
+					bad_ready.clone(),
+				))
+				.unwrap_or_else(|error| panic!("install bad-bump ready staged key: {error:?}"));
+			let err = program
+				.send_with_signers(
+					authorize_mldsa44_ix(m_vault, staged_key, 1, MLDSA44_SIG_ACTION1),
+					&[],
+				)
+				.expect_err("AuthorizeMlDsa44 must reject mismatched staged-key bump");
+			assert_eq!(
+				err.transaction_error(),
+				Some(pina_test::TransactionError::InstructionError(
+					0,
+					pina_test::InstructionError::InvalidSeeds,
+				))
+			);
+			let after_vault = program
+				.account(&m_vault)
+				.unwrap_or_else(|error| panic!("fetch ML-DSA-44 vault after rejection: {error:?}"));
+			assert_eq!(after_vault.data, m_account.data);
+			let after_staged = program
+				.account(&staged_key)
+				.unwrap_or_else(|error| panic!("fetch staged key after rejection: {error:?}"));
+			assert_eq!(after_staged.data, bad_ready);
+			program
+				.install_historical_account(&pina_test::HistoricalAccount::new(
+					1,
+					staged_key,
+					program_id(),
+					ready_acct.data.clone(),
+				))
+				.unwrap_or_else(|error| panic!("restore valid ready staged key: {error:?}"));
+		}
 
 		// Stateless ML-DSA-44 vault closes cleanly and refunds rent to recipient.
 		let recipient_before = program

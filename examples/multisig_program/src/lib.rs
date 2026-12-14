@@ -697,13 +697,43 @@ fn roll_period(now: i64, last_reset: i64, period: u8) -> Result<(i64, bool), Pro
 	Ok((advanced, true))
 }
 
-/// Flatten a roster of addresses into its wire form.
-fn flatten_roster<const N: usize>(keys: &[Address]) -> [u8; N] {
-	let mut bytes = [0_u8; N];
-	for (position, key) in keys.iter().enumerate() {
-		bytes[position * 32..position * 32 + 32].copy_from_slice(key.as_ref());
+/// Flatten a roster of addresses into `out` and return the written slice.
+#[inline(never)]
+fn flatten_roster_into<'a>(keys: &[Address], out: &'a mut [u8]) -> &'a [u8] {
+	let mut written = 0;
+	for (slot, key) in out.as_chunks_mut::<32>().0.iter_mut().zip(keys) {
+		*slot = *key.as_array();
+		written += 32;
 	}
-	bytes
+	&out[..written]
+}
+
+/// Insertion-sort a small address roster (`<= MAX_SPENDING_LIMIT_MEMBERS`)
+/// without linking `core::slice::sort::unstable`'s full driftsort machinery.
+#[inline(never)]
+fn sort_addresses(keys: &mut [Address]) {
+	for i in 1..keys.len() {
+		let mut j = i;
+		while j > 0 && keys[j - 1] > keys[j] {
+			keys.swap(j - 1, j);
+			j -= 1;
+		}
+	}
+}
+
+/// Verify a `SpendingLimit` account address against its stored bump.
+#[inline(never)]
+fn assert_spending_limit_pda(
+	account: &AccountView,
+	multisig_key: &Address,
+	create_key: &Address,
+	bump: u8,
+) -> Result<(), ProgramError> {
+	let limit_seeds = SpendingLimit::seeds(multisig_key, create_key);
+	if !is_derived_address(account.address(), &limit_seeds.as_slices(), bump, &ID) {
+		return Err(ProgramError::InvalidSeeds);
+	}
+	Ok(())
 }
 
 /// Decode a roster's active length; the tail must hold whole addresses.
@@ -715,11 +745,11 @@ fn roster_count(bytes: &[u8]) -> Result<usize, ProgramError> {
 }
 
 /// Copy a wire roster into owned addresses.
+#[inline(never)]
 fn decode_roster(bytes: &[u8], output: &mut [Address]) -> Result<usize, ProgramError> {
 	let count = roster_count(bytes)?;
-	for (position, slot) in output.iter_mut().take(count).enumerate() {
-		*slot = Address::try_from(&bytes[position * 32..position * 32 + 32])
-			.map_err(|_| MultisigError::InvalidConfiguration)?;
+	for (slot, chunk) in output.iter_mut().zip(bytes.as_chunks::<32>().0) {
+		*slot = Address::new_from_array(*chunk);
 	}
 	Ok(count)
 }
@@ -1336,6 +1366,103 @@ pub enum ConfigActionView {
 	},
 }
 
+/// Decode a single action at `*cursor` and advance `*cursor` past it.
+#[inline(never)]
+fn decode_next_action(bytes: &[u8], cursor: &mut usize) -> Result<ConfigActionView, ProgramError> {
+	let invalid = || ProgramError::Custom(MultisigError::InvalidActions as u32);
+	let variant = *bytes.get(*cursor).ok_or_else(invalid)?;
+	*cursor += 1;
+
+	match variant {
+		ACTION_ADD_MEMBER => {
+			let key = read_address(bytes, *cursor)?;
+			*cursor += 32;
+			let permissions = *bytes.get(*cursor).ok_or_else(invalid)?;
+			*cursor += 1;
+			Ok(ConfigActionView::AddMember { key, permissions })
+		}
+		ACTION_REMOVE_MEMBER => {
+			let key = read_address(bytes, *cursor)?;
+			*cursor += 32;
+			Ok(ConfigActionView::RemoveMember { key })
+		}
+		ACTION_CHANGE_THRESHOLD => {
+			let threshold = read_u16(bytes, *cursor).ok_or_else(invalid)?;
+			*cursor += 2;
+			Ok(ConfigActionView::ChangeThreshold { threshold })
+		}
+		ACTION_SET_TIME_LOCK => {
+			let seconds = read_action_u32(bytes, cursor)?;
+			Ok(ConfigActionView::SetTimeLock { seconds })
+		}
+		ACTION_SET_PROPOSAL_TTL => {
+			let seconds = read_action_u32(bytes, cursor)?;
+			Ok(ConfigActionView::SetProposalTtl { seconds })
+		}
+		ACTION_SET_RENT_COLLECTOR => {
+			let collector = read_option_address(bytes, *cursor)?;
+			*cursor += 33;
+			Ok(ConfigActionView::SetRentCollector { collector })
+		}
+		ACTION_SET_CONFIG_AUTHORITY => {
+			let authority = read_option_address(bytes, *cursor)?;
+			*cursor += 33;
+			Ok(ConfigActionView::SetConfigAuthority { authority })
+		}
+		ACTION_ADD_SPENDING_LIMIT => {
+			let create_key = read_address(bytes, *cursor)?;
+			*cursor += 32;
+			let vault_index = *bytes.get(*cursor).ok_or_else(invalid)?;
+			*cursor += 1;
+			let mint = read_address(bytes, *cursor)?;
+			*cursor += 32;
+			let end = cursor.checked_add(8).ok_or_else(invalid)?;
+			let slice = bytes.get(*cursor..end).ok_or_else(invalid)?;
+			let amount = u64::from_le_bytes(slice.try_into().map_err(|_| invalid())?);
+			*cursor = end;
+			let period = *bytes.get(*cursor).ok_or_else(invalid)?;
+			*cursor += 1;
+			let members_len = usize::from(*bytes.get(*cursor).ok_or_else(invalid)?);
+			*cursor += 1;
+			if members_len > MAX_SPENDING_LIMIT_MEMBERS || members_len == 0 {
+				return Err(invalid());
+			}
+			let mut members = [Address::default(); MAX_SPENDING_LIMIT_MEMBERS];
+			read_addresses_into(bytes, *cursor, members_len, &mut members)?;
+			*cursor = cursor
+				.checked_add(members_len.checked_mul(32).ok_or_else(invalid)?)
+				.ok_or_else(invalid)?;
+			let destinations_len = usize::from(*bytes.get(*cursor).ok_or_else(invalid)?);
+			*cursor += 1;
+			if destinations_len > MAX_SPENDING_LIMIT_DESTINATIONS {
+				return Err(invalid());
+			}
+			let mut destinations = [Address::default(); MAX_SPENDING_LIMIT_DESTINATIONS];
+			read_addresses_into(bytes, *cursor, destinations_len, &mut destinations)?;
+			*cursor = cursor
+				.checked_add(destinations_len.checked_mul(32).ok_or_else(invalid)?)
+				.ok_or_else(invalid)?;
+			Ok(ConfigActionView::AddSpendingLimit {
+				create_key,
+				vault_index,
+				mint,
+				amount,
+				period,
+				members,
+				members_len,
+				destinations,
+				destinations_len,
+			})
+		}
+		ACTION_REMOVE_SPENDING_LIMIT => {
+			let key = read_address(bytes, *cursor)?;
+			*cursor += 32;
+			Ok(ConfigActionView::RemoveSpendingLimit { key })
+		}
+		_ => Err(invalid()),
+	}
+}
+
 /// Walk every action in an encoded stream, validating structure as it goes.
 /// The stream grammar is a fixed-width encoding: `u8 count`, then
 /// per-variant tagged payloads.
@@ -1345,102 +1472,11 @@ pub fn for_each_action(
 ) -> Result<(), ProgramError> {
 	let invalid = || ProgramError::Custom(MultisigError::InvalidActions as u32);
 
-	let mut cursor = 0;
+	let mut cursor = 1;
 	let count = usize::from(*bytes.first().ok_or_else(invalid)?);
-	cursor += 1;
 
 	for _ in 0..count {
-		let variant = *bytes.get(cursor).ok_or_else(invalid)?;
-		cursor += 1;
-		let action = match variant {
-			ACTION_ADD_MEMBER => {
-				let key = read_address(bytes, cursor)?;
-				cursor += 32;
-				let permissions = *bytes.get(cursor).ok_or_else(invalid)?;
-				cursor += 1;
-				ConfigActionView::AddMember { key, permissions }
-			}
-			ACTION_REMOVE_MEMBER => {
-				let key = read_address(bytes, cursor)?;
-				cursor += 32;
-				ConfigActionView::RemoveMember { key }
-			}
-			ACTION_CHANGE_THRESHOLD => {
-				let threshold = read_u16(bytes, cursor).ok_or_else(invalid)?;
-				cursor += 2;
-				ConfigActionView::ChangeThreshold { threshold }
-			}
-			ACTION_SET_TIME_LOCK => {
-				let seconds = read_action_u32(bytes, &mut cursor)?;
-				ConfigActionView::SetTimeLock { seconds }
-			}
-			ACTION_SET_PROPOSAL_TTL => {
-				let seconds = read_action_u32(bytes, &mut cursor)?;
-				ConfigActionView::SetProposalTtl { seconds }
-			}
-			ACTION_SET_RENT_COLLECTOR => {
-				let collector = read_option_address(bytes, cursor)?;
-				cursor += 33;
-				ConfigActionView::SetRentCollector { collector }
-			}
-			ACTION_SET_CONFIG_AUTHORITY => {
-				let authority = read_option_address(bytes, cursor)?;
-				cursor += 33;
-				ConfigActionView::SetConfigAuthority { authority }
-			}
-			ACTION_ADD_SPENDING_LIMIT => {
-				let create_key = read_address(bytes, cursor)?;
-				cursor += 32;
-				let vault_index = *bytes.get(cursor).ok_or_else(invalid)?;
-				cursor += 1;
-				let mint = read_address(bytes, cursor)?;
-				cursor += 32;
-				let end = cursor.checked_add(8).ok_or_else(invalid)?;
-				let slice = bytes.get(cursor..end).ok_or_else(invalid)?;
-				let amount = u64::from_le_bytes(slice.try_into().map_err(|_| invalid())?);
-				cursor = end;
-				let period = *bytes.get(cursor).ok_or_else(invalid)?;
-				cursor += 1;
-				let members_len = usize::from(*bytes.get(cursor).ok_or_else(invalid)?);
-				cursor += 1;
-				if members_len > MAX_SPENDING_LIMIT_MEMBERS || members_len == 0 {
-					return Err(invalid());
-				}
-				let mut members = [Address::default(); MAX_SPENDING_LIMIT_MEMBERS];
-				read_addresses_into(bytes, cursor, members_len, &mut members)?;
-				cursor = cursor
-					.checked_add(members_len.checked_mul(32).ok_or_else(invalid)?)
-					.ok_or_else(invalid)?;
-				let destinations_len = usize::from(*bytes.get(cursor).ok_or_else(invalid)?);
-				cursor += 1;
-				if destinations_len > MAX_SPENDING_LIMIT_DESTINATIONS {
-					return Err(invalid());
-				}
-				let mut destinations = [Address::default(); MAX_SPENDING_LIMIT_DESTINATIONS];
-				read_addresses_into(bytes, cursor, destinations_len, &mut destinations)?;
-				cursor = cursor
-					.checked_add(destinations_len.checked_mul(32).ok_or_else(invalid)?)
-					.ok_or_else(invalid)?;
-				ConfigActionView::AddSpendingLimit {
-					create_key,
-					vault_index,
-					mint,
-					amount,
-					period,
-					members,
-					members_len,
-					destinations,
-					destinations_len,
-				}
-			}
-			ACTION_REMOVE_SPENDING_LIMIT => {
-				let key = read_address(bytes, cursor)?;
-				cursor += 32;
-				ConfigActionView::RemoveSpendingLimit { key }
-			}
-			_ => return Err(invalid()),
-		};
-
+		let action = decode_next_action(bytes, &mut cursor)?;
 		visit(action)?;
 	}
 
@@ -1859,14 +1895,12 @@ fn apply_config_actions(
 				if working.member_count >= MAX_MEMBERS {
 					return Err(MultisigError::TooManyMembers.into());
 				}
-				if working.member_keys[..working.member_count].contains(&key) {
-					return Err(MultisigError::DuplicateMember.into());
-				}
 				// Sorted insert keeps the mask indexes stable for proposals
 				// created after this point; prior proposals become stale.
-				let position = working.member_keys[..working.member_count]
-					.binary_search(&key)
-					.expect_err("duplicate members are rejected above");
+				let Err(position) = working.member_keys[..working.member_count].binary_search(&key)
+				else {
+					return Err(MultisigError::DuplicateMember.into());
+				};
 				working
 					.member_keys
 					.copy_within(position..working.member_count, position + 1);
@@ -1961,7 +1995,9 @@ fn apply_config_actions(
 					.ok_or(MultisigError::MissingAccount)?;
 
 				let mut sorted_members = members;
-				sorted_members[..members_len].sort_unstable();
+				sort_addresses(&mut sorted_members[..members_len]);
+				let mut members_buf = [0_u8; 512];
+				let mut destinations_buf = [0_u8; 256];
 
 				let space =
 					SpendingLimit::projected_bytes(members_len * 32, destinations_len * 32)?;
@@ -1995,14 +2031,14 @@ fn apply_config_actions(
 						.last_reset(now)
 						.period(period)
 						.member_generation(working.member_generation)
-						.replace_members(
-							&flatten_roster::<512>(&sorted_members[..members_len])
-								[..members_len * 32],
-						)
-						.replace_destinations(
-							&flatten_roster::<256>(&destinations[..destinations_len])
-								[..destinations_len * 32],
-						),
+						.replace_members(flatten_roster_into(
+							&sorted_members[..members_len],
+							&mut members_buf,
+						))
+						.replace_destinations(flatten_roster_into(
+							&destinations[..destinations_len],
+							&mut destinations_buf,
+						)),
 					space,
 				}
 				.invoke::<SpendingLimit>()?;
@@ -2012,14 +2048,16 @@ fn apply_config_actions(
 					.ok_or(MultisigError::MissingAccount)?;
 
 				let mut create_key = Address::default();
+				let mut limit_bump = 0_u8;
 				account.with_compact_account::<SpendingLimit, _>(&ID, |limit| {
 					if limit.multisig != *multisig_key {
 						return Err(ProgramError::InvalidSeeds);
 					}
 					create_key = limit.create_key;
+					limit_bump = limit.bump;
 					Ok(())
 				})?;
-				SpendingLimit::assert_seeds(account, multisig_key, &create_key, &ID)?;
+				assert_spending_limit_pda(account, multisig_key, &create_key, limit_bump)?;
 
 				account.close_account_zeroed(&ID, &mut *refunds)?;
 			}
@@ -2059,6 +2097,7 @@ fn prune_spending_limit_roster(
 			continue;
 		}
 		let mut create_key = Address::default();
+		let mut limit_bump = 0_u8;
 		let mut members = [Address::default(); MAX_SPENDING_LIMIT_MEMBERS];
 		let mut member_count = 0;
 		let parsed = account.with_compact_account::<SpendingLimit, _>(&ID, |limit| {
@@ -2066,6 +2105,7 @@ fn prune_spending_limit_roster(
 				return Err(ProgramError::InvalidSeeds);
 			}
 			create_key = limit.create_key;
+			limit_bump = limit.bump;
 			member_count = decode_roster(limit.members(), &mut members)?;
 			Ok(())
 		});
@@ -2074,7 +2114,7 @@ fn prune_spending_limit_roster(
 		if parsed.is_err() {
 			continue;
 		}
-		SpendingLimit::assert_seeds(account, multisig_key, &create_key, &ID)?;
+		assert_spending_limit_pda(account, multisig_key, &create_key, limit_bump)?;
 		let Some(position) = member_index(&members[..member_count], removed) else {
 			continue;
 		};
@@ -2083,13 +2123,15 @@ fn prune_spending_limit_roster(
 		if member_count == 0 {
 			account.close_account_zeroed(&ID, &mut *refunds)?;
 		} else {
+			let mut members_buf = [0_u8; 512];
 			UpdateResizableAccount {
 				account,
 				rent_account: &mut *refunds,
 				program_id: &ID,
-				patch: SpendingLimitPatch::new().replace_members(
-					&flatten_roster::<512>(&members[..member_count])[..member_count * 32],
-				),
+				patch: SpendingLimitPatch::new().replace_members(flatten_roster_into(
+					&members[..member_count],
+					&mut members_buf,
+				)),
 			}
 			.invoke::<SpendingLimit>()?;
 		}
@@ -2205,9 +2247,13 @@ impl<'a> ProcessAccountInfos<'a> for ConfigUpdateAccounts<'a> {
 		let args = ConfigUpdateIx::try_from_bytes(data)?;
 
 		self.authority.assert_signer()?;
-		ProgramConfig::assert_seeds(self.program_config, &ID)?;
 
+		let config_address = *self.program_config.address();
 		let mut config = self.program_config.as_account_mut::<ProgramConfig>(&ID)?;
+		let config_seeds = ProgramConfig::seeds();
+		if !is_derived_address(&config_address, &config_seeds.as_slices(), config.bump, &ID) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 
 		if config.authority != *self.authority.address() {
 			return Err(MultisigError::InvalidConfigAuthority.into());
@@ -2294,6 +2340,7 @@ impl<'a> ProcessAccountInfos<'a> for MultisigCreateAccounts<'a> {
 		let space = Multisig::projected_bytes(member_count * 32, member_count, member_count)?;
 		let seeds = Multisig::seeds(&create_key);
 
+		let mut roster_buf = [0_u8; 512];
 		CreateCompactProgramAccountWithBump {
 			account: self.multisig,
 			payer: self.rent_payer,
@@ -2311,9 +2358,10 @@ impl<'a> ProcessAccountInfos<'a> for MultisigCreateAccounts<'a> {
 				.transaction_index(0)
 				.stale_transaction_index(0)
 				.member_generation(0)
-				.replace_member_roster(
-					&flatten_roster::<512>(&member_keys[..member_count])[..member_count * 32],
-				)
+				.replace_member_roster(flatten_roster_into(
+					&member_keys[..member_count],
+					&mut roster_buf,
+				))
 				.replace_member_permissions(member_permissions)
 				.replace_member_generations(&FOUNDING_GENERATIONS[..member_count]),
 			space,
@@ -2361,6 +2409,7 @@ impl<'a> ProcessAccountInfos<'a> for MultisigImportAccounts<'a> {
 		let member_count = legacy.member_count;
 		let space = Multisig::projected_bytes(member_count * 32, member_count, member_count)?;
 		let seeds = Multisig::seeds(&create_key);
+		let mut roster_buf = [0_u8; 512];
 
 		CreateCompactProgramAccountWithBump {
 			account: self.multisig,
@@ -2387,9 +2436,7 @@ impl<'a> ProcessAccountInfos<'a> for MultisigImportAccounts<'a> {
 				.transaction_index(0)
 				.stale_transaction_index(0)
 				.member_generation(0)
-				.replace_member_roster(
-					&flatten_roster::<512>(legacy.members())[..legacy.member_count * 32],
-				)
+				.replace_member_roster(flatten_roster_into(legacy.members(), &mut roster_buf))
 				.replace_member_permissions(&legacy.member_permissions[..member_count])
 				.replace_member_generations(&FOUNDING_GENERATIONS[..member_count]),
 			space,
@@ -2740,41 +2787,11 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveAccounts<'a> {
 impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
 	#[inline(never)]
 	fn process(self, data: &[u8]) -> ProgramResult {
+		const ZERO_SIG: ed25519::Signature = [0_u8; ed25519::SIGNATURE_BYTES];
+
 		let args = ProposalApproveSignedIx::try_from_bytes(data)?;
 		let approval_count = usize::from(args.approval_count);
 		if approval_count == 0 || approval_count > MAX_MEMBERS {
-			return Err(MultisigError::InvalidSignature.into());
-		}
-
-		// Read scalar consensus fields once without copying the 512-byte roster
-		// onto the SBF stack, then verify the multisig PDA from its stored seeds.
-		let mut create_key = Address::default();
-		let mut multisig_bump = 0_u8;
-		let mut threshold = 0_u16;
-		let mut stale_transaction_index = 0_u64;
-		let mut member_count = 0_usize;
-		self.multisig
-			.with_compact_account::<Multisig, _>(&ID, |state| {
-				member_count = roster_count(state.member_roster())?;
-				if state.member_permissions().len() != member_count {
-					return Err(MultisigError::InvalidConfiguration.into());
-				}
-				create_key = state.create_key;
-				multisig_bump = state.bump;
-				threshold = state.threshold.get();
-				stale_transaction_index = state.stale_transaction_index.get();
-				Ok(())
-			})?;
-		let seeds = Multisig::seeds(&create_key);
-		if !is_derived_address(
-			self.multisig.address(),
-			&seeds.as_slices(),
-			multisig_bump,
-			&ID,
-		) {
-			return Err(ProgramError::InvalidSeeds);
-		}
-		if approval_count > member_count {
 			return Err(MultisigError::InvalidSignature.into());
 		}
 
@@ -2788,22 +2805,22 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
 		let mut approval_epoch = 0_u32;
 		let mut payload_hash = [0_u8; sha512::HASH_BYTES];
 		self.proposal
-			.with_compact_account::<Proposal, _>(&ID, |state| {
-				if state.multisig != multisig_key {
+			.with_compact_account::<Proposal, _>(&ID, |proposal| {
+				if proposal.multisig != multisig_key {
 					return Err(ProgramError::InvalidSeeds);
 				}
-				proposal_index = state.index.get();
-				proposal_bump = state.bump;
-				proposal_status = state.status;
-				proposal_expires_at = state.expires_at.get();
-				approved_mask = state.approved_mask.get();
-				rejected_mask = state.rejected_mask.get();
-				approval_epoch = state.approval_epoch.get();
+				proposal_index = proposal.index.get();
+				proposal_bump = proposal.bump;
+				proposal_status = proposal.status;
+				proposal_expires_at = proposal.expires_at.get();
+				approved_mask = proposal.approved_mask.get();
+				rejected_mask = proposal.rejected_mask.get();
+				approval_epoch = proposal.approval_epoch.get();
 				payload_hash = proposal_payload_hash(
-					state.kind,
-					state.vault_index,
-					state.message(),
-					state.actions(),
+					proposal.kind,
+					proposal.vault_index,
+					proposal.message(),
+					proposal.actions(),
 				);
 				Ok(())
 			})?;
@@ -2818,9 +2835,6 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
 		}
 		if proposal_status != STATUS_ACTIVE {
 			return Err(MultisigError::InvalidProposalStatus.into());
-		}
-		if proposal_index <= stale_transaction_index {
-			return Err(MultisigError::StaleProposal.into());
 		}
 
 		let now = read_timestamp(self.clock)?;
@@ -2842,17 +2856,32 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
 			&payload_hash,
 		];
 
-		// Verify every off-chain approval signature directly against the
-		// zero-copy member roster bytes in the multisig account and the
-		// zero-copy signature slice in the instruction buffer.
-		//
-		// Off-chain approvals never overwrite an existing on-chain rejection,
-		// and `approval_epoch` increments on every `ProposalRevoke`, so neither
-		// a rejected nor a revoked off-chain approval can ever be replayed.
+		// Parse `self.multisig` once and keep the read-only compact view open so
+		// member pubkeys can be checked and batch-verified in one MSM syscall
+		// without re-parsing the compact tails.
+		let mut threshold = 0_u16;
 		self.multisig
 			.with_compact_account::<Multisig, _>(&ID, |state| {
+				let member_count = roster_count(state.member_roster())?;
+				if state.member_permissions().len() != member_count {
+					return Err(MultisigError::InvalidConfiguration.into());
+				}
+				let seeds = Multisig::seeds(&state.create_key);
+				if !is_derived_address(&multisig_key, &seeds.as_slices(), state.bump, &ID) {
+					return Err(ProgramError::InvalidSeeds);
+				}
+				if approval_count > member_count {
+					return Err(MultisigError::InvalidSignature.into());
+				}
+				if proposal_index <= state.stale_transaction_index.get() {
+					return Err(MultisigError::StaleProposal.into());
+				}
+				threshold = state.threshold.get();
+
 				let roster = state.member_roster();
 				let permissions = state.member_permissions();
+				let mut pubkeys = [Address::default(); MAX_MEMBERS];
+				let mut sig_refs: [&ed25519::Signature; MAX_MEMBERS] = [&ZERO_SIG; MAX_MEMBERS];
 
 				for slot in 0..approval_count {
 					let index = usize::from(args.member_indices[slot]);
@@ -2868,18 +2897,28 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
 						return Err(MultisigError::AlreadyVoted.into());
 					}
 
-					let pubkey = Address::try_from(&roster[index * 32..index * 32 + 32])
+					pubkeys[slot] = Address::try_from(&roster[index * 32..index * 32 + 32])
 						.map_err(|_| MultisigError::InvalidConfiguration)?;
-					let signature: &[u8; 64] = args.signatures[slot * 64..slot * 64 + 64]
+					sig_refs[slot] = args.signatures[slot * 64..slot * 64 + 64]
 						.try_into()
 						.map_err(|_| MultisigError::InvalidSignature)?;
 
-					if !ed25519::is_valid_slices(&pubkey, &message_slices, signature) {
-						return Err(MultisigError::InvalidSignature.into());
-					}
-
 					approved_mask |= bit;
 				}
+
+				let mut pk_refs: [&Address; MAX_MEMBERS] = [&pubkeys[0]; MAX_MEMBERS];
+				for slot in 0..approval_count {
+					pk_refs[slot] = &pubkeys[slot];
+				}
+
+				if !ed25519::is_valid_batch_same_message_slices(
+					&pk_refs[..approval_count],
+					&message_slices,
+					&sig_refs[..approval_count],
+				) {
+					return Err(MultisigError::InvalidSignature.into());
+				}
+
 				Ok(())
 			})?;
 
@@ -3319,6 +3358,7 @@ fn commit_multisig(
 		rent_payer
 	};
 
+	let mut roster_buf = [0_u8; 512];
 	UpdateResizableAccount {
 		account: multisig_account,
 		rent_account,
@@ -3331,10 +3371,10 @@ fn commit_multisig(
 			.config_authority(working.config_authority)
 			.stale_transaction_index(stale_transaction_index)
 			.member_generation(working.member_generation)
-			.replace_member_roster(
-				&flatten_roster::<512>(&working.member_keys[..working.member_count])
-					[..working.member_count * 32],
-			)
+			.replace_member_roster(flatten_roster_into(
+				&working.member_keys[..working.member_count],
+				&mut roster_buf,
+			))
 			.replace_member_permissions(&working.member_permissions[..working.member_count])
 			.replace_member_generations(&working.member_generations[..working.member_count]),
 	}
@@ -3558,6 +3598,7 @@ impl<'a> ProcessAccountInfos<'a> for SpendingLimitUseAccounts<'a> {
 		let joined_generation = multisig.joined_generation(member_position);
 
 		let mut limit_create_key = Address::default();
+		let mut limit_bump = 0_u8;
 		let mut mint = Address::default();
 		let mut vault_index = 0_u8;
 		let mut vault_bump = 0_u8;
@@ -3585,6 +3626,7 @@ impl<'a> ProcessAccountInfos<'a> for SpendingLimitUseAccounts<'a> {
 					return Err(MultisigError::Unauthorized.into());
 				}
 				limit_create_key = limit.create_key;
+				limit_bump = limit.bump;
 				mint = limit.mint;
 				vault_index = limit.vault_index;
 				vault_bump = limit.vault_bump;
@@ -3595,7 +3637,12 @@ impl<'a> ProcessAccountInfos<'a> for SpendingLimitUseAccounts<'a> {
 				destination_count = decode_roster(limit.destinations(), &mut destinations)?;
 				Ok(())
 			})?;
-		SpendingLimit::assert_seeds(self.spending_limit, &multisig_key, &limit_create_key, &ID)?;
+		assert_spending_limit_pda(
+			self.spending_limit,
+			&multisig_key,
+			&limit_create_key,
+			limit_bump,
+		)?;
 
 		let now = read_timestamp(self.clock)?;
 

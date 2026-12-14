@@ -328,23 +328,26 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeWinternitzAccounts<'a> {
 		let args = AuthorizeWinternitzIx::try_from_bytes(data)?;
 		self.vault.assert_writable()?;
 
-		let (scheme, identity_hash) = {
-			let vault = self.vault.as_account::<Vault>(&ID)?;
-			(vault.scheme, vault.identity_hash)
-		};
-		if scheme != SignatureScheme::Winternitz.as_u8() {
+		let vault_address = *self.vault.address();
+		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
+		if vault.scheme != SignatureScheme::Winternitz.as_u8() {
 			return Err(QuantumVaultError::SchemeMismatch.into());
 		}
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
+		if !is_derived_address(
+			&vault_address,
+			&[SEED_VAULT, &vault.identity_hash],
+			vault.bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 
 		assert_identity_commitment(
 			SignatureScheme::Winternitz,
 			&args.public_key,
-			&identity_hash,
+			&vault.identity_hash,
 		)?;
 
-		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
 		let next_leaf =
 			assert_monotonic_leaf(vault.next_used_leaf.get(), 0, vault.max_leaves.get())?;
 		let action_tag_bytes = args.action_tag.get().to_le_bytes();
@@ -370,19 +373,26 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeXmssAccounts<'a> {
 		let args = AuthorizeXmssIx::try_from_bytes(data)?;
 		self.vault.assert_writable()?;
 
-		let (scheme, identity_hash) = {
-			let vault = self.vault.as_account::<Vault>(&ID)?;
-			(vault.scheme, vault.identity_hash)
-		};
-		if scheme != SignatureScheme::Xmss.as_u8() {
+		let vault_address = *self.vault.address();
+		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
+		if vault.scheme != SignatureScheme::Xmss.as_u8() {
 			return Err(QuantumVaultError::SchemeMismatch.into());
 		}
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
+		if !is_derived_address(
+			&vault_address,
+			&[SEED_VAULT, &vault.identity_hash],
+			vault.bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 
-		assert_identity_commitment(SignatureScheme::Xmss, &args.public_key, &identity_hash)?;
+		assert_identity_commitment(
+			SignatureScheme::Xmss,
+			&args.public_key,
+			&vault.identity_hash,
+		)?;
 
-		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
 		let sig_bytes = args.signature();
 		let leaf = XmssVerifier::extract_leaf(sig_bytes)?;
 		let next_leaf =
@@ -445,7 +455,7 @@ impl<'a> ProcessAccountInfos<'a> for GrowStagedKeyAccounts<'a> {
 		self.system_program.assert_address(&system::ID)?;
 		self.staged_key.assert_owner(&ID)?.assert_writable()?;
 
-		{
+		let staged_bump = {
 			let bytes = self.staged_key.try_borrow()?;
 			let header = bytes
 				.get(..STAGED_KEY_HEADER_LEN)
@@ -456,9 +466,16 @@ impl<'a> ProcessAccountInfos<'a> for GrowStagedKeyAccounts<'a> {
 			{
 				return Err(QuantumVaultError::InvalidStagedKey.into());
 			}
+			header[2]
+		};
+		if !is_derived_address(
+			self.staged_key.address(),
+			&[SEED_STAGED_KEY, &args.identity_hash],
+			staged_bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
 		}
-		self.staged_key
-			.assert_seeds(&[SEED_STAGED_KEY, &args.identity_hash], &ID)?;
 
 		GrowStagedProgramAccount {
 			account: self.staged_key,
@@ -483,11 +500,12 @@ impl<'a> ProcessAccountInfos<'a> for FinalizeStagedKeyAccounts<'a> {
 		let vk = ml_dsa::ml_dsa_44::VerifyingKey::<false>::ref_from_bytes(raw_pk)
 			.map_err(|_| ProgramError::InvalidInstructionData)?;
 
-		{
-			let bytes = self.staged_key.try_borrow()?;
-			if bytes.len() != STAGED_MLDSA44_ACCOUNT_SIZE {
-				return Err(ProgramError::AccountDataTooSmall);
-			}
+		let staged_address = *self.staged_key.address();
+		let mut bytes = self.staged_key.try_borrow_mut()?;
+		if bytes.len() != STAGED_MLDSA44_ACCOUNT_SIZE {
+			return Err(ProgramError::AccountDataTooSmall);
+		}
+		let staged_bump = {
 			let header = bytes
 				.get(..STAGED_KEY_HEADER_LEN)
 				.ok_or(ProgramError::AccountDataTooSmall)?;
@@ -497,11 +515,17 @@ impl<'a> ProcessAccountInfos<'a> for FinalizeStagedKeyAccounts<'a> {
 			{
 				return Err(QuantumVaultError::InvalidStagedKey.into());
 			}
+			header[2]
+		};
+		if !is_derived_address(
+			&staged_address,
+			&[SEED_STAGED_KEY, &args.identity_hash],
+			staged_bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
 		}
-		self.staged_key
-			.assert_seeds(&[SEED_STAGED_KEY, &args.identity_hash], &ID)?;
 
-		let mut bytes = self.staged_key.try_borrow_mut()?;
 		let payload =
 			aligned_subslice_mut(&mut bytes, STAGED_KEY_HEADER_LEN, PREPARED_MLDSA44_LEN, 4)?;
 		let pvk_mut = ml_dsa::ml_dsa_44::PreparedVerifyingKey::<false>::mut_from_bytes(payload)
@@ -520,15 +544,20 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeMlDsa44Accounts<'a> {
 		self.vault.assert_writable()?;
 		self.staged_key.assert_owner(&ID)?;
 
-		let (scheme, identity_hash) = {
-			let vault = self.vault.as_account::<Vault>(&ID)?;
-			(vault.scheme, vault.identity_hash)
-		};
-		if scheme != SignatureScheme::MlDsa44.as_u8() {
+		let vault_address = *self.vault.address();
+		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
+		if vault.scheme != SignatureScheme::MlDsa44.as_u8() {
 			return Err(QuantumVaultError::SchemeMismatch.into());
 		}
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
+		let identity_hash = vault.identity_hash;
+		if !is_derived_address(
+			&vault_address,
+			&[SEED_VAULT, &identity_hash],
+			vault.bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 
 		let staged_bytes = self.staged_key.try_borrow()?;
 		let header = staged_bytes
@@ -539,8 +568,14 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeMlDsa44Accounts<'a> {
 		}
 		assert_staged_ready(header[1], staged_bytes.len(), STAGED_MLDSA44_ACCOUNT_SIZE)?;
 
-		self.staged_key
-			.assert_seeds(&[SEED_STAGED_KEY, &identity_hash], &ID)?;
+		if !is_derived_address(
+			self.staged_key.address(),
+			&[SEED_STAGED_KEY, &identity_hash],
+			header[2],
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 
 		let prepared_key = aligned_subslice(
 			&staged_bytes,
@@ -552,7 +587,6 @@ impl<'a> ProcessAccountInfos<'a> for AuthorizeMlDsa44Accounts<'a> {
 		let digest = domain_digest(&ID, b"authorize-mldsa44", &action_tag_bytes);
 		MlDsa44PreparedVerifier::verify(prepared_key, &digest, args.signature())?;
 
-		let mut vault = self.vault.as_account_mut::<Vault>(&ID)?;
 		let next_count = vault
 			.action_count
 			.get()
@@ -572,12 +606,23 @@ impl<'a> ProcessAccountInfos<'a> for CloseVaultAccounts<'a> {
 		self.vault.assert_writable()?;
 		self.recipient.assert_writable()?;
 
-		let (scheme_byte, identity_hash, close_authority) = {
+		let (scheme_byte, identity_hash, bump, close_authority) = {
 			let vault = self.vault.as_account::<Vault>(&ID)?;
-			(vault.scheme, vault.identity_hash, vault.close_authority)
+			(
+				vault.scheme,
+				vault.identity_hash,
+				vault.bump,
+				vault.close_authority,
+			)
 		};
-		self.vault
-			.assert_seeds(&[SEED_VAULT, &identity_hash], &ID)?;
+		if !is_derived_address(
+			self.vault.address(),
+			&[SEED_VAULT, &identity_hash],
+			bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 		self.authority.assert_address(&close_authority)?;
 		let scheme =
 			SignatureScheme::from_u8(scheme_byte).ok_or(QuantumVaultError::InvalidScheme)?;

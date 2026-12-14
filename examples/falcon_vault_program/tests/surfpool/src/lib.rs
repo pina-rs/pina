@@ -15,6 +15,7 @@
 #![cfg(test)]
 
 use pina::Address;
+use pina::PinaAccount as _;
 use pina::introspection::INSTRUCTIONS_ID;
 use pina::quantum::SignatureScheme;
 use pina::quantum::domain_digest;
@@ -338,6 +339,75 @@ fn falcon_vault_end_to_end_on_surfpool() {
 		let state = Vault::try_from_bytes(&acct.data)
 			.unwrap_or_else(|error| panic!("decode vault: {error:?}"));
 		assert_eq!(state.proof_scheme, PROOF_SCHEME_LATTICE_ZK);
+
+		// 4b. Verify all four PDA rejection paths by mutating only the stored
+		//     bump on the canonical vault address and asserting `InvalidSeeds`
+		//     with unchanged state.
+		let mut bad_vault_data = acct.data.clone();
+		{
+			let bad_vault = Vault::try_from_bytes_mut(&mut bad_vault_data)
+				.unwrap_or_else(|error| panic!("decode mutable vault: {error:?}"));
+			bad_vault.bump = bad_vault.bump.wrapping_add(1);
+		}
+		program
+			.install_historical_account(&pina_test::HistoricalAccount::new(
+				1,
+				vault,
+				program_id(),
+				bad_vault_data.clone(),
+			))
+			.unwrap_or_else(|error| panic!("install bad-bump vault fixture: {error:?}"));
+
+		for (label, ix, signers) in [
+			(
+				"AuthorizeDomain",
+				authorize_domain_ix(vault, 1, FALCON512_SIG_DOMAIN),
+				Vec::new(),
+			),
+			(
+				"AuthorizeIntrospected",
+				authorize_introspected_ix(vault, 2, FALCON512_SIG_INTROSPECTED),
+				Vec::new(),
+			),
+			(
+				"RotateProofScheme",
+				rotate_proof_scheme_ix(authority.pubkey(), vault, PROOF_SCHEME_GROTH16_BN254),
+				vec![&authority as &dyn Signer],
+			),
+			(
+				"CloseVault",
+				close_vault_ix(authority.pubkey(), vault, recipient.pubkey()),
+				vec![&authority as &dyn Signer],
+			),
+		] {
+			let err = program
+				.send_with_signers(ix, &signers)
+				.expect_err(&format!("{label} must reject mismatched stored bump"));
+			assert_eq!(
+				err.transaction_error(),
+				Some(pina_test::TransactionError::InstructionError(
+					0,
+					pina_test::InstructionError::InvalidSeeds,
+				)),
+				"{label} expected InvalidSeeds, got {err:?}"
+			);
+			let after = program
+				.account(&vault)
+				.unwrap_or_else(|error| panic!("fetch vault after {label} rejection: {error:?}"));
+			assert_eq!(
+				after.data, bad_vault_data,
+				"{label} rejection must leave vault state unchanged"
+			);
+		}
+
+		program
+			.install_historical_account(&pina_test::HistoricalAccount::new(
+				1,
+				vault,
+				program_id(),
+				acct.data.clone(),
+			))
+			.unwrap_or_else(|error| panic!("restore valid vault fixture: {error:?}"));
 
 		// 5. Close stateless Falcon-512 vault and reclaim rent.
 		let recipient_before = program

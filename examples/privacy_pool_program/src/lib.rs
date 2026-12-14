@@ -69,6 +69,26 @@ const SEED_REQUEST: &[u8] = b"privacy-pool-request";
 const SEED_LOG: &[u8] = b"privacy-pool-log";
 const SEED_VKEY: &[u8] = b"privacy-pool-vkey";
 
+const POOL_CONFIG_PDA_AND_BUMP: (Address, u8) =
+	find_program_address_const(&[SEED_POOL_CONFIG], &ID);
+const POOL_VAULT_PDA_AND_BUMP: (Address, u8) = find_program_address_const(&[SEED_VAULT], &ID);
+const MERKLE_TREE_PDA_AND_BUMP: (Address, u8) =
+	find_program_address_const(&[SEED_MERKLE_TREE], &ID);
+const CUSTODIAN_REGISTRY_PDA_AND_BUMP: (Address, u8) =
+	find_program_address_const(&[SEED_CUSTODIAN_REGISTRY], &ID);
+const REQUESTER_REGISTRY_PDA_AND_BUMP: (Address, u8) =
+	find_program_address_const(&[SEED_REQUESTER_REGISTRY], &ID);
+const DISCLOSURE_LOG_PDA_AND_BUMP: (Address, u8) = find_program_address_const(&[SEED_LOG], &ID);
+const VKEY_JOIN_SPLIT_PDA_AND_BUMP: (Address, u8) =
+	find_program_address_const(&[SEED_VKEY, &0_u64.to_le_bytes()], &ID);
+const VKEY_POLICY_PDA_AND_BUMP: (Address, u8) =
+	find_program_address_const(&[SEED_VKEY, &1_u64.to_le_bytes()], &ID);
+
+const POOL_CONFIG_PDA: Address = POOL_CONFIG_PDA_AND_BUMP.0;
+const POOL_VAULT_PDA: Address = POOL_VAULT_PDA_AND_BUMP.0;
+const CUSTODIAN_REGISTRY_PDA: Address = CUSTODIAN_REGISTRY_PDA_AND_BUMP.0;
+const DISCLOSURE_LOG_PDA: Address = DISCLOSURE_LOG_PDA_AND_BUMP.0;
+
 /// Loader that owns the deployment's `ProgramData` and upgrade authority.
 const UPGRADEABLE_LOADER: Address = address!("BPFLoaderUpgradeab1e11111111111111111111111");
 
@@ -560,6 +580,7 @@ pub fn asset_id(mint: &Address) -> Result<[u8; 32], ProgramError> {
 /// Compute the tree leaf `Poseidon(commitment, address_hash(view_pubkey))`,
 /// binding a note's consent/challenge key directly into the Merkle tree so no
 /// per-note PDA is required.
+#[inline(never)]
 pub fn note_leaf(commitment: &[u8; 32], view_pubkey: &[u8; 32]) -> Result<[u8; 32], ProgramError> {
 	let vk_hash = address_hash(view_pubkey)?;
 	poseidon2(commitment, &vk_hash)
@@ -728,6 +749,30 @@ pub fn prefill_frontier(frontier: &mut [u8]) -> Result<(), ProgramError> {
 	Ok(())
 }
 
+#[inline(never)]
+fn insert_from_level(
+	frontier: &mut [u8; FRONTIER_BYTES],
+	start_level: usize,
+	mut position: usize,
+	current: &mut [u8; 32],
+) -> Result<(), ProgramError> {
+	let slots = frontier.as_chunks_mut::<32>().0;
+	let mut cur = *current;
+	for level in start_level..TREE_DEPTH {
+		let slot = &mut slots[level];
+		let (left, right) = if position & 1 == 0 {
+			*slot = cur;
+			(&cur, &ZERO_HASHES[level])
+		} else {
+			(&*slot, &cur)
+		};
+		cur = poseidon2(left, right)?;
+		position >>= 1;
+	}
+	*current = cur;
+	Ok(())
+}
+
 /// Append a leaf to the frontier incremental Merkle tree and return the new
 /// root.
 pub fn insert_leaf(
@@ -739,28 +784,65 @@ pub fn insert_leaf(
 	if index >= TREE_CAPACITY {
 		return Err(PrivacyPoolError::TreeFull.into());
 	}
+	let frontier: &mut [u8; FRONTIER_BYTES] = frontier
+		.get_mut(..FRONTIER_BYTES)
+		.ok_or(PrivacyPoolError::BufferOverflow)?
+		.try_into()
+		.map_err(|_| PrivacyPoolError::BufferOverflow)?;
 
 	let mut current = *leaf;
-	let mut position = index;
-	for (level, zero) in ZERO_HASHES.iter().take(TREE_DEPTH).enumerate() {
-		let start = level * 32;
-		if position & 1 == 0 {
-			frontier
-				.get_mut(start..start + 32)
-				.ok_or(PrivacyPoolError::BufferOverflow)?
-				.copy_from_slice(&current);
-			current = poseidon2(&current, zero)?;
-		} else {
-			let left_slice = frontier
-				.get(start..start + 32)
-				.ok_or(PrivacyPoolError::BufferOverflow)?;
-			let mut left = [0_u8; 32];
-			left.copy_from_slice(left_slice);
-			current = poseidon2(&left, &current)?;
-		}
-		position >>= 1;
-	}
+	insert_from_level(frontier, 0, index, &mut current)?;
 	Ok(current)
+}
+
+/// Append two consecutive leaves to the frontier incremental Merkle tree and
+/// return the resulting root after both insertions.
+///
+/// For an even starting index `(2k, 2k + 1)` both leaves share the entire path
+/// from level 1 upward, cutting `poseidon2` syscalls from 32 to 16. For an odd
+/// starting index the first leaf only folds up to its lowest unset bit before
+/// the second leaf computes the single final root path, cutting `poseidon2`
+/// syscalls from 32 to `16 + trailing_ones(next_leaf_index)`.
+pub fn insert_two_leaves(
+	frontier: &mut [u8],
+	next_leaf_index: u64,
+	leaf0: &[u8; 32],
+	leaf1: &[u8; 32],
+) -> Result<[u8; 32], ProgramError> {
+	let index = usize::try_from(next_leaf_index).map_err(|_| PrivacyPoolError::TreeFull)?;
+	if index.checked_add(2).is_none_or(|end| end > TREE_CAPACITY) {
+		return Err(PrivacyPoolError::TreeFull.into());
+	}
+	let frontier: &mut [u8; FRONTIER_BYTES] = frontier
+		.get_mut(..FRONTIER_BYTES)
+		.ok_or(PrivacyPoolError::BufferOverflow)?
+		.try_into()
+		.map_err(|_| PrivacyPoolError::BufferOverflow)?;
+
+	if index & 1 == 0 {
+		frontier[..32].copy_from_slice(leaf0);
+		let mut parent = poseidon2(leaf0, leaf1)?;
+		insert_from_level(frontier, 1, index >> 1, &mut parent)?;
+		return Ok(parent);
+	}
+
+	// Odd starting index: advance `leaf0` only up to its first even level,
+	// writing that frontier slot so `insert_from_level(0, index + 1, leaf1)`
+	// consumes it.
+	let mut current0 = *leaf0;
+	let mut pos0 = index;
+	for slot in frontier.as_chunks_mut::<32>().0.iter_mut() {
+		if pos0 & 1 == 0 {
+			*slot = current0;
+			break;
+		}
+		current0 = poseidon2(slot, &current0)?;
+		pos0 >>= 1;
+	}
+
+	let mut current1 = *leaf1;
+	insert_from_level(frontier, 0, index + 1, &mut current1)?;
+	Ok(current1)
 }
 
 /// Compute the root implied by a depth-16 Merkle path for `leaf` at
@@ -775,15 +857,13 @@ pub fn compute_merkle_root(
 	}
 	let mut current = *leaf;
 	let mut position = leaf_index as usize;
-	for level in 0..TREE_DEPTH {
-		let start = level * 32;
-		let mut sibling = [0_u8; 32];
-		sibling.copy_from_slice(&path_elements[start..start + 32]);
-		current = if position & 1 == 0 {
-			poseidon2(&current, &sibling)?
+	for sibling in path_elements.as_chunks::<32>().0.iter().take(TREE_DEPTH) {
+		let (left, right) = if position & 1 == 0 {
+			(&current, sibling)
 		} else {
-			poseidon2(&sibling, &current)?
+			(sibling, &current)
 		};
+		current = poseidon2(left, right)?;
 		position >>= 1;
 	}
 	Ok(current)
@@ -879,20 +959,27 @@ fn validate_custodian_set(custodians: &[u8; 96]) -> Result<(), ProgramError> {
 	Ok(())
 }
 
-/// Enforce only the pause gate on deposits (keeping deposits open under
-/// spend-only co-signer policies).
-fn check_not_paused(pool_config: &AccountView) -> Result<(), ProgramError> {
-	let config = pool_config.as_account::<PoolConfig>(&ID)?;
-	let flags = config.policy_flags;
-	drop(config);
-	if flags & POLICY_PAUSED != 0 {
+/// Enforce the pause gate and increment `total_deposits` in a single
+/// `PoolConfig` borrow (keeping deposits open under spend-only co-signer
+/// policies).
+fn record_deposit(pool_config: &mut AccountView) -> Result<(), ProgramError> {
+	let mut config = pool_config.as_account_mut::<PoolConfig>(&ID)?;
+	if config.policy_flags & POLICY_PAUSED != 0 {
+		drop(config);
 		return Err(PrivacyPoolError::PoolPaused.into());
 	}
+	let deposits = config.total_deposits.get();
+	config.total_deposits.set(
+		deposits
+			.checked_add(1)
+			.ok_or(PrivacyPoolError::ArithmeticOverflow)?,
+	);
 	Ok(())
 }
 
 /// Enforce Custom Ring policy flags on spends (`POLICY_PAUSED` and optional
 /// `POLICY_REQUIRE_COSIGNER`).
+#[inline(never)]
 fn check_policy(
 	pool_config: &AccountView,
 	cosigner: Option<&AccountView>,
@@ -918,6 +1005,7 @@ fn check_policy(
 ///
 /// Dummy inputs carry `nullifier == [0; 32]` and skip PDA creation completely,
 /// saving rent and compute units on 1-input spends.
+#[inline(never)]
 fn record_nullifier(
 	payer: &mut AccountView,
 	nullifier_account: &mut AccountView,
@@ -943,6 +1031,69 @@ fn record_nullifier(
 	})
 }
 
+#[inline(never)]
+fn emit_note_event(
+	leaf_index: u64,
+	commitment: &[u8; 32],
+	view_pubkey: &[u8; 32],
+	envelope_len: u8,
+	envelope: &[u8; MAX_ENVELOPE_BYTES],
+	shares: &[u8; SHARE_BLOB_BYTES],
+) -> ProgramResult {
+	let env_len = usize::from(envelope_len);
+	NoteEncryptedEvent::emit(|event| {
+		event.leaf_index.set(leaf_index);
+		event.commitment = *commitment;
+		event.view_pubkey = *view_pubkey;
+		event.envelope_len = envelope_len;
+		// `NoteEncryptedEvent::emit` already starts from a zeroed buffer, so
+		// only the active envelope prefix needs to be copied.
+		event.envelope.as_mut_slice()[..env_len].copy_from_slice(&envelope[..env_len]);
+		event.shares = *shares;
+		Ok(())
+	})
+}
+
+#[inline(never)]
+fn append_tree_leaves(
+	merkle_tree: &mut AccountView,
+	leaf0: &[u8; 32],
+	leaf1: Option<&[u8; 32]>,
+) -> Result<u64, ProgramError> {
+	let mut tree = merkle_tree.as_account_mut::<MerkleTree>(&ID)?;
+	let next_index = tree.next_leaf_index.get();
+	let count = if leaf1.is_some() { 2 } else { 1 };
+	if next_index
+		.checked_add(count)
+		.is_none_or(|end| end > TREE_CAPACITY as u64)
+	{
+		drop(tree);
+		return Err(PrivacyPoolError::TreeFull.into());
+	}
+	let root = if let Some(second) = leaf1 {
+		insert_two_leaves(
+			tree.filled_subtrees.as_mut_slice(),
+			next_index,
+			leaf0,
+			second,
+		)?
+	} else {
+		let mut current = *leaf0;
+		insert_from_level(
+			&mut tree.filled_subtrees,
+			0,
+			next_index as usize,
+			&mut current,
+		)?;
+		current
+	};
+	tree.next_leaf_index.set(next_index + count);
+	let ring_len = usize::from(tree.roots_len.get());
+	let next_len = push_root(tree.roots.as_mut_slice(), ring_len, &root)?;
+	tree.roots_len.set(next_len as u16);
+	Ok(next_index)
+}
+
 /// Insert a non-zero output note into the frontier tree and emit its encrypted
 /// note event (zero per-note PDA rent).
 #[allow(clippy::too_many_arguments)]
@@ -957,37 +1108,105 @@ fn insert_and_emit_note(
 	if *commitment == [0_u8; 32] {
 		return Ok(());
 	}
-	let env_len = usize::from(envelope_len);
-	if env_len > MAX_ENVELOPE_BYTES {
+	insert_and_emit_non_zero_note(
+		merkle_tree,
+		commitment,
+		view_pubkey,
+		envelope_len,
+		envelope,
+		shares,
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_and_emit_non_zero_note(
+	merkle_tree: &mut AccountView,
+	commitment: &[u8; 32],
+	view_pubkey: &[u8; 32],
+	envelope_len: u8,
+	envelope: &[u8; MAX_ENVELOPE_BYTES],
+	shares: &[u8; SHARE_BLOB_BYTES],
+) -> ProgramResult {
+	if usize::from(envelope_len) > MAX_ENVELOPE_BYTES {
 		return Err(PrivacyPoolError::BufferOverflow.into());
 	}
 
 	let leaf = note_leaf(commitment, view_pubkey)?;
-	let leaf_index = {
-		let mut tree = merkle_tree.as_account_mut::<MerkleTree>(&ID)?;
-		let next_index = tree.next_leaf_index.get();
-		if next_index >= TREE_CAPACITY as u64 {
-			drop(tree);
-			return Err(PrivacyPoolError::TreeFull.into());
-		}
-		let root = insert_leaf(tree.filled_subtrees.as_mut_slice(), next_index, &leaf)?;
-		tree.next_leaf_index.set(next_index + 1);
-		let ring_len = usize::from(tree.roots_len.get());
-		let next_len = push_root(tree.roots.as_mut_slice(), ring_len, &root)?;
-		tree.roots_len.set(next_len as u16);
-		next_index
-	};
+	let leaf_index = append_tree_leaves(merkle_tree, &leaf, None)?;
 
-	NoteEncryptedEvent::emit(|event| {
-		event.leaf_index.set(leaf_index);
-		event.commitment = *commitment;
-		event.view_pubkey = *view_pubkey;
-		event.envelope_len = envelope_len;
-		event.envelope.as_mut_slice().fill(0);
-		event.envelope.as_mut_slice()[..env_len].copy_from_slice(&envelope[..env_len]);
-		event.shares = *shares;
-		Ok(())
-	})
+	emit_note_event(
+		leaf_index,
+		commitment,
+		view_pubkey,
+		envelope_len,
+		envelope,
+		shares,
+	)
+}
+
+/// Insert up to two output notes in a single Merkle tree update when both
+/// commitments are non-zero, falling back to [`insert_and_emit_note`] when one
+/// output is a zero dummy note.
+#[allow(clippy::too_many_arguments)]
+fn insert_and_emit_two_notes(
+	merkle_tree: &mut AccountView,
+	commitment_0: &[u8; 32],
+	view_pubkey_0: &[u8; 32],
+	envelope_len_0: u8,
+	envelope_0: &[u8; MAX_ENVELOPE_BYTES],
+	commitment_1: &[u8; 32],
+	view_pubkey_1: &[u8; 32],
+	envelope_len_1: u8,
+	envelope_1: &[u8; MAX_ENVELOPE_BYTES],
+	shares: &[u8; SHARE_BLOB_BYTES],
+) -> ProgramResult {
+	if *commitment_0 == [0_u8; 32] {
+		return insert_and_emit_note(
+			merkle_tree,
+			commitment_1,
+			view_pubkey_1,
+			envelope_len_1,
+			envelope_1,
+			shares,
+		);
+	}
+	if *commitment_1 == [0_u8; 32] {
+		return insert_and_emit_note(
+			merkle_tree,
+			commitment_0,
+			view_pubkey_0,
+			envelope_len_0,
+			envelope_0,
+			shares,
+		);
+	}
+
+	if usize::from(envelope_len_0) > MAX_ENVELOPE_BYTES
+		|| usize::from(envelope_len_1) > MAX_ENVELOPE_BYTES
+	{
+		return Err(PrivacyPoolError::BufferOverflow.into());
+	}
+
+	let leaf0 = note_leaf(commitment_0, view_pubkey_0)?;
+	let leaf1 = note_leaf(commitment_1, view_pubkey_1)?;
+	let first_index = append_tree_leaves(merkle_tree, &leaf0, Some(&leaf1))?;
+
+	emit_note_event(
+		first_index,
+		commitment_0,
+		view_pubkey_0,
+		envelope_len_0,
+		envelope_0,
+		shares,
+	)?;
+	emit_note_event(
+		first_index + 1,
+		commitment_1,
+		view_pubkey_1,
+		envelope_len_1,
+		envelope_1,
+		shares,
+	)
 }
 
 // ---------------------------------------------------------------------------
@@ -1408,7 +1627,16 @@ fn assert_bootstrap_authority(
 	Ok(())
 }
 
+#[inline(never)]
+fn assert_const_pda(account: &AccountView, expected: &(Address, u8), bump: u8) -> ProgramResult {
+	if bump != expected.1 || account.address() != &expected.0 {
+		return Err(ProgramError::InvalidSeeds);
+	}
+	Ok(())
+}
+
 impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
+	#[inline(never)]
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = InitializeIx::try_from_bytes(data)?;
 
@@ -1417,7 +1645,12 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 		self.system_program.assert_address(&system::ID)?;
 		validate_custodian_set(&args.custodians)?;
 
-		CreateProgramAccountWithBump {
+		assert_const_pda(
+			self.pool_config,
+			&POOL_CONFIG_PDA_AND_BUMP,
+			args.config_bump,
+		)?;
+		CreateProgramAccountWithUncheckedBump {
 			account: self.pool_config,
 			payer: self.authority,
 			owner: &ID,
@@ -1435,7 +1668,8 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 			Ok(())
 		})?;
 
-		CreateProgramAccountWithBump {
+		assert_const_pda(self.pool_vault, &POOL_VAULT_PDA_AND_BUMP, args.vault_bump)?;
+		CreateProgramAccountWithUncheckedBump {
 			account: self.pool_vault,
 			payer: self.authority,
 			owner: &ID,
@@ -1447,7 +1681,8 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 			Ok(())
 		})?;
 
-		CreateProgramAccountWithBump {
+		assert_const_pda(self.merkle_tree, &MERKLE_TREE_PDA_AND_BUMP, args.tree_bump)?;
+		CreateProgramAccountWithUncheckedBump {
 			account: self.merkle_tree,
 			payer: self.authority,
 			owner: &ID,
@@ -1457,19 +1692,21 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 		.invoke_with::<MerkleTree>(|tree| {
 			tree.bump = args.tree_bump;
 			tree.next_leaf_index = 0.into();
-			tree.roots_len = 0.into();
+			for (level, zero) in ZERO_HASHES.iter().take(TREE_DEPTH).enumerate() {
+				let start = level * 32;
+				tree.filled_subtrees[start..start + 32].copy_from_slice(zero);
+			}
+			tree.roots[..32].copy_from_slice(&ZERO_HASHES[TREE_DEPTH]);
+			tree.roots_len = 1_u16.into();
 			Ok(())
 		})?;
 
-		{
-			let mut tree = self.merkle_tree.as_account_mut::<MerkleTree>(&ID)?;
-			prefill_frontier(tree.filled_subtrees.as_mut_slice())?;
-			tree.roots.as_mut_slice().fill(0);
-			let next_len = push_root(tree.roots.as_mut_slice(), 0, &ZERO_HASHES[TREE_DEPTH])?;
-			tree.roots_len.set(next_len as u16);
-		}
-
-		CreateProgramAccountWithBump {
+		assert_const_pda(
+			self.custodian_registry,
+			&CUSTODIAN_REGISTRY_PDA_AND_BUMP,
+			args.custodians_bump,
+		)?;
+		CreateProgramAccountWithUncheckedBump {
 			account: self.custodian_registry,
 			payer: self.authority,
 			owner: &ID,
@@ -1482,7 +1719,12 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 			Ok(())
 		})?;
 
-		CreateProgramAccountWithBump {
+		assert_const_pda(
+			self.requester_registry,
+			&REQUESTER_REGISTRY_PDA_AND_BUMP,
+			args.requesters_bump,
+		)?;
+		CreateProgramAccountWithUncheckedBump {
 			account: self.requester_registry,
 			payer: self.authority,
 			owner: &ID,
@@ -1492,12 +1734,15 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 		.invoke_with::<RequesterRegistry>(|registry| {
 			registry.bump = args.requesters_bump;
 			registry.count = 0;
-			registry.keys = [0; 512];
-			registry.max_tiers = [0; MAX_REQUESTERS];
 			Ok(())
 		})?;
 
-		CreateProgramAccountWithBump {
+		assert_const_pda(
+			self.disclosure_log,
+			&DISCLOSURE_LOG_PDA_AND_BUMP,
+			args.log_bump,
+		)?;
+		CreateProgramAccountWithUncheckedBump {
 			account: self.disclosure_log,
 			payer: self.authority,
 			owner: &ID,
@@ -1507,7 +1752,6 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 		.invoke_with::<DisclosureLog>(|log| {
 			log.bump = args.log_bump;
 			log.count = 0.into();
-			log.entries.as_mut_slice().fill(0);
 			Ok(())
 		})?;
 
@@ -1519,14 +1763,43 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 // Instruction: SetVerificationKey (supports creation AND authority rotation)
 // ---------------------------------------------------------------------------
 
+fn vkey_pda_and_bump(slot: u8) -> Result<&'static (Address, u8), ProgramError> {
+	match slot {
+		VK_SLOT_JOIN_SPLIT => Ok(&VKEY_JOIN_SPLIT_PDA_AND_BUMP),
+		VK_SLOT_POLICY => Ok(&VKEY_POLICY_PDA_AND_BUMP),
+		_ => Err(PrivacyPoolError::InvalidVerifyingKeySlot.into()),
+	}
+}
+
+fn vkey_pda(slot: u8) -> Result<&'static Address, ProgramError> {
+	Ok(&vkey_pda_and_bump(slot)?.0)
+}
+
+#[cold]
+#[inline(never)]
+fn update_verifying_key(
+	verifying_key_account: &mut AccountView,
+	expected_pda: &Address,
+	args: &SetVerificationKeyIxZc,
+) -> ProgramResult {
+	verifying_key_account.assert_address(expected_pda)?;
+	let mut key = verifying_key_account.as_account_mut::<VerifyingKeyAccount>(&ID)?;
+	key.slot = args.slot;
+	key.alpha_g1 = args.alpha_g1;
+	key.beta_g2 = args.beta_g2;
+	key.gamma_g2 = args.gamma_g2;
+	key.delta_g2 = args.delta_g2;
+	key.ic0 = args.ic0;
+	key.ic1 = args.ic1;
+	Ok(())
+}
+
 impl<'a> ProcessAccountInfos<'a> for SetVerificationKeyAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = SetVerificationKeyIx::try_from_bytes(data)?;
 
 		self.authority.assert_signer()?.assert_writable()?;
-		if args.slot != VK_SLOT_JOIN_SPLIT && args.slot != VK_SLOT_POLICY {
-			return Err(PrivacyPoolError::InvalidVerifyingKeySlot.into());
-		}
+		let expected_vkey = vkey_pda_and_bump(args.slot)?;
 
 		{
 			let config = self.pool_config.as_account::<PoolConfig>(&ID)?;
@@ -1536,31 +1809,18 @@ impl<'a> ProcessAccountInfos<'a> for SetVerificationKeyAccounts<'a> {
 			}
 		}
 
-		if self.verifying_key_account.owned_by(&ID) && self.verifying_key_account.data_len() > 0 {
-			VerifyingKeyAccount::assert_seeds(
-				self.verifying_key_account,
-				u64::from(args.slot),
-				&ID,
-			)?;
-			let mut key = self
-				.verifying_key_account
-				.as_account_mut::<VerifyingKeyAccount>(&ID)?;
-			key.slot = args.slot;
-			key.alpha_g1 = args.alpha_g1;
-			key.beta_g2 = args.beta_g2;
-			key.gamma_g2 = args.gamma_g2;
-			key.delta_g2 = args.delta_g2;
-			key.ic0 = args.ic0;
-			key.ic1 = args.ic1;
-			return Ok(());
+		if self.verifying_key_account.data_len() > 0 && self.verifying_key_account.owned_by(&ID) {
+			return update_verifying_key(self.verifying_key_account, &expected_vkey.0, args);
 		}
 
 		self.system_program.assert_address(&system::ID)?;
-		CreateProgramAccountWithBump {
+		assert_const_pda(self.verifying_key_account, expected_vkey, args.bump)?;
+		let slot_bytes = u64::from(args.slot).to_le_bytes();
+		CreateProgramAccountWithUncheckedBump {
 			account: self.verifying_key_account,
 			payer: self.authority,
 			owner: &ID,
-			seeds: &VerifyingKeyAccount::seeds(u64::from(args.slot)).as_slices(),
+			seeds: &[SEED_VKEY, &slot_bytes],
 			bump: args.bump,
 		}
 		.invoke_with::<VerifyingKeyAccount>(|key| {
@@ -1685,13 +1945,10 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = DepositIx::try_from_bytes(data)?;
 
-		const POOL_VAULT_PDA: Address = find_program_address_const(&[SEED_VAULT], &ID).0;
-
 		self.depositor.assert_signer()?;
 		self.system_program.assert_address(&system::ID)?;
 		self.pool_vault.assert_address(&POOL_VAULT_PDA)?;
 		let _ = self.pool_vault.as_account::<PoolVault>(&ID)?;
-		check_not_paused(self.pool_config)?;
 
 		let amount = args.amount.get();
 		if amount == 0 {
@@ -1700,6 +1957,7 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 		if args.commitment == [0_u8; 32] {
 			return Err(PrivacyPoolError::ZeroCommitment.into());
 		}
+		record_deposit(self.pool_config)?;
 		// `args.commitment` carries the private `note_id = Poseidon(secret, nullifier_seed)`;
 		// bind it on-chain to the actual escrowed SOL `amount` and native asset id `[0; 32]`.
 		let commitment = compute_note_commitment(&args.commitment, &[0_u8; 32], amount)?;
@@ -1711,7 +1969,7 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 		}
 		.invoke()?;
 
-		insert_and_emit_note(
+		insert_and_emit_non_zero_note(
 			self.merkle_tree,
 			&commitment,
 			&args.view_pubkey,
@@ -1720,13 +1978,6 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 			&args.shares,
 		)?;
 
-		let mut config = self.pool_config.as_account_mut::<PoolConfig>(&ID)?;
-		let deposits = config.total_deposits.get();
-		config.total_deposits.set(
-			deposits
-				.checked_add(1)
-				.ok_or(PrivacyPoolError::ArithmeticOverflow)?,
-		);
 		Ok(())
 	}
 }
@@ -1743,28 +1994,32 @@ fn verify_slot_proof(
 	proof_c: &[u8; 32],
 	statement_hash: &[u8; 32],
 ) -> ProgramResult {
-	VerifyingKeyAccount::assert_seeds(verifying_key, u64::from(slot), &ID)?;
+	verifying_key.assert_address(vkey_pda(slot)?)?;
 	let key = verifying_key.as_account::<VerifyingKeyAccount>(&ID)?;
 	if key.slot != slot {
 		drop(key);
 		return Err(PrivacyPoolError::VerifyingKeyMissing.into());
 	}
-	let material = Groth16Key {
-		alpha_g1: key.alpha_g1,
-		beta_g2: key.beta_g2,
-		gamma_g2: key.gamma_g2,
-		delta_g2: key.delta_g2,
-		ic0: key.ic0,
-		ic1: key.ic1,
-	};
+	let ok = crypto::verify_groth16_compressed_parts(
+		&key.alpha_g1,
+		&key.beta_g2,
+		&key.gamma_g2,
+		&key.delta_g2,
+		&key.ic0,
+		&key.ic1,
+		proof_a,
+		proof_b,
+		proof_c,
+		statement_hash,
+	)?;
 	drop(key);
-	let ok = verify_groth16_compressed(&material, proof_a, proof_b, proof_c, statement_hash)?;
 	if !ok {
 		return Err(PrivacyPoolError::ProofVerificationFailed.into());
 	}
 	Ok(())
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn verify_and_nullify_join_split(
 	payer: &mut AccountView,
@@ -1849,13 +2104,15 @@ fn debit_sol_vault(
 // ---------------------------------------------------------------------------
 
 impl<'a> ProcessAccountInfos<'a> for WithdrawAccounts<'a> {
+	#[inline(never)]
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = WithdrawIx::try_from_bytes(data)?;
 
 		self.payer.assert_signer()?.assert_writable()?;
 		self.recipient.assert_writable()?;
 		self.system_program.assert_address(&system::ID)?;
-		PoolVault::assert_seeds(self.pool_vault, &ID)?;
+		self.pool_vault.assert_address(&POOL_VAULT_PDA)?;
+		let _ = self.pool_vault.as_account::<PoolVault>(&ID)?;
 		check_policy(self.pool_config, Some(self.policy_cosigner))?;
 
 		let public_out = args.public_out.get();
@@ -1928,12 +2185,14 @@ impl<'a> ProcessAccountInfos<'a> for WithdrawAccounts<'a> {
 // ---------------------------------------------------------------------------
 
 impl<'a> ProcessAccountInfos<'a> for TransferAccounts<'a> {
+	#[inline(never)]
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = TransferIx::try_from_bytes(data)?;
 
 		self.payer.assert_signer()?.assert_writable()?;
 		self.system_program.assert_address(&system::ID)?;
-		PoolVault::assert_seeds(self.pool_vault, &ID)?;
+		self.pool_vault.assert_address(&POOL_VAULT_PDA)?;
+		let _ = self.pool_vault.as_account::<PoolVault>(&ID)?;
 		check_policy(self.pool_config, Some(self.policy_cosigner))?;
 
 		if args.out0_commitment == [0_u8; 32] && args.out1_commitment == [0_u8; 32] {
@@ -1985,16 +2244,12 @@ impl<'a> ProcessAccountInfos<'a> for TransferAccounts<'a> {
 			&args.proof_c,
 		)?;
 
-		insert_and_emit_note(
+		insert_and_emit_two_notes(
 			self.merkle_tree,
 			&args.out0_commitment,
 			&args.out0_view_pubkey,
 			args.out0_envelope_len,
 			&args.out0_envelope,
-			&zero_shares,
-		)?;
-		insert_and_emit_note(
-			self.merkle_tree,
 			&args.out1_commitment,
 			&args.out1_view_pubkey,
 			args.out1_envelope_len,
@@ -2064,11 +2319,11 @@ impl<'a> ProcessAccountInfos<'a> for RegisterAssetAccounts<'a> {
 }
 
 impl<'a> ProcessAccountInfos<'a> for DepositTokenAccounts<'a> {
+	#[inline(never)]
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = DepositTokenIx::try_from_bytes(data)?;
 
 		self.depositor.assert_signer()?;
-		check_not_paused(self.pool_config)?;
 
 		let amount = args.amount.get();
 		if amount == 0 {
@@ -2077,10 +2332,10 @@ impl<'a> ProcessAccountInfos<'a> for DepositTokenAccounts<'a> {
 		if args.commitment == [0_u8; 32] {
 			return Err(PrivacyPoolError::ZeroCommitment.into());
 		}
+		record_deposit(self.pool_config)?;
 
-		AssetVault::assert_seeds(self.asset_vault, self.mint.address(), &ID)?;
 		let (token_program, expected_vault_ta) = {
-			let vault = self.asset_vault.as_account::<AssetVault>(&ID)?;
+			let vault = AssetVault::load_pda(self.asset_vault, self.mint.address(), &ID)?;
 			(vault.token_program, vault.vault_token_account)
 		};
 		self.token_program.assert_address(&token_program)?;
@@ -2123,7 +2378,7 @@ impl<'a> ProcessAccountInfos<'a> for DepositTokenAccounts<'a> {
 		let mint_asset = asset_id(self.mint.address())?;
 		let commitment = compute_note_commitment(&args.commitment, &mint_asset, received)?;
 
-		insert_and_emit_note(
+		insert_and_emit_non_zero_note(
 			self.merkle_tree,
 			&commitment,
 			&args.view_pubkey,
@@ -2132,18 +2387,12 @@ impl<'a> ProcessAccountInfos<'a> for DepositTokenAccounts<'a> {
 			&args.shares,
 		)?;
 
-		let mut config = self.pool_config.as_account_mut::<PoolConfig>(&ID)?;
-		let deposits = config.total_deposits.get();
-		config.total_deposits.set(
-			deposits
-				.checked_add(1)
-				.ok_or(PrivacyPoolError::ArithmeticOverflow)?,
-		);
 		Ok(())
 	}
 }
 
 impl<'a> ProcessAccountInfos<'a> for WithdrawTokenAccounts<'a> {
+	#[inline(never)]
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = WithdrawTokenIx::try_from_bytes(data)?;
 
@@ -2157,9 +2406,8 @@ impl<'a> ProcessAccountInfos<'a> for WithdrawTokenAccounts<'a> {
 		}
 		let relayer_fee = args.relayer_fee.get();
 
-		AssetVault::assert_seeds(self.asset_vault, self.mint.address(), &ID)?;
 		let (vault_bump, token_program, expected_vault_ta) = {
-			let vault = self.asset_vault.as_account::<AssetVault>(&ID)?;
+			let vault = AssetVault::load_pda(self.asset_vault, self.mint.address(), &ID)?;
 			(vault.bump, vault.token_program, vault.vault_token_account)
 		};
 		self.token_program.assert_address(&token_program)?;
@@ -2353,33 +2601,19 @@ impl<'a> ProcessAccountInfos<'a> for RequestDisclosureAccounts<'a> {
 	}
 }
 
-fn require_request_viewer(
-	request: &AccountView,
-	viewer: &AccountView,
-) -> Result<(u8, u8, u64), ProgramError> {
-	viewer.assert_signer()?;
-	let request_view = request.as_account::<DisclosureRequest>(&ID)?;
-	if viewer.address().as_ref() != request_view.view_pubkey.as_ref() {
-		return Err(PrivacyPoolError::NotNoteViewer.into());
-	}
-	Ok((
-		request_view.status,
-		request_view.tier,
-		request_view.challenge_deadline.get(),
-	))
-}
-
 impl<'a> ProcessAccountInfos<'a> for GrantDisclosureAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = GrantDisclosureIx::try_from_bytes(data)?;
-		let (status, ..) = require_request_viewer(self.disclosure_request, self.viewer)?;
-		if status != STATUS_PENDING {
-			return Err(PrivacyPoolError::InvalidRequestStatus.into());
-		}
-
+		self.viewer.assert_signer()?;
 		let mut request = self
 			.disclosure_request
 			.as_account_mut::<DisclosureRequest>(&ID)?;
+		if self.viewer.address().as_ref() != request.view_pubkey.as_ref() {
+			return Err(PrivacyPoolError::NotNoteViewer.into());
+		}
+		if request.status != STATUS_PENDING {
+			return Err(PrivacyPoolError::InvalidRequestStatus.into());
+		}
 		request.granted = 1;
 		let _ = args.reserved;
 		Ok(())
@@ -2389,20 +2623,21 @@ impl<'a> ProcessAccountInfos<'a> for GrantDisclosureAccounts<'a> {
 impl<'a> ProcessAccountInfos<'a> for ChallengeDisclosureAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = ChallengeDisclosureIx::try_from_bytes(data)?;
-		let (status, tier, deadline) =
-			require_request_viewer(self.disclosure_request, self.viewer)?;
-		if status != STATUS_PENDING || tier != TIER_VERIFIED {
-			return Err(PrivacyPoolError::InvalidRequestStatus.into());
-		}
+		self.viewer.assert_signer()?;
 		let now = clock_timestamp(self.clock)?;
-		if now >= deadline {
-			return Err(PrivacyPoolError::InvalidRequestStatus.into());
-		}
-		let _ = args.reserved;
-
 		let mut request = self
 			.disclosure_request
 			.as_account_mut::<DisclosureRequest>(&ID)?;
+		if self.viewer.address().as_ref() != request.view_pubkey.as_ref() {
+			return Err(PrivacyPoolError::NotNoteViewer.into());
+		}
+		if request.status != STATUS_PENDING || request.tier != TIER_VERIFIED {
+			return Err(PrivacyPoolError::InvalidRequestStatus.into());
+		}
+		if now >= request.challenge_deadline.get() {
+			return Err(PrivacyPoolError::InvalidRequestStatus.into());
+		}
+		let _ = args.reserved;
 		request.status = STATUS_CHALLENGED;
 		Ok(())
 	}
@@ -2433,6 +2668,31 @@ impl<'a> ProcessAccountInfos<'a> for ResolveChallengeAccounts<'a> {
 		};
 		Ok(())
 	}
+}
+
+#[inline(never)]
+fn append_disclosure_log(
+	disclosure_log: &mut AccountView,
+	requester: &Address,
+	commitment: &[u8; 32],
+	tier: u8,
+	nonce: u64,
+	now: u64,
+) -> ProgramResult {
+	let scope_hash = disclosure_scope_hash(commitment, requester, nonce);
+	let mut log = disclosure_log.as_account_mut::<DisclosureLog>(&ID)?;
+	let count = log.count.get();
+	if count >= LOG_CAPACITY as u64 {
+		return Err(PrivacyPoolError::LogFull.into());
+	}
+	let entries = log.entries.as_mut_slice();
+	let start = count as usize * LOG_ENTRY_BYTES;
+	let entry = entries
+		.get_mut(start..start + LOG_ENTRY_BYTES)
+		.ok_or(PrivacyPoolError::BufferOverflow)?;
+	encode_log_entry(entry, requester, &scope_hash, tier, nonce, now)?;
+	log.count.set(count + 1);
+	Ok(())
 }
 
 impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureAccounts<'a> {
@@ -2503,23 +2763,14 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureAccounts<'a> {
 
 		request.status = STATUS_EXECUTED;
 		let nonce = request.nonce.get();
-
-		// Record a domain-separated scope hash instead of the raw commitment in
-		// the append-only log.
-		let scope_hash = disclosure_scope_hash(&request.commitment, &request.requester, nonce);
-		let mut log = self.disclosure_log.as_account_mut::<DisclosureLog>(&ID)?;
-		let count = log.count.get();
-		if count >= LOG_CAPACITY as u64 {
-			return Err(PrivacyPoolError::LogFull.into());
-		}
-		let entries = log.entries.as_mut_slice();
-		let start = count as usize * LOG_ENTRY_BYTES;
-		let entry = entries
-			.get_mut(start..start + LOG_ENTRY_BYTES)
-			.ok_or(PrivacyPoolError::BufferOverflow)?;
-		encode_log_entry(entry, &request.requester, &scope_hash, tier, nonce, now)?;
-		log.count.set(count + 1);
-		Ok(())
+		append_disclosure_log(
+			self.disclosure_log,
+			&request.requester,
+			&request.commitment,
+			tier,
+			nonce,
+			now,
+		)
 	}
 }
 
@@ -2532,54 +2783,53 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureSignedAccounts<'a> {
 			return Err(PrivacyPoolError::InvalidSignature.into());
 		}
 
+		self.pool_config.assert_address(&POOL_CONFIG_PDA)?;
 		let threshold = {
-			let config = PoolConfig::load_pda(self.pool_config, &ID)?;
+			let config = self.pool_config.as_account::<PoolConfig>(&ID)?;
 			u32::from(config.custodian_threshold.get())
 		};
 		let now = clock_timestamp(self.clock)?;
 
-		let (requester, commitment, nonce, tier, mut next_approvals);
-		{
-			let request = self
-				.disclosure_request
-				.as_account::<DisclosureRequest>(&ID)?;
-			let status = request.status;
-			let granted = request.granted;
-			let deadline = request.challenge_deadline;
-			let bump = request.bump;
-			next_approvals = request.approvals;
-			requester = request.requester;
-			commitment = request.commitment;
-			nonce = request.nonce.get();
-			tier = request.tier;
+		let disclosure_request_addr = *self.disclosure_request.address();
+		let mut request = self
+			.disclosure_request
+			.as_account_mut::<DisclosureRequest>(&ID)?;
+		let status = request.status;
+		let granted = request.granted;
+		let deadline = request.challenge_deadline;
+		let bump = request.bump;
+		let mut next_approvals = request.approvals;
+		let requester = request.requester;
+		let commitment = request.commitment;
+		let nonce = request.nonce.get();
+		let tier = request.tier;
 
-			let request_seeds = DisclosureRequest::seeds(&requester, nonce);
-			if !is_derived_address(
-				self.disclosure_request.address(),
-				&request_seeds.as_slices(),
-				bump,
-				&ID,
-			) {
-				return Err(ProgramError::InvalidSeeds);
-			}
+		let request_seeds = DisclosureRequest::seeds(&requester, nonce);
+		if !is_derived_address(
+			&disclosure_request_addr,
+			&request_seeds.as_slices(),
+			bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
 
-			if status != STATUS_PENDING && status != STATUS_RESOLVED {
-				return Err(PrivacyPoolError::InvalidRequestStatus.into());
-			}
-			match tier {
-				TIER_CONSENT => {
-					if granted == 0 {
-						return Err(PrivacyPoolError::ConsentRequired.into());
-					}
+		if status != STATUS_PENDING && status != STATUS_RESOLVED {
+			return Err(PrivacyPoolError::InvalidRequestStatus.into());
+		}
+		match tier {
+			TIER_CONSENT => {
+				if granted == 0 {
+					return Err(PrivacyPoolError::ConsentRequired.into());
 				}
-				TIER_VERIFIED => {
-					if status == STATUS_PENDING && now < deadline.get() {
-						return Err(PrivacyPoolError::ChallengeWindowOpen.into());
-					}
-				}
-				TIER_COMPELLED => {}
-				_ => return Err(PrivacyPoolError::InvalidTier.into()),
 			}
+			TIER_VERIFIED => {
+				if status == STATUS_PENDING && now < deadline.get() {
+					return Err(PrivacyPoolError::ChallengeWindowOpen.into());
+				}
+			}
+			TIER_COMPELLED => {}
+			_ => return Err(PrivacyPoolError::InvalidTier.into()),
 		}
 
 		let nonce_bytes = nonce.to_le_bytes();
@@ -2588,7 +2838,7 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureSignedAccounts<'a> {
 			APPROVE_DISCLOSURE_SIGNED_DOMAIN,
 			ID.as_ref(),
 			self.pool_config.address().as_ref(),
-			self.disclosure_request.address().as_ref(),
+			disclosure_request_addr.as_ref(),
 			&commitment,
 			requester.as_ref(),
 			&nonce_bytes,
@@ -2596,7 +2846,11 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureSignedAccounts<'a> {
 		];
 
 		{
-			let registry = CustodianRegistry::load_pda(self.custodian_registry, &ID)?;
+			self.custodian_registry
+				.assert_address(&CUSTODIAN_REGISTRY_PDA)?;
+			let registry = self
+				.custodian_registry
+				.as_account::<CustodianRegistry>(&ID)?;
 			for slot in 0..approval_count {
 				let index = usize::from(args.custodian_indices[slot]);
 				if index >= CUSTODIAN_COUNT {
@@ -2625,33 +2879,22 @@ impl<'a> ProcessAccountInfos<'a> for ApproveDisclosureSignedAccounts<'a> {
 			}
 		}
 
-		{
-			let mut request = self
-				.disclosure_request
-				.as_account_mut::<DisclosureRequest>(&ID)?;
-			request.approvals = next_approvals;
-			if next_approvals.count_ones() < threshold {
-				return Ok(());
-			}
-			request.status = STATUS_EXECUTED;
+		request.approvals = next_approvals;
+		if next_approvals.count_ones() < threshold {
+			return Ok(());
 		}
+		request.status = STATUS_EXECUTED;
+		drop(request);
 
-		// Record a domain-separated scope hash instead of the raw commitment in
-		// the append-only log.
-		let scope_hash = disclosure_scope_hash(&commitment, &requester, nonce);
-		let mut log = DisclosureLog::load_pda_mut(self.disclosure_log, &ID)?;
-		let count = log.count.get();
-		if count >= LOG_CAPACITY as u64 {
-			return Err(PrivacyPoolError::LogFull.into());
-		}
-		let entries = log.entries.as_mut_slice();
-		let start = count as usize * LOG_ENTRY_BYTES;
-		let entry = entries
-			.get_mut(start..start + LOG_ENTRY_BYTES)
-			.ok_or(PrivacyPoolError::BufferOverflow)?;
-		encode_log_entry(entry, &requester, &scope_hash, tier, nonce, now)?;
-		log.count.set(count + 1);
-		Ok(())
+		self.disclosure_log.assert_address(&DISCLOSURE_LOG_PDA)?;
+		append_disclosure_log(
+			self.disclosure_log,
+			&requester,
+			&commitment,
+			tier,
+			nonce,
+			now,
+		)
 	}
 }
 
@@ -3473,6 +3716,62 @@ mod tests {
 			}
 			assert_eq!(root, layer[0]);
 		}
+	}
+
+	#[test]
+	fn insert_two_leaves_matches_sequential_insert_leaf() {
+		// Verify both even starts (0, 2, 4, ...) and odd starts (1, 3, 5, ...)
+		// produce bit-for-bit identical frontier arrays and roots.
+		for initial_odd in [false, true] {
+			let mut seq_frontier = alloc::vec![0_u8; FRONTIER_BYTES];
+			let mut batch_frontier = alloc::vec![0_u8; FRONTIER_BYTES];
+			prefill_frontier(&mut seq_frontier).unwrap();
+			prefill_frontier(&mut batch_frontier).unwrap();
+
+			let mut next_index = 0_u64;
+			if initial_odd {
+				let mut seed = [0_u8; 32];
+				seed[0] = 0x99;
+				let r0 = insert_leaf(&mut seq_frontier, 0, &seed).unwrap();
+				let r1 = insert_leaf(&mut batch_frontier, 0, &seed).unwrap();
+				assert_eq!(r0, r1);
+				next_index = 1;
+			}
+
+			for pair in 0_u8..16 {
+				let mut leaf0 = [0_u8; 32];
+				let mut leaf1 = [0_u8; 32];
+				leaf0[0] = pair.wrapping_mul(2).wrapping_add(1);
+				leaf0[1] = 0x13;
+				leaf1[0] = pair.wrapping_mul(2).wrapping_add(2);
+				leaf1[1] = 0x27;
+
+				let _ = insert_leaf(&mut seq_frontier, next_index, &leaf0).unwrap();
+				let expected_root = insert_leaf(&mut seq_frontier, next_index + 1, &leaf1).unwrap();
+				let actual_root =
+					insert_two_leaves(&mut batch_frontier, next_index, &leaf0, &leaf1).unwrap();
+
+				assert_eq!(actual_root, expected_root, "pair={pair}, next={next_index}");
+				assert_eq!(
+					batch_frontier, seq_frontier,
+					"pair={pair}, next={next_index}"
+				);
+				next_index += 2;
+			}
+		}
+
+		// Tree capacity boundary: inserting 2 leaves at `TREE_CAPACITY - 1` must fail.
+		let mut frontier = alloc::vec![0_u8; FRONTIER_BYTES];
+		prefill_frontier(&mut frontier).unwrap();
+		assert!(
+			insert_two_leaves(
+				&mut frontier,
+				(TREE_CAPACITY - 1) as u64,
+				&[1; 32],
+				&[2; 32]
+			)
+			.is_err()
+		);
 	}
 
 	#[test]
