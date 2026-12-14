@@ -113,7 +113,7 @@ impl Symbolizer {
 	/// `.text` section.
 	pub fn new(data: &[u8], path: &Path) -> Result<Self, ProfileError> {
 		let info = elf::parse_elf(data, path)?;
-		let object = object::File::parse(data).map_err(|error| elf_error(path, error))?;
+		let object = elf::parse_elf64(data, path)?;
 		let sections = gimli::DwarfSections::load(|id| load_section(&object, id))
 			.map_err(|error| elf_error(path, error))?;
 		let dwarf = sections.borrow(|section| EndianSlice::new(section, LittleEndian));
@@ -266,7 +266,7 @@ fn elf_error(path: &Path, error: impl std::fmt::Display) -> ProfileError {
 }
 
 fn load_section<'data>(
-	object: &object::File<'data>,
+	object: &object::read::elf::ElfFile64<'data, object::Endianness>,
 	id: gimli::SectionId,
 ) -> Result<Cow<'data, [u8]>, object::Error> {
 	match object.section_by_name(id.name()) {

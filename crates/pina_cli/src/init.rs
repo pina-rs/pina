@@ -522,9 +522,7 @@ overflow-checks = false
 # should not be built at the program's opt-level or serialized behind its
 # codegen-units setting.
 [profile.release.build-override]
-opt-level = 3
-codegen-units = 1
-incremental = false
+opt-level = 0
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

@@ -4,6 +4,8 @@ use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use cap_fs_ext::FollowSymlinks;
 use cap_fs_ext::OpenOptionsFollowExt;
@@ -12,13 +14,14 @@ use cap_std::fs::Dir;
 use cap_std::fs::File;
 use cap_std::fs::Metadata;
 use cap_std::fs::OpenOptions;
-use cap_tempfile::TempFile;
 
 use super::helpers::rust_string_literal;
 use super::helpers::snake;
 use crate::ScaffoldDependency;
 use crate::error::RenderError;
 use crate::error::Result;
+
+static TEMP_README_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Opens and pins the crate output directory for capability-relative writes.
 pub(crate) fn open_crate_dir(crate_dir: &Path) -> Result<Dir> {
@@ -70,19 +73,65 @@ fn is_regular_readme(metadata: &Metadata) -> bool {
 	metadata.is_file()
 }
 
+const MAX_TEMP_README_ATTEMPTS: usize = 64;
+
+fn create_temp_readme(
+	crate_dir: &Dir,
+	path: &Path,
+	mut next_nonce: impl FnMut() -> u64,
+) -> Result<(String, File)> {
+	let mut options = OpenOptions::new();
+	options
+		.write(true)
+		.create_new(true)
+		.follow(FollowSymlinks::No);
+	let pid = std::process::id();
+	let mut last_error = std::io::Error::new(
+		std::io::ErrorKind::AlreadyExists,
+		"exhausted temporary README filenames",
+	);
+
+	for _ in 0..MAX_TEMP_README_ATTEMPTS {
+		let temp_name = format!(".README.md.pina-tmp-{pid}-{}", next_nonce());
+		match crate_dir.open_with(&temp_name, &options) {
+			Ok(file) => return Ok((temp_name, file)),
+			Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+				last_error = source;
+			}
+			Err(source) => return Err(write_file_error(path, source)),
+		}
+	}
+
+	Err(write_file_error(path, last_error))
+}
+
 pub(crate) fn write_readme(crate_dir: &Dir, crate_path: &Path, content: &str) -> Result<()> {
 	let path = crate_path.join("README.md");
 	// Atomic replacement also leaves an external hard-link target untouched and
 	// cannot follow a link installed after the no-follow read above.
-	let file = TempFile::new(crate_dir).map_err(|source| write_file_error(&path, source))?;
-	replace_readme(file, &path, content)
+	let (temp_name, file) = create_temp_readme(crate_dir, &path, || {
+		TEMP_README_COUNTER.fetch_add(1, Ordering::Relaxed)
+	})?;
+
+	replace_readme(file, crate_dir, &temp_name, &path, content)
 }
 
-fn replace_readme(mut file: TempFile<'_>, path: &Path, content: &str) -> Result<()> {
-	file.write_all(content.as_bytes())
-		.map_err(|source| write_file_error(path, source))?;
-	file.replace("README.md")
-		.map_err(|source| write_file_error(path, source))
+fn replace_readme(
+	mut file: File,
+	crate_dir: &Dir,
+	temp_name: &str,
+	path: &Path,
+	content: &str,
+) -> Result<()> {
+	let result = file.write_all(content.as_bytes()).and_then(|()| {
+		drop(file);
+		crate_dir.rename(temp_name, crate_dir, "README.md")
+	});
+
+	result.map_err(|source| {
+		let _ = crate_dir.remove_file(temp_name);
+		write_file_error(path, source)
+	})
 }
 
 /// Scaffolds a standalone CPI crate for the rendered program.
@@ -323,14 +372,51 @@ mod tests {
 			Err(RenderError::ReadFile { path, .. }) if path == readme
 		));
 
-		let mut replacement = TempFile::new(&handle).unwrap();
-		*replacement.as_file_mut() = handle.open("README.md").unwrap();
+		let temp_name = ".README.md.pina-tmp-test";
+		handle.write(temp_name, b"stale").unwrap();
+		let read_only = handle.open("README.md").unwrap();
 		assert!(matches!(
-			replace_readme(replacement, &readme, "provenance"),
+			replace_readme(read_only, &handle, temp_name, &readme, "provenance"),
 			Err(RenderError::WriteFile { path, .. }) if path == readme
 		));
 		assert_eq!(fs::read_to_string(readme).unwrap(), "original");
 		assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+	}
+
+	#[test]
+	fn create_temp_readme_retries_on_existing_temp_name_collision() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = temp.path().join("crate");
+		let handle = open_crate_dir(&root).unwrap();
+		let readme = root.join("README.md");
+		let pid = std::process::id();
+		let colliding = format!(".README.md.pina-tmp-{pid}-0");
+		handle.write(&colliding, b"existing entry").unwrap();
+
+		let mut nonce = 0_u64;
+		let (temp_name, file) = create_temp_readme(&handle, &readme, || {
+			let current = nonce;
+			nonce += 1;
+			current
+		})
+		.unwrap();
+		assert_eq!(temp_name, format!(".README.md.pina-tmp-{pid}-1"));
+		replace_readme(file, &handle, &temp_name, &readme, "updated").unwrap();
+
+		assert_eq!(fs::read_to_string(&readme).unwrap(), "updated");
+		assert_eq!(fs::read(root.join(&colliding)).unwrap(), b"existing entry");
+
+		// Exhausting every retry when every candidate collides surfaces an error.
+		let mut exhausted_calls = 0_usize;
+		let exhausted = create_temp_readme(&handle, &readme, || {
+			exhausted_calls += 1;
+			0
+		});
+		assert!(matches!(
+			exhausted,
+			Err(RenderError::WriteFile { path, .. }) if path == readme
+		));
+		assert_eq!(exhausted_calls, MAX_TEMP_README_ATTEMPTS);
 	}
 
 	#[test]
@@ -448,8 +534,15 @@ mod tests {
 
 		fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
 		let write = write_readme(&handle, &root, "provenance");
+		let mut denied_calls = 0_usize;
+		let denied = create_temp_readme(&handle, &readme, || {
+			denied_calls += 1;
+			0
+		});
 		fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
 		assert!(matches!(write, Err(RenderError::WriteFile { .. })));
+		assert!(matches!(denied, Err(RenderError::WriteFile { .. })));
+		assert_eq!(denied_calls, 1);
 		assert_eq!(fs::read_to_string(readme).unwrap(), "original");
 	}
 

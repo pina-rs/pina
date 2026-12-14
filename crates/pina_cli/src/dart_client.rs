@@ -521,7 +521,7 @@ pub fn harden_generated_dart_clients(
 				source: Box::new(source),
 			}
 		})?;
-		let root: RootNode = serde_json::from_str(&source)
+		let root = crate::parse_codama_root(&source)
 			.map_err(|error| dart_error(idl_path, error.to_string()))?;
 		let capacity_index = CompactCapacityIndex::read(&root.program)
 			.map_err(|error| dart_error(idl_path, error))?;

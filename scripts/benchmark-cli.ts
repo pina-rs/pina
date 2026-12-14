@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { findExecutable } from "./find-executable.ts";
@@ -94,6 +100,16 @@ type PerformanceStatus =
 	| "new-baseline"
 	| "regressed"
 	| "within-noise";
+
+type BinarySizeStatus = "improved" | "regressed" | "unchanged";
+
+interface BinarySizeComparison {
+	baseBytes: number;
+	headBytes: number;
+	deltaBytes: number;
+	percentChange: number;
+	status: BinarySizeStatus;
+}
 
 function requireValue(values: string[], index: number, option: string): string {
 	const value = values[index + 1];
@@ -414,11 +430,30 @@ function run(arguments_: Arguments): void {
 			[name, samples],
 		) => [name, aggregate(name, samples)]),
 	);
+	const baseBytes = statSync(arguments_.baseBin).size;
+	const headBytes = statSync(arguments_.headBin).size;
+	const deltaBytes = headBytes - baseBytes;
+	const percentChange = baseBytes === 0
+		? 0
+		: ((baseBytes - headBytes) / baseBytes) * 100;
+	const sizeStatus: BinarySizeStatus = deltaBytes < 0
+		? "improved"
+		: deltaBytes > 0
+		? "regressed"
+		: "unchanged";
+	const binarySize: BinarySizeComparison = {
+		baseBytes,
+		headBytes,
+		deltaBytes,
+		percentChange,
+		status: sizeStatus,
+	};
 	writeFileSync(
 		arguments_.jsonOutput,
 		JSON.stringify(
 			{
 				sampleRuns: SAMPLE_ROUNDS,
+				binarySize,
 				executionOrder,
 				rounds,
 				results: [...results.values()],
@@ -464,12 +499,40 @@ function run(arguments_: Arguments): void {
 		);
 	}
 
+	const formatBytes = (bytes: number): string => {
+		const formatted = bytes.toLocaleString("en-US");
+		if (bytes >= 1024 * 1024) {
+			return `${(bytes / (1024 * 1024)).toFixed(2)} MiB (${formatted} B)`;
+		}
+		if (bytes >= 1024) {
+			return `${(bytes / 1024).toFixed(1)} KiB (${formatted} B)`;
+		}
+		return `${formatted} B`;
+	};
+	const formatSignedDelta = (delta: number): string => {
+		const sign = delta > 0 ? "+" : delta < 0 ? "-" : "";
+		return `${sign}${formatBytes(Math.abs(delta))}`;
+	};
+	const sizeStatusLabel = {
+		improved: "🚀 improved",
+		regressed: "⚠️ regressed",
+		unchanged: "➖ unchanged",
+	}[sizeStatus];
+	const sizeSummary = sizeStatus === "unchanged"
+		? `📦 Binary size unchanged (${formatBytes(headBytes)})`
+		: `${sizeStatus === "improved" ? "🚀" : "⚠️"} Binary size ${
+			formatSignedDelta(deltaBytes)
+		} (${percentChange >= 0 ? "+" : ""}${percentChange.toFixed(1)}%, ${
+			formatBytes(baseBytes)
+		} → ${formatBytes(headBytes)})`;
+
 	const regressions = statuses.filter((item) => item === "regressed").length;
 	const improvements = statuses.filter((item) => item === "improved").length;
 	const withinNoise = statuses.filter((item) => item === "within-noise").length;
 	const newBaselines =
 		statuses.filter((item) => item === "new-baseline").length;
 	const summary = [
+		sizeSummary,
 		regressions === 0
 			? "✅ No advisory regressions"
 			: `⚠️ ${formatCount(regressions, "advisory regression")}`,
@@ -487,13 +550,21 @@ function run(arguments_: Arguments): void {
 		"<details>",
 		"<summary>View CLI benchmark details</summary>",
 		"",
-		`Mean of ${SAMPLE_ROUNDS} interleaved rounds with hyperfine --shell=none --warmup ${WARMUP_RUNS} --runs 1 per round. Each side runs first equally often. Raw samples and execution order are retained in JSON. Positive change means the pull request is faster.`,
+		"| Binary | Base | Head | Delta | Size change | Status |",
+		"| ------ | ---: | ---: | ----: | ----------: | ------ |",
+		`| \`pina\` | ${formatBytes(baseBytes)} | ${formatBytes(headBytes)} | ${
+			formatSignedDelta(deltaBytes)
+		} | ${percentChange >= 0 ? "+" : ""}${
+			percentChange.toFixed(1)
+		}% | ${sizeStatusLabel} |`,
+		"",
+		`Mean of ${SAMPLE_ROUNDS} interleaved rounds with hyperfine --shell=none --warmup ${WARMUP_RUNS} --runs 1 per round. Each side runs first equally often. Raw samples and execution order are retained in JSON. Positive change means the pull request is faster or smaller.`,
 		"",
 		"| Command | Base | Head | Performance change | Status |",
 		"| ------- | ---: | ---: | -----------------: | ------ |",
 		...rows,
 		"",
-		"CLI timing changes are advisory because hosted-runner timing is noisy.",
+		"CLI timing changes are advisory because hosted-runner timing is noisy; CLI binary size is deterministic.",
 		"",
 		"</details>",
 		"",

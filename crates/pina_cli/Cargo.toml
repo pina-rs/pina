@@ -32,7 +32,7 @@ getrandom = { workspace = true, default-features = true }
 heck = { workspace = true, default-features = true }
 monochange_snapshot = { workspace = true, default-features = true }
 owo-colors = { workspace = true, default-features = true }
-pina_abi = { workspace = true }
+pina_abi = { workspace = true, features = ["schema"] }
 pina_cli_renderer = { workspace = true, default-features = true }
 pina_codama_renderer = { workspace = true }
 pina_cpi_renderer = { workspace = true }
