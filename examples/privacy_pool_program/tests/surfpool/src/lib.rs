@@ -367,6 +367,59 @@ fn bootstrap_requires_the_current_deployment_authority() {
 				.expect_err("only the deployment authority may initialize");
 			pina_test::assert_custom_error(&error, PrivacyPoolError::InvalidAuthority as u32);
 		}
+
+		// Valid bootstrap authority with mismatched PDA bump must fail with InvalidSeeds.
+		program
+			.set_upgrade_authority(Some(deployer.pubkey()))
+			.unwrap();
+		let mut bad_init = vec![0; InitializeIx::SIZE];
+		InitializeIx::initialize(&mut bad_init, |ix| {
+			ix.config_bump = config_pda().1.wrapping_add(1);
+			ix.vault_bump = vault_pda().1;
+			ix.tree_bump = tree_pda().1;
+			ix.custodians_bump = custodians_pda().1;
+			ix.requesters_bump = requesters_pda().1;
+			ix.log_bump = log_pda().1;
+			let mut committee = [0_u8; 96];
+			for (slot, k) in [custodian_a(), custodian_b(), custodian_c()]
+				.iter()
+				.enumerate()
+			{
+				committee[slot * 32..(slot + 1) * 32].copy_from_slice(k.pubkey().as_ref());
+			}
+			ix.custodians = committee;
+			Ok(())
+		})
+		.unwrap();
+		let bad_pda_err = program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					program_id(),
+					&bad_init,
+					vec![
+						AccountMeta::new(deployer.pubkey(), true),
+						AccountMeta::new(config_pda().0, false),
+						AccountMeta::new(vault_pda().0, false),
+						AccountMeta::new(tree_pda().0, false),
+						AccountMeta::new(custodians_pda().0, false),
+						AccountMeta::new(requesters_pda().0, false),
+						AccountMeta::new(log_pda().0, false),
+						AccountMeta::new_readonly(system(), false),
+						AccountMeta::new_readonly(program_data_address(), false),
+					],
+				),
+				&[&deployer],
+			)
+			.expect_err("mismatched config bump must fail with InvalidSeeds");
+		assert_eq!(
+			bad_pda_err.transaction_error(),
+			Some(pina_test::TransactionError::InstructionError(
+				0,
+				pina_test::InstructionError::InvalidSeeds,
+			))
+		);
+		assert!(program.account(&config_pda().0).is_err());
+
 		program.stop().unwrap();
 	});
 }
@@ -550,8 +603,55 @@ fn tier_zero_disclosure_and_every_remaining_instruction() {
 			.unwrap();
 
 		let viewer = view_key();
+		let mut bad_slot_ix = vec![0_u8; SetVerificationKeyIx::SIZE];
+		SetVerificationKeyIx::initialize(&mut bad_slot_ix, |ix| {
+			ix.slot = 99;
+			Ok(())
+		})
+		.unwrap();
+		let bad_slot_err = s
+			.program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&bad_slot_ix,
+					vec![
+						AccountMeta::new(auth.pubkey(), true),
+						AccountMeta::new_readonly(config_pda().0, false),
+						AccountMeta::new(vkey_pda(VK_SLOT_JOIN_SPLIT).0, false),
+						AccountMeta::new_readonly(system(), false),
+					],
+				),
+				&[&auth],
+			)
+			.expect_err("invalid verifying-key slot must fail");
+		pina_test::assert_custom_error(
+			&bad_slot_err,
+			PrivacyPoolError::InvalidVerifyingKeySlot as u32,
+		);
+
 		let mut grant = vec![0_u8; GrantDisclosureIx::SIZE];
 		GrantDisclosureIx::initialize(&mut grant, |_| Ok(())).unwrap();
+		let wrong_grant_err = s
+			.program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&grant,
+					vec![
+						AccountMeta::new(req_key, false),
+						AccountMeta::new_readonly(req.pubkey(), true),
+					],
+				),
+				&[&req],
+			)
+			.expect_err("non-viewer must not grant disclosure");
+		pina_test::assert_custom_error(&wrong_grant_err, PrivacyPoolError::NotNoteViewer as u32);
+		let req_before_grant = s.program.account(&req_key).unwrap();
+		let req_state_before_grant =
+			DisclosureRequest::try_from_bytes(&req_before_grant.data).unwrap();
+		assert_eq!(req_state_before_grant.granted, 0);
+
 		s.program
 			.send_with_signers(
 				Instruction::new_with_bytes(
@@ -733,6 +833,26 @@ fn tier_zero_disclosure_and_every_remaining_instruction() {
 			.unwrap();
 		let mut ch = vec![0_u8; ChallengeDisclosureIx::SIZE];
 		ChallengeDisclosureIx::initialize(&mut ch, |_| Ok(())).unwrap();
+		let wrong_ch_err = s
+			.program
+			.send_with_signers(
+				Instruction::new_with_bytes(
+					pid,
+					&ch,
+					vec![
+						AccountMeta::new(ch_key, false),
+						AccountMeta::new_readonly(req.pubkey(), true),
+						AccountMeta::new_readonly(clock(), false),
+					],
+				),
+				&[&req],
+			)
+			.expect_err("non-viewer must not challenge disclosure");
+		pina_test::assert_custom_error(&wrong_ch_err, PrivacyPoolError::NotNoteViewer as u32);
+		let ch_before = s.program.account(&ch_key).unwrap();
+		let ch_state_before = DisclosureRequest::try_from_bytes(&ch_before.data).unwrap();
+		assert_eq!(ch_state_before.status, STATUS_PENDING);
+
 		s.program
 			.send_with_signers(
 				Instruction::new_with_bytes(

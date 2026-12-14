@@ -124,6 +124,26 @@ pub fn is_valid(pubkey: &Address, message: &[u8], signature: &Signature) -> bool
 	is_valid_slices(pubkey, &[message], signature)
 }
 
+/// Compute `k = SHA-512(R || A || messages...) mod L` for a single signature.
+///
+/// Precondition: `messages.len() <= MAX_MESSAGE_SLICES`.
+fn signature_challenge(
+	pubkey_bytes: &[u8; 32],
+	r_bytes: &[u8; 32],
+	messages: &[&[u8]],
+) -> [u8; 32] {
+	let mut hash_inputs: [&[u8]; sha512::MAX_HASH_SLICES] = [&[]; sha512::MAX_HASH_SLICES];
+	hash_inputs[0] = r_bytes;
+	hash_inputs[1] = pubkey_bytes;
+	for (dst, &msg) in hash_inputs[2..].iter_mut().zip(messages) {
+		*dst = msg;
+	}
+
+	let count = 2 + messages.len();
+	let digest = sha512::hashv_unchecked(&hash_inputs[..count]);
+	scalar_reduce_wide(&digest)
+}
+
 /// Return whether `signature` is a strictly valid Ed25519 signature by `pubkey`
 /// over the concatenation of `messages`.
 ///
@@ -145,31 +165,43 @@ pub fn is_valid_slices(pubkey: &Address, messages: &[&[u8]], signature: &Signatu
 		return false;
 	}
 
-	let mut hash_inputs: [&[u8]; sha512::MAX_HASH_SLICES] = [&[]; sha512::MAX_HASH_SLICES];
-	hash_inputs[0] = r_bytes;
-	hash_inputs[1] = pubkey_bytes;
-	for (dst, &msg) in hash_inputs[2..].iter_mut().zip(messages) {
-		*dst = msg;
-	}
-
-	let count = (2 + messages.len()).min(sha512::MAX_HASH_SLICES);
-	let digest = sha512::hashv_unchecked(&hash_inputs[..count]);
-	let k_bytes = scalar_reduce_wide(&digest);
-
+	let k_bytes = signature_challenge(pubkey_bytes, r_bytes, messages);
 	verify_curve_equation(pubkey_bytes, r_bytes, s_bytes, &k_bytes)
 }
 
+/// Return whether `signature` satisfies the cofactored RFC 8032 §5.1.7 /
+/// ZIP-215 equation `8 * (s * B - R - k * A) == O`.
+///
+/// Precondition: `messages.len() <= MAX_MESSAGE_SLICES`.
+#[inline(never)]
+fn is_valid_slices_cofactored(pubkey: &Address, messages: &[&[u8]], signature: &Signature) -> bool {
+	let pubkey_bytes = pubkey.as_array();
+	let sig_chunks = signature.as_chunks::<32>().0;
+	let r_bytes = &sig_chunks[0];
+	let s_bytes = &sig_chunks[1];
+
+	if !validate_signature_inputs(pubkey_bytes, r_bytes, s_bytes) {
+		return false;
+	}
+
+	let k_bytes = signature_challenge(pubkey_bytes, r_bytes, messages);
+	verify_curve_equation_cofactored(pubkey_bytes, r_bytes, s_bytes, &k_bytes)
+}
+
 /// Verify a batch of Ed25519 signatures over the same single message slice
-/// using one combined Curve25519 Edwards multiscalar multiplication per window
-/// of up to [`MAX_BATCH_MSM_SIZE`] signatures.
+/// using the cofactored RFC 8032 §5.1.7 / ZIP-215 verification equation
+/// (`8 * (s_i * B - R_i - k_i * A_i) == O`), folding windows of
+/// `4..=MAX_BATCH_MSM_SIZE` signatures into one combined Curve25519 Edwards
+/// multiscalar multiplication.
 ///
 /// Enforces canonical `y < p` and rejects all 8 small-order torsion points on
 /// every public key `A_i` and commitment `R_i`, rejects non-canonical scalars
 /// `s_i >= L`, derives deterministic 128-bit Fiat-Shamir mixing weights bound
-/// to the message and all `(A_i, R_i, s_i)` pairs, and checks the cofactored
-/// RFC 8032 §5.1.7 / ZIP-215 batch equation (`8 * P == O`). Single-signature
-/// batches delegate directly to [`is_valid_slices`]. Empty batches succeed
-/// vacuously (`Ok(())`).
+/// to the message and all `(A_i, R_i, s_i)` pairs, and enforces the same
+/// cofactored verification policy consistently across all batch sizes (including
+/// chunks smaller than 4). Use [`verify`] / [`verify_slices`] when strict
+/// un-cofactored verification (`s * B - R - k * A == O`) is required. Empty
+/// batches succeed vacuously (`Ok(())`).
 ///
 /// # Errors
 ///
@@ -187,7 +219,8 @@ pub fn verify_batch_same_message(
 /// Verify a batch of Ed25519 signatures over the same sequence of message
 /// slices without allocating or copying the message into a contiguous buffer.
 ///
-/// See [`verify_batch_same_message`] for validation and soundness semantics.
+/// See [`verify_batch_same_message`] for validation and cofactored soundness
+/// semantics.
 ///
 /// # Errors
 ///
@@ -207,8 +240,8 @@ pub fn verify_batch_same_message_slices(
 	}
 }
 
-/// Return whether every `(pubkey, signature)` pair in the batch is valid over
-/// `message`.
+/// Return whether every `(pubkey, signature)` pair in the batch satisfies the
+/// cofactored Ed25519 verification equation over `message`.
 #[must_use]
 pub fn is_valid_batch_same_message(
 	pubkeys: &[&Address],
@@ -229,14 +262,15 @@ const fn should_use_batch_msm(count: usize) -> bool {
 	count >= MIN_BATCH_MSM_SIZE
 }
 
-/// Return whether every `(pubkey, signature)` pair in the batch is valid over
-/// the concatenation of `messages`.
+/// Return whether every `(pubkey, signature)` pair in the batch satisfies the
+/// cofactored RFC 8032 §5.1.7 / ZIP-215 verification equation over the
+/// concatenation of `messages`.
 ///
 /// Folds windows of `MIN_BATCH_MSM_SIZE..=MAX_BATCH_MSM_SIZE` signatures into
 /// a single Curve25519 Edwards multiscalar multiplication syscall
 /// (`sol_curve_multiscalar_mul`), saving compute units on multi-signature
-/// batches while delegating smaller chunks (`< 4`) to [`is_valid_slices`]
-/// where sequential 2-term MSMs are cheaper.
+/// batches while evaluating smaller chunks (`< 4`) sequentially under the same
+/// cofactored policy so batch size never changes which signatures are accepted.
 #[inline(never)]
 #[must_use]
 pub fn is_valid_batch_same_message_slices(
@@ -258,7 +292,7 @@ pub fn is_valid_batch_same_message_slices(
 			chunk_pks
 				.iter()
 				.zip(chunk_sigs)
-				.all(|(pk, sig)| is_valid_slices(pk, messages, sig))
+				.all(|(pk, sig)| is_valid_slices_cofactored(pk, messages, sig))
 		};
 		if !valid {
 			return false;
@@ -519,6 +553,43 @@ fn verify_curve_equation(
 	}
 }
 
+fn verify_curve_equation_cofactored(
+	pubkey: &[u8; 32],
+	r_bytes: &[u8; 32],
+	s_bytes: &[u8; 32],
+	k_bytes: &[u8; 32],
+) -> bool {
+	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+	{
+		crate::ed25519_sbf::verify_curve_equation_cofactored(pubkey, r_bytes, s_bytes, k_bytes)
+	}
+
+	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+	{
+		host_verify_curve_equation_cofactored(pubkey, r_bytes, s_bytes, k_bytes)
+	}
+}
+
+/// Host computation of `s * B + k * (-A)` using `curve25519-dalek`.
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+fn host_expected_r(
+	pubkey: &[u8; 32],
+	s_bytes: &[u8; 32],
+	k_bytes: &[u8; 32],
+) -> Option<curve25519_dalek::edwards::EdwardsPoint> {
+	use curve25519_dalek::edwards::CompressedEdwardsY;
+	use curve25519_dalek::edwards::EdwardsPoint;
+	use curve25519_dalek::scalar::Scalar;
+
+	let a_point = CompressedEdwardsY(*pubkey).decompress()?;
+	let neg_a = -a_point;
+	let k = Scalar::from_bytes_mod_order(*k_bytes);
+	let s = Scalar::from_bytes_mod_order(*s_bytes);
+	Some(EdwardsPoint::vartime_double_scalar_mul_basepoint(
+		&k, &neg_a, &s,
+	))
+}
+
 /// Host implementation of `s * B + k * (-A) == R` using `curve25519-dalek`.
 #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 fn host_verify_curve_equation(
@@ -527,19 +598,28 @@ fn host_verify_curve_equation(
 	s_bytes: &[u8; 32],
 	k_bytes: &[u8; 32],
 ) -> bool {
-	use curve25519_dalek::edwards::CompressedEdwardsY;
-	use curve25519_dalek::edwards::EdwardsPoint;
-	use curve25519_dalek::scalar::Scalar;
+	host_expected_r(pubkey, s_bytes, k_bytes)
+		.is_some_and(|expected_r| expected_r.compress().to_bytes() == *r_bytes)
+}
 
-	let Some(a_point) = CompressedEdwardsY(*pubkey).decompress() else {
+/// Host implementation of `8 * (s * B + k * (-A) - R) == O` using
+/// `curve25519-dalek`.
+#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+fn host_verify_curve_equation_cofactored(
+	pubkey: &[u8; 32],
+	r_bytes: &[u8; 32],
+	s_bytes: &[u8; 32],
+	k_bytes: &[u8; 32],
+) -> bool {
+	use curve25519_dalek::edwards::CompressedEdwardsY;
+
+	let Some(expected_r) = host_expected_r(pubkey, s_bytes, k_bytes) else {
 		return false;
 	};
-	let neg_a = -a_point;
-	let k = Scalar::from_bytes_mod_order(*k_bytes);
-	let s = Scalar::from_bytes_mod_order(*s_bytes);
-	let expected_r = EdwardsPoint::vartime_double_scalar_mul_basepoint(&k, &neg_a, &s);
-
-	expected_r.compress().to_bytes() == *r_bytes
+	let Some(r_point) = CompressedEdwardsY(*r_bytes).decompress() else {
+		return false;
+	};
+	is_small_order(&(expected_r - r_point).compress().to_bytes())
 }
 
 /// Derive a 64-byte Fiat-Shamir transcript seed committing to the domain
@@ -1492,5 +1572,98 @@ mod tests {
 			+ to_scalar_u128(z2) * Scalar::from_bytes_mod_order(x2))
 		.to_bytes();
 		assert_eq!(reduce_limbs_13(&acc2), expected);
+	}
+
+	#[test]
+	fn batch_verification_applies_cofactored_policy_consistently_across_batch_sizes() {
+		use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+		use curve25519_dalek::edwards::CompressedEdwardsY;
+		use curve25519_dalek::traits::IsIdentity as _;
+
+		let message = b"consistent-cofactored-policy";
+		let secret = Scalar::from(42_u64);
+		let pubkey_bytes = (secret * ED25519_BASEPOINT_POINT).compress().to_bytes();
+		let pubkey = Address::new_from_array(pubkey_bytes);
+
+		let nonce = Scalar::from(99_u64);
+		let torsion = EIGHT_TORSION[4];
+		assert!(!torsion.is_identity());
+		let r_torsion = (nonce * ED25519_BASEPOINT_POINT + torsion)
+			.compress()
+			.to_bytes();
+		let k_bytes = signature_challenge(&pubkey_bytes, &r_torsion, &[message]);
+		let s_bytes = (nonce + Scalar::from_bytes_mod_order(k_bytes) * secret).to_bytes();
+
+		let mut torsion_sig = [0_u8; SIGNATURE_BYTES];
+		torsion_sig[..32].copy_from_slice(&r_torsion);
+		torsion_sig[32..].copy_from_slice(&s_bytes);
+
+		// Strict single-signature verification rejects nonzero torsion residuals.
+		assert!(!is_valid(&pubkey, message, &torsion_sig));
+
+		// Batch verification applies the same cofactored policy at every batch size
+		// (both `< 4` sequential chunks and `>= 4` combined MSM chunks, including
+		// multi-chunk remainders).
+		let (base_pks, base_sigs) = make_batch(16, message);
+		for size in [1_usize, 3, 4] {
+			let mut pks: Vec<&Address> = Vec::with_capacity(size);
+			let mut sigs: Vec<&Signature> = Vec::with_capacity(size);
+			pks.push(&pubkey);
+			sigs.push(&torsion_sig);
+			for idx in 0..(size - 1) {
+				pks.push(&base_pks[idx]);
+				sigs.push(&base_sigs[idx]);
+			}
+			assert!(
+				is_valid_batch_same_message(&pks, message, &sigs),
+				"batch size {size} must consistently accept cofactored signature"
+			);
+		}
+
+		// Multi-chunk batch (16 + 1) accepts the torsion-residual signature in the
+		// trailing single-signature chunk as well.
+		let mut pks_17: Vec<&Address> = base_pks.iter().collect();
+		let mut sigs_17: Vec<&Signature> = base_sigs.iter().collect();
+		pks_17.push(&pubkey);
+		sigs_17.push(&torsion_sig);
+		assert!(is_valid_batch_same_message(&pks_17, message, &sigs_17));
+
+		// `y = 2` is canonical and not small-order, yet fails curve decompression;
+		// exercise every rejection branch of `is_valid_slices_cofactored`.
+		let mut off_curve = [0_u8; 32];
+		off_curve[0] = 2;
+		assert!(is_canonical_y(&off_curve));
+		assert!(!is_small_order(&off_curve));
+		assert!(CompressedEdwardsY(off_curve).decompress().is_none());
+
+		let off_curve_pk = Address::new_from_array(off_curve);
+		assert!(!is_valid_batch_same_message(
+			&[&off_curve_pk],
+			message,
+			&[&torsion_sig]
+		));
+
+		let mut off_curve_r_sig = torsion_sig;
+		off_curve_r_sig[..32].copy_from_slice(&off_curve);
+		assert!(!is_valid_batch_same_message(
+			&[&pubkey],
+			message,
+			&[&off_curve_r_sig]
+		));
+
+		let mut bad_s_sig = torsion_sig;
+		bad_s_sig[32] ^= 1;
+		assert!(!is_valid_batch_same_message(
+			&[&pubkey],
+			message,
+			&[&bad_s_sig]
+		));
+
+		let small_order_pk = Address::new_from_array(EIGHT_TORSION[0].compress().to_bytes());
+		assert!(!is_valid_batch_same_message(
+			&[&small_order_pk],
+			message,
+			&[&torsion_sig]
+		));
 	}
 }

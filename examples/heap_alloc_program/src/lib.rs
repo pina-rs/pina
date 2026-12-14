@@ -256,6 +256,13 @@ mod tests {
 	}
 
 	#[test]
+	fn fill_and_sum_handles_non_multiple_of_eight_and_tail_only_lengths() {
+		assert_eq!(fill_and_sum(7, 255), 7 * 255);
+		assert_eq!(fill_and_sum(9, 3), 27);
+		assert_eq!(fill_and_sum(15, 0xA5), 15 * 0xA5);
+	}
+
+	#[test]
 	fn fill_and_sum_sums_an_empty_buffer_as_zero() {
 		assert_eq!(fill_and_sum(0, 9), 0);
 	}

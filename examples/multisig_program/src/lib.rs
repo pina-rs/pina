@@ -2796,14 +2796,70 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
 		}
 
 		let multisig_key = *self.multisig.address();
-		let mut threshold = 0_u16;
 		let mut proposal_index = 0_u64;
+		let mut proposal_bump = 0_u8;
+		let mut proposal_status = 0_u8;
+		let mut proposal_expires_at = 0_i64;
 		let mut approved_mask = 0_u32;
-		let mut now = 0_i64;
+		let mut rejected_mask = 0_u32;
+		let mut approval_epoch = 0_u32;
+		let mut payload_hash = [0_u8; sha512::HASH_BYTES];
+		self.proposal
+			.with_compact_account::<Proposal, _>(&ID, |proposal| {
+				if proposal.multisig != multisig_key {
+					return Err(ProgramError::InvalidSeeds);
+				}
+				proposal_index = proposal.index.get();
+				proposal_bump = proposal.bump;
+				proposal_status = proposal.status;
+				proposal_expires_at = proposal.expires_at.get();
+				approved_mask = proposal.approved_mask.get();
+				rejected_mask = proposal.rejected_mask.get();
+				approval_epoch = proposal.approval_epoch.get();
+				payload_hash = proposal_payload_hash(
+					proposal.kind,
+					proposal.vault_index,
+					proposal.message(),
+					proposal.actions(),
+				);
+				Ok(())
+			})?;
+		let proposal_seeds = Proposal::seeds(&multisig_key, proposal_index);
+		if !is_derived_address(
+			self.proposal.address(),
+			&proposal_seeds.as_slices(),
+			proposal_bump,
+			&ID,
+		) {
+			return Err(ProgramError::InvalidSeeds);
+		}
+		if proposal_status != STATUS_ACTIVE {
+			return Err(MultisigError::InvalidProposalStatus.into());
+		}
+
+		let now = read_timestamp(self.clock)?;
+		if is_expired(proposal_expires_at, now) {
+			return Err(MultisigError::ProposalExpired.into());
+		}
+
+		let index_bytes = proposal_index.to_le_bytes();
+		let expires_bytes = proposal_expires_at.to_le_bytes();
+		let epoch_bytes = approval_epoch.to_le_bytes();
+		let message_slices: [&[u8]; 8] = [
+			PROPOSAL_APPROVE_SIGNED_DOMAIN,
+			ID.as_ref(),
+			multisig_key.as_ref(),
+			self.proposal.address().as_ref(),
+			&index_bytes,
+			&expires_bytes,
+			&epoch_bytes,
+			&payload_hash,
+		];
 
 		// Parse `self.multisig` once and keep the read-only compact view open so
 		// member pubkeys can be checked and batch-verified in one MSM syscall
 		// without re-parsing the compact tails.
+		let mut threshold = 0_u16;
 		self.multisig
 			.with_compact_account::<Multisig, _>(&ID, |state| {
 				let member_count = roster_count(state.member_roster())?;
@@ -2817,69 +2873,10 @@ impl<'a> ProcessAccountInfos<'a> for ProposalApproveSignedAccounts<'a> {
 				if approval_count > member_count {
 					return Err(MultisigError::InvalidSignature.into());
 				}
-				threshold = state.threshold.get();
-				let stale_transaction_index = state.stale_transaction_index.get();
-
-				let mut proposal_bump = 0_u8;
-				let mut proposal_status = 0_u8;
-				let mut proposal_expires_at = 0_i64;
-				let mut rejected_mask = 0_u32;
-				let mut approval_epoch = 0_u32;
-				let mut payload_hash = [0_u8; sha512::HASH_BYTES];
-				self.proposal
-					.with_compact_account::<Proposal, _>(&ID, |proposal| {
-						if proposal.multisig != multisig_key {
-							return Err(ProgramError::InvalidSeeds);
-						}
-						proposal_index = proposal.index.get();
-						proposal_bump = proposal.bump;
-						proposal_status = proposal.status;
-						proposal_expires_at = proposal.expires_at.get();
-						approved_mask = proposal.approved_mask.get();
-						rejected_mask = proposal.rejected_mask.get();
-						approval_epoch = proposal.approval_epoch.get();
-						payload_hash = proposal_payload_hash(
-							proposal.kind,
-							proposal.vault_index,
-							proposal.message(),
-							proposal.actions(),
-						);
-						Ok(())
-					})?;
-				let proposal_seeds = Proposal::seeds(&multisig_key, proposal_index);
-				if !is_derived_address(
-					self.proposal.address(),
-					&proposal_seeds.as_slices(),
-					proposal_bump,
-					&ID,
-				) {
-					return Err(ProgramError::InvalidSeeds);
-				}
-				if proposal_status != STATUS_ACTIVE {
-					return Err(MultisigError::InvalidProposalStatus.into());
-				}
-				if proposal_index <= stale_transaction_index {
+				if proposal_index <= state.stale_transaction_index.get() {
 					return Err(MultisigError::StaleProposal.into());
 				}
-
-				now = read_timestamp(self.clock)?;
-				if is_expired(proposal_expires_at, now) {
-					return Err(MultisigError::ProposalExpired.into());
-				}
-
-				let index_bytes = proposal_index.to_le_bytes();
-				let expires_bytes = proposal_expires_at.to_le_bytes();
-				let epoch_bytes = approval_epoch.to_le_bytes();
-				let message_slices: [&[u8]; 8] = [
-					PROPOSAL_APPROVE_SIGNED_DOMAIN,
-					ID.as_ref(),
-					multisig_key.as_ref(),
-					self.proposal.address().as_ref(),
-					&index_bytes,
-					&expires_bytes,
-					&epoch_bytes,
-					&payload_hash,
-				];
+				threshold = state.threshold.get();
 
 				let roster = state.member_roster();
 				let permissions = state.member_permissions();
