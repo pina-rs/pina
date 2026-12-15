@@ -547,20 +547,10 @@ impl ConfigState {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -581,8 +571,7 @@ impl ConfigState {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for ConfigState {
@@ -650,9 +639,6 @@ impl pina::PinaValidate for ConfigStateZc {
     }
 }
 impl pina::PinaAccount for ConfigState {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <ConfigStateZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -1036,20 +1022,10 @@ impl GameState {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1070,8 +1046,7 @@ impl GameState {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for GameState {
@@ -1139,9 +1114,6 @@ impl pina::PinaValidate for GameStateZc {
     }
 }
 impl pina::PinaAccount for GameState {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <GameStateZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -1579,20 +1551,10 @@ impl DataAccount {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1613,8 +1575,7 @@ impl DataAccount {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for DataAccount {
@@ -1682,9 +1643,6 @@ impl pina::PinaValidate for DataAccountZc {
     }
 }
 impl pina::PinaAccount for DataAccount {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <DataAccountZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -2192,20 +2150,10 @@ impl BalanceAccount {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -2226,8 +2174,7 @@ impl BalanceAccount {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for BalanceAccount {
@@ -2295,9 +2242,6 @@ impl pina::PinaValidate for BalanceAccountZc {
     }
 }
 impl pina::PinaAccount for BalanceAccount {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <BalanceAccountZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -2596,20 +2540,10 @@ impl MyStruct {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -2630,8 +2564,7 @@ impl MyStruct {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for MyStruct {
@@ -2699,9 +2632,6 @@ impl pina::PinaValidate for MyStructZc {
     }
 }
 impl pina::PinaAccount for MyStruct {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <MyStructZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -3484,20 +3414,10 @@ impl LargeState {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -3518,8 +3438,7 @@ impl LargeState {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for LargeState {
@@ -3587,9 +3506,6 @@ impl pina::PinaValidate for LargeStateZc {
     }
 }
 impl pina::PinaAccount for LargeState {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <LargeStateZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }

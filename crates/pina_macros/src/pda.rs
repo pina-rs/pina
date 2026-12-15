@@ -212,13 +212,17 @@ pub(crate) fn expand(
 				program_id: &#crate_path::Address,
 			) -> ::core::result::Result<(), #crate_path::ProgramError> {
 				let #bump_ident = #load_bump;
-				let seeds = Self::seeds(#(#seed_param_names,)*).with_bump(#bump_ident);
-				<&#crate_path::AccountView as #crate_path::AccountInfoValidation>::assert_seeds_with_bump(
-					account,
+				let seeds = Self::seeds(#(#seed_param_names,)*);
+				if !#crate_path::is_derived_address(
+					account.address(),
 					&seeds.as_slices(),
+					#bump_ident,
 					program_id,
-				)
-				.map(|_| ())
+				) {
+					return Err(#crate_path::ProgramError::InvalidSeeds);
+				}
+
+				Ok(())
 			}
 		}
 	});
@@ -246,13 +250,17 @@ pub(crate) fn expand(
 					return Err(#crate_path::ProgramError::InvalidSeeds);
 				}
 
-				let seeds = Self::seeds(#(#seed_param_names,)*).with_bump(stored_bump);
-				<&#crate_path::AccountView as #crate_path::AccountInfoValidation>::assert_seeds_with_bump(
-					account,
+				let seeds = Self::seeds(#(#seed_param_names,)*);
+				if !#crate_path::is_derived_address(
+					account.address(),
 					&seeds.as_slices(),
+					stored_bump,
 					program_id,
-				)
-				.map(|_| ())
+				) {
+					return Err(#crate_path::ProgramError::InvalidSeeds);
+				}
+
+				Ok(())
 			}
 		}
 	});
@@ -661,7 +669,7 @@ mod tests {
 		.to_string();
 
 		assert!(expanded.contains("CounterStateSeeds"), "{expanded}");
-		assert!(expanded.contains("assert_seeds_with_bump"), "{expanded}");
+		assert!(expanded.contains("is_derived_address"), "{expanded}");
 		assert!(expanded.contains("try_find_program_address"), "{expanded}");
 	}
 }

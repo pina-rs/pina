@@ -1166,20 +1166,30 @@ pub(crate) fn checked_close_balance(
 	Ok(new_balance)
 }
 
+/// Compare two `AccountView`s for address identity.
+///
+/// On SBF, the SVM loader deduplicates every transaction account by address
+/// into one `RuntimeAccount` record, so two views share an address if and only
+/// if their pointers match — one register comparison instead of loading and
+/// comparing 32 address bytes.
+#[doc(hidden)]
 #[inline(always)]
-fn is_same_account(a: AccountView, b: AccountView) -> bool {
+#[must_use]
+pub fn __is_same_account(a: &AccountView, b: &AccountView) -> bool {
 	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
 	{
-		// The SVM loader deduplicates every transaction account by address into
-		// a single `RuntimeAccount` record, so two views share an address if
-		// and only if they point to the same record.
-		a.eq(&b)
+		a.eq(b)
 	}
 
 	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 	{
 		a.address() == b.address()
 	}
+}
+
+#[inline(always)]
+fn is_same_account(a: AccountView, b: AccountView) -> bool {
+	__is_same_account(&a, &b)
 }
 
 #[inline(always)]
@@ -1609,5 +1619,7 @@ mod tests {
 			.unwrap();
 		assert_eq!(close_raw_plain.header.lamports, 0);
 		assert_eq!(recipient_raw.header.lamports, 300);
+		assert!(__is_same_account(&close_view_plain, &close_view_plain));
+		assert!(!__is_same_account(&close_view_plain, &recipient_view));
 	}
 }

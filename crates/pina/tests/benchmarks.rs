@@ -803,6 +803,81 @@ fn benchmark_compact_instruction_decode() {
 			.unwrap_or_else(|error| panic!("decode compact bench ix: {error:?}"));
 		let _ = black_box(view.payload().len());
 	});
+
+	bench(
+		"compact instruction initialize (666 B tail, no validation)",
+		|| {
+			let len = BenchCompactIx::initialize(black_box(&mut wire), black_box(&patch))
+				.expect("initialize compact bench ix");
+			let _ = black_box(len);
+		},
+	);
+}
+
+#[test]
+fn benchmark_migration_current_instruction_dispatch() {
+	use pina::MigratableInstruction as _;
+
+	struct BenchVersionedIx;
+
+	impl HasDiscriminator for BenchVersionedIx {
+		type Type = u8;
+
+		const VALUE: Self::Type = 7;
+	}
+
+	impl pina::HasMigrationVersion for BenchVersionedIx {
+		type Version = u8;
+
+		const CURRENT_VERSION: Self::Version = 1;
+	}
+
+	impl pina::MigratableInstruction for BenchVersionedIx {
+		const CURRENT_SIZE: usize = 10;
+		const MAX_INLINE_STEPS: u16 = 1;
+		const WORKING_SIZE: usize = 64;
+
+		fn migrate_stale_instruction(data: &[u8], workspace: &mut [u8]) -> pina::ProgramResult {
+			workspace[..data.len()].copy_from_slice(data);
+			Ok(())
+		}
+
+		fn validate_current_instruction(data: &[u8]) -> pina::ProgramResult {
+			if data.len() == Self::CURRENT_SIZE {
+				Ok(())
+			} else {
+				Err(pina::ProgramError::InvalidInstructionData)
+			}
+		}
+	}
+
+	let stale = [7_u8, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+	let migrated_len = pina::__with_current_instruction_data::<BenchVersionedIx, _, 64>(
+		&stale,
+		|bytes, version| {
+			assert_eq!(version, 0);
+			Ok(bytes.len())
+		},
+	)
+	.expect("stale instruction migrates");
+	assert_eq!(migrated_len, BenchVersionedIx::CURRENT_SIZE);
+	assert_eq!(
+		BenchVersionedIx::validate_current_instruction(&[7_u8, 1]),
+		Err(pina::ProgramError::InvalidInstructionData)
+	);
+
+	let current = [7_u8, 1, 1, 2, 3, 4, 5, 6, 7, 8];
+	bench(
+		"migration __with_current_instruction_data (current fast path)",
+		|| {
+			let len = pina::__with_current_instruction_data::<BenchVersionedIx, _, 64>(
+				black_box(&current),
+				|bytes, version| Ok(bytes.len() + usize::from(version)),
+			)
+			.expect("current instruction fast path");
+			let _ = black_box(len);
+		},
+	);
 }
 
 #[cfg(feature = "quantum")]

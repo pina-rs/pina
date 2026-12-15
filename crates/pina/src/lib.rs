@@ -99,6 +99,8 @@ pub use entry::ResolvedDirectInput;
 #[doc(hidden)]
 pub use entry::RouteAccounts;
 #[doc(hidden)]
+pub use impls::__is_same_account;
+#[doc(hidden)]
 pub use impls::__load_account_inlined;
 #[doc(hidden)]
 pub use impls::__load_account_mut_inlined;

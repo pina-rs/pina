@@ -552,7 +552,6 @@ pub(crate) fn feature_error(item: &ItemStruct) -> TokenStream {
 }
 
 /// Whether any field or type-level application validator was declared.
-#[cfg(not(feature = "validation"))]
 pub(crate) fn validation_requested(
 	fields: &[(Ident, Type, Vec<ValueGroup>)],
 	hook: Option<&ValidationHook>,
@@ -579,7 +578,7 @@ pub(crate) fn generate_value_validation(
 			for item in &group.items {
 				let check = match item {
 					ValueItem::Comparison(rule) => {
-						generate_comparison(field, ty, target, rule, &error)
+						generate_comparison(crate_path, field, ty, target, rule, &error)
 					}
 					ValueItem::Error(..) => continue,
 				};
@@ -634,6 +633,7 @@ pub(crate) fn generate_value_validation(
 /// reads once per pair.
 #[cfg(feature = "validation")]
 fn generate_comparison(
+	crate_path: &syn::Path,
 	field: &Ident,
 	ty: &Type,
 	target: ValueTarget<'_>,
@@ -667,6 +667,7 @@ fn generate_comparison(
 
 	quote! {
 		if !(#condition) {
+			#crate_path::pinocchio::hint::cold_path();
 			return Err(#error);
 		}
 	}

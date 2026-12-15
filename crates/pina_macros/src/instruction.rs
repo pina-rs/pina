@@ -58,8 +58,10 @@ pub(crate) fn expand(
 		migrations,
 		validate,
 	} = args;
+	let has_validation =
+		validation::validation_requested(&schema_validations.fields, validate.as_ref());
 	#[cfg(not(feature = "validation"))]
-	if validation::validation_requested(&schema_validations.fields, validate.as_ref()) {
+	if has_validation {
 		return validation::feature_error(&item_struct);
 	}
 	let (discriminator, variant) =
@@ -154,9 +156,22 @@ pub(crate) fn expand(
 
 	let error = quote!(#crate_path::ProgramError::InvalidInstructionData);
 	let view_helpers = if let Some(schema) = &compact_schema {
-		generate_compact_instruction_helpers(&crate_path, &error, &ref_name, &patch_name, schema)
+		generate_compact_instruction_helpers(
+			&crate_path,
+			&error,
+			&ref_name,
+			&patch_name,
+			schema,
+			has_validation,
+		)
 	} else {
-		generate_view_helpers(&crate_path, &error, false, migration.as_ref())
+		generate_view_helpers(
+			&crate_path,
+			&error,
+			false,
+			has_validation,
+			migration.as_ref(),
+		)
 	};
 	#[cfg(feature = "validation")]
 	let value_validation_impl = validation::generate_value_validation(
@@ -243,36 +258,40 @@ fn generate_compact_instruction_helpers(
 	ref_name: &syn::Ident,
 	patch_name: &syn::Ident,
 	schema: &schema::CompactSchema,
+	has_validation: bool,
 ) -> proc_macro2::TokenStream {
-	#[cfg(feature = "validation")]
-	let read_value = quote! {
-		let value = #ref_name::new(data).map_err(|_| #error)?;
-		if value.encoded_len() != data.len() {
-			return Err(#error);
-		}
-		<#ref_name<'_> as #crate_path::PinaValidate>::validate(&value)?;
+	let run_validation = cfg!(feature = "validation") && has_validation;
+	let read_value = if run_validation {
+		quote! {
+			let value = #ref_name::new(data).map_err(|_| #error)?;
+			if value.encoded_len() != data.len() {
+				return Err(#error);
+			}
+			<#ref_name<'_> as #crate_path::PinaValidate>::validate(&value)?;
 
-		Ok(value)
-	};
-	#[cfg(not(feature = "validation"))]
-	let read_value = quote! {
-		let value = #ref_name::new(data).map_err(|_| #error)?;
-		if value.encoded_len() != data.len() {
-			return Err(#error);
+			Ok(value)
 		}
+	} else {
+		quote! {
+			let value = #ref_name::new(data).map_err(|_| #error)?;
+			if value.encoded_len() != data.len() {
+				return Err(#error);
+			}
 
-		Ok(value)
-	};
-	#[cfg(feature = "validation")]
-	let validate_initialized = quote! {
-		let value = #ref_name::new(&data[..encoded_len]).map_err(|_| #error)?;
-		if let Err(error) = <#ref_name<'_> as #crate_path::PinaValidate>::validate(&value) {
-			data.fill(0);
-			return Err(error);
+			Ok(value)
 		}
 	};
-	#[cfg(not(feature = "validation"))]
-	let validate_initialized = quote! {};
+	let validate_initialized = if run_validation {
+		quote! {
+			let value = #ref_name::new(&data[..encoded_len]).map_err(|_| #error)?;
+			if let Err(error) = <#ref_name<'_> as #crate_path::PinaValidate>::validate(&value) {
+				data.fill(0);
+				return Err(error);
+			}
+		}
+	} else {
+		quote! {}
+	};
 	let capacity_constants = schema.tails.iter().map(|tail| {
 		let name = format_ident!("{}_CAPACITY", tail.name.to_string().to_uppercase());
 		let field_name = tail.name.to_string();
@@ -434,6 +453,35 @@ mod tests {
 		assert!(required.contains("MEMO_CAPACITY"));
 		assert!(required.contains("skip_patch"));
 		assert!(required.contains("pinapod (compact)"));
+		assert!(!required.contains("PinaValidate > :: validate"));
+
+		#[cfg(feature = "validation")]
+		{
+			let validated = super::expand(
+				quote!(discriminator = InstructionType::PostValidatedMemo, compact),
+				quote! {
+					struct PostValidatedMemo {
+						#[pina(validate(value >= 1))]
+						nonce: u64,
+						memo: pina::String<64>,
+					}
+				},
+			)
+			.to_string();
+			assert!(validated.contains("PinaValidate > :: validate"));
+
+			let fixed_plain = super::expand(
+				quote!(discriminator = InstructionType::FixedPlain),
+				quote! {
+					struct FixedPlain {
+						nonce: u64,
+					}
+				},
+			)
+			.to_string();
+			assert!(fixed_plain.contains("pub fn try_from_bytes"));
+			assert!(!fixed_plain.contains("PinaValidate > :: validate"));
+		}
 
 		let optional = super::expand(
 			quote!(discriminator = InstructionType::UpdateBio, compact),

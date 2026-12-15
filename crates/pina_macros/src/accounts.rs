@@ -774,14 +774,18 @@ fn generate_validation_impl(
 					));
 				}
 
-				let left = optional_address(ident, *kind);
-				let right = optional_address(target, target_kind);
+				let left = optional_account(ident, *kind);
+				let right = optional_account(target, target_kind);
 				let failure = error.map_or_else(
 					|| quote!(#crate_path::ProgramError::InvalidAccountData),
 					|error| quote!((#error).into()),
 				);
 				relationship_checks.push(quote! {
-					if matches!((#left, #right), (Some(left), Some(right)) if left == right) {
+					if matches!(
+						(#left, #right),
+						(Some(left), Some(right)) if #crate_path::__is_same_account(left, right)
+					) {
+						#crate_path::pinocchio::hint::cold_path();
 						return Err(#failure);
 					}
 				});
@@ -1048,13 +1052,13 @@ fn for_account(
 }
 
 #[cfg(feature = "validation")]
-fn optional_address(field: &Ident, kind: AccountFieldKind) -> proc_macro2::TokenStream {
+fn optional_account(field: &Ident, kind: AccountFieldKind) -> proc_macro2::TokenStream {
 	match kind {
 		AccountFieldKind::Immutable | AccountFieldKind::Mutable => {
-			quote!(Some((&*self.#field).address()))
+			quote!(Some(&*self.#field))
 		}
 		AccountFieldKind::OptionalImmutable | AccountFieldKind::OptionalMutable => {
-			quote!(self.#field.as_deref().map(|account| account.address()))
+			quote!(self.#field.as_deref())
 		}
 		AccountFieldKind::Nested => quote!(None),
 	}
@@ -1403,6 +1407,33 @@ mod tests {
 		assert!(
 			!imm_then_opt.contains("__require_len"),
 			"expected run ending on optional not to emit __require_len: {imm_then_opt}"
+		);
+	}
+
+	#[cfg(feature = "validation")]
+	#[test]
+	fn distinct_from_uses_is_same_account_for_required_and_optional_fields() {
+		let expanded = expand(quote! {
+			#[derive(Accounts)]
+			struct DistinctOptional<'a> {
+				payer: &'a AccountView,
+				#[pina(validate(distinct_from = payer))]
+				delegate: Option<&'a AccountView>,
+			}
+		})
+		.to_string();
+
+		assert!(
+			expanded.contains("__is_same_account"),
+			"expected __is_same_account in {expanded}"
+		);
+		assert!(
+			expanded.contains("self . delegate . as_deref ()"),
+			"expected optional account deref in {expanded}"
+		);
+		assert!(
+			expanded.contains("cold_path"),
+			"expected cold_path in {expanded}"
 		);
 	}
 }
