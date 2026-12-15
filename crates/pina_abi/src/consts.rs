@@ -50,6 +50,7 @@ enum ConstExpr {
 	Neg(Box<ConstExpr>),
 	Cast(Box<ConstExpr>, IntCast),
 	Binary(ConstBinOp, Box<ConstExpr>, Box<ConstExpr>),
+	Unsupported,
 }
 
 /// Parse an integer cast target type.
@@ -367,16 +368,23 @@ impl SchemaConsts {
 	/// same-named declarations.
 	pub fn extend(&mut self, other: Self) {
 		for (name, expression) in other.expressions {
-			if !self
-				.expressions
-				.iter()
-				.any(|(existing, _)| existing == &name)
+			if !self.resolved.contains_key(&name)
+				&& !self
+					.expressions
+					.iter()
+					.any(|(existing, _)| existing == &name)
 			{
 				self.expressions.push((name, expression));
 			}
 		}
 		for (name, value) in other.resolved {
-			self.resolved.entry(name).or_insert(value);
+			if !self
+				.expressions
+				.iter()
+				.any(|(existing, _)| existing == &name)
+			{
+				self.resolved.entry(name).or_insert(value);
+			}
 		}
 
 		self.resolve_all();
@@ -606,6 +614,18 @@ impl SchemaConsts {
 		self.collect_items_in(items, "");
 	}
 
+	fn set_expression(&mut self, name: String, expression: ConstExpr) {
+		if let Some((_, slot)) = self
+			.expressions
+			.iter_mut()
+			.find(|(existing, _)| existing == &name)
+		{
+			*slot = expression;
+		} else {
+			self.expressions.push((name, expression));
+		}
+	}
+
 	/// Collect declarations, recording the module path each one lives at.
 	///
 	/// A name declared at two paths is marked ambiguous: resolving it to either
@@ -628,14 +648,17 @@ impl SchemaConsts {
 					self.declared.insert(qualified.clone());
 					match lower_expr(&item_const.expr, 0) {
 						Some(ConstExpr::Int(value)) => {
+							self.expressions
+								.retain(|(existing, _)| existing != &qualified);
 							self.resolved.insert(qualified, value);
 						}
 						Some(lowered) => {
 							self.resolved.insert(qualified.clone(), UNRESOLVED);
-							self.expressions.push((qualified, lowered));
+							self.set_expression(qualified, lowered);
 						}
 						None => {
 							self.resolved.remove(&qualified);
+							self.set_expression(qualified, ConstExpr::Unsupported);
 						}
 					}
 				}
@@ -695,6 +718,7 @@ impl SchemaConsts {
 		match expression {
 			ConstExpr::Int(value) => Some(*value),
 			ConstExpr::Path(key) => self.lookup_key(key),
+			ConstExpr::Unsupported => None,
 			ConstExpr::Neg(inner) => self.evaluate_const(inner)?.checked_neg(),
 			ConstExpr::Cast(inner, target) => {
 				Some(apply_int_cast(self.evaluate_const(inner)?, *target))
@@ -2042,5 +2066,69 @@ mod tests {
 		assert_eq!(base.resolve_path(&syn::parse_quote!(DERIVED)), Some(12));
 		assert_eq!(base.resolve_path(&syn::parse_quote!(ALL_OPS)), Some(8));
 		assert_eq!(base.resolve_path(&syn::parse_quote!(UNRESOLVED_BASE)), None);
+	}
+
+	#[test]
+	fn extend_preserves_unlowerable_base_and_replaces_duplicate_expressions() {
+		// Base has an unlowerable initializer (`WIDTH`), a resolved literal (`LITERAL`),
+		// and a literal (`BASE`) referenced by incoming expressions.
+		let mut base = table(
+			"const WIDTH: usize = core::mem::size_of::<u64>();\n\
+			 const LITERAL: usize = 9;\n\
+			 const BASE: usize = 4;",
+		);
+		// Incoming table attempts to override `WIDTH` (both via expression and via
+		// literal in a second merge) and `LITERAL`, while adding fresh derived and
+		// literal constants.
+		let other_exprs = table(
+			"const WIDTH: usize = BASE + 1;\n\
+			 const LITERAL: usize = BASE + 2;\n\
+			 const EXTRA: usize = BASE + 3;",
+		);
+		base.extend(other_exprs);
+		assert_eq!(base.resolve_path(&syn::parse_quote!(WIDTH)), None);
+		assert_eq!(base.resolve_path(&syn::parse_quote!(LITERAL)), Some(9));
+		assert_eq!(base.resolve_path(&syn::parse_quote!(EXTRA)), Some(7));
+
+		let other_literals = table(
+			"const WIDTH: usize = 5;\n\
+			 const FRESH_LIT: usize = 11;",
+		);
+		base.extend(other_literals);
+		assert_eq!(base.resolve_path(&syn::parse_quote!(WIDTH)), None);
+		assert_eq!(base.resolve_path(&syn::parse_quote!(FRESH_LIT)), Some(11));
+
+		// Duplicate declaration whose second initializer cannot be lowered must clear
+		// the earlier queued expression without disturbing other expressions.
+		let dup_unsupported = table(
+			"const OTHER: usize = A + 1;\n\
+			 #[cfg(any())]\n\
+			 const X: usize = 1 + 2;\n\
+			 const X: usize = core::mem::size_of::<u64>();\n\
+			 const A: usize = 10;",
+		);
+		assert_eq!(
+			dup_unsupported.resolve_path(&syn::parse_quote!(OTHER)),
+			Some(11)
+		);
+		assert_eq!(dup_unsupported.resolve_path(&syn::parse_quote!(X)), None);
+		assert_eq!(dup_unsupported.len(), 2);
+		let mut merged = SchemaConsts::empty();
+		merged.extend(dup_unsupported);
+		assert_eq!(merged.resolve_path(&syn::parse_quote!(X)), None);
+		assert_eq!(merged.resolve_path(&syn::parse_quote!(OTHER)), Some(11));
+
+		// Duplicate declaration replaced by a literal keeps sibling expressions intact.
+		let dup_literal = table(
+			"const OTHER: usize = A + 1;\n\
+			 const X: usize = A + 2;\n\
+			 const X: usize = 4;\n\
+			 const A: usize = 10;",
+		);
+		assert_eq!(
+			dup_literal.resolve_path(&syn::parse_quote!(OTHER)),
+			Some(11)
+		);
+		assert_eq!(dup_literal.resolve_path(&syn::parse_quote!(X)), None);
 	}
 }

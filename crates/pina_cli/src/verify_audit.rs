@@ -911,7 +911,7 @@ mod tests {
 		);
 		let patches = parse_patch_overrides(
 			"[patch.crates-io]\nfoo = { path = \"../foo\", package = \"foo_alt\" }\nbar = \"1.0\"\n\
-			 baz = { count = 2, ratio = 1.5, active = true, ts = 2026-01-01T00:00:00Z, list = [\"a\", \"b\"], nested = { k = \"v\" } }\n",
+			 baz = { count = 2, ratio = 1.5, whole = 1.0, active = true, ts = 2026-01-01T00:00:00Z, list = [\"a\", \"b\"], nested = { \"a.b\" = \"v\", k = \"v\" } }\n",
 			"Cargo.toml",
 		)
 		.unwrap();
@@ -921,7 +921,7 @@ mod tests {
 		assert_eq!(patches[1].crate_name, "baz");
 		assert_eq!(
 			patches[1].detail,
-			"active = true, count = 2, list = [\"a\", \"b\"], nested = { k = \"v\" }, ratio = 1.5, ts = 2026-01-01T00:00:00Z"
+			"active = true, count = 2, list = [\"a\", \"b\"], nested = { \"a.b\" = \"v\", k = \"v\" }, ratio = 1.5, ts = 2026-01-01T00:00:00Z, whole = 1.0"
 		);
 		assert_eq!(patches[2].crate_name, "foo");
 		assert_eq!(

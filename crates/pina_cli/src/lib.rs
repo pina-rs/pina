@@ -220,11 +220,45 @@ pub(crate) fn format_toml_string(value: &str) -> String {
 	out
 }
 
+/// Format a TOML key, quoting it whenever it is not a valid bare key.
+fn format_toml_key(key: &str) -> std::borrow::Cow<'_, str> {
+	if !key.is_empty()
+		&& key
+			.bytes()
+			.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+	{
+		std::borrow::Cow::Borrowed(key)
+	} else {
+		std::borrow::Cow::Owned(format_toml_string(key))
+	}
+}
+
+/// Format an `f64` as a valid TOML float literal, preserving integral values
+/// with a `.0` suffix and using lowercase `nan`/`inf`/`-inf` spellings.
+fn format_toml_float(num: f64) -> String {
+	if num.is_nan() {
+		"nan".to_owned()
+	} else if num.is_infinite() {
+		if num.is_sign_negative() {
+			"-inf".to_owned()
+		} else {
+			"inf".to_owned()
+		}
+	} else {
+		let text = num.to_string();
+		if text.contains('.') {
+			text
+		} else {
+			format!("{text}.0")
+		}
+	}
+}
+
 /// Format a [`toml::Table`]'s entries as comma-separated `key = value` pairs.
 pub(crate) fn format_toml_table_entries(table: &toml::Table) -> String {
 	table
 		.iter()
-		.map(|(key, value)| format!("{key} = {}", format_toml_value(value)))
+		.map(|(key, value)| format!("{} = {}", format_toml_key(key), format_toml_value(value)))
 		.collect::<Vec<_>>()
 		.join(", ")
 }
@@ -235,7 +269,7 @@ pub(crate) fn format_toml_value(value: &toml::Value) -> String {
 	match value {
 		toml::Value::String(text) => format_toml_string(text),
 		toml::Value::Integer(num) => num.to_string(),
-		toml::Value::Float(num) => num.to_string(),
+		toml::Value::Float(num) => format_toml_float(*num),
 		toml::Value::Boolean(flag) => flag.to_string(),
 		toml::Value::Datetime(dt) => dt.to_string(),
 		toml::Value::Array(items) => {
@@ -372,5 +406,17 @@ mod codama_serde_tests {
 		assert_eq!(formatted, "\"a\\\\b\\\"c\\nd\\re\\tf\\u0008g\"");
 		let parsed = parse_toml_value(&format!("key = {formatted}")).expect("valid TOML");
 		assert_eq!(parsed["key"].as_str(), Some(raw));
+	}
+
+	#[test]
+	fn format_toml_key_and_float_preserve_toml_syntax() {
+		assert_eq!(format_toml_key("alpha-1_2").as_ref(), "alpha-1_2");
+		assert_eq!(format_toml_key("").as_ref(), "\"\"");
+		assert_eq!(format_toml_key("a.b").as_ref(), "\"a.b\"");
+		assert_eq!(format_toml_float(1.0), "1.0");
+		assert_eq!(format_toml_float(1.5), "1.5");
+		assert_eq!(format_toml_float(f64::INFINITY), "inf");
+		assert_eq!(format_toml_float(f64::NEG_INFINITY), "-inf");
+		assert_eq!(format_toml_float(f64::NAN), "nan");
 	}
 }
