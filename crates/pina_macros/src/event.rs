@@ -48,8 +48,10 @@ pub(crate) fn expand(
 		migrations,
 		validate,
 	} = args;
+	let has_validation =
+		validation::validation_requested(&schema_validations.fields, validate.as_ref());
 	#[cfg(not(feature = "validation"))]
-	if validation::validation_requested(&schema_validations.fields, validate.as_ref()) {
+	if has_validation {
 		return validation::feature_error(&item_struct);
 	}
 	let (discriminator, variant) =
@@ -106,6 +108,7 @@ pub(crate) fn expand(
 		&crate_path,
 		&quote!(#crate_path::ProgramError::InvalidInstructionData),
 		false,
+		has_validation,
 		migration.as_ref(),
 	);
 	#[cfg(feature = "validation")]
@@ -121,7 +124,7 @@ pub(crate) fn expand(
 	let migration_impl = migration.as_ref().map(|migration| {
 		migration.implementation(&crate_path, &struct_name, &discriminator, &variant)
 	});
-	let emit_helper = generate_emit_helper(&crate_path, migration.as_ref());
+	let emit_helper = generate_emit_helper(&crate_path, has_validation, migration.as_ref());
 	// `emit` materializes the complete record in one stack frame, so an
 	// oversized schema would exhaust the 4 KiB SBF stack at runtime instead of
 	// failing here. The bound is a public constant so the number a caller reads
@@ -173,20 +176,22 @@ pub(crate) fn expand(
 /// [`initialize`]: https://docs.rs/pina/latest/pina/
 fn generate_emit_helper(
 	crate_path: &syn::Path,
+	has_validation: bool,
 	migration: Option<&MigrationExpansion>,
 ) -> proc_macro2::TokenStream {
 	let write_version = migration.map(MigrationExpansion::write_zc_version);
-	#[cfg(feature = "validation")]
-	let validate_initialized = quote! {
-		if let Err(error) =
-			<<Self as #crate_path::PinaPodFixed>::Zc as #crate_path::PinaValidate>::validate(value)
-		{
-			#crate_path::__clear_zc(value);
-			return Err(error);
+	let validate_initialized = if cfg!(feature = "validation") && has_validation {
+		quote! {
+			if let Err(error) =
+				<<Self as #crate_path::PinaPodFixed>::Zc as #crate_path::PinaValidate>::validate(value)
+			{
+				#crate_path::__clear_zc(value);
+				return Err(error);
+			}
 		}
+	} else {
+		quote! {}
 	};
-	#[cfg(not(feature = "validation"))]
-	let validate_initialized = quote! {};
 
 	quote! {
 		/// Build this event's complete record and emit it to the transaction log.
@@ -231,5 +236,44 @@ fn generate_emit_helper(
 
 			#crate_path::emit_event(&record)
 		}
+	}
+}
+
+#[cfg(all(test, feature = "validation"))]
+mod tests {
+	use quote::quote;
+
+	#[test]
+	fn event_validation_is_emitted_only_when_requested() {
+		let plain = super::expand(
+			quote!(discriminator = EventType::Plain),
+			quote! {
+				struct Plain {
+					amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(plain.contains("pub fn emit"));
+		assert!(plain.contains("pub fn try_from_bytes"));
+		assert!(plain.contains("pub fn initialize"));
+		assert!(!plain.contains("PinaValidate > :: validate"));
+		assert!(!plain.contains("__clear_zc"));
+
+		let validated = super::expand(
+			quote!(discriminator = EventType::Validated),
+			quote! {
+				struct Validated {
+					#[pina(validate(value >= 1))]
+					amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(validated.contains("pub fn emit"));
+		assert!(validated.contains("pub fn try_from_bytes"));
+		assert!(validated.contains("pub fn initialize"));
+		assert_eq!(validated.matches("PinaValidate > :: validate").count(), 3);
+		assert_eq!(validated.matches("__clear_zc").count(), 2);
 	}
 }

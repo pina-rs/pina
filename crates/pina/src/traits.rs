@@ -249,6 +249,23 @@ where
 	}
 }
 
+/// Shared out-of-line header-validation error builder for `#[account]`-derived
+/// `try_from_bytes` implementations.
+///
+/// Sharing one cold symbol across the program prevents each account type from
+/// emitting its own duplicate error-dispatch stub.
+#[doc(hidden)]
+#[cold]
+#[inline(never)]
+#[must_use]
+pub fn __account_header_error(is_size: bool) -> ProgramError {
+	if is_size {
+		return PinaProgramError::InvalidAccountSize.into();
+	}
+
+	PinaProgramError::InvalidDiscriminator.into()
+}
+
 /// A discriminator-first, variable-length account schema.
 ///
 /// Compact accounts keep inline fields and collection lengths in a fixed
@@ -3151,6 +3168,14 @@ mod tests {
 		assert_eq!(
 			empty_cursor.__require_len(2),
 			Err(ProgramError::NotEnoughAccountKeys)
+		);
+		assert_eq!(
+			__account_header_error(true),
+			crate::PinaProgramError::InvalidAccountSize.into()
+		);
+		assert_eq!(
+			__account_header_error(false),
+			crate::PinaProgramError::InvalidDiscriminator.into()
 		);
 	}
 }

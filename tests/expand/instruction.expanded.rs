@@ -395,10 +395,8 @@ impl Initialize {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -419,7 +417,7 @@ impl Initialize {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -428,14 +426,7 @@ impl Initialize {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
 }
 impl pina::HasDiscriminator for Initialize {
@@ -941,10 +932,8 @@ impl FlipBit {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -965,7 +954,7 @@ impl FlipBit {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -974,14 +963,7 @@ impl FlipBit {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
 }
 impl pina::HasDiscriminator for FlipBit {
@@ -1279,10 +1261,8 @@ impl Transfer {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1303,7 +1283,7 @@ impl Transfer {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -1312,14 +1292,7 @@ impl Transfer {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
 }
 impl pina::HasDiscriminator for Transfer {
@@ -1688,10 +1661,8 @@ impl CustomTransferData {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1712,7 +1683,7 @@ impl CustomTransferData {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -1721,14 +1692,7 @@ impl CustomTransferData {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
 }
 impl pina::HasDiscriminator for CustomTransferData {
@@ -2235,10 +2199,8 @@ impl ComplexInstruction {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -2259,7 +2221,7 @@ impl ComplexInstruction {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -2268,14 +2230,7 @@ impl ComplexInstruction {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
 }
 impl pina::HasDiscriminator for ComplexInstruction {

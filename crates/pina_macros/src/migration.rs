@@ -285,12 +285,18 @@ impl MigrationExpansion {
 						#validate
 					}
 				});
+				let source_size = sizes[number as usize];
+				let zero_tail = (source_size < working_size).then(|| {
+					quote! {
+						workspace[#source_size..#working_size].fill(0);
+					}
+				});
 				quote! {
 					#number => {
 						<#source_type as #crate_path::PinaPodFixed>::validate_exact(data)
 							.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
-						workspace[..#working_size].fill(0);
-						workspace[..data.len()].copy_from_slice(data);
+						workspace[..#source_size].copy_from_slice(data);
+						#zero_tail
 						#(#calls)*
 						Ok(())
 					}
@@ -308,12 +314,10 @@ impl MigrationExpansion {
 						<Self as #crate_path::HasMigrationVersion>::Version,
 					) -> Result<R, #crate_path::ProgramError>,
 				) -> Result<R, #crate_path::ProgramError> {
-					let mut workspace = [0_u8; #working_size];
-					let current = #crate_path::normalize_instruction_data::<Self>(
+					#crate_path::__with_current_instruction_data::<Self, R, #working_size>(
 						data,
-						&mut workspace,
-					)?;
-					handler(current.as_bytes(), current.source_version())
+						handler,
+					)
 				}
 
 				/// Normalize historical data before invoking the current account
@@ -2900,13 +2904,14 @@ mod tests {
 	fn an_enveloped_instruction_normalizes_before_processing() {
 		let old = test_schema(&item_struct("Old"));
 		let current = test_schema(&item_struct("UpdateInstruction"));
-		let expansion = instruction_expansion(vec![old, current]);
+		let expansion = instruction_expansion(vec![old.clone(), current]);
 		let tokens = expand_instruction(&expansion);
 		let tokens = tokens.unwrap_or_else(|error| panic!("expand: {error}"));
 		let tokens = tokens.to_string();
 
 		for expected in [
 			"pub fn with_current_instruction_data",
+			"__with_current_instruction_data",
 			"pub fn process_versioned",
 			"process_from_version",
 			"fn migrate_stale_instruction",
@@ -2919,6 +2924,25 @@ mod tests {
 				"missing `{expected}` in {tokens}"
 			);
 		}
+		assert!(
+			!tokens.contains(". fill (0)"),
+			"equal-size migration should not zero trailing workspace bytes: {tokens}"
+		);
+
+		let wider: ItemStruct = syn::parse_quote! {
+			struct UpdateInstruction {
+				pub value: u64,
+				pub extra: u64,
+			}
+		};
+		let growing = instruction_expansion(vec![old, test_schema(&wider)]);
+		let growing_tokens = expand_instruction(&growing)
+			.expect("expand growing instruction")
+			.to_string();
+		assert!(
+			growing_tokens.contains(". fill (0)"),
+			"growing instruction migration must zero trailing workspace bytes: {growing_tokens}"
+		);
 	}
 
 	#[test]

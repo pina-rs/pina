@@ -520,13 +520,16 @@ impl CounterState {
         program_id: &pina::Address,
     ) -> ::core::result::Result<(), pina::ProgramError> {
         let bump = pina::AsAccount::as_account::<Self>(account, program_id)?.bump;
-        let seeds = Self::seeds(authority).with_bump(bump);
-        <&pina::AccountView as pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(authority);
+        if !pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            bump,
+            program_id,
+        ) {
+            return Err(pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /**Assert that `account` is the PDA for the given seeds and that `stored_bump` equals its declared `bump` field.
 
@@ -541,13 +544,16 @@ Parses the account to validate its owner, type, and stored bump before checking 
         {
             return Err(pina::ProgramError::InvalidSeeds);
         }
-        let seeds = Self::seeds(authority).with_bump(stored_bump);
-        <&pina::AccountView as pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(authority);
+        if !pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            stored_bump,
+            program_id,
+        ) {
+            return Err(pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /**Load and validate `CounterState` and its stored-bump PDA address in one pass.
 
@@ -724,20 +730,10 @@ impl CounterState {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -758,8 +754,7 @@ impl CounterState {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for CounterState {
@@ -827,9 +822,6 @@ impl pina::PinaValidate for CounterStateZc {
     }
 }
 impl pina::PinaAccount for CounterState {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <CounterStateZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -1512,14 +1504,16 @@ impl AllSeedState {
         program_id: &::pina::Address,
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         let bump = ::pina::AsAccount::as_account::<Self>(account, program_id)?.bump;
-        let seeds = Self::seeds(authority, amount, side, tag, width, height)
-            .with_bump(bump);
-        <&::pina::AccountView as ::pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(authority, amount, side, tag, width, height);
+        if !::pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            bump,
+            program_id,
+        ) {
+            return Err(::pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /**Assert that `account` is the PDA for the given seeds and that `stored_bump` equals its declared `bump` field.
 
@@ -1540,14 +1534,16 @@ Parses the account to validate its owner, type, and stored bump before checking 
         {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
-        let seeds = Self::seeds(authority, amount, side, tag, width, height)
-            .with_bump(stored_bump);
-        <&::pina::AccountView as ::pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(authority, amount, side, tag, width, height);
+        if !::pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            stored_bump,
+            program_id,
+        ) {
+            return Err(::pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /**Load and validate `AllSeedState` and its stored-bump PDA address in one pass.
 
@@ -1846,20 +1842,10 @@ impl AllSeedState {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1880,8 +1866,7 @@ impl AllSeedState {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for AllSeedState {
@@ -1949,9 +1934,6 @@ impl pina::PinaValidate for AllSeedStateZc {
     }
 }
 impl pina::PinaAccount for AllSeedState {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <AllSeedStateZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -2494,13 +2476,16 @@ impl TodoState {
         program_id: &::pina::Address,
     ) -> ::core::result::Result<(), ::pina::ProgramError> {
         let bump = ::pina::AsAccount::as_account::<Self>(account, program_id)?.bump;
-        let seeds = Self::seeds(owner).with_bump(bump);
-        <&::pina::AccountView as ::pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(owner);
+        if !::pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            bump,
+            program_id,
+        ) {
+            return Err(::pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /**Assert that `account` is the PDA for the given seeds and that `stored_bump` equals its declared `bump` field.
 
@@ -2516,13 +2501,16 @@ Parses the account to validate its owner, type, and stored bump before checking 
         {
             return Err(::pina::ProgramError::InvalidSeeds);
         }
-        let seeds = Self::seeds(owner).with_bump(stored_bump);
-        <&::pina::AccountView as ::pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(owner);
+        if !::pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            stored_bump,
+            program_id,
+        ) {
+            return Err(::pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /**Load and validate `TodoState` and its stored-bump PDA address in one pass.
 
@@ -2699,20 +2687,10 @@ impl TodoState {
         if data.len() != Self::SIZE
             || !<Self as pina::HasDiscriminator>::matches_discriminator(data)
         {
-            #[cold]
-            #[inline(never)]
-            fn __pina_header_error(is_size: bool) -> pina::ProgramError {
-                if is_size {
-                    return pina::PinaProgramError::InvalidAccountSize.into();
-                }
-                pina::PinaProgramError::InvalidDiscriminator.into()
-            }
-            return Err(__pina_header_error(data.len() != Self::SIZE));
+            return Err(pina::__account_header_error(data.len() != Self::SIZE));
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -2733,8 +2711,7 @@ impl TodoState {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaAccount>::initialize(data, initialize)?;
-        Ok(value)
+        <Self as pina::PinaAccount>::initialize(data, initialize)
     }
 }
 impl pina::HasDiscriminator for TodoState {
@@ -2802,9 +2779,6 @@ impl pina::PinaValidate for TodoStateZc {
     }
 }
 impl pina::PinaAccount for TodoState {
-    fn validate_account_value(value: &Self::Zc) -> pina::ProgramResult {
-        <TodoStateZc as pina::PinaValidate>::validate(value)
-    }
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
     }
@@ -3992,13 +3966,16 @@ impl CompactState {
             Self,
             _,
         >(account, program_id, |state| Ok(state.bump))?;
-        let seeds = Self::seeds(authority).with_bump(bump);
-        <&pina::AccountView as pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(authority);
+        if !pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            bump,
+            program_id,
+        ) {
+            return Err(pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /**Assert that `account` is the PDA for the given seeds and that `stored_bump` equals its declared `bump` field.
 
@@ -4017,13 +3994,16 @@ Parses the account to validate its owner, type, and stored bump before checking 
         {
             return Err(pina::ProgramError::InvalidSeeds);
         }
-        let seeds = Self::seeds(authority).with_bump(stored_bump);
-        <&pina::AccountView as pina::AccountInfoValidation>::assert_seeds_with_bump(
-                account,
-                &seeds.as_slices(),
-                program_id,
-            )
-            .map(|_| ())
+        let seeds = Self::seeds(authority);
+        if !pina::is_derived_address(
+            account.address(),
+            &seeds.as_slices(),
+            stored_bump,
+            program_id,
+        ) {
+            return Err(pina::ProgramError::InvalidSeeds);
+        }
+        Ok(())
     }
     /// Load and validate `CompactState`, its stored-bump PDA address, and its compact representation for the duration of `use_account`.
     ///
@@ -4281,10 +4261,7 @@ impl CompactState {
         if !<Self as pina::HasDiscriminator>::matches_discriminator(data) {
             return Err(pina::ProgramError::InvalidAccountData);
         }
-        let value = CompactStateRef::new(data)
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        <CompactStateRef<'_> as pina::PinaValidate>::validate(&value)?;
-        Ok(value)
+        CompactStateRef::new(data).map_err(|_| pina::ProgramError::InvalidAccountData)
     }
     /// Calculate the encoded length after applying `patch` without changing `data`.
     pub fn updated_len(
@@ -4329,9 +4306,6 @@ impl CompactState {
         {
             Ok(encoded_len) => {
                 <Self as pina::HasDiscriminator>::write_discriminator(data);
-                let value = CompactStateRef::new(&data[..encoded_len])
-                    .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-                <CompactStateRef<'_> as pina::PinaValidate>::validate(&value)?;
                 Ok(Ok(encoded_len))
             }
             Err(required_len) => Ok(Err(required_len)),
@@ -4354,14 +4328,6 @@ impl CompactState {
             .initialize_zeroed(data)
             .map_err(|_| pina::ProgramError::InvalidAccountData)?;
         <Self as pina::HasDiscriminator>::write_discriminator(data);
-        let value = CompactStateRef::new(&data[..encoded_len])
-            .map_err(|_| pina::ProgramError::InvalidAccountData)?;
-        if let Err(error) = <CompactStateRef<
-            '_,
-        > as pina::PinaValidate>::validate(&value) {
-            data.fill(0);
-            return Err(error);
-        }
         Ok(encoded_len)
     }
 }

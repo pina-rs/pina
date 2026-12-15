@@ -598,10 +598,8 @@ impl TransferEvent {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -622,7 +620,7 @@ impl TransferEvent {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -631,14 +629,7 @@ impl TransferEvent {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Build this event's complete record and emit it to the transaction log.
     ///
@@ -676,12 +667,6 @@ impl TransferEvent {
                 },
             )
             .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
         let _ = value;
         pina::emit_event(&record)
     }
@@ -990,10 +975,8 @@ impl InitEvent {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1014,7 +997,7 @@ impl InitEvent {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -1023,14 +1006,7 @@ impl InitEvent {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Build this event's complete record and emit it to the transaction log.
     ///
@@ -1068,12 +1044,6 @@ impl InitEvent {
                 },
             )
             .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
         let _ = value;
         pina::emit_event(&record)
     }
@@ -1311,10 +1281,8 @@ impl EmptyEvent {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1335,7 +1303,7 @@ impl EmptyEvent {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -1344,14 +1312,7 @@ impl EmptyEvent {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Build this event's complete record and emit it to the transaction log.
     ///
@@ -1389,12 +1350,6 @@ impl EmptyEvent {
                 },
             )
             .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
         let _ = value;
         pina::emit_event(&record)
     }
@@ -1788,10 +1743,8 @@ impl AuditEvent {
         {
             return Err(pina::ProgramError::InvalidInstructionData);
         }
-        let value = <Self as pina::PinaPodFixed>::read_exact(data)
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(value)?;
-        Ok(value)
+        <Self as pina::PinaPodFixed>::read_exact(data)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Initialize caller-owned storage with a complete typed configuration.
     ///
@@ -1812,7 +1765,7 @@ impl AuditEvent {
             &mut <Self as pina::PinaPodFixed>::Zc,
         ) -> Result<(), pina::PinaPodError>,
     ) -> Result<&'data mut <Self as pina::PinaPodFixed>::Zc, pina::ProgramError> {
-        let value = <Self as pina::PinaPodFixed>::initialize(
+        <Self as pina::PinaPodFixed>::initialize(
                 data,
                 |value| {
                     <Self as pina::HasDiscriminator>::write_discriminator(
@@ -1821,14 +1774,7 @@ impl AuditEvent {
                     initialize(value)
                 },
             )
-            .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
-        Ok(value)
+            .map_err(|_| pina::ProgramError::InvalidInstructionData)
     }
     /// Build this event's complete record and emit it to the transaction log.
     ///
@@ -1866,12 +1812,6 @@ impl AuditEvent {
                 },
             )
             .map_err(|_| pina::ProgramError::InvalidInstructionData)?;
-        if let Err(error) = <<Self as pina::PinaPodFixed>::Zc as pina::PinaValidate>::validate(
-            value,
-        ) {
-            pina::__clear_zc(value);
-            return Err(error);
-        }
         let _ = value;
         pina::emit_event(&record)
     }

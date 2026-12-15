@@ -59,8 +59,10 @@ pub(crate) fn expand(
 		migrations,
 		validate,
 	} = args;
+	let has_validation =
+		validation::validation_requested(&schema_validations.fields, validate.as_ref());
 	#[cfg(not(feature = "validation"))]
-	if validation::validation_requested(&schema_validations.fields, validate.as_ref()) {
+	if has_validation {
 		return validation::feature_error(&item_struct);
 	}
 	let (discriminator, variant) =
@@ -154,10 +156,17 @@ pub(crate) fn expand(
 			&ref_name,
 			&patch_name,
 			schema,
+			has_validation,
 			migration.as_ref(),
 		)
 	} else {
-		generate_view_helpers(&crate_path, &error, true, migration.as_ref())
+		generate_view_helpers(
+			&crate_path,
+			&error,
+			true,
+			has_validation,
+			migration.as_ref(),
+		)
 	};
 	let validation_type = if compact { &header_name } else { &zc_name };
 	let validation_impl = generate_validation_impl(&crate_path, validation_type);
@@ -180,7 +189,7 @@ pub(crate) fn expand(
 	#[cfg(not(feature = "validation"))]
 	let value_validation_impl = quote! {};
 	#[cfg(feature = "validation")]
-	let application_validation_hook = (!compact).then(|| {
+	let application_validation_hook = (!compact && has_validation).then(|| {
 		quote! {
 			fn validate_account_value(value: &Self::Zc) -> #crate_path::ProgramResult {
 				<#zc_name as #crate_path::PinaValidate>::validate(value)
@@ -428,38 +437,43 @@ fn generate_compact_view_helpers(
 	ref_name: &syn::Ident,
 	patch_name: &syn::Ident,
 	schema: &schema::CompactSchema,
+	has_validation: bool,
 	migration: Option<&MigrationExpansion>,
 ) -> proc_macro2::TokenStream {
 	let require_current = migration.map(|_| MigrationExpansion::require_current(crate_path));
 	let write_current = migration.map(|_| MigrationExpansion::write_current(crate_path));
-	#[cfg(feature = "validation")]
-	let read_value = quote! {
-		let value = #ref_name::new(data).map_err(|_| #error)?;
-		<#ref_name<'_> as #crate_path::PinaValidate>::validate(&value)?;
+	let run_validation = cfg!(feature = "validation") && has_validation;
+	let read_value = if run_validation {
+		quote! {
+			let value = #ref_name::new(data).map_err(|_| #error)?;
+			<#ref_name<'_> as #crate_path::PinaValidate>::validate(&value)?;
 
-		Ok(value)
-	};
-	#[cfg(not(feature = "validation"))]
-	let read_value = quote! {
-		#ref_name::new(data).map_err(|_| #error)
-	};
-	#[cfg(feature = "validation")]
-	let validate_initialized = quote! {
-		let value = #ref_name::new(&data[..encoded_len]).map_err(|_| #error)?;
-		if let Err(error) = <#ref_name<'_> as #crate_path::PinaValidate>::validate(&value) {
-			data.fill(0);
-			return Err(error);
+			Ok(value)
+		}
+	} else {
+		quote! {
+			#ref_name::new(data).map_err(|_| #error)
 		}
 	};
-	#[cfg(not(feature = "validation"))]
-	let validate_initialized = quote! {};
-	#[cfg(feature = "validation")]
-	let validate_updated = quote! {
-		let value = #ref_name::new(&data[..encoded_len]).map_err(|_| #error)?;
-		<#ref_name<'_> as #crate_path::PinaValidate>::validate(&value)?;
+	let validate_initialized = if run_validation {
+		quote! {
+			let value = #ref_name::new(&data[..encoded_len]).map_err(|_| #error)?;
+			if let Err(error) = <#ref_name<'_> as #crate_path::PinaValidate>::validate(&value) {
+				data.fill(0);
+				return Err(error);
+			}
+		}
+	} else {
+		quote! {}
 	};
-	#[cfg(not(feature = "validation"))]
-	let validate_updated = quote! {};
+	let validate_updated = if run_validation {
+		quote! {
+			let value = #ref_name::new(&data[..encoded_len]).map_err(|_| #error)?;
+			<#ref_name<'_> as #crate_path::PinaValidate>::validate(&value)?;
+		}
+	} else {
+		quote! {}
+	};
 	let capacity_constants = schema.tails.iter().map(|tail| {
 		let name = format_ident!("{}_CAPACITY", tail.name.to_string().to_uppercase());
 		let field_name = tail.name.to_string();
@@ -658,5 +672,70 @@ mod tests {
 		assert!(
 			expanded.contains("compact account support requires enabling the `compact` feature")
 		);
+	}
+}
+
+#[cfg(all(test, feature = "compact", feature = "validation"))]
+mod validation_gating_tests {
+	use quote::quote;
+
+	#[test]
+	fn validation_hooks_and_revalidation_are_emitted_only_when_requested() {
+		let fixed_plain = super::expand(
+			quote!(discriminator = AccountType::Plain),
+			quote! {
+				struct Plain {
+					amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(fixed_plain.contains("__account_header_error"));
+		assert!(!fixed_plain.contains("fn validate_account_value"));
+		assert!(!fixed_plain.contains("PinaValidate > :: validate"));
+		assert!(!fixed_plain.contains("__clear_zc"));
+
+		let fixed_validated = super::expand(
+			quote!(discriminator = AccountType::Validated),
+			quote! {
+				struct Validated {
+					#[pina(validate(value >= 1))]
+					amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(fixed_validated.contains("fn validate_account_value"));
+		assert!(fixed_validated.contains("PinaValidate > :: validate"));
+		assert!(!fixed_validated.contains("__clear_zc"));
+
+		let compact_plain = super::expand(
+			quote!(discriminator = AccountType::CompactPlain, compact),
+			quote! {
+				struct CompactPlain {
+					amount: u64,
+					values: pina::Vec<u64, 4>,
+				}
+			},
+		)
+		.to_string();
+		assert!(compact_plain.contains("PinaCompactAccount"));
+		assert!(!compact_plain.contains("fn validate_account_value"));
+		assert!(!compact_plain.contains("PinaValidate > :: validate"));
+
+		let compact_validated = super::expand(
+			quote!(discriminator = AccountType::CompactValidated, compact),
+			quote! {
+				struct CompactValidated {
+					#[pina(validate(value >= 1))]
+					amount: u64,
+					values: pina::Vec<u64, 4>,
+				}
+			},
+		)
+		.to_string();
+		assert!(compact_validated.contains("PinaCompactAccount"));
+		assert!(!compact_validated.contains("fn validate_account_value"));
+		assert!(compact_validated.contains("PinaValidate > :: validate"));
 	}
 }

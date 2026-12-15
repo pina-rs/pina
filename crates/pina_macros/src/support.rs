@@ -52,6 +52,7 @@ pub(crate) fn generate_view_helpers(
 	crate_path: &Path,
 	error: &proc_macro2::TokenStream,
 	account_boundary: bool,
+	has_validation: bool,
 	migration: Option<&MigrationExpansion>,
 ) -> proc_macro2::TokenStream {
 	let require_current = migration.map(|_| MigrationExpansion::require_current(crate_path));
@@ -75,17 +76,7 @@ pub(crate) fn generate_view_helpers(
 			if data.len() != Self::SIZE
 				|| !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data)
 			{
-				#[cold]
-				#[inline(never)]
-				fn __pina_header_error(is_size: bool) -> #crate_path::ProgramError {
-					if is_size {
-						return #crate_path::PinaProgramError::InvalidAccountSize.into();
-					}
-
-					#crate_path::PinaProgramError::InvalidDiscriminator.into()
-				}
-
-				return Err(__pina_header_error(data.len() != Self::SIZE));
+				return Err(#crate_path::__account_header_error(data.len() != Self::SIZE));
 			}
 		}
 	} else {
@@ -114,44 +105,35 @@ pub(crate) fn generate_view_helpers(
 			.map_err(|_| #error)
 		}
 	};
-	#[cfg(feature = "validation")]
-	let validate_value = quote! {
-		<<Self as #crate_path::PinaPodFixed>::Zc as #crate_path::PinaValidate>::validate(value)?;
-	};
-	#[cfg(feature = "validation")]
-	let validate_initialized = if account_boundary {
-		quote! {}
+	let run_validation = cfg!(feature = "validation") && has_validation;
+	let read = if run_validation {
+		quote! {
+			let value = <Self as #crate_path::PinaPodFixed>::read_exact(data)
+				.map_err(|_| #error)?;
+			<<Self as #crate_path::PinaPodFixed>::Zc as #crate_path::PinaValidate>::validate(value)?;
+
+			Ok(value)
+		}
 	} else {
 		quote! {
+			<Self as #crate_path::PinaPodFixed>::read_exact(data).map_err(|_| #error)
+		}
+	};
+	let initialize_body = if run_validation && !account_boundary {
+		quote! {
+			let value = #initialize?;
 			if let Err(error) =
 				<<Self as #crate_path::PinaPodFixed>::Zc as #crate_path::PinaValidate>::validate(value)
 			{
 				#crate_path::__clear_zc(value);
 				return Err(error);
 			}
+
+			Ok(value)
 		}
+	} else {
+		initialize
 	};
-	#[cfg(feature = "validation")]
-	let read = quote! {
-		let value = <Self as #crate_path::PinaPodFixed>::read_exact(data)
-			.map_err(|_| #error)?;
-		#validate_value
-
-		Ok(value)
-	};
-	#[cfg(not(feature = "validation"))]
-	let read = quote! {
-		<Self as #crate_path::PinaPodFixed>::read_exact(data).map_err(|_| #error)
-	};
-	#[cfg(feature = "validation")]
-	let initialize_body = quote! {
-		let value = #initialize?;
-		#validate_initialized
-
-		Ok(value)
-	};
-	#[cfg(not(feature = "validation"))]
-	let initialize_body = initialize;
 	#[cfg(feature = "validation")]
 	let initialization_failure_docs = quote! {
 		/// structural or application validation fails, the complete slice is

@@ -390,6 +390,62 @@ where
 	})
 }
 
+/// Normalize current or historical instruction bytes and invoke `handler`
+/// without allocating or zero-filling a stack migration workspace when `data`
+/// is already at the current version.
+///
+/// The stale conversion path is placed in a `#[cold]` helper so current-version
+/// instructions keep their hot path linear and avoid zero-filling a migration
+/// workspace on entry.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __with_current_instruction_data<T, R, const WORKING_SIZE: usize>(
+	data: &[u8],
+	handler: impl FnOnce(&[u8], T::Version) -> Result<R, ProgramError>,
+) -> Result<R, ProgramError>
+where
+	T: MigratableInstruction,
+{
+	if !T::matches_discriminator(data) {
+		return Err(ProgramError::InvalidInstructionData);
+	}
+
+	let migrated: [u8; WORKING_SIZE];
+	let (current_bytes, source_version) = match T::inspect_migration_version(data)? {
+		StoredVersion::Current(current) => {
+			T::validate_current_instruction(data)?;
+			(data, current)
+		}
+		StoredVersion::Future { .. } => {
+			return Err(PinaProgramError::InvalidMigrationVersion.into());
+		}
+		StoredVersion::Stale { stored, .. } => {
+			migrated = migrate_stale_instruction_array::<T, WORKING_SIZE>(data)?;
+			(&migrated[..T::CURRENT_SIZE], stored)
+		}
+	};
+
+	handler(current_bytes, source_version)
+}
+
+#[cold]
+fn migrate_stale_instruction_array<T, const WORKING_SIZE: usize>(
+	data: &[u8],
+) -> Result<[u8; WORKING_SIZE], ProgramError>
+where
+	T: MigratableInstruction,
+{
+	if T::WORKING_SIZE < T::CURRENT_SIZE || WORKING_SIZE < T::WORKING_SIZE {
+		return Err(PinaProgramError::MigrationWorkspaceExceeded.into());
+	}
+
+	let mut workspace = [0_u8; WORKING_SIZE];
+	T::migrate_stale_instruction(data, &mut workspace[..T::WORKING_SIZE])?;
+	T::write_current_migration_version(&mut workspace[..T::CURRENT_SIZE])?;
+	T::validate_current_instruction(&workspace[..T::CURRENT_SIZE])?;
+	Ok(workspace)
+}
+
 /// A current instruction representation paired with the version the client
 /// wrote.
 ///
@@ -613,7 +669,16 @@ mod executor {
 		reason = "the divergent boundary owns the error passed from either return branch"
 	)]
 	fn abort_after_mutation(error: ProgramError) -> ! {
-		panic!("account migration invariant failed after mutation: {error:?}")
+		#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+		{
+			let _ = error;
+			panic!("account migration invariant failed after mutation")
+		}
+
+		#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+		{
+			panic!("account migration invariant failed after mutation: {error:?}")
+		}
 	}
 
 	fn finish_after_mutation<T>(result: Result<T, ProgramError>) -> T {
@@ -1556,6 +1621,113 @@ mod tests {
 			normalize_instruction_data::<VersionedInstruction>(&current, &mut workspace);
 		let unchanged = unchanged.unwrap_or_else(|error| panic!("normalize: {error:?}"));
 		assert_eq!(unchanged.source_version(), 1);
+	}
+
+	#[test]
+	fn with_current_instruction_data_fast_paths_current_and_handles_stale_and_errors() {
+		struct SmallWorkingInstruction;
+
+		impl HasDiscriminator for SmallWorkingInstruction {
+			type Type = u8;
+
+			const VALUE: Self::Type = 7;
+		}
+
+		impl HasMigrationVersion for SmallWorkingInstruction {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 1;
+		}
+
+		impl MigratableInstruction for SmallWorkingInstruction {
+			const CURRENT_SIZE: usize = 4;
+			const MAX_INLINE_STEPS: u16 = 1;
+			const WORKING_SIZE: usize = 3;
+
+			fn migrate_stale_instruction(_data: &[u8], _workspace: &mut [u8]) -> ProgramResult {
+				Ok(())
+			}
+
+			fn validate_current_instruction(_data: &[u8]) -> ProgramResult {
+				Ok(())
+			}
+		}
+
+		// Current version borrows `data` directly without copying into a workspace.
+		let current = [7, 1, 42, 99];
+		let current_ptr = current.as_ptr();
+		let observed = __with_current_instruction_data::<VersionedInstruction, _, 4>(
+			&current,
+			|bytes, version| {
+				assert_eq!(bytes.as_ptr(), current_ptr);
+				assert_eq!(bytes, &current);
+				Ok(version)
+			},
+		);
+		assert_eq!(observed, Ok(1));
+
+		// Stale version converts into the cold stack workspace and preserves source version.
+		let stale = [7, 0, 42];
+		let migrated = __with_current_instruction_data::<VersionedInstruction, _, 4>(
+			&stale,
+			|bytes, version| {
+				assert_eq!(bytes, &[7, 1, 42, 99]);
+				Ok(version)
+			},
+		);
+		assert_eq!(migrated, Ok(0));
+
+		fn noop_handler(_: &[u8], _: u8) -> ProgramResult {
+			Ok(())
+		}
+		assert_eq!(noop_handler(&[], 0), Ok(()));
+
+		// Wrong discriminator, future version, invalid stale payload, and undersized
+		// workspaces all fail cleanly.
+		assert_eq!(
+			__with_current_instruction_data::<VersionedInstruction, (), 4>(
+				&[8, 1, 42, 99],
+				noop_handler,
+			),
+			Err(ProgramError::InvalidInstructionData)
+		);
+		assert_eq!(
+			__with_current_instruction_data::<VersionedInstruction, (), 4>(
+				&[7, 2, 42, 99],
+				noop_handler,
+			),
+			Err(PinaProgramError::InvalidMigrationVersion.into())
+		);
+		assert_eq!(
+			__with_current_instruction_data::<VersionedInstruction, (), 4>(
+				&[7, 1, 42, 13],
+				noop_handler,
+			),
+			Err(ProgramError::InvalidInstructionData)
+		);
+		assert_eq!(
+			__with_current_instruction_data::<VersionedInstruction, (), 4>(
+				&[7, 0, 42, 13],
+				noop_handler,
+			),
+			Err(ProgramError::InvalidInstructionData)
+		);
+		assert_eq!(
+			__with_current_instruction_data::<VersionedInstruction, (), 3>(&stale, noop_handler),
+			Err(PinaProgramError::MigrationWorkspaceExceeded.into())
+		);
+		assert_eq!(
+			__with_current_instruction_data::<SmallWorkingInstruction, (), 4>(&stale, noop_handler,),
+			Err(PinaProgramError::MigrationWorkspaceExceeded.into())
+		);
+		assert_eq!(
+			SmallWorkingInstruction::migrate_stale_instruction(&[], &mut []),
+			Ok(())
+		);
+		assert_eq!(
+			SmallWorkingInstruction::validate_current_instruction(&[]),
+			Ok(())
+		);
 	}
 
 	#[cfg(feature = "account-resize")]
