@@ -263,56 +263,126 @@ fi
 	}
 });
 
-test("generate-pina-clients.sh stops active Phase 1 children on SIGTERM", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pina-generate-clients-term-"));
-	try {
+test("generate-pina-clients.sh stops active Phase 1 children on SIGTERM and SIGINT", async () => {
+	for (
+		const [signal, expectedCode] of [
+			["SIGTERM", 143],
+			["SIGINT", 130],
+		] as const
+	) {
+		const root = mkdtempSync(
+			join(tmpdir(), `pina-generate-clients-${signal.toLowerCase()}-`),
+		);
+		let child: ReturnType<typeof spawn> | undefined;
 		const pidFile = join(root, "child.pid");
-		const { binDir } = createFakeToolchain(
-			root,
-			`#!/usr/bin/env bash
+		const stopChildTree = () => {
+			if (existsSync(pidFile)) {
+				const pids = readFileSync(pidFile, "utf8")
+					.trim()
+					.split("\n")
+					.map((line) => Number(line))
+					.filter((pid) => Number.isInteger(pid) && pid > 0);
+				for (const pid of pids) {
+					try {
+						process.kill(pid, "SIGKILL");
+					} catch {
+						// Already exited.
+					}
+				}
+			}
+			if (child && child.exitCode === null && child.signalCode === null) {
+				try {
+					child.kill("SIGKILL");
+				} catch {
+					// Already exited.
+				}
+			}
+		};
+
+		try {
+			const { binDir } = createFakeToolchain(
+				root,
+				`#!/usr/bin/env bash
 set -euo pipefail
 echo "$$" >> ${JSON.stringify(pidFile)}
 sleep 30
 `,
-		);
+			);
 
-		const child = spawn("bash", [SCRIPT_PATH], {
-			cwd: REPO_ROOT,
-			env: {
-				...process.env,
-				PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
-				PINA_GENERATE_JOBS: "2",
-			},
-			stdio: "pipe",
-		});
+			child = spawn("bash", [SCRIPT_PATH], {
+				cwd: REPO_ROOT,
+				env: {
+					...process.env,
+					PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+					PINA_GENERATE_JOBS: "2",
+				},
+				stdio: "pipe",
+			});
 
-		const deadline = Date.now() + 10_000;
-		while (!existsSync(pidFile) && Date.now() < deadline) {
-			await new Promise((r) => setTimeout(r, 50));
-		}
-		assert.ok(existsSync(pidFile), "expected Phase 1 worker to start");
-		child.kill("SIGTERM");
+			const exitPromise = new Promise<number | null>(
+				(resolveExit, rejectExit) => {
+					const timeout = setTimeout(() => {
+						rejectExit(
+							new Error(
+								`timed out waiting for script exit after ${signal}`,
+							),
+						);
+					}, 10_000);
+					child!.once("exit", (code) => {
+						clearTimeout(timeout);
+						resolveExit(code);
+					});
+				},
+			);
 
-		const exitCode = await new Promise<number | null>((resolveExit) => {
-			child.on("close", (code) => resolveExit(code));
-		});
-		assert.notEqual(exitCode, 0, "SIGTERM must exit non-zero");
-
-		const pids = readFileSync(pidFile, "utf8")
-			.trim()
-			.split("\n")
-			.map((line) => Number(line))
-			.filter((pid) => Number.isInteger(pid) && pid > 0);
-		for (const pid of pids) {
-			let alive = true;
-			try {
-				process.kill(pid, 0);
-			} catch {
-				alive = false;
+			const deadline = Date.now() + 10_000;
+			while (!existsSync(pidFile) && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 50));
 			}
-			assert.equal(alive, false, `worker PID ${pid} should have exited`);
+			assert.ok(
+				existsSync(pidFile),
+				`expected Phase 1 worker to start before ${signal}`,
+			);
+			child.kill(signal);
+
+			const exitCode = await exitPromise;
+			assert.equal(
+				exitCode,
+				expectedCode,
+				`${signal} must exit with status ${expectedCode}`,
+			);
+
+			const pids = readFileSync(pidFile, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => Number(line))
+				.filter((pid) => Number.isInteger(pid) && pid > 0);
+			assert.ok(pids.length > 0, "expected at least one recorded worker PID");
+			for (const pid of pids) {
+				let alive = true;
+				try {
+					process.kill(pid, 0);
+				} catch {
+					alive = false;
+				}
+				assert.equal(
+					alive,
+					false,
+					`worker PID ${pid} should have exited before parent exit on ${signal}`,
+				);
+			}
+		} finally {
+			stopChildTree();
+			if (child && child.exitCode === null && child.signalCode === null) {
+				await new Promise<void>((resolveExit) => {
+					const timeout = setTimeout(resolveExit, 2_000);
+					child!.once("exit", () => {
+						clearTimeout(timeout);
+						resolveExit();
+					});
+				});
+			}
+			rmSync(root, { force: true, recursive: true });
 		}
-	} finally {
-		rmSync(root, { force: true, recursive: true });
 	}
 });

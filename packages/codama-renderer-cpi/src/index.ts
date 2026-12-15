@@ -60,6 +60,9 @@ export function renderRootWithCommands(
 	commands: readonly (readonly [string, ...string[]])[],
 	options: Omit<RenderOptions, "pinaCommand"> = {},
 ): void {
+	if (commands.length === 0) {
+		throw new Error("At least one Pina CLI command is required.");
+	}
 	const tailArgs = [
 		"cpi",
 		"--stdin",

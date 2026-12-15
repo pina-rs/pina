@@ -1108,7 +1108,7 @@ fn generate_plan(plan: &GenerationPlan) -> Result<Vec<PathBuf>, CodamaError> {
 	create_output_dir(&plan.idls_dir)?;
 
 	for path in selected_output_dirs(plan) {
-		validate_render_target(path)?;
+		validate_render_container(path)?;
 	}
 
 	let mut idl_paths = Vec::with_capacity(plan.programs.len());
@@ -1874,6 +1874,14 @@ fn cpi_render_error(path: &Path, source: pina_cpi_renderer::RenderError) -> Coda
 }
 
 pub(crate) fn validate_render_target(path: &Path) -> Result<(), CodamaError> {
+	validate_render_target_with_depth(path, true)
+}
+
+fn validate_render_container(path: &Path) -> Result<(), CodamaError> {
+	validate_render_target_with_depth(path, false)
+}
+
+fn validate_render_target_with_depth(path: &Path, walk_children: bool) -> Result<(), CodamaError> {
 	let absolute = std::path::absolute(path).map_err(|source| create_dir_error(path, source))?;
 	let has_link = crate::path_security::has_untrusted_link_component(&absolute)
 		.map_err(|source| create_dir_error(path, source))?;
@@ -1892,10 +1900,14 @@ pub(crate) fn validate_render_target(path: &Path) -> Result<(), CodamaError> {
 		});
 	}
 
-	validate_existing_render_tree(path, &absolute)
+	validate_existing_render_tree(path, &absolute, walk_children)
 }
 
-fn validate_existing_render_tree(root: &Path, path: &Path) -> Result<(), CodamaError> {
+fn validate_existing_render_tree(
+	root: &Path,
+	path: &Path,
+	walk_children: bool,
+) -> Result<(), CodamaError> {
 	let metadata = match std::fs::symlink_metadata(path) {
 		Ok(metadata) => metadata,
 		Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1911,6 +1923,10 @@ fn validate_existing_render_tree(root: &Path, path: &Path) -> Result<(), CodamaE
 			path: root.to_path_buf(),
 			reason: "generation output targets must be directories".to_owned(),
 		});
+	}
+
+	if !walk_children {
+		return Ok(());
 	}
 
 	for entry in walkdir::WalkDir::new(path).follow_links(false).min_depth(1) {
@@ -3805,6 +3821,17 @@ mod tests {
 		let error = validate_render_target(&output)
 			.expect_err("a link inside the deletion boundary should be rejected");
 		assert!(error.to_string().contains("escape"));
+		assert!(
+			validate_render_container(&output).is_ok(),
+			"container validation must not walk sibling entries"
+		);
+
+		let blocking_file = temp_root.join("blocked");
+		std::fs::write(&blocking_file, b"file").expect("blocking file should write");
+		assert!(matches!(
+			validate_render_container(&blocking_file),
+			Err(CodamaError::UnsafeOutput { .. })
+		));
 	}
 
 	#[test]

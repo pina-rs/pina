@@ -187,7 +187,7 @@ export function measureCpiBufferMetrics(
 	};
 }
 
-function encodeBase58(input: Uint8Array): string {
+export function encodeBase58(input: Uint8Array): string {
 	const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 	let value = 0n;
 	for (const byte of input) {

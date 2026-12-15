@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+	encodeBase58,
 	measureCpiBufferMetrics,
 	measureJsBundleMetrics,
 	runJsBenchmarks,
@@ -14,6 +15,34 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SCRIPT_PATH = join(REPO_ROOT, "scripts/benchmark-js.ts");
+
+function decodeBase58(input: string): Uint8Array {
+	const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+	let value = 0n;
+	for (const char of input) {
+		const digit = alphabet.indexOf(char);
+		assert.notEqual(digit, -1, `unexpected base58 character: ${char}`);
+		value = value * 58n + BigInt(digit);
+	}
+	const bytes: number[] = [];
+	while (value > 0n) {
+		bytes.push(Number(value & 0xffn));
+		value >>= 8n;
+	}
+	bytes.reverse();
+	let leading = 0;
+	while (leading < input.length && input[leading] === "1") {
+		leading += 1;
+	}
+	return Uint8Array.from([...new Array<number>(leading).fill(0), ...bytes]);
+}
+
+test("encodeBase58 preserves leading zero bytes and round-trips", () => {
+	const payload = Uint8Array.from([0, 0, 1, 2, 3, 255]);
+	const encoded = encodeBase58(payload);
+	assert.ok(encoded.startsWith("11"), `expected leading 1s, got ${encoded}`);
+	assert.deepEqual(decodeBase58(encoded), payload);
+});
 
 test("generated JS clients stay tree-shaken, ESM sideEffects-free, and hoist batch decoders", () => {
 	const metrics = measureJsBundleMetrics();

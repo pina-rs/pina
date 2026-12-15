@@ -194,5 +194,8 @@ describe("renderVisitor", () => {
 			])
 		).toThrow("status 7: ordinary failure");
 		expect(() => readFileSync(join(markerOutput, "called"))).toThrow();
+		expect(() => renderRootWithCommands(root, markerOutput, [])).toThrow(
+			"At least one Pina CLI command is required.",
+		);
 	});
 });
