@@ -53,16 +53,15 @@ pub(crate) struct TypeIndex {
 
 impl TypeIndex {
 	pub(crate) fn new(defined_types: &[DefinedTypeNode]) -> Self {
+		let mut types = BTreeMap::new();
+		for defined in defined_types {
+			types.insert(
+				defined.name.as_ref().to_string(),
+				defined.r#type.as_ref().clone(),
+			);
+		}
 		Self {
-			types: defined_types
-				.iter()
-				.map(|defined| {
-					(
-						defined.name.as_ref().to_string(),
-						defined.r#type.as_ref().clone(),
-					)
-				})
-				.collect(),
+			types,
 			named: Vec::new(),
 		}
 	}
@@ -93,6 +92,28 @@ impl TypeIndex {
 		if !self.named.iter().any(|existing| existing == name) {
 			self.named.push(name.to_string());
 		}
+	}
+
+	/// Looks up Pina's compact instruction argument capacity marker, when present.
+	///
+	/// Pina records compact tail capacities as a defined type named
+	/// `pinaPodV1CompactCapacity_i{len}_{ix}_f{len}_{field}` (camel-cased)
+	/// wrapping `fixedSizeTypeNode(bytes, capacity)`.
+	pub(crate) fn instruction_capacity(&self, instruction: &str, argument: &str) -> Option<usize> {
+		let instruction = codama_nodes::CamelCaseString::new(instruction);
+		let argument = codama_nodes::CamelCaseString::new(argument);
+		let source = format!(
+			"pinaPodV1CompactCapacity_i{}_{}_f{}_{}",
+			instruction.len(),
+			instruction.as_ref(),
+			argument.len(),
+			argument.as_ref(),
+		);
+		let marker = codama_nodes::CamelCaseString::new(source);
+		let TypeNode::FixedSize(fixed) = self.types.get(marker.as_ref())? else {
+			return None;
+		};
+		matches!(fixed.r#type.as_ref(), TypeNode::Bytes(_)).then_some(fixed.size)
 	}
 
 	/// Resolves `r#type`, following `definedTypeLinkNode` aliases.
@@ -241,6 +262,22 @@ impl Encoded {
 /// Returns an error naming the unsupported node when the type has no
 /// instruction-data layout.
 pub(crate) fn plan(r#type: &TypeNode, types: &mut TypeIndex, context: &str) -> Result<Encoded> {
+	plan_with_capacity(r#type, types, None, context)
+}
+
+/// Plans the encoding of one argument with an optional schema capacity bound.
+///
+/// # Errors
+///
+/// Returns an error naming the unsupported node when the type has no
+/// instruction-data layout.
+#[inline(never)]
+pub(crate) fn plan_with_capacity(
+	r#type: &TypeNode,
+	types: &mut TypeIndex,
+	capacity: Option<usize>,
+	context: &str,
+) -> Result<Encoded> {
 	if let TypeNode::Link(link) = r#type {
 		let name = link.name.as_ref().to_string();
 		let declared = types.declared(&name).cloned().ok_or_else(|| {
@@ -260,7 +297,7 @@ pub(crate) fn plan(r#type: &TypeNode, types: &mut TypeIndex, context: &str) -> R
 			TypeNode::Struct(_) | TypeNode::Enum(_) => {
 				let terminal = types.terminal_name(&name);
 				types.register(&terminal);
-				let size = plan_resolved(&target, types, context)?;
+				let size = plan_resolved_with_capacity(&target, types, None, context)?;
 
 				// A generated type takes `<'a>` only when one of its fields
 				// borrows, so the use site has to name that lifetime.
@@ -277,15 +314,25 @@ pub(crate) fn plan(r#type: &TypeNode, types: &mut TypeIndex, context: &str) -> R
 					borrows: size.borrows,
 				});
 			}
-			other => return plan_resolved(&other, types, context),
+			other => return plan_resolved_with_capacity(&other, types, capacity, context),
 		}
 	}
 
-	plan_resolved(r#type, types, context)
+	plan_resolved_with_capacity(r#type, types, capacity, context)
 }
 
 /// Plans a type that is not a link.
 fn plan_resolved(r#type: &TypeNode, types: &mut TypeIndex, context: &str) -> Result<Encoded> {
+	plan_resolved_with_capacity(r#type, types, None, context)
+}
+
+#[inline(never)]
+fn plan_resolved_with_capacity(
+	r#type: &TypeNode,
+	types: &mut TypeIndex,
+	capacity: Option<usize>,
+	context: &str,
+) -> Result<Encoded> {
 	match r#type {
 		TypeNode::Number(number) => plan_number(number, context),
 		TypeNode::Boolean(_) => {
@@ -332,18 +379,18 @@ fn plan_resolved(r#type: &TypeNode, types: &mut TypeIndex, context: &str) -> Res
 		TypeNode::Array(array) => {
 			let count = array.count.clone();
 			let item = plan(&array.item, types, context)?;
-			plan_array(&count, &item, context)
+			plan_array(&count, &item, capacity, context)
 		}
 		TypeNode::Option(option) => {
 			let prefix = option.prefix.get_nested_type_node().clone();
-			let item = plan(&option.item, types, context)?;
+			let item = plan_with_capacity(&option.item, types, capacity, context)?;
 			plan_option(&prefix, &item, option.fixed, context)
 		}
 		TypeNode::SizePrefix(prefix) => {
 			let prefix_node = prefix.prefix.get_nested_type_node().clone();
 			let width = prefix_width(&prefix_node, context)?;
 			let inner = prefix.r#type.as_ref().clone();
-			plan_size_prefix(&inner, &prefix_node, width, types, context)
+			plan_size_prefix(&inner, &prefix_node, width, types, capacity, context)
 		}
 		// A relative offset shifts the cursor against the container's total size,
 		// which a compact account only knows at runtime. The value still has a
@@ -486,7 +533,12 @@ fn plan_fixed_size(
 	}
 }
 
-fn plan_array(count: &CountNode, item: &Encoded, context: &str) -> Result<Encoded> {
+fn plan_array(
+	count: &CountNode,
+	item: &Encoded,
+	capacity: Option<usize>,
+	context: &str,
+) -> Result<Encoded> {
 	match count {
 		CountNode::Fixed(count) => {
 			let Some(item_size) = item.fixed_size else {
@@ -518,7 +570,8 @@ fn plan_array(count: &CountNode, item: &Encoded, context: &str) -> Result<Encode
 		CountNode::Prefixed(count) => {
 			let width = prefix_width(count.prefix.get_nested_type_node(), context)?;
 			let prefix_type = integer_type_name(count.prefix.get_nested_type_node(), context)?;
-			let maximum = max_for_prefix(count.prefix.get_nested_type_node(), context)?;
+			let prefix_max = max_for_prefix(count.prefix.get_nested_type_node(), context)?;
+			let maximum = capacity.map_or(prefix_max, |cap| cap.min(prefix_max));
 			let item = item.clone().with_value("item");
 
 			Ok(Encoded {
@@ -662,6 +715,7 @@ fn plan_size_prefix(
 	prefix: &NumberTypeNode,
 	width: usize,
 	types: &mut TypeIndex,
+	capacity: Option<usize>,
 	context: &str,
 ) -> Result<Encoded> {
 	let resolved = types.resolve(inner, context)?;
@@ -671,12 +725,20 @@ fn plan_size_prefix(
 		TypeNode::String(StringTypeNode {
 			encoding: codama_nodes::BytesEncoding::Utf8,
 			..
-		}) => {
+		})
+		| TypeNode::Bytes(_) => {
+			let prefix_max = max_for_prefix_width(width);
+			let max = capacity.map_or(prefix_max, |cap| cap.min(prefix_max));
+			let (rust_type, binding) = if matches!(resolved, TypeNode::Bytes(_)) {
+				("&'argument [u8]", "let bytes: &[u8] = &self_value[..];")
+			} else {
+				("&'argument str", "let bytes = self_value.as_bytes();")
+			};
 			(
-				"&'argument str".to_string(),
-				max_for_prefix_width(width),
+				rust_type.to_string(),
+				max,
 				format!(
-					"let bytes = self_value.as_bytes();\nif bytes.len() > {max} {{\n\treturn \
+					"{binding}\nif bytes.len() > {max} {{\n\treturn \
 					 Err(ProgramError::InvalidInstructionData);\n}}\nif offset + {width} > \
 					 data.len() {{\n\treturn \
 					 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
@@ -684,8 +746,7 @@ fn plan_size_prefix(
 					 {prefix_type}).to_le_bytes());\noffset += {width};\nif offset + bytes.len() \
 					 > data.len() {{\n\treturn \
 					 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
-					 bytes.len()].copy_from_slice(bytes);\noffset += bytes.len();",
-					max = max_for_prefix_width(width)
+					 bytes.len()].copy_from_slice(bytes);\noffset += bytes.len();"
 				),
 			)
 		}
@@ -695,24 +756,6 @@ fn plan_size_prefix(
 				"stringTypeNode",
 				"only UTF-8 strings can be encoded as instruction arguments",
 			));
-		}
-		TypeNode::Bytes(_) => {
-			(
-				"&'argument [u8]".to_string(),
-				max_for_prefix_width(width),
-				format!(
-					"let bytes: &[u8] = &self_value[..];\nif bytes.len() > {max} {{\n\treturn \
-					 Err(ProgramError::InvalidInstructionData);\n}}\nif offset + {width} > \
-					 data.len() {{\n\treturn \
-					 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
-					 {width}].copy_from_slice(&(bytes.len() as \
-					 {prefix_type}).to_le_bytes());\noffset += {width};\nif offset + bytes.len() \
-					 > data.len() {{\n\treturn \
-					 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
-					 bytes.len()].copy_from_slice(bytes);\noffset += bytes.len();",
-					max = max_for_prefix_width(width)
-				),
-			)
 		}
 		TypeNode::Array(array) => {
 			let CountNode::Prefixed(count) = array.count.as_ref() else {
@@ -724,7 +767,8 @@ fn plan_size_prefix(
 			};
 			let count_width = prefix_width(count.prefix.get_nested_type_node(), context)?;
 			let count_type = integer_type_name(count.prefix.get_nested_type_node(), context)?;
-			let count_max = max_for_prefix(count.prefix.get_nested_type_node(), context)?;
+			let prefix_max = max_for_prefix(count.prefix.get_nested_type_node(), context)?;
+			let count_max = capacity.map_or(prefix_max, |cap| cap.min(prefix_max));
 			let item = plan(&array.item, types, context)?;
 			let Some(item_size) = item.fixed_size else {
 				return Err(unsupported(
@@ -2029,5 +2073,101 @@ mod tests {
 		let error = plan(&enumeration.into(), &mut types, "test")
 			.expect_err("variant omitted fields must still be rejected");
 		assert!(error.to_string().contains("length prefix"));
+	}
+
+	#[test]
+	fn instruction_capacity_bounds_variable_layouts() {
+		let mut types = index(&[
+			DefinedTypeNode::new(
+				"pinaPodV1CompactCapacityI8PostMemoF4Memo",
+				codama_nodes::FixedSizeTypeNode::new(BytesTypeNode {}, 128),
+			),
+			DefinedTypeNode::new(
+				"pinaPodV1CompactCapacityI8PostMemoF4Tags",
+				codama_nodes::FixedSizeTypeNode::new(BytesTypeNode {}, 16),
+			),
+			DefinedTypeNode::new(
+				"pinaPodV1CompactCapacityI8PostMemoF7Payload",
+				codama_nodes::FixedSizeTypeNode::new(BytesTypeNode {}, 64),
+			),
+			DefinedTypeNode::new(
+				"pinaPodV1CompactCapacityI8PostMemoF3Bad",
+				NumberTypeNode::le(NumberFormat::U8),
+			),
+			DefinedTypeNode::new(
+				"pinaPodV1CompactCapacityI8PostMemoF4Text",
+				codama_nodes::FixedSizeTypeNode::new(StringTypeNode::utf8(), 32),
+			),
+			DefinedTypeNode::new(
+				"payloadAlias",
+				codama_nodes::SizePrefixTypeNode::<TypeNode>::new(
+					BytesTypeNode {},
+					NumberTypeNode::le(NumberFormat::U16),
+				),
+			),
+		]);
+
+		assert_eq!(types.instruction_capacity("postMemo", "memo"), Some(128));
+		assert_eq!(types.instruction_capacity("postMemo", "tags"), Some(16));
+		assert_eq!(types.instruction_capacity("postMemo", "missing"), None);
+		assert_eq!(types.instruction_capacity("postMemo", "bad"), None);
+		assert_eq!(types.instruction_capacity("postMemo", "text"), None);
+
+		let string_node: TypeNode = codama_nodes::SizePrefixTypeNode::<TypeNode>::new(
+			StringTypeNode::utf8(),
+			NumberTypeNode::le(NumberFormat::U16),
+		)
+		.into();
+		let bounded_string = plan_with_capacity(&string_node, &mut types, Some(128), "test")
+			.expect("bounded string should plan");
+		assert_eq!(bounded_string.max_size, 130);
+		assert!(bounded_string.encode.contains("bytes.len() > 128"));
+
+		let clamped_string = plan_with_capacity(&string_node, &mut types, Some(100_000), "test")
+			.expect("clamped string should plan");
+		assert_eq!(clamped_string.max_size, 2 + u16::MAX as usize);
+
+		let bytes_node: TypeNode = codama_nodes::SizePrefixTypeNode::<TypeNode>::new(
+			BytesTypeNode {},
+			NumberTypeNode::le(NumberFormat::U16),
+		)
+		.into();
+		let bounded_bytes = plan_with_capacity(&bytes_node, &mut types, Some(64), "test")
+			.expect("bounded bytes should plan");
+		assert_eq!(bounded_bytes.max_size, 66);
+		assert!(bounded_bytes.encode.contains("bytes.len() > 64"));
+
+		let array_node: TypeNode = codama_nodes::ArrayTypeNode::prefixed(
+			NumberTypeNode::le(NumberFormat::U32),
+			NumberTypeNode::le(NumberFormat::U16),
+		)
+		.into();
+		let bounded_array = plan_with_capacity(&array_node, &mut types, Some(16), "test")
+			.expect("bounded array should plan");
+		assert_eq!(bounded_array.max_size, 2 + 16 * 4);
+		assert!(bounded_array.encode.contains("self_value.len() > 16"));
+
+		let sized_array: TypeNode = codama_nodes::SizePrefixTypeNode::<TypeNode>::new(
+			codama_nodes::ArrayTypeNode::prefixed(
+				NumberTypeNode::le(NumberFormat::U16),
+				NumberTypeNode::le(NumberFormat::U16),
+			),
+			NumberTypeNode::le(NumberFormat::U16),
+		)
+		.into();
+		let bounded_sized_array = plan_with_capacity(&sized_array, &mut types, Some(16), "test")
+			.expect("bounded size-prefixed array should plan");
+		assert_eq!(bounded_sized_array.max_size, 2 + 2 + 16 * 2);
+		assert!(bounded_sized_array.encode.contains("self_value.len() > 16"));
+
+		let option_bytes: TypeNode = codama_nodes::OptionTypeNode::new(bytes_node).into();
+		let bounded_option = plan_with_capacity(&option_bytes, &mut types, Some(64), "test")
+			.expect("bounded option should plan");
+		assert_eq!(bounded_option.max_size, 1 + 2 + 64);
+
+		let link_bytes: TypeNode = codama_nodes::DefinedTypeLinkNode::new("payloadAlias").into();
+		let bounded_link = plan_with_capacity(&link_bytes, &mut types, Some(64), "test")
+			.expect("bounded link should plan");
+		assert_eq!(bounded_link.max_size, 66);
 	}
 }

@@ -200,7 +200,10 @@ export async function fetchAllMaybeCounterState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeCounterState(maybeAccount));
+	const decoder = getCounterStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchCounterStateFromSeeds(

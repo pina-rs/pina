@@ -405,7 +405,18 @@ function publishTypescript(name) {
 	const manifest = join(destination, "package.json");
 	if (scaffold && !existsSync(manifest)) {
 		mkdirSync(destination, { recursive: true });
-		copyFileSync(join(staged, "package.json"), manifest);
+		const pkg = JSON.parse(readFileSync(join(staged, "package.json"), "utf8"));
+		pkg.type = "module";
+		pkg.sideEffects = false;
+		pkg.main = "./src/generated/index.ts";
+		pkg.exports = {
+			".": {
+				types: "./src/generated/index.ts",
+				default: "./src/generated/index.ts",
+			},
+			"./*": "./*",
+		};
+		writeFileSync(manifest, `${JSON.stringify(pkg, null, "\t")}\n`, "utf8");
 		record(destination, manifest);
 	}
 }
@@ -896,28 +907,25 @@ pub fn generate_project_clients(
 		outputs.insert(*language, absolute_path(&joined)?);
 	}
 	let client_target = |language: ClientLanguage| outputs[&language].clone();
-	let generation = project
-		.client_generation
-		.iter()
-		.map(|(language, configured)| {
-			if clients.contains(language)
-				&& options.mode.is_none()
-				&& configured.mode == GenerationMode::Overwrite
-			{
-				return Err(CodamaError::ConfiguredOverwrite {
-					language: language.as_str(),
-				});
-			}
+	let mut generation = BTreeMap::new();
+	for (language, configured) in &project.client_generation {
+		if clients.contains(language)
+			&& options.mode.is_none()
+			&& configured.mode == GenerationMode::Overwrite
+		{
+			return Err(CodamaError::ConfiguredOverwrite {
+				language: language.as_str(),
+			});
+		}
 
-			Ok((
-				*language,
-				GenerationSettings {
-					mode: options.mode.unwrap_or(configured.mode),
-					scaffold: options.scaffold.unwrap_or(configured.scaffold),
-				},
-			))
-		})
-		.collect::<Result<BTreeMap<_, _>, _>>()?;
+		generation.insert(
+			*language,
+			GenerationSettings {
+				mode: options.mode.unwrap_or(configured.mode),
+				scaffold: options.scaffold.unwrap_or(configured.scaffold),
+			},
+		);
+	}
 	let mut targets = Vec::with_capacity(clients.len());
 	for language in &clients {
 		targets.push(GeneratedClientTarget {
@@ -1100,7 +1108,7 @@ fn generate_plan(plan: &GenerationPlan) -> Result<Vec<PathBuf>, CodamaError> {
 	create_output_dir(&plan.idls_dir)?;
 
 	for path in selected_output_dirs(plan) {
-		validate_render_target(path)?;
+		validate_render_container(path)?;
 	}
 
 	let mut idl_paths = Vec::with_capacity(plan.programs.len());
@@ -1866,6 +1874,14 @@ fn cpi_render_error(path: &Path, source: pina_cpi_renderer::RenderError) -> Coda
 }
 
 pub(crate) fn validate_render_target(path: &Path) -> Result<(), CodamaError> {
+	validate_render_target_with_depth(path, true)
+}
+
+fn validate_render_container(path: &Path) -> Result<(), CodamaError> {
+	validate_render_target_with_depth(path, false)
+}
+
+fn validate_render_target_with_depth(path: &Path, walk_children: bool) -> Result<(), CodamaError> {
 	let absolute = std::path::absolute(path).map_err(|source| create_dir_error(path, source))?;
 	let has_link = crate::path_security::has_untrusted_link_component(&absolute)
 		.map_err(|source| create_dir_error(path, source))?;
@@ -1884,10 +1900,14 @@ pub(crate) fn validate_render_target(path: &Path) -> Result<(), CodamaError> {
 		});
 	}
 
-	validate_existing_render_tree(path, &absolute)
+	validate_existing_render_tree(path, &absolute, walk_children)
 }
 
-fn validate_existing_render_tree(root: &Path, path: &Path) -> Result<(), CodamaError> {
+fn validate_existing_render_tree(
+	root: &Path,
+	path: &Path,
+	walk_children: bool,
+) -> Result<(), CodamaError> {
 	let metadata = match std::fs::symlink_metadata(path) {
 		Ok(metadata) => metadata,
 		Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1903,6 +1923,10 @@ fn validate_existing_render_tree(root: &Path, path: &Path) -> Result<(), CodamaE
 			path: root.to_path_buf(),
 			reason: "generation output targets must be directories".to_owned(),
 		});
+	}
+
+	if !walk_children {
+		return Ok(());
 	}
 
 	for entry in walkdir::WalkDir::new(path).follow_links(false).min_depth(1) {
@@ -3797,6 +3821,17 @@ mod tests {
 		let error = validate_render_target(&output)
 			.expect_err("a link inside the deletion boundary should be rejected");
 		assert!(error.to_string().contains("escape"));
+		assert!(
+			validate_render_container(&output).is_ok(),
+			"container validation must not walk sibling entries"
+		);
+
+		let blocking_file = temp_root.join("blocked");
+		std::fs::write(&blocking_file, b"file").expect("blocking file should write");
+		assert!(matches!(
+			validate_render_container(&blocking_file),
+			Err(CodamaError::UnsafeOutput { .. })
+		));
 	}
 
 	#[test]

@@ -244,8 +244,9 @@ export async function fetchAllMaybeDisclosureRequest(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
+	const decoder = getDisclosureRequestDecoder();
 	return maybeAccounts.map((maybeAccount) =>
-		decodeDisclosureRequest(maybeAccount)
+		decodeAccount(maybeAccount, decoder)
 	);
 }
 

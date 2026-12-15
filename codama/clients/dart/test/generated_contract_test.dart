@@ -10,10 +10,13 @@ import 'package:pina_codama_clients/events_program.dart' as events_program;
 import 'package:pina_codama_clients/migrations_program.dart'
     as migrations_program;
 import 'package:pina_codama_clients/profile_program.dart';
+import 'package:pina_codama_clients/src/generated/compact_accounts_program/pina_pod_codecs.dart'
+    show getPinaPodBoundedStringDecoder, getPinaPodBoundedStringEncoder;
 import 'package:solana_kit_accounts/solana_kit_accounts.dart';
 import 'package:solana_kit_addresses/solana_kit_addresses.dart';
 import 'package:solana_kit_codecs_core/solana_kit_codecs_core.dart';
 import 'package:solana_kit_codecs_numbers/solana_kit_codecs_numbers.dart';
+import 'package:solana_kit_codecs_strings/solana_kit_codecs_strings.dart';
 import 'package:solana_kit_errors/solana_kit_errors.dart';
 import 'package:solana_kit_instructions/solana_kit_instructions.dart';
 import 'package:solana_kit_rpc_types/solana_kit_rpc_types.dart';
@@ -638,6 +641,83 @@ void main() {
         hasLength(1),
       );
       expect(events_program.parseEventsProgramEventsFromLogs([log]), isEmpty);
+    });
+  });
+
+  group('PinaPod bounded string Unicode byte length', () {
+    test('matches utf8.encode length for 2-byte, 3-byte, surrogate pairs, and lone surrogates', () {
+      final validSamples = <String>['a', 'piña', '€', '😀', 'é€😀'];
+      final loneSurrogates = <String>['\uD800', '\uDC00', '\uD800a', 'a\uD800'];
+      final baseEncoder = getUtf8Encoder();
+      final baseDecoder = getUtf8Decoder();
+
+      for (final sample in validSamples) {
+        final byteLen = utf8.encode(sample).length;
+        final exactEncoder = getPinaPodBoundedStringEncoder(
+          baseEncoder,
+          byteLen,
+        );
+        final tightEncoder = getPinaPodBoundedStringEncoder(
+          baseEncoder,
+          byteLen - 1,
+        );
+        final exactDecoder = getPinaPodBoundedStringDecoder(
+          baseDecoder,
+          byteLen,
+        );
+        final tightDecoder = getPinaPodBoundedStringDecoder(
+          baseDecoder,
+          byteLen - 1,
+        );
+
+        final encoded = exactEncoder.encode(sample);
+        expect(encoded.length, byteLen);
+        expect(
+          () => tightEncoder.encode(sample),
+          throwsA(_rangeErrorContaining('capacity')),
+        );
+        expect(exactDecoder.decode(encoded), sample);
+        expect(
+          () => tightDecoder.decode(encoded),
+          throwsA(_rangeErrorContaining('capacity')),
+        );
+      }
+
+      for (final sample in loneSurrogates) {
+        final byteLen = utf8.encode(sample).length;
+        final exactEncoder = getPinaPodBoundedStringEncoder(
+          baseEncoder,
+          byteLen,
+        );
+        final tightEncoder = getPinaPodBoundedStringEncoder(
+          baseEncoder,
+          byteLen - 1,
+        );
+        final rawDecoder = VariableSizeDecoder<String>(
+          read: (bytes, offset) => (sample, bytes.length),
+        );
+        final exactDecoder = getPinaPodBoundedStringDecoder(
+          rawDecoder,
+          byteLen,
+        );
+        final tightDecoder = getPinaPodBoundedStringDecoder(
+          rawDecoder,
+          byteLen - 1,
+        );
+
+        // At exact byteLen the capacity guard passes and delegates to the
+        // underlying UTF-8 encoder (which rejects lone surrogates).
+        expect(() => exactEncoder.encode(sample), throwsA(isA<SolanaError>()));
+        expect(
+          () => tightEncoder.encode(sample),
+          throwsA(_rangeErrorContaining('capacity')),
+        );
+        expect(exactDecoder.decode(Uint8List(0)), sample);
+        expect(
+          () => tightDecoder.decode(Uint8List(0)),
+          throwsA(_rangeErrorContaining('capacity')),
+        );
+      }
     });
   });
 }

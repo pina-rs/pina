@@ -281,7 +281,10 @@ export async function fetchAllMaybeProfileState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeProfileState(maybeAccount));
+	const decoder = getProfileStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchProfileStateFromSeeds(

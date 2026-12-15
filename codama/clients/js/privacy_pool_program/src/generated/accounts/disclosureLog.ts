@@ -187,7 +187,10 @@ export async function fetchAllMaybeDisclosureLog(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeDisclosureLog(maybeAccount));
+	const decoder = getDisclosureLogDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchDisclosureLogFromSeeds(

@@ -12,6 +12,14 @@ const int maxByteArgFileBytes = 1024 * 1024;
 const String _base58Alphabet =
     '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
+final Int8List _base58Lookup = () {
+  final table = Int8List(128)..fillRange(0, 128, -1);
+  for (var index = 0; index < _base58Alphabet.length; index++) {
+    table[_base58Alphabet.codeUnitAt(index)] = index;
+  }
+  return table;
+}();
+
 /// Decodes a CLI byte argument from `@<path>` (raw file bytes up to 1 MiB),
 /// `base64:<...>`, `hex:<...>`, `0x<...>`, or base58.
 Uint8List parseBytesArg(String flag, String value) {
@@ -36,24 +44,64 @@ Uint8List parseBytesArg(String flag, String value) {
 
 /// Decodes a base58-encoded byte slice.
 Uint8List parseBase58Bytes(String flag, String value) {
-  var num = BigInt.zero;
-  for (var index = 0; index < value.length; index++) {
-    final digit = _base58Alphabet.indexOf(value[index]);
-    if (digit < 0) {
-      throw FormatException('$flag must be valid base58');
-    }
-    num = num * BigInt.from(58) + BigInt.from(digit);
-  }
-  final bytes = <int>[];
-  while (num > BigInt.zero) {
-    bytes.insert(0, (num % BigInt.from(256)).toInt());
-    num ~/= BigInt.from(256);
+  if (value.isEmpty) {
+    return Uint8List(0);
   }
   var leading = 0;
-  while (leading < value.length && value[leading] == '1') {
+  while (leading < value.length && value.codeUnitAt(leading) == 49) {
     leading++;
   }
-  return Uint8List.fromList([...List<int>.filled(leading, 0), ...bytes]);
+  final remaining = value.length - leading;
+  if (remaining == 0) {
+    return Uint8List(leading);
+  }
+  final byteSize = (remaining * 733) ~/ 1000 + 1;
+  final wordSize = (byteSize + 3) >> 2;
+  final words = Uint32List(wordSize);
+  var wordLen = 0;
+  var index = leading;
+  while (index < value.length) {
+    var mul = 1;
+    var chunk = 0;
+    final end = index + 3 < value.length ? index + 3 : value.length;
+    for (; index < end; index++) {
+      final code = value.codeUnitAt(index);
+      final digit = code < 128 ? _base58Lookup[code] : -1;
+      if (digit < 0) {
+        throw FormatException('$flag must be valid base58');
+      }
+      mul *= 58;
+      chunk = chunk * 58 + digit;
+    }
+    var carry = chunk;
+    var cursor = 0;
+    for (
+      var pos = wordSize - 1;
+      (carry != 0 || cursor < wordLen) && pos >= 0;
+      pos--, cursor++
+    ) {
+      final acc = words[pos] * mul + carry;
+      words[pos] = acc & 0xffffffff;
+      carry = acc >> 32;
+    }
+    wordLen = cursor;
+  }
+  final bytes = Uint8List(wordSize * 4);
+  for (var pos = 0; pos < wordSize; pos++) {
+    final word = words[pos];
+    final base = pos * 4;
+    bytes[base] = (word >> 24) & 0xff;
+    bytes[base + 1] = (word >> 16) & 0xff;
+    bytes[base + 2] = (word >> 8) & 0xff;
+    bytes[base + 3] = word & 0xff;
+  }
+  var first = (wordSize - wordLen) * 4;
+  while (first < bytes.length && bytes[first] == 0) {
+    first++;
+  }
+  final out = Uint8List(leading + (bytes.length - first));
+  out.setRange(leading, out.length, bytes, first);
+  return out;
 }
 
 String _expandHome(String path) {

@@ -168,7 +168,10 @@ export async function fetchAllMaybeStoreState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeStoreState(maybeAccount));
+	const decoder = getStoreStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchStoreStateFromSeeds(

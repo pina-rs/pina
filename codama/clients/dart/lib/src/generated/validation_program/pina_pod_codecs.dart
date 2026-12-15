@@ -52,6 +52,14 @@ final class PinaPodOptionLayout extends PinaPodFixedLayout {
 
   @override
   void validate(Uint8List bytes, int offset) {
+    if (prefixBytes <= 4) {
+      final tag = _readPinaPodUnsignedInt(bytes, offset, prefixBytes);
+      if (tag != 0 && tag != 1) {
+        throw FormatException('invalid PinaPod option tag: $tag');
+      }
+      if (tag == 1) item?.validate(bytes, offset + prefixBytes);
+      return;
+    }
     final tag = _readPinaPodUnsigned(bytes, offset, prefixBytes);
     if (tag != BigInt.zero && tag != BigInt.one) {
       throw FormatException('invalid PinaPod option tag: $tag');
@@ -76,7 +84,11 @@ final class PinaPodStringLayout extends PinaPodFixedLayout {
       'string',
     );
     utf8.decode(
-      bytes.sublist(offset + prefixBytes, offset + prefixBytes + length),
+      Uint8List.sublistView(
+        bytes,
+        offset + prefixBytes,
+        offset + prefixBytes + length,
+      ),
       allowMalformed: false,
     );
   }
@@ -113,7 +125,18 @@ final class PinaPodVecLayout extends PinaPodFixedLayout {
   }
 }
 
+int _readPinaPodUnsignedInt(Uint8List bytes, int offset, int width) {
+  var value = 0;
+  for (var index = 0; index < width; index++) {
+    value |= bytes[offset + index] << (index * 8);
+  }
+  return value;
+}
+
 BigInt _readPinaPodUnsigned(Uint8List bytes, int offset, int width) {
+  if (width <= 4) {
+    return BigInt.from(_readPinaPodUnsignedInt(bytes, offset, width));
+  }
   var value = BigInt.zero;
   for (var index = 0; index < width; index++) {
     value |= BigInt.from(bytes[offset + index]) << (index * 8);
@@ -128,11 +151,41 @@ int _readPinaPodLength(
   int capacity,
   String kind,
 ) {
+  if (width <= 4) {
+    final value = _readPinaPodUnsignedInt(bytes, offset, width);
+    if (value > capacity) {
+      _pinaPodCapacityError(kind, value, capacity);
+    }
+    return value;
+  }
   final value = _readPinaPodUnsigned(bytes, offset, width);
   if (value > BigInt.from(capacity)) {
     _pinaPodCapacityError(kind, value, capacity);
   }
   return value.toInt();
+}
+
+int _utf8ByteLength(String value) {
+  var length = 0;
+  for (var index = 0; index < value.length; index++) {
+    final unit = value.codeUnitAt(index);
+    if (unit < 0x80) {
+      length += 1;
+    } else if (unit < 0x800) {
+      length += 2;
+    } else if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < value.length) {
+      final next = value.codeUnitAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        length += 4;
+        index += 1;
+      } else {
+        length += 3;
+      }
+    } else {
+      length += 3;
+    }
+  }
+  return length;
 }
 
 Encoder<Uint8List> getPinaPodFixedBytesEncoder(
@@ -192,17 +245,21 @@ Decoder<List<T>> getPinaPodBoundedArrayDecoder<T, TCount>(
 
 Decoder<T> getPinaPodBoundedCountDecoder<T>(Decoder<T> decoder, int capacity) =>
     transformDecoder<T, T>(decoder, (value, _, _) {
-      final count = switch (value) {
-        final int value => BigInt.from(value),
-        final BigInt value => value,
-        _ => throw ArgumentError.value(
-          value,
-          'value',
-          'expected an integer count',
-        ),
-      };
-      if (count > BigInt.from(capacity)) {
-        _pinaPodCapacityError('collection', count, capacity);
+      switch (value) {
+        case final int count:
+          if (count > capacity) {
+            _pinaPodCapacityError('collection', count, capacity);
+          }
+        case final BigInt count:
+          if (count > BigInt.from(capacity)) {
+            _pinaPodCapacityError('collection', count, capacity);
+          }
+        default:
+          throw ArgumentError.value(
+            value,
+            'value',
+            'expected an integer count',
+          );
       }
       return value;
     });
@@ -242,7 +299,7 @@ Encoder<String> getPinaPodBoundedStringEncoder(
   Encoder<String> encoder,
   int capacity,
 ) => transformEncoder<String, String>(encoder, (value) {
-  final length = utf8.encode(value).length;
+  final length = _utf8ByteLength(value);
   if (length > capacity) {
     _pinaPodCapacityError('string', length, capacity);
   }
@@ -253,7 +310,7 @@ Decoder<String> getPinaPodBoundedStringDecoder(
   Decoder<String> decoder,
   int capacity,
 ) => transformDecoder<String, String>(decoder, (value, _, _) {
-  final length = utf8.encode(value).length;
+  final length = _utf8ByteLength(value);
   if (length > capacity) {
     _pinaPodCapacityError('string', length, capacity);
   }

@@ -236,7 +236,10 @@ export async function fetchAllMaybeCompactState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeCompactState(maybeAccount));
+	const decoder = getCompactStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 /** The account schema version this client was generated from. */

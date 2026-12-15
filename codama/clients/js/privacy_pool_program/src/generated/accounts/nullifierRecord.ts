@@ -174,8 +174,9 @@ export async function fetchAllMaybeNullifierRecord(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
+	const decoder = getNullifierRecordDecoder();
 	return maybeAccounts.map((maybeAccount) =>
-		decodeNullifierRecord(maybeAccount)
+		decodeAccount(maybeAccount, decoder)
 	);
 }
 

@@ -19,6 +19,27 @@ void main() {
           .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
           .join();
       final b64 = base64Encode(payload);
+      const alphabet =
+          '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+      String encodeBase58(Uint8List input) {
+        var value = BigInt.zero;
+        for (final byte in input) {
+          value = (value << 8) + BigInt.from(byte);
+        }
+        final digits = <String>[];
+        final base = BigInt.from(58);
+        while (value > BigInt.zero) {
+          digits.add(alphabet[(value % base).toInt()]);
+          value ~/= base;
+        }
+        var leading = 0;
+        while (leading < input.length && input[leading] == 0) {
+          leading++;
+        }
+        return '${'1' * leading}${digits.reversed.join()}';
+      }
+
+      final b58 = encodeBase58(payload);
 
       expect(parseBytesArg('--sig', 'hex:$hex'), payload);
       expect(parseBytesArg('--sig', '0x$hex'), payload);
@@ -28,11 +49,13 @@ void main() {
       expect(parseBytesArg('--sig', 'base64:Zg=='), utf8.encode('f'));
       expect(parseBytesArg('--sig', 'base64:Zm8='), utf8.encode('fo'));
       expect(parseBytesArg('--sig', 'base64:Zm9v'), utf8.encode('foo'));
+      expect(parseBytesArg('--sig', ''), isEmpty);
       expect(parseBytesArg('--sig', '11'), Uint8List.fromList([0, 0]));
       expect(
         parseBytesArg('--sig', '2NEpo7TZRRrLZSi2U'),
         utf8.encode('Hello World!'),
       );
+      expect(parseBytesArg('--sig', b58), payload);
 
       final tempDir = Directory.systemTemp.createTempSync('pina_cli_bytes_');
       try {

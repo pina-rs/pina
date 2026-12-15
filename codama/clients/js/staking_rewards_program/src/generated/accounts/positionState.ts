@@ -191,7 +191,10 @@ export async function fetchAllMaybePositionState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodePositionState(maybeAccount));
+	const decoder = getPositionStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchPositionStateFromSeeds(

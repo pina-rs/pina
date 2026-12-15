@@ -187,7 +187,10 @@ export async function fetchAllMaybeProgramConfig(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeProgramConfig(maybeAccount));
+	const decoder = getProgramConfigDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchProgramConfigFromSeeds(

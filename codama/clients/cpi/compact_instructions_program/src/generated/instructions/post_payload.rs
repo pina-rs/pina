@@ -57,7 +57,7 @@ pub struct PostPayloadIx<'argument> {
 impl<'argument> PostPayloadIx<'argument> {
 	/// Number of bytes in the encoded instruction, including its discriminator.
 	/// Largest encoded instruction length, including its discriminator.
-	pub const MAX_DATA_LEN: usize = 65546;
+	pub const MAX_DATA_LEN: usize = 1035;
 
 	/// Encodes the discriminator and arguments into `buffer`, returning the bytes written.
 	///
@@ -78,7 +78,7 @@ impl<'argument> PostPayloadIx<'argument> {
 		data[offset..offset + 8].copy_from_slice(&self.expected_revision.to_le_bytes());
 		offset += 8;
 		let bytes: &[u8] = &(&self.payload)[..];
-		if bytes.len() > 65535 {
+		if bytes.len() > 1024 {
 			return Err(ProgramError::InvalidInstructionData);
 		}
 		if offset + 2 > data.len() {

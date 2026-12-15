@@ -141,6 +141,25 @@ describe("renderTypeScript", () => {
 		);
 		const hex = Buffer.from(payload).toString("hex");
 		const b64 = Buffer.from(payload).toString("base64");
+		const base58Alphabet =
+			"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+		const encodeBase58 = (input: Uint8Array): string => {
+			let value = 0n;
+			for (const byte of input) {
+				value = value * 256n + BigInt(byte);
+			}
+			let encoded = "";
+			while (value > 0n) {
+				encoded = base58Alphabet[Number(value % 58n)]! + encoded;
+				value /= 58n;
+			}
+			let leading = 0;
+			while (leading < input.length && input[leading] === 0) {
+				leading += 1;
+			}
+			return "1".repeat(leading) + encoded;
+		};
+		const b58 = encodeBase58(payload);
 		const filePath = join(tempRoot, "sig.bin");
 		writeFileSync(filePath, payload);
 
@@ -149,15 +168,26 @@ describe("renderTypeScript", () => {
 		expect(module.decodeBytesArg("--sig", "base64:")).toEqual(
 			new Uint8Array(0),
 		);
+		expect(module.decodeBytesArg("--sig", "base64:Zg==")).toEqual(
+			new TextEncoder().encode("f"),
+		);
+		expect(module.decodeBytesArg("--sig", "base64:Zm8=")).toEqual(
+			new TextEncoder().encode("fo"),
+		);
+		expect(module.decodeBytesArg("--sig", "base64:Zm9v")).toEqual(
+			new TextEncoder().encode("foo"),
+		);
 		expect(module.decodeBytesArg("--sig", `hex:${hex}`)).toEqual(payload);
 		expect(module.decodeBytesArg("--sig", `0x${hex}`)).toEqual(payload);
 		expect(module.decodeBytesArg("--sig", "hex:")).toEqual(new Uint8Array(0));
+		expect(module.decodeBytesArg("--sig", "")).toEqual(new Uint8Array(0));
 		expect(module.decodeBytesArg("--sig", "11")).toEqual(
 			new Uint8Array([0, 0]),
 		);
 		expect(module.decodeBytesArg("--sig", "2NEpo7TZRRrLZSi2U")).toEqual(
 			new TextEncoder().encode("Hello World!"),
 		);
+		expect(module.decodeBytesArg("--sig", b58)).toEqual(payload);
 
 		const oversizedPath = join(tempRoot, "big.bin");
 		writeFileSync(
@@ -176,6 +206,7 @@ describe("renderTypeScript", () => {
 				"base64:Zh==",
 				"base64:Zm9=",
 				"0OIl",
+				"11\u00e9",
 			]
 		) {
 			expect(() => module.decodeBytesArg("--sig", bad), bad).toThrow();

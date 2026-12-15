@@ -170,7 +170,10 @@ export async function fetchAllMaybeOracleState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeOracleState(maybeAccount));
+	const decoder = getOracleStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 /** The account schema version this client was generated from. */

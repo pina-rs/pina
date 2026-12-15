@@ -179,7 +179,10 @@ export async function fetchAllMaybeTodoState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeTodoState(maybeAccount));
+	const decoder = getTodoStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchTodoStateFromSeeds(

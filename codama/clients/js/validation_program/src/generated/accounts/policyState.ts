@@ -177,7 +177,10 @@ export async function fetchAllMaybePolicyState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodePolicyState(maybeAccount));
+	const decoder = getPolicyStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchPolicyStateFromSeeds(

@@ -4,7 +4,16 @@
 	"description": "",
 	"keywords": [],
 	"author": "",
-	"main": "src/index.ts",
+	"sideEffects": false,
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./src/generated/index.ts",
+			"default": "./src/generated/index.ts"
+		},
+		"./*": "./*"
+	},
+	"main": "./src/generated/index.ts",
 	"files": [
 		"./dist/src",
 		"./dist/types",

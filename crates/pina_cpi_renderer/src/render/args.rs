@@ -52,6 +52,7 @@ impl RenderedArgument {
 		name: &str,
 		argument_type: &TypeNode,
 		types: &mut super::wire::TypeIndex,
+		capacity: Option<usize>,
 		context: &str,
 	) -> Result<Self> {
 		// The terse renderer covers the common fixed-layout cases; anything it
@@ -59,7 +60,7 @@ impl RenderedArgument {
 		if let Ok(argument) = render_argument(name, argument_type, context) {
 			return Ok(argument);
 		}
-		let planned = super::wire::plan(argument_type, types, context)?;
+		let planned = super::wire::plan_with_capacity(argument_type, types, capacity, context)?;
 		// The layout planner can position a value relative to its container's
 		// total size, which only exists inside a struct; as an instruction
 		// argument there is no container, and the planner would emit a
@@ -574,6 +575,7 @@ mod tests {
 			"amount",
 			&offset,
 			&mut super::super::wire::TypeIndex::default(),
+			None,
 			"test",
 		)
 		.err()

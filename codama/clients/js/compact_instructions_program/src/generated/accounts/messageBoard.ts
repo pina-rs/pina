@@ -267,7 +267,10 @@ export async function fetchAllMaybeMessageBoard(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeMessageBoard(maybeAccount));
+	const decoder = getMessageBoardDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchMessageBoardFromSeeds(

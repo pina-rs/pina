@@ -199,7 +199,10 @@ export async function fetchAllMaybeMerkleTree(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeMerkleTree(maybeAccount));
+	const decoder = getMerkleTreeDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchMerkleTreeFromSeeds(
