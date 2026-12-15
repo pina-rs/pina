@@ -666,7 +666,7 @@ pub(crate) fn declared_release_profile(project: &Project) -> DeclaredReleaseProf
 	);
 	let Some(release) = std::fs::read_to_string(manifest_path)
 		.ok()
-		.and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+		.and_then(|text| crate::parse_toml_value(&text).ok())
 		.and_then(|manifest| manifest.get("profile")?.get("release").cloned())
 	else {
 		return DeclaredReleaseProfile::default();

@@ -64,8 +64,10 @@ pub use prompt::MigrationAnswers;
 use prompt::PromptIo;
 use scan::CurrentContract;
 use scan::CurrentOptOut;
+use scan::CurrentProgram;
 use scan::next_migration_version;
 use scan::scan_current_contracts;
+use scan::scan_current_contracts_from_parsed;
 use scan::validate_program_configuration;
 use serde::Serialize;
 use storage::acquire_migration_lock;
@@ -476,7 +478,7 @@ fn change_version_type(
 fn rebind_unpublished_history(
 	manifest: &mut MigrationManifest,
 	ledger: &PublicationLedger,
-	current: &scan::CurrentProgram,
+	current: &CurrentProgram,
 ) -> Option<String> {
 	let unpublished = ledger.receipts.is_empty()
 		&& ledger.pending.is_none()
@@ -1087,14 +1089,22 @@ pub(crate) fn check_project_migrations(
 fn check_project_migrations_with_manifest(
 	project: &Project,
 ) -> Result<(Vec<MigrationStatus>, Option<MigrationManifest>), MigrationError> {
-	let manifest_path = project.program_dir.join(MANIFEST_PATH);
-	let manifest = load_manifest(&manifest_path)?;
+	let manifest = load_program_manifest(&project.program_dir)?;
 	// Verification follows the recorded policy because that is what macros
 	// expanded against; without a manifest there is no policy at all.
 	let auto = manifest
 		.as_ref()
 		.map_or_else(MigrationAuto::none, |manifest| manifest.auto.clone());
 	let current = scan_current_contracts(project, &auto)?;
+	check_program_migrations_with_manifest(&project.program_dir, manifest, current)
+}
+
+#[inline(never)]
+fn check_program_migrations_with_manifest(
+	program_dir: &Path,
+	manifest: Option<MigrationManifest>,
+	current: CurrentProgram,
+) -> Result<(Vec<MigrationStatus>, Option<MigrationManifest>), MigrationError> {
 	if current.contracts.is_empty() && manifest.is_none() {
 		return Ok((Vec::new(), None));
 	}
@@ -1105,12 +1115,13 @@ fn check_project_migrations_with_manifest(
 			name: first.rust_name.clone(),
 		}
 	})?;
+	let auto = manifest.auto.clone();
 	reject_opt_outs(&manifest, &current.opt_outs)?;
-	let publication_path = project.program_dir.join(PUBLICATIONS_PATH);
+	let publication_path = program_dir.join(PUBLICATIONS_PATH);
 	let ledger = load_publication_ledger_for_manifest(&publication_path, &manifest)?;
 	validate_program_configuration(&current.program_id, &manifest)?;
 	if !manifest.auto.is_empty() {
-		verify_build_script(&project.program_dir)?;
+		verify_build_script(program_dir)?;
 	}
 	manifest
 		.validate()
@@ -1147,7 +1158,7 @@ fn check_project_migrations_with_manifest(
 				version: latest_version,
 			});
 		}
-		verify_transition_files(project, &ledger, &key, history)?;
+		verify_transition_files(program_dir, &ledger, &key, history)?;
 		statuses.push(MigrationStatus {
 			identity: key.clone(),
 			kind: source.identity.kind.to_string(),
@@ -1215,13 +1226,20 @@ pub fn migration_status_report(start: &Path) -> Result<MigrationStatusReport, Mi
 	})
 }
 
+/// Load a program's checked-in migration manifest, if present.
+pub(crate) fn load_program_manifest(
+	program_dir: &Path,
+) -> Result<Option<MigrationManifest>, MigrationError> {
+	load_manifest(&program_dir.join(MANIFEST_PATH))
+}
+
 /// Read the recorded auto policy without running compatibility checks.
 ///
 /// IDL extraction needs the policy before it can assemble the IR, and the full
 /// migration check runs afterwards. An unreadable or invalid manifest returns
 /// no policy here; the check that follows reports the real failure.
 pub(crate) fn manifest_auto_policy(program_dir: &Path) -> MigrationAuto {
-	load_manifest(&program_dir.join(MANIFEST_PATH))
+	load_program_manifest(program_dir)
 		.ok()
 		.flatten()
 		.map_or_else(MigrationAuto::none, |manifest| manifest.auto)
@@ -1230,23 +1248,19 @@ pub(crate) fn manifest_auto_policy(program_dir: &Path) -> MigrationAuto {
 /// The checked-in manifest's version-envelope width, read as tolerantly as
 /// [`manifest_auto_policy`]: callers use it only to present account bytes.
 pub(crate) fn manifest_version_type(program_dir: &Path) -> Option<MigrationVersionType> {
-	load_manifest(&program_dir.join(MANIFEST_PATH))
+	load_program_manifest(program_dir)
 		.ok()
 		.flatten()
 		.map(|manifest| manifest.version_type)
 }
 
-/// Verify history and return only the current constants needed by IDL codegen.
-pub(crate) fn idl_migration_metadata(
-	start: &Path,
-) -> Result<Option<IdlMigrationMetadata>, MigrationError> {
-	let project = Project::discover(start)?;
-	let (statuses, manifest) = check_project_migrations_with_manifest(&project)?;
-	let Some(manifest) = manifest.filter(|_| !statuses.is_empty()) else {
-		return Ok(None);
-	};
+fn build_idl_migration_metadata(
+	statuses: Vec<MigrationStatus>,
+	manifest: Option<MigrationManifest>,
+) -> Option<IdlMigrationMetadata> {
+	let manifest = manifest.filter(|_| !statuses.is_empty())?;
 
-	Ok(Some(IdlMigrationMetadata {
+	Some(IdlMigrationMetadata {
 		version_type: manifest.version_type,
 		current_versions: statuses
 			.into_iter()
@@ -1266,7 +1280,34 @@ pub(crate) fn idl_migration_metadata(
 				(key, schemas)
 			})
 			.collect(),
-	}))
+	})
+}
+
+/// Verify history and return only the current constants needed by IDL codegen
+/// using already-parsed program IR and source syntax trees.
+pub(crate) fn idl_migration_metadata_from_parsed(
+	program_dir: &Path,
+	manifest: Option<MigrationManifest>,
+	ir: &crate::ir::ProgramIr,
+	files: &[crate::parse::module_resolver::ResolvedFile],
+) -> Result<Option<IdlMigrationMetadata>, MigrationError> {
+	let auto = manifest
+		.as_ref()
+		.map_or_else(MigrationAuto::none, |manifest| manifest.auto.clone());
+	let current = scan_current_contracts_from_parsed(ir, files, &auto)?;
+	let (statuses, manifest) =
+		check_program_migrations_with_manifest(program_dir, manifest, current)?;
+	Ok(build_idl_migration_metadata(statuses, manifest))
+}
+
+/// Verify history and return only the current constants needed by IDL codegen.
+#[cfg(test)]
+pub(crate) fn idl_migration_metadata(
+	start: &Path,
+) -> Result<Option<IdlMigrationMetadata>, MigrationError> {
+	let project = Project::discover(start)?;
+	let (statuses, manifest) = check_project_migrations_with_manifest(&project)?;
+	Ok(build_idl_migration_metadata(statuses, manifest))
 }
 
 /// Machine-actionable failure envelope printed when a migration command

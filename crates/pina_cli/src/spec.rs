@@ -224,13 +224,22 @@ pub enum SpecError {
 pub fn spec_project(start: &Path) -> Result<ProgramSpec, SpecError> {
 	let project = Project::discover(start)?;
 	let allow = project.locks_config()?.allow;
-	let ir = crate::parse_program_ir(&project.program_dir, None)?;
-	let migration_width = crate::migrations::idl_migration_metadata(&project.program_dir)
+	let parsed = crate::parse_program_with_manifest(&project.program_dir, None)?;
+	let migration_width = parsed
+		.manifest
+		.and_then(|manifest| {
+			crate::migrations::idl_migration_metadata_from_parsed(
+				&project.program_dir,
+				manifest,
+				&parsed.ir,
+				&parsed.files,
+			)
+		})
 		.map_err(|error| IdlError::Other(error.to_string()))?
 		.map_or(0, |meta| meta.version_type.bytes());
-	let locks = crate::locks::analyze(&ir, &allow)?;
+	let locks = crate::locks::analyze(&parsed.ir, &allow)?;
 
-	Ok(build_spec(&ir, &locks, migration_width))
+	Ok(build_spec(&parsed.ir, &locks, migration_width))
 }
 
 /// Build a [`ProgramSpec`] from parsed program IR, its lock report, and the

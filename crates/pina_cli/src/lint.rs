@@ -140,7 +140,7 @@ pub fn lint_project(options: &LintOptions) -> Result<LintOutput, LintError> {
 		command.env(name, &value);
 		command.args([
 			"--config".to_owned(),
-			format!("env.{name}.value={}", toml::Value::String(value)),
+			format!("env.{name}.value={}", crate::format_toml_string(&value)),
 			"--config".to_owned(),
 			format!("env.{name}.force=true"),
 			"--config".to_owned(),

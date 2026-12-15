@@ -87,7 +87,7 @@ fn is_instruction_handler(cx: &LateContext<'_>, def_id: rustc_hir::def_id::Local
 }
 
 fn is_bytemuck_cast(cx: &LateContext<'_>, definition: rustc_hir::def_id::DefId) -> bool {
-	let def_path = cx.tcx.def_path_str(definition);
+	let def_path = shared::cached_def_path_str(cx, definition);
 	let method = def_path.rsplit("::").next().unwrap_or(&def_path);
 
 	cx.tcx.crate_name(definition.krate).as_str() == "bytemuck" && TARGET_METHODS.contains(&method)
@@ -182,7 +182,7 @@ impl<'tcx> LateLintPass<'tcx> for RequireTypeAssertBeforeZeroCopyCast {
 		_: rustc_span::Span,
 		def_id: rustc_hir::def_id::LocalDefId,
 	) {
-		let def_path = cx.tcx.def_path_str(def_id.to_def_id());
+		let def_path = shared::cached_def_path_str(cx, def_id.to_def_id());
 		if shared::should_skip_def_path(&def_path) || !is_instruction_handler(cx, def_id) {
 			return;
 		}

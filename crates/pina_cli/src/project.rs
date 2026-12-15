@@ -478,6 +478,14 @@ impl Project {
 	/// Returns an error when the start path cannot be inspected, configuration
 	/// is invalid, or Cargo workspace discovery cannot identify one package.
 	pub fn discover(start: &Path) -> Result<Self, ProjectError> {
+		Self::discover_with_workspace_root(start).map(|(project, _)| project)
+	}
+
+	/// Discover a Pina project together with its Cargo workspace root in one
+	/// pass so callers do not re-read `Cargo.toml` via [`Self::workspace_root`].
+	pub(crate) fn discover_with_workspace_root(
+		start: &Path,
+	) -> Result<(Self, PathBuf), ProjectError> {
 		let start = normalize_start(start)?;
 
 		if let Some(config_path) = find_ancestor_config(&start) {
@@ -519,7 +527,7 @@ impl Project {
 		Ok(read_project_config(&config_path)?.verify)
 	}
 
-	fn from_config(config_path: &Path) -> Result<Self, ProjectError> {
+	fn from_config(config_path: &Path) -> Result<(Self, PathBuf), ProjectError> {
 		let root = config_path
 			.parent()
 			.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -591,32 +599,36 @@ impl Project {
 			.resolved_generation(&templates, &clients_dir)?;
 		let lint_levels = resolve_lint_levels(config.lints.0)?;
 
-		Ok(Self {
-			program_dir,
-			package_name,
-			library_name,
-			library_source,
-			library_crate_types,
-			idl_dir,
-			target_dir,
-			clients_dir,
-			clients: config.clients.languages,
-			client_generation,
-			migration_answers: config.migrations.answers,
-			lint_levels,
-			sbpf_linker: config.project.sbpf_linker,
-			root,
-		})
+		Ok((
+			Self {
+				program_dir,
+				package_name,
+				library_name,
+				library_source,
+				library_crate_types,
+				idl_dir,
+				target_dir,
+				clients_dir,
+				clients: config.clients.languages,
+				client_generation,
+				migration_answers: config.migrations.answers,
+				lint_levels,
+				sbpf_linker: config.project.sbpf_linker,
+				root,
+			},
+			workspace_root,
+		))
 	}
 
-	fn from_cargo_metadata(start: &Path) -> Result<Self, ProjectError> {
+	fn from_cargo_metadata(start: &Path) -> Result<(Self, PathBuf), ProjectError> {
 		if let Some(manifest_path) = find_ancestor_manifest(start)
 			&& let Some(discovered) = try_discover_package_fast(start, &manifest_path)?
 		{
 			let root = discovered.program_dir.clone();
+			let workspace_root = discovered.workspace_root;
 			let (target_dir, idl_dir) = resolve_build_output_dirs_from_paths(
 				&PathTemplates::empty(root.clone()),
-				&discovered.workspace_root,
+				&workspace_root,
 				&discovered.target_directory,
 				start,
 				None,
@@ -626,22 +638,25 @@ impl Project {
 			let client_generation = clients_config
 				.resolved_generation(&PathTemplates::empty(root.clone()), &clients_dir)?;
 
-			return Ok(Self {
-				program_dir: root.clone(),
-				package_name: discovered.package_name,
-				library_name: discovered.library_name,
-				library_source: discovered.library_source,
-				library_crate_types: discovered.library_crate_types,
-				idl_dir,
-				target_dir,
-				clients_dir,
-				clients: clients_config.languages,
-				client_generation,
-				migration_answers: MigrationsAnswersConfig::default(),
-				lint_levels: BTreeMap::new(),
-				sbpf_linker: false,
-				root,
-			});
+			return Ok((
+				Self {
+					program_dir: root.clone(),
+					package_name: discovered.package_name,
+					library_name: discovered.library_name,
+					library_source: discovered.library_source,
+					library_crate_types: discovered.library_crate_types,
+					idl_dir,
+					target_dir,
+					clients_dir,
+					clients: clients_config.languages,
+					client_generation,
+					migration_answers: MigrationsAnswersConfig::default(),
+					lint_levels: BTreeMap::new(),
+					sbpf_linker: false,
+					root,
+				},
+				workspace_root,
+			));
 		}
 
 		let metadata = cargo_metadata(start, None)?;
@@ -687,9 +702,10 @@ impl Project {
 
 		let (library_name, library_source, library_crate_types) = library_details(package)?;
 		let root = program_dir.to_path_buf();
+		let workspace_root = metadata.workspace_root.as_std_path().to_path_buf();
 		let (target_dir, idl_dir) = resolve_build_output_dirs_from_paths(
 			&PathTemplates::empty(root.clone()),
-			metadata.workspace_root.as_std_path(),
+			&workspace_root,
 			metadata.target_directory.as_std_path(),
 			start,
 			None,
@@ -699,22 +715,25 @@ impl Project {
 		let client_generation = clients_config
 			.resolved_generation(&PathTemplates::empty(root.clone()), &clients_dir)?;
 
-		Ok(Self {
-			program_dir: root.clone(),
-			package_name: package.name.to_string(),
-			library_name,
-			library_source,
-			library_crate_types,
-			idl_dir,
-			target_dir,
-			clients_dir,
-			clients: clients_config.languages,
-			client_generation,
-			migration_answers: MigrationsAnswersConfig::default(),
-			lint_levels: BTreeMap::new(),
-			sbpf_linker: false,
-			root,
-		})
+		Ok((
+			Self {
+				program_dir: root.clone(),
+				package_name: package.name.to_string(),
+				library_name,
+				library_source,
+				library_crate_types,
+				idl_dir,
+				target_dir,
+				clients_dir,
+				clients: clients_config.languages,
+				client_generation,
+				migration_answers: MigrationsAnswersConfig::default(),
+				lint_levels: BTreeMap::new(),
+				sbpf_linker: false,
+				root,
+			},
+			workspace_root,
+		))
 	}
 
 	/// Resolve the Cargo workspace root that owns this program.
@@ -1550,11 +1569,11 @@ fn read_cargo_config_target(config_dir: &Path, in_tree: bool) -> CargoConfigTarg
 
 		let Some(table) = std::fs::read_to_string(&config_path)
 			.ok()
-			.and_then(|source| toml::from_str::<toml::Table>(&source).ok())
+			.and_then(|source| crate::parse_toml_value(&source).ok())
 		else {
 			return CargoConfigTarget::Untrusted;
 		};
-		if in_tree && table.contains_key("include") {
+		if in_tree && table.get("include").is_some() {
 			return CargoConfigTarget::Untrusted;
 		}
 		if let Some(target_dir) = table

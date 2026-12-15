@@ -76,6 +76,14 @@ const PDA_CREATION_METHODS: &[&str] = &[
 	"invoke_signed_with",
 	"invoke_with_bump",
 	"invoke_signed_with_bump",
+	"invoke_fresh_with",
+	"invoke_signed_fresh_with",
+	"invoke_fresh_with_bump",
+	"invoke_signed_fresh_with_bump",
+	"invoke_signed_with_rent",
+	"invoke_signed_with_rent_with",
+	"invoke_signed_with_rent_and_bump",
+	"invoke_signed_with_rent_fresh_bump",
 ];
 
 /// Calls whose first argument is an account they prove is a PDA.
@@ -2296,5 +2304,36 @@ mod tests {
 			!fields["deep"].properties.is_writable,
 			"a helper beyond the depth limit is not analysed"
 		);
+	}
+
+	#[test]
+	fn detects_fresh_and_rent_prefetched_pda_creation_methods() {
+		let fields = facts_for(
+			r#"
+			impl<'a> ProcessAccountInfos<'a> for MyAccounts<'a> {
+				fn process(self, data: &[u8]) -> ProgramResult {
+					CreateProgramAccount {
+						payer: self.payer,
+						account: self.fresh_pda,
+						owner: &ID,
+						seeds: &[b"fresh"],
+					}
+					.invoke_fresh_with(|_| {})?;
+					CreateProgramAccountWithBump {
+						payer: self.payer,
+						account: self.rent_pda,
+						owner: &ID,
+						seeds: &[b"rent"],
+						bump: 255,
+					}
+					.invoke_signed_with_rent_fresh_bump(&rent, &[], |_| {})?;
+					Ok(())
+				}
+			}
+		"#,
+		);
+
+		assert!(fields["fresh_pda"].properties.is_pda);
+		assert!(fields["rent_pda"].properties.is_pda);
 	}
 }

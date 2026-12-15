@@ -315,8 +315,8 @@ fn enclosing_workspace(project_dir: &Path) -> Option<PathBuf> {
 	start.ancestors().skip(own).find_map(|directory| {
 		let manifest = directory.join("Cargo.toml");
 		let contents = fs::read_to_string(&manifest).ok()?;
-		let table = contents.parse::<toml::Table>().ok()?;
-		table.contains_key("workspace").then_some(manifest)
+		let table = crate::parse_toml_value(&contents).ok()?;
+		table.get("workspace").is_some().then_some(manifest)
 	})
 }
 

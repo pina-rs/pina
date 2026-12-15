@@ -16,6 +16,7 @@ use rustc_lint::LintContext;
 use rustc_span::Span;
 
 use crate::diagnostics;
+use crate::shared;
 
 crate::declare_late_lint! {
 	/// ### What it does
@@ -67,7 +68,7 @@ fn is_drop_callee(cx: &LateContext<'_>, callee: &Expr<'_>) -> bool {
 	match path.res {
 		rustc_hir::def::Res::Def(_, def_id) => {
 			matches!(
-				cx.tcx.def_path_str(def_id).as_str(),
+				shared::cached_def_path_str(cx, def_id).as_ref(),
 				"std::mem::drop" | "core::mem::drop"
 			)
 		}

@@ -1728,7 +1728,7 @@ fn transition_files_fail_closed_before_and_after_publication() {
 	incomplete.versions[1].transition = None;
 	assert!(matches!(
 		verify_transition_files(
-			&Project::discover(&missing.root).expect("discover fixture"),
+			&missing.root,
 			&PublicationLedger::default(),
 			"account:1:01",
 			&incomplete,
@@ -5652,6 +5652,30 @@ fn manifest_version_type_reports_absent_invalid_and_configured_widths() {
 		.expect("write manifest");
 		assert_eq!(manifest_version_type(temp.path()), Some(version_type));
 	}
+}
+
+#[test]
+fn manifest_auto_policy_reports_absent_invalid_and_configured_policies() {
+	let temp = TempDir::new().expect("temp dir");
+	assert_eq!(manifest_auto_policy(temp.path()), MigrationAuto::none());
+
+	let manifest_path = temp.path().join(MANIFEST_PATH);
+	std::fs::create_dir_all(manifest_path.parent().expect("manifest parent"))
+		.expect("create manifest dir");
+	std::fs::write(&manifest_path, "not valid json").expect("write invalid manifest");
+	assert_eq!(manifest_auto_policy(temp.path()), MigrationAuto::none());
+
+	let mut manifest = MigrationManifest::new(
+		"11111111111111111111111111111111".to_owned(),
+		MigrationVersionType::U16,
+	);
+	manifest.auto = MigrationAuto::all();
+	std::fs::write(
+		&manifest_path,
+		serde_json::to_vec_pretty(&manifest).expect("serialize manifest"),
+	)
+	.expect("write manifest");
+	assert_eq!(manifest_auto_policy(temp.path()), MigrationAuto::all());
 }
 
 #[test]

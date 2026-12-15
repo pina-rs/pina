@@ -11,6 +11,7 @@ use rustc_span::hygiene::ExpnKind;
 use rustc_span::hygiene::MacroKind;
 
 use crate::diagnostics;
+use crate::shared;
 
 thread_local! {
 	/// Definition paths, spans, and defining nodes of the found program
@@ -91,13 +92,13 @@ impl<'tcx> LateLintPass<'tcx> for RequireIdlRootToDefineOneProgramId {
 		if !repository_scoped(cx, item.span) {
 			return;
 		}
-		let def_path = cx.tcx.def_path_str(item.owner_id.def_id.to_def_id());
+		let def_path = shared::cached_def_path_str(cx, item.owner_id.def_id.to_def_id());
 
 		HAS_MATCHED_ITEMS.with(|flag| flag.set(true));
 		if is_declare_id_expansion(item, &def_path) {
 			DECLARE_ID_DECLARATIONS.with(|declarations| {
 				declarations.borrow_mut().push((
-					def_path.clone(),
+					def_path.to_string(),
 					item.span.source_callsite(),
 					item.hir_id(),
 				));

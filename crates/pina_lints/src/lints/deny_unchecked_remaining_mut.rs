@@ -9,6 +9,7 @@ use rustc_lint::LateContext;
 use rustc_lint::LateLintPass;
 
 use crate::diagnostics;
+use crate::shared;
 
 crate::declare_late_lint! {
 	/// ### What it does
@@ -28,7 +29,7 @@ const REMAINING_MUT_PATH: &str = "pina::traits::AccountsCursor::remaining_mut";
 const ACCOUNTS_DERIVE_PATH: &str = "pina_macros::Accounts";
 
 fn is_pina_remaining_mut(cx: &LateContext<'_>, definition: rustc_hir::def_id::DefId) -> bool {
-	cx.tcx.def_path_str(definition) == REMAINING_MUT_PATH
+	shared::cached_def_path_str(cx, definition).as_ref() == REMAINING_MUT_PATH
 }
 
 fn path_definition(
@@ -72,7 +73,9 @@ fn is_accounts_derive_expansion(cx: &LateContext<'_>, expression: &Expr<'_>) -> 
 		.ctxt()
 		.outer_expn_data()
 		.macro_def_id
-		.is_some_and(|definition| cx.tcx.def_path_str(definition) == ACCOUNTS_DERIVE_PATH)
+		.is_some_and(|definition| {
+			shared::cached_def_path_str(cx, definition).as_ref() == ACCOUNTS_DERIVE_PATH
+		})
 }
 
 impl<'tcx> LateLintPass<'tcx> for DenyUncheckedRemainingMut {

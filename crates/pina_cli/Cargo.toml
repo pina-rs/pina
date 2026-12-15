@@ -48,7 +48,7 @@ solana-address = { workspace = true }
 syn = { workspace = true, default-features = true, features = ["full", "visit", "printing"] }
 tempfile = { workspace = true, default-features = true }
 thiserror = { workspace = true, default-features = true }
-toml = { workspace = true, features = ["display"] }
+toml = { workspace = true }
 ureq = { workspace = true }
 url = { workspace = true, default-features = true }
 walkdir = { workspace = true, default-features = true }

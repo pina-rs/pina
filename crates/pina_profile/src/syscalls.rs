@@ -56,15 +56,22 @@ pub const KNOWN_SYSCALLS: &[&str] = &[
 
 /// 32-bit murmur3 (x86 variant, seed 0), the hash SBPF uses for call keys.
 #[must_use]
-pub fn murmur3_32(bytes: &[u8]) -> u32 {
+pub const fn murmur3_32(bytes: &[u8]) -> u32 {
 	const C1: u32 = 0xcc9e_2d51;
 	const C2: u32 = 0x1b87_3593;
 
 	let mut hash = 0_u32;
-	let (blocks, tail) = bytes.as_chunks::<4>();
+	let len = bytes.len();
+	let mut index = 0;
 
-	for block in blocks {
-		let k = u32::from_le_bytes(*block)
+	while index + 4 <= len {
+		let block = [
+			bytes[index],
+			bytes[index + 1],
+			bytes[index + 2],
+			bytes[index + 3],
+		];
+		let k = u32::from_le_bytes(block)
 			.wrapping_mul(C1)
 			.rotate_left(15)
 			.wrapping_mul(C2);
@@ -72,15 +79,25 @@ pub fn murmur3_32(bytes: &[u8]) -> u32 {
 			.rotate_left(13)
 			.wrapping_mul(5)
 			.wrapping_add(0xe654_6b64);
+		index += 4;
 	}
 
-	let mut padded_tail = [0; 4];
-	padded_tail[..tail.len()].copy_from_slice(tail);
+	let rem = len - index;
+	let mut padded_tail = [0_u8; 4];
+	if rem >= 1 {
+		padded_tail[0] = bytes[index];
+	}
+	if rem >= 2 {
+		padded_tail[1] = bytes[index + 1];
+	}
+	if rem >= 3 {
+		padded_tail[2] = bytes[index + 2];
+	}
 	let k = u32::from_le_bytes(padded_tail);
 	hash ^= k.wrapping_mul(C1).rotate_left(15).wrapping_mul(C2);
 
 	// murmur3 mixes in the length modulo 2^32 by definition.
-	hash ^= bytes.len() as u32;
+	hash ^= len as u32;
 	hash ^= hash >> 16;
 	hash = hash.wrapping_mul(0x85eb_ca6b);
 	hash ^= hash >> 13;
@@ -88,18 +105,48 @@ pub fn murmur3_32(bytes: &[u8]) -> u32 {
 	hash ^ (hash >> 16)
 }
 
+const fn sort_syscall_table<const N: usize>(mut table: [(u32, u8); N]) -> [(u32, u8); N] {
+	let mut j = 1;
+	while j < N {
+		let mut k = j;
+		while k > 0 && table[k - 1].0 > table[k].0 {
+			let swap = table[k - 1];
+			table[k - 1] = table[k];
+			table[k] = swap;
+			k -= 1;
+		}
+		j += 1;
+	}
+	table
+}
+
+/// Compile-time table of `(murmur3_32(name), index into KNOWN_SYSCALLS)` sorted
+/// by hash key for O(log N) lookup without pointer relocations.
+const SYSCALL_TABLE: [(u32, u8); KNOWN_SYSCALLS.len()] = {
+	const { assert!(KNOWN_SYSCALLS.len() <= u8::MAX as usize) };
+	let mut table = [(0_u32, 0_u8); KNOWN_SYSCALLS.len()];
+	let mut i = 0;
+	while i < KNOWN_SYSCALLS.len() {
+		let name = KNOWN_SYSCALLS[i];
+		table[i] = (murmur3_32(name.as_bytes()), i as u8);
+		i += 1;
+	}
+
+	sort_syscall_table(table)
+};
+
 /// Name the syscall a relocated `call` immediate refers to.
 #[must_use]
 pub fn syscall_name(key: u32) -> Option<&'static str> {
-	KNOWN_SYSCALLS
-		.iter()
-		.copied()
-		.find(|name| murmur3_32(name.as_bytes()) == key)
+	SYSCALL_TABLE
+		.binary_search_by_key(&key, |&(entry_key, _)| entry_key)
+		.ok()
+		.map(|index| KNOWN_SYSCALLS[usize::from(SYSCALL_TABLE[index].1)])
 }
 
 /// The key the v0 loader writes into an internal `call` to `pc`.
 #[must_use]
-pub fn internal_call_key(pc: u64) -> u32 {
+pub const fn internal_call_key(pc: u64) -> u32 {
 	murmur3_32(&pc.to_le_bytes())
 }
 
@@ -137,6 +184,9 @@ mod tests {
 			syscall_name(murmur3_32(b"sol_keccak_p1600")),
 			Some("sol_keccak_p1600")
 		);
+		for &name in KNOWN_SYSCALLS {
+			assert_eq!(syscall_name(murmur3_32(name.as_bytes())), Some(name));
+		}
 		assert_eq!(syscall_name(0), None);
 		assert_eq!(syscall_name(internal_call_key(42)), None);
 	}
@@ -149,13 +199,13 @@ mod tests {
 
 	#[test]
 	fn known_syscall_keys_are_unique() {
-		let mut keys: Vec<u32> = KNOWN_SYSCALLS
-			.iter()
-			.map(|name| murmur3_32(name.as_bytes()))
-			.collect();
-		keys.sort_unstable();
-		keys.dedup();
-
-		assert_eq!(keys.len(), KNOWN_SYSCALLS.len());
+		for pair in SYSCALL_TABLE.windows(2) {
+			assert!(pair[0].0 < pair[1].0);
+		}
+		assert_eq!(SYSCALL_TABLE.len(), KNOWN_SYSCALLS.len());
+		assert_eq!(
+			sort_syscall_table([(9, 0), (5, 1), (5, 2), (1, 3)]),
+			[(1, 3), (5, 1), (5, 2), (9, 0)]
+		);
 	}
 }
