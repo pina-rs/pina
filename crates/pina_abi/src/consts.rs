@@ -248,7 +248,7 @@ const MAX_CONST_REFERENCE_DEPTH: usize = 64;
 /// therefore ambiguous; resolution follows the deterministic file order and the
 /// last declaration wins.
 ///
-/// Expressions are lowered once into owned [`ConstExpr`] nodes rather than held
+/// Expressions are lowered once into owned `ConstExpr` nodes rather than held
 /// as `syn::Expr` syntax nodes. A procedural macro expands inside the compiler,
 /// where `syn::Expr` is neither `Send` nor `Sync`, and Pina caches one table
 /// per crate compilation.
