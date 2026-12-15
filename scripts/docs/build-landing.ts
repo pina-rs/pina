@@ -722,14 +722,25 @@ export function buildLanding(bookDir: string, root = ROOT): void {
 		);
 	}
 
-	// Share mdBook's hashed SVG favicon when present.
-	const bookFaviconSvg = readdirSync(bookDir).find((f) =>
+	// Share mdBook's hashed SVG and PNG favicons when present so the landing
+	// page and book chapters hit the same cache entries.
+	const bookEntries = readdirSync(bookDir);
+	const bookFaviconSvg = bookEntries.find((f) =>
 		/^favicon-[a-f0-9]{8}\.svg$/.test(f)
 	);
 	if (bookFaviconSvg) {
 		html = html.replace(
 			'href="landing/favicon.svg"',
 			`href="${bookFaviconSvg}"`,
+		);
+	}
+	const bookFaviconPng = bookEntries.find((f) =>
+		/^favicon-[a-f0-9]{8}\.png$/.test(f)
+	);
+	if (bookFaviconPng) {
+		html = html.replace(
+			'href="favicon.png"',
+			`href="${bookFaviconPng}"`,
 		);
 	}
 

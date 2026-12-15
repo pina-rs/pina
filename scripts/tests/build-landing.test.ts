@@ -197,6 +197,51 @@ test("buildLanding copies fallback fonts individually when only one face is shar
 	);
 });
 
+test("buildLanding shares mdBook content-hashed SVG and PNG favicons", () => {
+	const book = mkdtempSync(join(tmpdir(), "pina-landing-favicons-"));
+	writeFileSync(join(book, "introduction.html"), "");
+	writeFileSync(join(book, "favicon-12345678.svg"), "<svg/>");
+	writeFileSync(join(book, "favicon-abcdef01.png"), "png");
+
+	buildLanding(book);
+
+	const html = readFileSync(join(book, "index.html"), "utf8");
+	assert.match(html, /href="favicon-12345678\.svg"/);
+	assert.match(html, /href="favicon-abcdef01\.png"/);
+	assert.equal(existsSync(join(book, "landing/favicon.svg")), false);
+});
+
+test("landing assets stay within size and preload budgets", () => {
+	const ogBytes = readFileSync(join(root, "docs/landing/og.png")).length;
+	assert.ok(
+		ogBytes <= 80_000,
+		`docs/landing/og.png regressed to ${ogBytes} bytes (budget <= 80,000 bytes)`,
+	);
+
+	const landingCss = read("docs/landing/landing.css");
+	assert.match(landingCss, /--bg:\s*light-dark\(/);
+	assert.doesNotMatch(landingCss, /:root\[data-theme="dark"\]\s*\{[^}]*--bg:/);
+
+	const book = mkdtempSync(join(tmpdir(), "pina-landing-budget-"));
+	writeFileSync(join(book, "introduction.html"), "");
+	buildLanding(book);
+
+	const html = readFileSync(join(book, "index.html"), "utf8");
+	const htmlBytes = Buffer.byteLength(html, "utf8");
+	assert.ok(
+		htmlBytes <= 100_000,
+		`built landing index.html regressed to ${htmlBytes} bytes (budget <= 100,000 bytes)`,
+	);
+
+	const fontPreloads = html.match(/<link rel="preload"[^>]*as="font"[^>]*>/g) ??
+		[];
+	assert.equal(
+		fontPreloads.length,
+		2,
+		`expected 2 critical font preloads (Inter + Fraunces normal), found ${fontPreloads.length}`,
+	);
+});
+
 test("landing.js runs rAF reveal callbacks and prefetches only eligible internal links", () => {
 	const landingJs = read("docs/landing/landing.js");
 
