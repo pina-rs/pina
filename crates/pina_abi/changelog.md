@@ -4,6 +4,50 @@ All notable changes to the `pina_abi` ABI document contract are documented in th
 
 This crate owns its own release line. The version recorded in `crates/pina_abi/ABI_VERSION` is the ABI document version, pinned to this package's `major.minor`: it advances with a `breaking` changeset here and with nothing else, so the ABI version moves if and only if the document contract moved.
 
+## [0.21.2](https://github.com/pina-rs/pina/releases/tag/abi/v0.21.2) (2026-12-15)
+
+Grouped release for `abi`.
+
+### Fixes
+
+#### Shrink CLI binaries, trim deps, and track CLI size
+
+_Packages:_ 🟢 _pina_abi_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #804](https://github.com/pina-rs/pina/pull/804)
+
+- Add a dedicated `[profile.dist]` release profile (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`) for distributed `pina` CLI binaries in `build-release.yml` and `performance.yml`.
+- Track deterministic `pina` CLI binary size alongside command timings in `scripts/benchmark-cli.ts`, and build `pina_cli` with `--release` in `scripts/profile-tracked-examples.ts`.
+- Narrow `pina_profile`'s `object` dependency to `read_core` + `elf` using `ElfFile64`, removing five unused binary format parsers from `pina_profile` and `pina_cli`.
+- Replace `cap-tempfile` in `pina_cpi_renderer` with capability-relative atomic temporary file replacement on `cap_std::fs::Dir`, removing `cap-tempfile`, `uuid`, and `rustix-linux-procfs` from the CLI closure.
+- Route `js_client` and `dart_client` IDL loading through `parse_codama_root` to avoid duplicate `RootNode` serde monomorphizations.
+- Gate `pina_abi`'s `schemars` dependency behind a default-enabled `schema` feature so `pina_macros` no longer pulls `schemars_derive` into downstream Solana program builds.
+- Fix the inverted `[profile.release.build-override]` template in `pina init` so build scripts and proc macros compile at `opt-level = 0` instead of `opt-level = 3` with `codegen-units = 1`.
+
+#### Speed up profiling, ABI consts, CLI commands, and lints
+
+_Packages:_ 🟢 _pina_abi_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #808](https://github.com/pina-rs/pina/pull/808)
+
+- Replace linear syscall lookup, redundant ELF/DWARF reparses, and quadratic call-chain expansion in `pina_profile` with compile-time sorted lookup tables, single-pass ELF loading, binary-searched DWARF scopes/units, cached line tables, and borrowed trace aggregation.
+- Lower `pina_abi` schema constant expressions into owned AST nodes once instead of stringifying and reparsing with `syn` on every fixpoint iteration.
+- Avoid double project discovery and double Rust AST parsing in `pina idl` and `pina spec`, avoid re-reading transition files during migration verification, bypass Clap for `pina verify schema` and `pina verify toolchains`, and recognize all fresh-bump and rent-prefetched PDA creation builder methods.
+- Cache per-body `FunctionFacts` and per-`DefId` path strings across late lint passes in `pina_lints`.
+
+### Documentation
+
+#### Revamp documentation, MDT templates, skill, and website
+
+_Packages:_ ⚪ _pina_abi_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #791](https://github.com/pina-rs/pina/pull/791)
+
+- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).
+- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.
+- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.
+- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6).
+
 ## [0.21.1](https://github.com/pina-rs/pina/releases/tag/abi/v0.21.1) (2026-12-04)
 
 Grouped release for `abi`.

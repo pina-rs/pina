@@ -3944,7 +3944,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pina"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "curve25519-dalek 5.1.0",
  "ed25519-dalek 3.0.0",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "pina_abi"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4035,7 +4035,7 @@ version = "0.0.0"
 
 [[package]]
 name = "pina_cli"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "atomic-write-file",
  "base64 0.23.1",
@@ -4081,7 +4081,7 @@ dependencies = [
 
 [[package]]
 name = "pina_cli_renderer"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "clap",
  "codama-nodes",
@@ -4095,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "pina_codama_renderer"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "bs58",
  "clap",
@@ -4110,7 +4110,7 @@ dependencies = [
 
 [[package]]
 name = "pina_cpi_renderer"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "bs58",
  "cap-fs-ext",
@@ -4127,7 +4127,7 @@ dependencies = [
 
 [[package]]
 name = "pina_lints"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "paste",
  "regex",
@@ -4139,7 +4139,7 @@ dependencies = [
 
 [[package]]
 name = "pina_macros"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "darling 0.24.1",
  "heck",
@@ -4153,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "pina_profile"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "gimli",
  "insta",
@@ -4189,7 +4189,7 @@ dependencies = [
 
 [[package]]
 name = "pina_sdk_ids"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "proptest",
  "solana-address 2.9.1",
@@ -4197,7 +4197,7 @@ dependencies = [
 
 [[package]]
 name = "pina_test"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "base64 0.23.1",
  "serde_json",

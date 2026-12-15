@@ -122,7 +122,7 @@ pub mod entrypoint {
 
 | Capability                       | Pina                                                                                          | Anchor v1                        | Anchor v2 (`lang-v2`)      | Quasar                    |
 | -------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------- | ------------------------- |
-| **Version compared**             | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.26.0<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.4                 | rev `5d6adbb`             |
+| **Version compared**             | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.26.1<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.4                 | rev `5d6adbb`             |
 | IDL generated from source        | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
 | Declarative account validation   | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
 | Typed generated clients          | ✅ Rust · Solana Kit · JS/TS · Dart · CPI · CLI                                               | ✅ TS · Rust CPI                 | 🟡 Rust · TS (alpha)       | ✅ Rust · JS · Solana Kit |

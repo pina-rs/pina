@@ -10,7 +10,7 @@ Compact mode stores a fixed header followed by one or more bounded tails. Enable
 
 ```toml
 [dependencies]
-pina = { version = "0.26.0", features = ["compact", "account-resize"] }
+pina = { version = "0.26.1", features = ["compact", "account-resize"] }
 ```
 
 The `compact` feature also enables `derive`. Declare fixed fields first, then the compact tails. `String<N>` uses a one-byte length prefix, and `Vec<T, N>` uses a two-byte length prefix. Use `PodString<N, PFX>` or `PodVec<T, N, PFX>` when the schema needs an explicit prefix width. `PFX` is a byte count and must be `1`, `2`, `4`, or `8`.
