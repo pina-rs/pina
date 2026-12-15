@@ -76,6 +76,25 @@ if [[ "$(uname -s)" != "Linux" ]]; then
 	esac
 fi
 
+# Fat LTO shrinks SBF ELFs 20-37% and lowers runtime compute units, matching
+# `scripts/build-runtime-compute-units.ts` and `pina build`, but
+# `cargo-build-sbf` rejects `--lto` unless `[lib]` declares `crate-type = ["cdylib"]`
+# alone.
+manifest_supports_lto() {
+	local manifest="$1"
+	awk '
+		/^\[/ { in_lib = ($0 ~ /^\[lib\][[:space:]]*$/) }
+		in_lib && /^[[:space:]]*crate-type[[:space:]]*=/ {
+			line = $0
+			sub(/#.*/, "", line)
+			if (line ~ /crate-type[[:space:]]*=[[:space:]]*\[[[:space:]]*"cdylib"[[:space:]]*,?[[:space:]]*\][[:space:]]*$/) {
+				eligible = 1
+			}
+		}
+		END { exit eligible ? 0 : 1 }
+	' "$manifest"
+}
+
 # Build each example independently. This deliberately does not use a best-effort
 # loop: a missing or non-SBF example is a test failure, not a skipped test.
 while IFS= read -r manifest; do
@@ -94,16 +113,21 @@ while IFS= read -r manifest; do
 	if [[ "$example_name" == "pina_bpf_program" ]]; then
 		features+=(cpi-runtime-tests)
 	fi
-	"$cargo_build_sbf" \
-		"$tools_install" \
-		--tools-version "$TOOLS_VERSION" \
-		--arch v3 \
-		--manifest-path "$manifest" \
+	sbf_args=(
+		"$tools_install"
+		--tools-version "$TOOLS_VERSION"
+		--arch v3
+		--manifest-path "$manifest"
 		--features "$(
 			IFS=,
 			echo "${features[*]}"
-		)" \
+		)"
 		--sbf-out-dir "$OUT_DIR"
+	)
+	if manifest_supports_lto "$manifest"; then
+		sbf_args+=(--lto)
+	fi
+	"$cargo_build_sbf" "${sbf_args[@]}"
 	tools_install=--skip-tools-install
 
 	if [[ ! -f "$direct_artifact" && ! -f "$library_artifact" ]]; then
@@ -175,6 +199,7 @@ build_standalone() {
 		--arch v3 \
 		--manifest-path "$package_dir/Cargo.toml" \
 		--features bpf-entrypoint \
+		--lto \
 		--sbf-out-dir "$out"
 }
 

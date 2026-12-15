@@ -58,26 +58,26 @@
 	--gold: #e7a515;
 	--gold-bright: #f2c14e;
 
-	--bg: #faf8ef;
-	--bg-sunken: #f3f0e3;
-	--surface: #fffdf6;
-	--ink: #20251f;
-	--ink-2: #464e43;
-	--ink-3: #5e665a;
-	--line: #e4dfcc;
-	--line-strong: #d6d0b9;
-	--accent: #8a5d00;
-	--accent-soft: rgba(231, 165, 21, 0.14);
+	--bg: light-dark(#faf8ef, #121611);
+	--bg-sunken: light-dark(#f3f0e3, #0e120d);
+	--surface: light-dark(#fffdf6, #1a2019);
+	--ink: light-dark(#20251f, #f3efe0);
+	--ink-2: light-dark(#464e43, #c3c8b8);
+	--ink-3: light-dark(#5e665a, #a3aa99);
+	--line: light-dark(#e4dfcc, #283026);
+	--line-strong: light-dark(#d6d0b9, #364034);
+	--accent: light-dark(#8a5d00, #f2c14e);
+	--accent-soft: light-dark(rgba(231, 165, 21, 0.14), rgba(231, 165, 21, 0.13));
 	--focus: var(--accent);
-	--shadow: 0 1px 2px rgba(32, 37, 31, 0.05), 0 18px 40px -26px rgba(32, 37, 31, 0.28);
+	--shadow: 0 1px 2px light-dark(rgba(32, 37, 31, 0.05), rgba(0, 0, 0, 0.3)), 0 18px 40px -25px light-dark(rgba(32, 37, 31, 0.28), rgba(0, 0, 0, 0.6));
 
 	/* Benchmark bars: Pina is emphasised, every other framework recedes. */
-	--bar-pina: #c48500;
-	--bar-context: #b9b4a0;
+	--bar-pina: light-dark(#c48500, #e7a515);
+	--bar-context: light-dark(#b9b4a0, #4d574a);
 
 	/* The hero and CLI bands are dark in both themes. */
-	--stage-bg: #121711;
-	--stage-raised: #0c100b;
+	--stage-bg: light-dark(#121711, #0e120d);
+	--stage-raised: light-dark(#0c100b, #090c08);
 	--stage-ink: #f3efe0;
 	--stage-ink-2: #c3c8b8;
 	--stage-ink-3: #a3aa99;
@@ -88,46 +88,14 @@
 	--gutter: 16px;
 	--nav-h: 64px;
 
+	color-scheme: light dark;
+}
+
+:root[data-theme="light"] {
 	color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-	:root:not([data-theme="light"]) {
-		--bg: #121611;
-		--bg-sunken: #0e120d;
-		--surface: #1a2019;
-		--ink: #f3efe0;
-		--ink-2: #c3c8b8;
-		--ink-3: #a3aa99;
-		--line: #283026;
-		--line-strong: #364034;
-		--accent: #f2c14e;
-		--accent-soft: rgba(231, 165, 21, 0.13);
-		--shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 18px 40px -24px rgba(0, 0, 0, 0.6);
-		--bar-pina: #e7a515;
-		--bar-context: #4d574a;
-		--stage-bg: #0e120d;
-		--stage-raised: #090c08;
-		color-scheme: dark;
-	}
-}
-
 :root[data-theme="dark"] {
-	--bg: #121611;
-	--bg-sunken: #0e120d;
-	--surface: #1a2019;
-	--ink: #f3efe0;
-	--ink-2: #c3c8b8;
-	--ink-3: #a3aa99;
-	--line: #283026;
-	--line-strong: #364034;
-	--accent: #f2c14e;
-	--accent-soft: rgba(231, 165, 21, 0.13);
-	--shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 18px 40px -24px rgba(0, 0, 0, 0.6);
-	--bar-pina: #e7a515;
-	--bar-context: #4d574a;
-	--stage-bg: #0e120d;
-	--stage-raised: #090c08;
 	color-scheme: dark;
 }
 
