@@ -107,7 +107,14 @@ pub(crate) fn parse_elf64<'data>(
 /// [`ProfileError::NoTextSection`] when it has no `.text` section.
 pub fn parse_elf(data: &[u8], path: &Path) -> Result<ElfInfo, ProfileError> {
 	let obj = parse_elf64(data, path)?;
+	parse_elf_from_object(&obj, path)
+}
 
+/// Extract profiling-relevant metadata from an already-parsed 64-bit ELF object.
+pub(crate) fn parse_elf_from_object(
+	obj: &ElfFile64<'_, Endianness>,
+	path: &Path,
+) -> Result<ElfInfo, ProfileError> {
 	match obj.architecture() {
 		Architecture::Bpf | Architecture::Sbf => {}
 		arch => {
@@ -134,7 +141,7 @@ pub fn parse_elf(data: &[u8], path: &Path) -> Result<ElfInfo, ProfileError> {
 			.to_vec();
 		(vaddr, bytes)
 	} else if obj.sections().next().is_none() {
-		executable_text_segment(&obj, path)?
+		executable_text_segment(obj, path)?
 	} else {
 		return Err(ProfileError::NoTextSection {
 			path: path.to_path_buf(),

@@ -562,7 +562,7 @@ pub fn resolve_toolchain(
 fn parse_workspace_toolchain_metadata(
 	manifest_toml: &str,
 ) -> Result<(Option<String>, Option<String>), ToolchainCatalogError> {
-	let parsed: toml::Value = toml::from_str(manifest_toml).map_err(|error| {
+	let parsed = crate::parse_toml_value(manifest_toml).map_err(|error| {
 		ToolchainCatalogError::ParseWorkspaceManifest {
 			reason: error.to_string(),
 		}

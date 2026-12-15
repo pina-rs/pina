@@ -13,6 +13,7 @@
 //! next instruction. Each physical frame then expands into the inlined frames
 //! DWARF records for its program counter (see [`crate::dwarf`]).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -73,7 +74,8 @@ impl TracedProgram {
 		let executable_bytes = read(executable)?;
 		let debug_bytes = read(debug_executable)?;
 		let loaded = elf::parse_elf(&executable_bytes, executable)?;
-		let debug = elf::parse_elf(&debug_bytes, debug_executable)?;
+		let debug_object = elf::parse_elf64(&debug_bytes, debug_executable)?;
+		let debug = elf::parse_elf_from_object(&debug_object, debug_executable)?;
 
 		if loaded.text_vaddr != debug.text_vaddr || loaded.text_bytes != debug.text_bytes {
 			return Err(ProfileError::DebugBuildMismatch {
@@ -85,7 +87,7 @@ impl TracedProgram {
 		Ok(Self {
 			name: loaded.program_name,
 			executable_sha256: sha256_hex(&executable_bytes),
-			symbolizer: Symbolizer::new(&debug_bytes, debug_executable)?,
+			symbolizer: Symbolizer::from_elf(debug, &debug_object, debug_executable)?,
 		})
 	}
 }
@@ -409,7 +411,7 @@ pub fn observed_discriminator(steps: &[TraceStep]) -> Option<ObservedDiscriminat
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CallKind {
 	Internal,
-	Syscall(String),
+	Syscall(Cow<'static, str>),
 }
 
 /// Classify a `call imm` from its relocated key and where execution went next.
@@ -426,14 +428,14 @@ fn classify_call(instruction: [u8; 8], pc: u64, next_pc: Option<u64>) -> CallKin
 	]);
 
 	if let Some(name) = syscalls::syscall_name(key) {
-		return CallKind::Syscall(name.to_owned());
+		return CallKind::Syscall(Cow::Borrowed(name));
 	}
 
 	let returned_inline =
 		next_pc.is_some_and(|next| next == pc + 1 && key != syscalls::internal_call_key(next));
 
 	if returned_inline {
-		return CallKind::Syscall(format!("syscall 0x{key:08x}"));
+		return CallKind::Syscall(Cow::Owned(format!("syscall 0x{key:08x}")));
 	}
 
 	CallKind::Internal
@@ -458,6 +460,7 @@ impl CallerChains {
 	}
 
 	/// Call-site PCs of a chain, outermost first.
+	#[cfg(test)]
 	fn call_sites(&self, mut chain: Option<usize>) -> Vec<u64> {
 		let mut sites = Vec::new();
 
@@ -508,17 +511,39 @@ fn count_path(steps: &[TraceStep]) -> PathCounts {
 				current = Some(counts.chains.push(current, pc));
 			}
 			CallKind::Syscall(name) => {
-				*counts
-					.syscalls
-					.entry(pc)
-					.or_default()
-					.entry(name)
-					.or_default() += 1;
+				add_btree_count(counts.syscalls.entry(pc).or_default(), name.as_ref(), 1);
 			}
 		}
 	}
 
 	counts
+}
+
+fn add_str_count(map: &mut HashMap<String, u64>, key: &str, delta: u64) {
+	if let Some(total) = map.get_mut(key) {
+		*total += delta;
+	} else {
+		map.insert(key.to_owned(), delta);
+	}
+}
+
+fn add_btree_count(map: &mut BTreeMap<String, u64>, key: &str, delta: u64) {
+	if let Some(total) = map.get_mut(key) {
+		*total += delta;
+	} else {
+		map.insert(key.to_owned(), delta);
+	}
+}
+
+fn frames_for<'a>(
+	cache: &'a mut HashMap<u64, Vec<Frame>>,
+	symbolizer: &Symbolizer,
+	pc: u64,
+) -> &'a [Frame] {
+	cache
+		.entry(pc)
+		.or_insert_with(|| symbolizer.frames(pc))
+		.as_slice()
 }
 
 fn profile_group(group: &[&RecordedTrace], symbolizer: &Symbolizer) -> InstructionProfile {
@@ -527,12 +552,20 @@ fn profile_group(group: &[&RecordedTrace], symbolizer: &Symbolizer) -> Instructi
 		.map_or(&[][..], |trace| trace.steps.as_slice());
 	let counts = count_path(steps);
 	let mut frame_cache: HashMap<u64, Vec<Frame>> = HashMap::new();
-	let mut frames = |pc: u64| -> Vec<Frame> {
-		frame_cache
-			.entry(pc)
-			.or_insert_with(|| symbolizer.frames(pc))
-			.clone()
-	};
+
+	// Every interned caller link refers to a strictly earlier parent link, so
+	// one linear pass expands every chain prefix once instead of per step.
+	let mut chain_functions: Vec<Vec<String>> = Vec::with_capacity(counts.chains.links.len());
+	for &(parent, call_pc) in &counts.chains.links {
+		let own = frames_for(&mut frame_cache, symbolizer, call_pc);
+		let parent_frames =
+			parent.map_or(&[][..], |parent_id| chain_functions[parent_id].as_slice());
+		let mut expanded = Vec::with_capacity(parent_frames.len() + own.len());
+		expanded.extend(parent_frames.iter().cloned());
+		expanded.extend(own.iter().map(|frame| frame.function.clone()));
+		chain_functions.push(expanded);
+	}
+
 	let mut lines: HashMap<SourceLocation, u64> = HashMap::new();
 	let mut self_costs: HashMap<String, u64> = HashMap::new();
 	let mut inclusive_costs: HashMap<String, u64> = HashMap::new();
@@ -540,28 +573,24 @@ fn profile_group(group: &[&RecordedTrace], symbolizer: &Symbolizer) -> Instructi
 	let mut unattributed = 0_u64;
 
 	for (&(chain, pc), &count) in &counts.steps {
-		let own = frames(pc);
-		let stack: Vec<String> = counts
-			.chains
-			.call_sites(chain)
-			.into_iter()
-			.flat_map(&mut frames)
-			.chain(own.iter().cloned())
-			.map(|frame| frame.function)
-			.collect();
+		let own = frames_for(&mut frame_cache, symbolizer, pc);
+		let prefix = chain.map_or(&[][..], |id| chain_functions[id].as_slice());
+		let mut stack = Vec::with_capacity(prefix.len() + own.len());
+		stack.extend(prefix.iter().cloned());
+		stack.extend(own.iter().map(|frame| frame.function.clone()));
 
 		match own.last().and_then(|frame| frame.location.clone()) {
 			Some(location) => *lines.entry(location).or_default() += count,
 			None => unattributed += count,
 		}
 
-		let innermost = stack.last().cloned().unwrap_or_default();
-		*self_costs.entry(innermost).or_default() += count;
+		let innermost = stack.last().map_or("", String::as_str);
+		add_str_count(&mut self_costs, innermost, count);
 
-		let mut seen = HashSet::new();
+		let mut seen = HashSet::with_capacity(stack.len());
 		for name in &stack {
 			if seen.insert(name.as_str()) {
-				*inclusive_costs.entry(name.clone()).or_default() += count;
+				add_str_count(&mut inclusive_costs, name, count);
 			}
 		}
 
@@ -572,17 +601,19 @@ fn profile_group(group: &[&RecordedTrace], symbolizer: &Symbolizer) -> Instructi
 	let mut syscall_totals: BTreeMap<String, u64> = BTreeMap::new();
 
 	for (pc, by_name) in &counts.syscalls {
-		let location = frames(*pc).last().and_then(|frame| frame.location.clone());
+		let location = frames_for(&mut frame_cache, symbolizer, *pc)
+			.last()
+			.and_then(|frame| frame.location.clone());
 
 		for (name, invocations) in by_name {
-			*syscall_totals.entry(name.clone()).or_default() += invocations;
+			add_btree_count(&mut syscall_totals, name, *invocations);
 
 			if let Some(location) = &location {
-				*line_syscalls
-					.entry(location.clone())
-					.or_default()
-					.entry(name.clone())
-					.or_default() += invocations;
+				add_btree_count(
+					line_syscalls.entry(location.clone()).or_default(),
+					name,
+					*invocations,
+				);
 			}
 		}
 	}
@@ -708,11 +739,11 @@ mod tests {
 
 		assert_eq!(
 			classify_call(call_imm(sol_log), 4, Some(5)),
-			CallKind::Syscall("sol_log_".to_owned())
+			CallKind::Syscall(Cow::Borrowed("sol_log_"))
 		);
 		assert_eq!(
 			classify_call(call_imm(0xdead_beef), 4, Some(5)),
-			CallKind::Syscall("syscall 0xdeadbeef".to_owned())
+			CallKind::Syscall(Cow::Owned("syscall 0xdeadbeef".to_owned()))
 		);
 		assert_eq!(
 			classify_call(call_imm(syscalls::internal_call_key(9)), 4, Some(9)),
@@ -758,6 +789,13 @@ mod tests {
 		assert_eq!(chain_of(1), Vec::<u64>::new());
 		assert_eq!(counts.syscalls[&1]["sol_log_"], 1);
 		assert_eq!(counts.steps.values().sum::<u64>(), 7);
+		let repeated = count_path(&[
+			step(1, sol_log),
+			step(2, NOP),
+			step(1, sol_log),
+			step(2, EXIT_INSTRUCTION),
+		]);
+		assert_eq!(repeated.syscalls[&1]["sol_log_"], 2);
 		// Interning reuses a chain for a repeated call from the same site.
 		let mut chains = CallerChains::default();
 		assert_eq!(chains.push(None, 3), chains.push(None, 3));
@@ -908,5 +946,46 @@ mod tests {
 			sha256_hex(b"abc"),
 			"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 		);
+	}
+
+	#[test]
+	fn profile_group_aggregates_nested_chains_lines_and_repeated_syscalls() {
+		let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/trace");
+		let program = TracedProgram::load(
+			&fixture_dir.join("counter_program.so"),
+			&fixture_dir.join("counter_program.so.debug"),
+		)
+		.expect("load counter fixture");
+		let sol_log = call_imm(syscalls::murmur3_32(b"sol_log_"));
+		// Two distinct call sites invoking sol_log_ plus a 2-deep internal call chain.
+		let trace = RecordedTrace {
+			id: "0000000000000001".to_owned(),
+			program_id: None,
+			executable_sha256: Some(program.executable_sha256.clone()),
+			steps: vec![
+				step(0, call_imm(syscalls::internal_call_key(10))),
+				step(10, call_imm(syscalls::internal_call_key(20))),
+				step(20, sol_log),
+				step(21, EXIT_INSTRUCTION),
+				step(11, sol_log),
+				step(12, EXIT_INSTRUCTION),
+				step(1, NOP),
+				step(2, EXIT_INSTRUCTION),
+			],
+		};
+
+		let report = analyze_traces(&[trace], &program);
+		assert_eq!(report.instructions.len(), 1);
+		let profile = &report.instructions[0];
+		assert_eq!(profile.executed_instructions, 8);
+		assert_eq!(profile.syscall_invocations, 2);
+		assert_eq!(
+			profile.syscalls,
+			vec![SyscallCount {
+				name: "sol_log_".to_owned(),
+				invocations: 2,
+			}]
+		);
+		assert!(profile.stacks.iter().any(|stack| stack.frames.len() >= 3));
 	}
 }

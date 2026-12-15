@@ -10,7 +10,6 @@
 //! reviewers and independent AI/agent verifiers a deterministic, content-hashed
 //! inventory of every compile-time code-execution surface.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -283,8 +282,7 @@ fn normalize_script_path(script_path: &Path, workspace_root: &Path) -> String {
 /// Returns [`BuildAuditError`] when project discovery, `cargo metadata`, or
 /// manifest/lockfile reading fails.
 pub fn audit_build_surface(project_dir: &Path) -> Result<BuildTimeAuditReport, BuildAuditError> {
-	let project = Project::discover(project_dir)?;
-	let workspace_root = project.workspace_root()?;
+	let (project, workspace_root) = Project::discover_with_workspace_root(project_dir)?;
 	let manifest_path = project.program_dir.join("Cargo.toml");
 	let lock_path = workspace_root.join("Cargo.lock");
 	let cargo_lock_sha256 = if lock_path.is_file() {
@@ -543,7 +541,7 @@ pub fn parse_patch_overrides(
 	manifest_toml: &str,
 	manifest_path: &str,
 ) -> Result<Vec<PatchOverrideEntry>, BuildAuditError> {
-	let parsed: toml::Value = toml::from_str(manifest_toml).map_err(|error| {
+	let parsed = crate::parse_toml_value(manifest_toml).map_err(|error| {
 		BuildAuditError::ParseManifest {
 			path: manifest_path.to_owned(),
 			reason: error.to_string(),
@@ -577,16 +575,10 @@ pub fn parse_patch_overrides(
 
 fn format_patch_spec(spec: &toml::Value) -> String {
 	if let Some(table) = spec.as_table() {
-		let ordered: BTreeMap<&str, &toml::Value> =
-			table.iter().map(|(k, v)| (k.as_str(), v)).collect();
-		let parts: Vec<String> = ordered
-			.into_iter()
-			.map(|(key, value)| format!("{key} = {value}"))
-			.collect();
-		return parts.join(", ");
+		return crate::format_toml_table_entries(table);
 	}
 
-	spec.to_string()
+	crate::format_toml_value(spec)
 }
 
 fn classify_audit_findings(
@@ -918,16 +910,22 @@ mod tests {
 				.is_empty()
 		);
 		let patches = parse_patch_overrides(
-			"[patch.crates-io]\nfoo = { path = \"../foo\", package = \"foo_alt\" }\nbar = \"1.0\"\n",
+			"[patch.crates-io]\nfoo = { path = \"../foo\", package = \"foo_alt\" }\nbar = \"1.0\"\n\
+			 baz = { count = 2, ratio = 1.5, active = true, ts = 2026-01-01T00:00:00Z, list = [\"a\", \"b\"], nested = { k = \"v\" } }\n",
 			"Cargo.toml",
 		)
 		.unwrap();
-		assert_eq!(patches.len(), 2);
+		assert_eq!(patches.len(), 3);
 		assert_eq!(patches[0].crate_name, "bar");
 		assert_eq!(patches[0].detail, "\"1.0\"");
-		assert_eq!(patches[1].crate_name, "foo");
+		assert_eq!(patches[1].crate_name, "baz");
 		assert_eq!(
 			patches[1].detail,
+			"active = true, count = 2, list = [\"a\", \"b\"], nested = { k = \"v\" }, ratio = 1.5, ts = 2026-01-01T00:00:00Z"
+		);
+		assert_eq!(patches[2].crate_name, "foo");
+		assert_eq!(
+			patches[2].detail,
 			"package = \"foo_alt\", path = \"../foo\""
 		);
 

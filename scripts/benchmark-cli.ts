@@ -63,6 +63,18 @@ const COMMANDS = [
 		id: "verify toolchains (JSON)",
 		args: ["verify", "toolchains", "--json"],
 	},
+	{
+		id: "IDL generation (migrations)",
+		args: ["idl", "--path", "examples/migrations_program"],
+	},
+	{
+		id: "static SBF profile (JSON)",
+		args: [
+			"profile",
+			"crates/pina_profile/tests/fixtures/trace/counter_program.so",
+			"--json",
+		],
+	},
 ] as const;
 
 interface HyperfineResult {

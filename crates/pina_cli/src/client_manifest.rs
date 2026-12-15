@@ -209,7 +209,7 @@ fn inline_table(table: &Table) -> String {
 	});
 	let entries = keys
 		.into_iter()
-		.map(|key| format!("{key} = {}", table[key]))
+		.map(|key| format!("{key} = {}", crate::format_toml_value(&table[key])))
 		.collect::<Vec<_>>()
 		.join(", ");
 	format!("{{ {entries} }}")

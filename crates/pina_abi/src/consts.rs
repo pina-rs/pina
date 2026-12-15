@@ -17,18 +17,48 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use quote::ToTokens as _;
-
 /// Sentinel for a `const` item whose value has not been computed yet.
 const UNRESOLVED: i128 = i128::MIN;
 
-/// Apply an integer cast to a resolved value.
+/// Integer cast target lowered from a `syn::Type`.
+#[derive(Clone, Copy)]
+enum IntCast {
+	Truncate { bits: u8, signed: bool },
+	Wide,
+}
+
+/// Binary integer operator lowered from a `syn::BinOp`.
+#[derive(Clone, Copy)]
+enum ConstBinOp {
+	Add,
+	Sub,
+	Mul,
+	Div,
+	Rem,
+	Shl,
+	Shr,
+	BitAnd,
+	BitOr,
+	BitXor,
+}
+
+/// Owned, `Send + Sync` integer constant expression lowered once from `syn::Expr`.
+#[derive(Clone)]
+enum ConstExpr {
+	Int(i128),
+	Path(String),
+	Neg(Box<ConstExpr>),
+	Cast(Box<ConstExpr>, IntCast),
+	Binary(ConstBinOp, Box<ConstExpr>, Box<ConstExpr>),
+}
+
+/// Parse an integer cast target type.
 ///
 /// A capacity may be written as `(300u16 as u8) as usize`, and Rust records the
 /// truncated value. Ignoring the target type would resolve `300`, emit that
 /// capacity, and then fail the generated assertion. Only integer targets are
 /// modeled: any other cast is left unresolved so the schema grammar reports it.
-fn cast_int(value: i128, ty: &syn::Type) -> Option<i128> {
+fn parse_int_cast(ty: &syn::Type) -> Option<IntCast> {
 	let syn::Type::Path(path) = ty else {
 		return None;
 	};
@@ -42,18 +72,114 @@ fn cast_int(value: i128, ty: &syn::Type) -> Option<i128> {
 		"u16" | "i16" => 16,
 		"u32" | "i32" => 32,
 		"u64" | "i64" => 64,
-		"u128" | "i128" | "usize" | "isize" => return Some(value),
+		"u128" | "i128" | "usize" | "isize" => return Some(IntCast::Wide),
 		_ => return None,
 	};
+	let signed = matches!(name.as_str(), "i8" | "i16" | "i32" | "i64");
+	Some(IntCast::Truncate { bits, signed })
+}
 
+/// Apply an integer cast to a resolved value.
+fn apply_int_cast(value: i128, target: IntCast) -> i128 {
+	let IntCast::Truncate { bits, signed } = target else {
+		return value;
+	};
 	// Truncate to the target width the way Rust does.
 	let mask = (1_i128 << bits) - 1;
 	let truncated = value & mask;
-	let signed = matches!(name.as_str(), "i8" | "i16" | "i32" | "i64");
 	if signed && truncated >= (1_i128 << (bits - 1)) {
-		Some(truncated - (1_i128 << bits))
+		truncated - (1_i128 << bits)
 	} else {
-		Some(truncated)
+		truncated
+	}
+}
+
+/// Normalize a constant path into its module-qualified lookup key.
+fn const_path_key(path: &syn::Path) -> Option<String> {
+	let mut segments = path.segments.iter();
+	let last = segments.next_back()?;
+
+	let mut qualified = String::new();
+	for segment in segments {
+		let text = segment.ident.to_string();
+		// `crate`, `self`, and `super` are module keywords; any other leading
+		// segment must be spelled like a module rather than a type.
+		let is_module = matches!(text.as_str(), "crate" | "self" | "super")
+			|| text.starts_with(|character: char| !character.is_ascii_uppercase());
+		if !is_module {
+			return None;
+		}
+		// `crate::limits::MAX` and `limits::MAX` name the same declaration.
+		if !matches!(text.as_str(), "crate" | "self" | "super") {
+			qualified.push_str(&text);
+			qualified.push_str("::");
+		}
+	}
+
+	let ident = last.ident.to_string();
+	if qualified.is_empty() {
+		Some(ident)
+	} else {
+		qualified.push_str(&ident);
+		Some(qualified)
+	}
+}
+
+/// Lower a `syn::Expr` into an owned [`ConstExpr`] once, returning `None` for
+/// expressions outside the integer constant grammar or deeper than
+/// [`MAX_CONST_REFERENCE_DEPTH`].
+fn lower_expr(expression: &syn::Expr, depth: usize) -> Option<ConstExpr> {
+	if depth > MAX_CONST_REFERENCE_DEPTH {
+		return None;
+	}
+	let depth = depth + 1;
+
+	match expression {
+		syn::Expr::Lit(syn::ExprLit {
+			lit: syn::Lit::Int(value),
+			..
+		}) => value.base10_parse::<i128>().ok().map(ConstExpr::Int),
+		syn::Expr::Path(path) => const_path_key(&path.path).map(ConstExpr::Path),
+		syn::Expr::Paren(paren) => lower_expr(&paren.expr, depth),
+		syn::Expr::Group(group) => lower_expr(&group.expr, depth),
+		syn::Expr::Cast(cast) => {
+			let inner = lower_expr(&cast.expr, depth)?;
+			let target = parse_int_cast(&cast.ty)?;
+			Some(ConstExpr::Cast(Box::new(inner), target))
+		}
+		syn::Expr::Block(block) => {
+			match block.block.stmts.last() {
+				Some(syn::Stmt::Expr(inner, None)) => lower_expr(inner, depth),
+				_ => None,
+			}
+		}
+		syn::Expr::Unary(unary) => {
+			match unary.op {
+				syn::UnOp::Neg(_) => {
+					Some(ConstExpr::Neg(Box::new(lower_expr(&unary.expr, depth)?)))
+				}
+				_ => None,
+			}
+		}
+		syn::Expr::Binary(binary) => {
+			let op = match binary.op {
+				syn::BinOp::Add(_) => ConstBinOp::Add,
+				syn::BinOp::Sub(_) => ConstBinOp::Sub,
+				syn::BinOp::Mul(_) => ConstBinOp::Mul,
+				syn::BinOp::Div(_) => ConstBinOp::Div,
+				syn::BinOp::Rem(_) => ConstBinOp::Rem,
+				syn::BinOp::Shl(_) => ConstBinOp::Shl,
+				syn::BinOp::Shr(_) => ConstBinOp::Shr,
+				syn::BinOp::BitAnd(_) => ConstBinOp::BitAnd,
+				syn::BinOp::BitOr(_) => ConstBinOp::BitOr,
+				syn::BinOp::BitXor(_) => ConstBinOp::BitXor,
+				_ => return None,
+			};
+			let left = lower_expr(&binary.left, depth)?;
+			let right = lower_expr(&binary.right, depth)?;
+			Some(ConstExpr::Binary(op, Box::new(left), Box::new(right)))
+		}
+		_ => None,
 	}
 }
 
@@ -122,17 +248,29 @@ const MAX_CONST_REFERENCE_DEPTH: usize = 64;
 /// therefore ambiguous; resolution follows the deterministic file order and the
 /// last declaration wins.
 ///
-/// Expressions are held as source text rather than syntax nodes. A procedural
-/// macro expands inside the compiler, where `syn::Expr` is neither `Send` nor
-/// `Sync`, and Pina caches one table per crate compilation.
-#[derive(Clone, Debug, Default)]
+/// Expressions are lowered once into owned [`ConstExpr`] nodes rather than held
+/// as `syn::Expr` syntax nodes. A procedural macro expands inside the compiler,
+/// where `syn::Expr` is neither `Send` nor `Sync`, and Pina caches one table
+/// per crate compilation.
+#[derive(Clone, Default)]
 pub struct SchemaConsts {
 	resolved: BTreeMap<String, i128>,
-	expressions: BTreeMap<String, String>,
+	expressions: Vec<(String, ConstExpr)>,
 	/// Every qualified declaration seen, so a duplicate can be detected.
 	declared: BTreeSet<String>,
 	/// Names that resolve to more than one declaration.
 	ambiguous: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for SchemaConsts {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		formatter
+			.debug_struct("SchemaConsts")
+			.field("resolved", &self.resolved)
+			.field("declared", &self.declared)
+			.field("ambiguous", &self.ambiguous)
+			.finish_non_exhaustive()
+	}
 }
 
 impl SchemaConsts {
@@ -229,7 +367,13 @@ impl SchemaConsts {
 	/// same-named declarations.
 	pub fn extend(&mut self, other: Self) {
 		for (name, expression) in other.expressions {
-			self.expressions.entry(name.clone()).or_insert(expression);
+			if !self
+				.expressions
+				.iter()
+				.any(|(existing, _)| existing == &name)
+			{
+				self.expressions.push((name, expression));
+			}
 		}
 		for (name, value) in other.resolved {
 			self.resolved.entry(name).or_insert(value);
@@ -443,38 +587,17 @@ impl SchemaConsts {
 	/// associated constant, which expansion cannot evaluate. It is rejected
 	/// rather than matched against an unrelated free constant of the same name.
 	fn lookup(&self, path: &syn::Path) -> Option<i128> {
-		let mut segments = path.segments.iter();
-		let last = segments.next_back()?;
+		let key = const_path_key(path)?;
+		self.lookup_key(&key)
+	}
 
-		let mut qualified = String::new();
-		for segment in segments {
-			let text = segment.ident.to_string();
-			// `crate`, `self`, and `super` are module keywords; any other leading
-			// segment must be spelled like a module rather than a type.
-			let is_module = matches!(text.as_str(), "crate" | "self" | "super")
-				|| text.starts_with(|character: char| !character.is_ascii_uppercase());
-			if !is_module {
-				return None;
-			}
-			// `crate::limits::MAX` and `limits::MAX` name the same declaration.
-			if !matches!(text.as_str(), "crate" | "self" | "super") {
-				qualified.push_str(&text);
-				qualified.push_str("::");
-			}
-		}
-
-		let ident = last.ident.to_string();
-		let key = if qualified.is_empty() {
-			ident.clone()
-		} else {
-			format!("{qualified}{ident}")
-		};
-
-		if self.ambiguous.contains(&key) || self.ambiguous.contains(&ident) {
+	fn lookup_key(&self, key: &str) -> Option<i128> {
+		let ident = key.rsplit("::").next().unwrap_or(key);
+		if self.ambiguous.contains(key) || self.ambiguous.contains(ident) {
 			return None;
 		}
 
-		let value = *self.resolved.get(&key)?;
+		let value = *self.resolved.get(key)?;
 
 		(value != UNRESOLVED).then_some(value)
 	}
@@ -501,11 +624,20 @@ impl SchemaConsts {
 						self.ambiguous.insert(qualified.clone());
 					}
 
-					self.declared.insert(ident.clone());
+					self.declared.insert(ident);
 					self.declared.insert(qualified.clone());
-					self.resolved.insert(qualified.clone(), UNRESOLVED);
-					self.expressions
-						.insert(qualified, item_const.expr.to_token_stream().to_string());
+					match lower_expr(&item_const.expr, 0) {
+						Some(ConstExpr::Int(value)) => {
+							self.resolved.insert(qualified, value);
+						}
+						Some(lowered) => {
+							self.resolved.insert(qualified.clone(), UNRESOLVED);
+							self.expressions.push((qualified, lowered));
+						}
+						None => {
+							self.resolved.remove(&qualified);
+						}
+					}
 				}
 				syn::Item::Mod(item_mod) => {
 					if let Some((_, nested)) = &item_mod.content {
@@ -520,40 +652,33 @@ impl SchemaConsts {
 
 	fn resolve_all(&mut self) {
 		// Constants may be written in terms of constants declared later, so
-		// evaluation repeats until a pass stops learning new values.
-		loop {
-			let pending = self
-				.expressions
-				.iter()
-				.filter(|(name, _)| {
-					// A name that never resolved is dropped from `resolved` by
-					// the pass below, so absence and the sentinel both mean
-					// "still owed a value".
-					self.resolved
-						.get(*name)
-						.is_none_or(|value| *value == UNRESOLVED)
-				})
-				.map(|(name, expression)| (name.clone(), expression.clone()))
-				.collect::<Vec<_>>();
-
-			if pending.is_empty() {
-				break;
-			}
-
-			let mut progressed = false;
-			for (name, expression) in pending {
-				// The text came from a parsed expression, so it parses again.
-				let value = syn::parse_str::<syn::Expr>(&expression)
-					.ok()
-					.and_then(|expression| self.evaluate(&expression, 0));
-				if let Some(value) = value {
-					self.resolved.insert(name, value);
-					progressed = true;
+		// evaluation repeats until a pass stops learning new values. Each pass
+		// resolves at least one expression, so at most `expressions.len()`
+		// passes can make progress.
+		for _ in 0..self.expressions.len() {
+			let mut newly_resolved = Vec::new();
+			for (name, expression) in &self.expressions {
+				// A name that never resolved is dropped from `resolved` by the
+				// cleanup below, so absence and the sentinel both mean "still
+				// owed a value".
+				if self
+					.resolved
+					.get(name)
+					.is_some_and(|value| *value != UNRESOLVED)
+				{
+					continue;
+				}
+				if let Some(value) = self.evaluate_const(expression) {
+					newly_resolved.push((name.clone(), value));
 				}
 			}
 
-			if !progressed {
+			if newly_resolved.is_empty() {
 				break;
+			}
+
+			for (name, value) in newly_resolved {
+				self.resolved.insert(name, value);
 			}
 		}
 
@@ -562,68 +687,51 @@ impl SchemaConsts {
 	}
 
 	fn evaluate(&self, expression: &syn::Expr, depth: usize) -> Option<i128> {
-		if depth > MAX_CONST_REFERENCE_DEPTH {
-			return None;
-		}
-		let depth = depth + 1;
+		let lowered = lower_expr(expression, depth)?;
+		self.evaluate_const(&lowered)
+	}
 
+	fn evaluate_const(&self, expression: &ConstExpr) -> Option<i128> {
 		match expression {
-			syn::Expr::Lit(syn::ExprLit {
-				lit: syn::Lit::Int(value),
-				..
-			}) => value.base10_parse::<i128>().ok(),
-			syn::Expr::Path(path) => self.lookup(&path.path),
-			syn::Expr::Paren(paren) => self.evaluate(&paren.expr, depth),
-			syn::Expr::Group(group) => self.evaluate(&group.expr, depth),
-			syn::Expr::Cast(cast) => {
-				let value = self.evaluate(&cast.expr, depth)?;
-				cast_int(value, &cast.ty)
+			ConstExpr::Int(value) => Some(*value),
+			ConstExpr::Path(key) => self.lookup_key(key),
+			ConstExpr::Neg(inner) => self.evaluate_const(inner)?.checked_neg(),
+			ConstExpr::Cast(inner, target) => {
+				Some(apply_int_cast(self.evaluate_const(inner)?, *target))
 			}
-			syn::Expr::Block(block) => {
-				match block.block.stmts.last() {
-					Some(syn::Stmt::Expr(inner, None)) => self.evaluate(inner, depth),
-					_ => None,
-				}
-			}
-			syn::Expr::Unary(unary) => {
-				match unary.op {
-					syn::UnOp::Neg(_) => self.evaluate(&unary.expr, depth)?.checked_neg(),
-					_ => None,
-				}
-			}
-			syn::Expr::Binary(binary) => {
-				let left = self.evaluate(&binary.left, depth)?;
-				let right = self.evaluate(&binary.right, depth)?;
+			ConstExpr::Binary(op, left, right) => {
+				let left = self.evaluate_const(left)?;
+				let right = self.evaluate_const(right)?;
 
-				match binary.op {
-					syn::BinOp::Add(_) => left.checked_add(right),
-					syn::BinOp::Sub(_) => left.checked_sub(right),
-					syn::BinOp::Mul(_) => left.checked_mul(right),
-					syn::BinOp::Div(_) => left.checked_div(right),
-					syn::BinOp::Rem(_) => left.checked_rem(right),
-					syn::BinOp::Shl(_) => {
+				match op {
+					ConstBinOp::Add => left.checked_add(right),
+					ConstBinOp::Sub => left.checked_sub(right),
+					ConstBinOp::Mul => left.checked_mul(right),
+					ConstBinOp::Div => left.checked_div(right),
+					ConstBinOp::Rem => left.checked_rem(right),
+					ConstBinOp::Shl => {
 						u32::try_from(right)
 							.ok()
 							.and_then(|shift| left.checked_shl(shift))
 					}
-					syn::BinOp::Shr(_) => {
+					ConstBinOp::Shr => {
 						u32::try_from(right)
 							.ok()
 							.and_then(|shift| left.checked_shr(shift))
 					}
-					syn::BinOp::BitAnd(_) => Some(left & right),
-					syn::BinOp::BitOr(_) => Some(left | right),
-					syn::BinOp::BitXor(_) => Some(left ^ right),
-					_ => None,
+					ConstBinOp::BitAnd => Some(left & right),
+					ConstBinOp::BitOr => Some(left | right),
+					ConstBinOp::BitXor => Some(left ^ right),
 				}
 			}
-			_ => None,
 		}
 	}
 }
 
 #[cfg(test)]
 mod tests {
+	use quote::ToTokens as _;
+
 	use super::*;
 
 	/// A unique temporary directory for source-scanning tests.
@@ -1145,6 +1253,9 @@ mod tests {
 			table.evaluate(&expression, MAX_CONST_REFERENCE_DEPTH),
 			Some(4)
 		);
+		// One nested layer at the limit crosses the depth bound.
+		let nested: syn::Expr = syn::parse_quote!((A));
+		assert_eq!(table.evaluate(&nested, MAX_CONST_REFERENCE_DEPTH), None);
 	}
 
 	#[test]
@@ -1899,5 +2010,37 @@ mod tests {
 			normalized.contains('6'),
 			"qualified capacity should resolve: {normalized}"
 		);
+	}
+
+	#[test]
+	fn schema_consts_is_send_and_sync() {
+		fn assert_send_sync<T: Send + Sync>() {}
+		assert_send_sync::<SchemaConsts>();
+		assert!(format!("{:?}", SchemaConsts::empty()).contains("SchemaConsts"));
+	}
+
+	#[test]
+	fn extend_merges_pending_expressions_and_clones_all_ops() {
+		let mut base = table(
+			"const BASE: usize = 8;\n\
+			 const UNRESOLVED_BASE: usize = UNKNOWN + 1;\n\
+			 const ALL_OPS: usize = ((((-(-BASE) + 1) - 1) * 2 / 2 % 100) << 1 >> 1) & 15 | 0 ^ 0;\n\
+			 const BIT_OR: usize = 3 | 1;\n\
+			 const CASTED: usize = (ALL_OPS as u16) as usize;",
+		);
+		let cloned = base.clone();
+		assert_eq!(cloned.resolve_path(&syn::parse_quote!(CASTED)), Some(8));
+		assert_eq!(cloned.resolve_path(&syn::parse_quote!(BIT_OR)), Some(3));
+
+		let other = table(
+			"const DERIVED: usize = BASE + 4;\n\
+			 const ALL_OPS: usize = OTHER_UNKNOWN + 1;\n\
+			 const UNRESOLVED_BASE: usize = OTHER_UNKNOWN + 2;",
+		);
+		base.extend(other);
+		assert_eq!(base.resolve_path(&syn::parse_quote!(BASE)), Some(8));
+		assert_eq!(base.resolve_path(&syn::parse_quote!(DERIVED)), Some(12));
+		assert_eq!(base.resolve_path(&syn::parse_quote!(ALL_OPS)), Some(8));
+		assert_eq!(base.resolve_path(&syn::parse_quote!(UNRESOLVED_BASE)), None);
 	}
 }

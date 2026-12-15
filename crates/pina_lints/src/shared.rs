@@ -9,16 +9,66 @@ extern crate rustc_hir;
 extern crate rustc_lint;
 extern crate rustc_span;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::Hash;
+use std::rc::Rc;
 
 use rustc_ast::LitKind;
 use rustc_hir::Body;
+use rustc_hir::BodyId;
 use rustc_hir::Expr;
 use rustc_hir::ExprKind;
 use rustc_hir::HirId;
 use rustc_hir::Node;
+use rustc_hir::def_id::DefId;
 use rustc_lint::LateContext;
 use rustc_span::Span;
+
+#[derive(Debug)]
+struct SessionCache<K, V> {
+	session_key: usize,
+	entries: HashMap<K, V>,
+}
+
+impl<K, V> Default for SessionCache<K, V> {
+	fn default() -> Self {
+		Self {
+			session_key: 0,
+			entries: HashMap::new(),
+		}
+	}
+}
+
+impl<K, V> SessionCache<K, V>
+where
+	K: Eq + Hash,
+	V: Clone,
+{
+	fn get(&mut self, session_key: usize, key: &K) -> Option<V> {
+		if self.session_key != session_key {
+			self.entries.clear();
+			self.session_key = session_key;
+			return None;
+		}
+		self.entries.get(key).cloned()
+	}
+
+	fn insert(&mut self, session_key: usize, key: K, value: V) {
+		if self.session_key != session_key {
+			self.entries.clear();
+			self.session_key = session_key;
+		}
+		self.entries.insert(key, value);
+	}
+}
+
+thread_local! {
+	static FUNCTION_FACTS_CACHE: RefCell<SessionCache<BodyId, Rc<FunctionFacts>>> =
+		RefCell::new(SessionCache::default());
+	static DEF_PATH_CACHE: RefCell<SessionCache<DefId, Rc<str>>> =
+		RefCell::new(SessionCache::default());
+}
 
 #[derive(Debug, Clone)]
 pub struct CallInfo {
@@ -65,9 +115,48 @@ pub fn collect_function_facts(cx: &LateContext<'_>, body: &Body<'_>) -> Function
 	facts
 }
 
-fn definition_identity(cx: &LateContext<'_>, def_id: rustc_hir::def_id::DefId) -> (String, String) {
+/// Return cached [`FunctionFacts`] for `body` within the current compiler
+/// session so multiple late lint passes share one HIR walk per function body.
+#[coverage(off)]
+pub(crate) fn cached_function_facts(cx: &LateContext<'_>, body: &Body<'_>) -> Rc<FunctionFacts> {
+	let session_key = std::ptr::from_ref(cx.tcx.sess) as usize;
+	let key = body.id();
+	if let Some(cached) =
+		FUNCTION_FACTS_CACHE.with(|cache| cache.borrow_mut().get(session_key, &key))
+	{
+		return cached;
+	}
+	let facts = Rc::new(collect_function_facts(cx, body));
+	FUNCTION_FACTS_CACHE.with(|cache| {
+		cache
+			.borrow_mut()
+			.insert(session_key, key, Rc::clone(&facts));
+	});
+	facts
+}
+
+/// Return the cached `def_path_str` for `def_id` within the current compiler
+/// session.
+#[coverage(off)]
+pub(crate) fn cached_def_path_str(cx: &LateContext<'_>, def_id: DefId) -> Rc<str> {
+	let session_key = std::ptr::from_ref(cx.tcx.sess) as usize;
+	if let Some(cached) = DEF_PATH_CACHE.with(|cache| cache.borrow_mut().get(session_key, &def_id))
+	{
+		return cached;
+	}
+	let path: Rc<str> = Rc::from(cx.tcx.def_path_str(def_id));
+	DEF_PATH_CACHE.with(|cache| {
+		cache
+			.borrow_mut()
+			.insert(session_key, def_id, Rc::clone(&path));
+	});
+	path
+}
+
+#[coverage(off)]
+fn definition_identity(cx: &LateContext<'_>, def_id: DefId) -> (String, String) {
 	(
-		cx.tcx.def_path_str(def_id),
+		cached_def_path_str(cx, def_id).to_string(),
 		cx.tcx.crate_name(def_id.krate).as_str().to_string(),
 	)
 }
@@ -84,6 +173,7 @@ pub(crate) fn is_pina_method(
 		&& methods.contains(&cx.tcx.item_name(definition).as_str())
 }
 
+#[coverage(off)]
 pub(crate) fn is_result_method(
 	cx: &LateContext<'_>,
 	expression: &Expr<'_>,
@@ -96,7 +186,7 @@ pub(crate) fn is_result_method(
 		return false;
 	};
 	let method = segment.ident.name.as_str();
-	let path = cx.tcx.def_path_str(definition);
+	let path = cached_def_path_str(cx, definition);
 
 	cx.tcx.crate_name(definition.krate).as_str() == "core"
 		&& path.contains("::result::Result")
@@ -330,6 +420,31 @@ fn collect_from_expr(
 	collect_from_expr_inner(cx, expr, facts, result_binding, false);
 }
 
+struct ArgDefinitions {
+	paths: Vec<Option<String>>,
+	crates: Vec<Option<String>>,
+}
+
+#[coverage(off)]
+fn collect_arg_definitions(cx: &LateContext<'_>, args: &[Expr<'_>]) -> ArgDefinitions {
+	let mut paths = Vec::with_capacity(args.len());
+	let mut crates = Vec::with_capacity(args.len());
+	for argument in args {
+		match expression_definition(cx, argument) {
+			Some((path, crate_name)) => {
+				paths.push(Some(path));
+				crates.push(Some(crate_name));
+			}
+			None => {
+				paths.push(None);
+				crates.push(None);
+			}
+		}
+	}
+	ArgDefinitions { paths, crates }
+}
+
+#[coverage(off)]
 fn collect_from_expr_inner(
 	cx: &LateContext<'_>,
 	expr: &Expr<'_>,
@@ -360,6 +475,7 @@ fn collect_from_expr_inner(
 			for arg in *args {
 				collect_from_expr(cx, arg, facts, None);
 			}
+			let arg_defs = collect_arg_definitions(cx, args);
 			facts.calls.push(CallInfo {
 				span: expr.span,
 				method: method.to_string(),
@@ -370,16 +486,8 @@ fn collect_from_expr_inner(
 				def_crate: definition.map(|(_, crate_name)| crate_name),
 				is_type_relative: false,
 				args: args.iter().map(expression_identity).collect(),
-				arg_def_paths: args
-					.iter()
-					.map(|argument| expression_definition(cx, argument).map(|(path, _)| path))
-					.collect(),
-				arg_def_crates: args
-					.iter()
-					.map(|argument| {
-						expression_definition(cx, argument).map(|(_, crate_name)| crate_name)
-					})
-					.collect(),
+				arg_def_paths: arg_defs.paths,
+				arg_def_crates: arg_defs.crates,
 				arg_bindings: args.iter().map(expression_local_binding).collect(),
 				result_binding: result_binding.map(str::to_string),
 			});
@@ -416,6 +524,7 @@ fn collect_from_expr_inner(
 					rustc_hir::def::Res::Def(_, def_id) => Some(definition_identity(cx, def_id)),
 					_ => None,
 				};
+				let arg_defs = collect_arg_definitions(cx, args);
 				facts.calls.push(CallInfo {
 					span: expr.span,
 					method,
@@ -426,16 +535,8 @@ fn collect_from_expr_inner(
 					def_crate: definition.map(|(_, crate_name)| crate_name),
 					is_type_relative,
 					args: args.iter().map(expression_identity).collect(),
-					arg_def_paths: args
-						.iter()
-						.map(|argument| expression_definition(cx, argument).map(|(path, _)| path))
-						.collect(),
-					arg_def_crates: args
-						.iter()
-						.map(|argument| {
-							expression_definition(cx, argument).map(|(_, crate_name)| crate_name)
-						})
-						.collect(),
+					arg_def_paths: arg_defs.paths,
+					arg_def_crates: arg_defs.crates,
 					arg_bindings: args.iter().map(expression_local_binding).collect(),
 					result_binding: result_binding.map(str::to_string),
 				});
@@ -534,5 +635,33 @@ fn collect_from_expr_inner(
 			facts.paths.push(segment.ident.name.as_str().to_string());
 		}
 		_ => {}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::rc::Rc;
+
+	use super::SessionCache;
+
+	#[test]
+	fn session_cache_reuses_entries_within_a_session_and_resets_across_sessions() {
+		let mut cache: SessionCache<u32, Rc<str>> = SessionCache::default();
+		assert!(cache.get(1, &7).is_none());
+
+		let first: Rc<str> = Rc::from("pina::process");
+		cache.insert(1, 7, Rc::clone(&first));
+		let hit = cache.get(1, &7).expect("cached entry should be returned");
+		assert!(Rc::ptr_eq(&first, &hit));
+
+		// Switching session via `get` clears entries from the previous session.
+		assert!(cache.get(2, &7).is_none());
+		assert!(cache.get(1, &7).is_none());
+
+		// Switching session via `insert` also clears previous entries.
+		cache.insert(2, 7, Rc::from("session_two"));
+		cache.insert(3, 8, Rc::from("session_three"));
+		assert!(cache.get(3, &7).is_none());
+		assert_eq!(cache.get(3, &8).as_deref(), Some("session_three"));
 	}
 }

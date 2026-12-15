@@ -14,6 +14,7 @@ use rustc_lint::LateContext;
 use rustc_lint::LateLintPass;
 
 use crate::diagnostics;
+use crate::shared;
 
 crate::declare_late_lint! {
 	/// ### What it does
@@ -37,10 +38,10 @@ const CPI_METHODS: &[&str] = &[
 	"invoke_signed_with_program",
 ];
 
-fn method_def_path(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<String> {
+fn method_def_path(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<std::rc::Rc<str>> {
 	cx.typeck_results()
 		.type_dependent_def_id(expr.hir_id)
-		.map(|def_id| cx.tcx.def_path_str(def_id))
+		.map(|def_id| shared::cached_def_path_str(cx, def_id))
 }
 
 fn is_cpi_invocation(cx: &LateContext<'_>, expr: &Expr<'_>, method: &str) -> bool {
@@ -108,7 +109,7 @@ fn is_drop_callee(cx: &LateContext<'_>, callee: &Expr<'_>) -> bool {
 	match path.res {
 		rustc_hir::def::Res::Def(_, definition) => {
 			matches!(
-				cx.tcx.def_path_str(definition).as_str(),
+				shared::cached_def_path_str(cx, definition).as_ref(),
 				"std::mem::drop" | "core::mem::drop"
 			)
 		}

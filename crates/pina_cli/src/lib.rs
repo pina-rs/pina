@@ -109,12 +109,19 @@ pub(crate) fn generate_idl_with(
 	name_override: Option<&str>,
 	measurements: MeasurementUse,
 ) -> Result<RootNode, IdlError> {
-	let ir = parse_program_ir(program_path, name_override)?;
+	let ParsedProgramWithManifest {
+		ir,
+		files,
+		manifest,
+	} = parse_program_with_manifest(program_path, name_override)?;
 	let needs_migration_constants = ir.accounts.iter().any(ir::AccountIr::is_migratable)
 		|| ir.instructions.iter().any(ir::InstructionIr::is_migratable)
 		|| ir.events.iter().any(ir::EventIr::is_migratable);
 	let migrations = needs_migration_constants
-		.then(|| migrations::idl_migration_metadata(program_path))
+		.then(|| {
+			let manifest = manifest?;
+			migrations::idl_migration_metadata_from_parsed(program_path, manifest, &ir, &files)
+		})
 		.transpose()
 		.map_err(|error| IdlError::Other(error.to_string()))?
 		.flatten();
@@ -127,6 +134,37 @@ pub(crate) fn generate_idl_with(
 	}
 
 	Ok(root)
+}
+
+/// Program IR, parsed source syntax trees, and loaded migration manifest from a
+/// single parse pass.
+pub(crate) struct ParsedProgramWithManifest {
+	pub(crate) ir: ir::ProgramIr,
+	pub(crate) files: Vec<parse::module_resolver::ResolvedFile>,
+	pub(crate) manifest: Result<Option<pina_abi::MigrationManifest>, migrations::MigrationError>,
+}
+
+/// Parse a Pina program crate together with its source syntax trees and loaded
+/// migration manifest so callers that also verify migration history do not
+/// re-read the manifest or re-parse every source file.
+pub(crate) fn parse_program_with_manifest(
+	program_path: &Path,
+	name_override: Option<&str>,
+) -> Result<ParsedProgramWithManifest, IdlError> {
+	let manifest = migrations::load_program_manifest(program_path);
+	let auto = manifest
+		.as_ref()
+		.ok()
+		.and_then(Option::as_ref)
+		.map_or_else(pina_abi::MigrationAuto::none, |manifest| {
+			manifest.auto.clone()
+		});
+	let (ir, files) = parse::parse_program_with_sources(program_path, name_override, &auto)?;
+	Ok(ParsedProgramWithManifest {
+		ir,
+		files,
+		manifest,
+	})
 }
 
 /// Parse a Pina program crate into the intermediate representation that IDL
@@ -148,6 +186,68 @@ pub(crate) fn parse_program_ir(
 #[inline(never)]
 pub(crate) fn parse_codama_root(input: &str) -> Result<RootNode, serde_json::Error> {
 	serde_json::from_str(input)
+}
+
+/// Parse a TOML document into a [`toml::Value`] through a single
+/// monomorphization so callers do not instantiate separate `toml::Table` and
+/// `toml::Value` deserializers.
+#[inline(never)]
+pub(crate) fn parse_toml_value(input: &str) -> Result<toml::Value, toml::de::Error> {
+	toml::from_str(input)
+}
+
+/// Format a string as a quoted TOML basic string literal without requiring
+/// `toml`'s `display` serializer feature.
+pub(crate) fn format_toml_string(value: &str) -> String {
+	use std::fmt::Write as _;
+
+	let mut out = String::with_capacity(value.len() + 2);
+	out.push('"');
+	for ch in value.chars() {
+		match ch {
+			'\\' => out.push_str("\\\\"),
+			'"' => out.push_str("\\\""),
+			'\n' => out.push_str("\\n"),
+			'\r' => out.push_str("\\r"),
+			'\t' => out.push_str("\\t"),
+			c if c.is_control() => {
+				let _ = write!(out, "\\u{:04x}", u32::from(c));
+			}
+			c => out.push(c),
+		}
+	}
+	out.push('"');
+	out
+}
+
+/// Format a [`toml::Table`]'s entries as comma-separated `key = value` pairs.
+pub(crate) fn format_toml_table_entries(table: &toml::Table) -> String {
+	table
+		.iter()
+		.map(|(key, value)| format!("{key} = {}", format_toml_value(value)))
+		.collect::<Vec<_>>()
+		.join(", ")
+}
+
+/// Render a [`toml::Value`] as inline TOML without requiring `toml`'s `display`
+/// serializer feature.
+pub(crate) fn format_toml_value(value: &toml::Value) -> String {
+	match value {
+		toml::Value::String(text) => format_toml_string(text),
+		toml::Value::Integer(num) => num.to_string(),
+		toml::Value::Float(num) => num.to_string(),
+		toml::Value::Boolean(flag) => flag.to_string(),
+		toml::Value::Datetime(dt) => dt.to_string(),
+		toml::Value::Array(items) => {
+			let joined = items
+				.iter()
+				.map(format_toml_value)
+				.collect::<Vec<_>>()
+				.join(", ");
+			format!("[{joined}]")
+		}
+		toml::Value::Table(table) => format!("{{ {} }}", format_toml_table_entries(table)),
+	}
 }
 
 /// Serialize a Codama [`RootNode`] with pretty formatting through a single
@@ -263,5 +363,14 @@ mod codama_serde_tests {
 		let deep_root = RootNode::new(deep_program);
 		let deep_value = codama_root_to_value(&deep_root).unwrap();
 		assert_eq!(deep_value["program"]["name"], "deep");
+	}
+
+	#[test]
+	fn format_toml_string_escapes_control_and_special_characters() {
+		let raw = "a\\b\"c\nd\re\tf\x08g";
+		let formatted = format_toml_string(raw);
+		assert_eq!(formatted, "\"a\\\\b\\\"c\\nd\\re\\tf\\u0008g\"");
+		let parsed = parse_toml_value(&format!("key = {formatted}")).expect("valid TOML");
+		assert_eq!(parsed["key"].as_str(), Some(raw));
 	}
 }

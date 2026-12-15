@@ -119,10 +119,13 @@ fn is_trusted_sysvar_definition(
 	cx: &LateContext<'_>,
 	definition: rustc_hir::def_id::DefId,
 ) -> bool {
-	cx.tcx.crate_name(definition.krate).as_str() == "pinocchio"
-		&& TRUSTED_SYSVAR_TYPES
-			.iter()
-			.any(|trusted| cx.tcx.def_path_str(definition).starts_with(trusted))
+	if cx.tcx.crate_name(definition.krate).as_str() != "pinocchio" {
+		return false;
+	}
+	let path = shared::cached_def_path_str(cx, definition);
+	TRUSTED_SYSVAR_TYPES
+		.iter()
+		.any(|trusted| path.starts_with(trusted))
 }
 
 fn canonical_sysvar_name(cx: &LateContext<'_>, expression: &Expr<'_>) -> Option<&'static str> {
@@ -131,7 +134,7 @@ fn canonical_sysvar_name(cx: &LateContext<'_>, expression: &Expr<'_>) -> Option<
 		return None;
 	}
 
-	let path = cx.tcx.def_path_str(definition);
+	let path = shared::cached_def_path_str(cx, definition);
 	let path = path.strip_prefix("pina_sdk_ids::sysvar::")?;
 	let (name, item) = path.rsplit_once("::")?;
 	if item != "ID" {
@@ -164,7 +167,7 @@ fn unchecked_typed_constructor(
 		return None;
 	}
 
-	let definition_path = cx.tcx.def_path_str(definition);
+	let definition_path = shared::cached_def_path_str(cx, definition);
 	let method = match cx.tcx.item_name(definition).as_str() {
 		"from_bytes" => "from_bytes",
 		"from_bytes_unchecked" => "from_bytes_unchecked",
@@ -650,7 +653,7 @@ impl<'tcx> LateLintPass<'tcx> for RequireSysvarAssertBeforeSysvarUse {
 		_: rustc_span::Span,
 		def_id: rustc_hir::def_id::LocalDefId,
 	) {
-		let def_path = cx.tcx.def_path_str(def_id.to_def_id());
+		let def_path = shared::cached_def_path_str(cx, def_id.to_def_id());
 		if shared::should_skip_def_path(&def_path) {
 			return;
 		}

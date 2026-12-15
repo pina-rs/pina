@@ -70,12 +70,41 @@ struct Scope {
 	/// Where an inlined subroutine was inlined into its parent.
 	call_site: Option<SourceLocation>,
 	children: Vec<Scope>,
+	/// `(range, index into children)` sorted by range start.
+	child_index: Vec<(Range<u64>, usize)>,
 }
 
 impl Scope {
-	fn contains(&self, address: u64) -> bool {
-		self.ranges.iter().any(|range| range.contains(&address))
+	fn index_children(&mut self) {
+		for child in &mut self.children {
+			child.index_children();
+		}
+
+		self.child_index = index_scopes(&self.children);
 	}
+}
+
+fn index_scopes(scopes: &[Scope]) -> Vec<(Range<u64>, usize)> {
+	let mut index: Vec<(Range<u64>, usize)> = scopes
+		.iter()
+		.enumerate()
+		.flat_map(|(i, scope)| scope.ranges.iter().map(move |range| (range.clone(), i)))
+		.collect();
+	index.sort_by_key(|(range, _)| range.start);
+	index
+}
+
+fn find_scope<'a>(
+	scopes: &'a [Scope],
+	index: &[(Range<u64>, usize)],
+	address: u64,
+) -> Option<&'a Scope> {
+	let pos = index
+		.partition_point(|(range, _)| range.start <= address)
+		.checked_sub(1)?;
+	let (range, scope_index) = &index[pos];
+
+	range.contains(&address).then(|| &scopes[*scope_index])
 }
 
 /// One row of the line table. `line == 0` and end-of-sequence rows carry no
@@ -112,9 +141,19 @@ impl Symbolizer {
 	/// DWARF is malformed, and [`ProfileError::NoTextSection`] when it has no
 	/// `.text` section.
 	pub fn new(data: &[u8], path: &Path) -> Result<Self, ProfileError> {
-		let info = elf::parse_elf(data, path)?;
 		let object = elf::parse_elf64(data, path)?;
-		let sections = gimli::DwarfSections::load(|id| load_section(&object, id))
+		let info = elf::parse_elf_from_object(&object, path)?;
+		Self::from_elf(info, &object, path)
+	}
+
+	/// Build a symbolizer from an already-parsed ELF object and its extracted
+	/// [`elf::ElfInfo`], avoiding redundant ELF header and symbol-table parses.
+	pub(crate) fn from_elf(
+		info: elf::ElfInfo,
+		object: &object::read::elf::ElfFile64<'_, object::Endianness>,
+		path: &Path,
+	) -> Result<Self, ProfileError> {
+		let sections = gimli::DwarfSections::load(|id| load_section(object, id))
 			.map_err(|error| elf_error(path, error))?;
 		let dwarf = sections.borrow(|section| EndianSlice::new(section, LittleEndian));
 		let mut debug_info = DebugInfo::default();
@@ -127,17 +166,15 @@ impl Symbolizer {
 
 	fn from_parts(text_address: u64, symbols: Vec<elf::Symbol>, debug_info: DebugInfo) -> Self {
 		let DebugInfo {
-			scopes,
+			mut scopes,
 			mut lines,
 			files,
 			..
 		} = debug_info;
-		let mut scope_index: Vec<(Range<u64>, usize)> = scopes
-			.iter()
-			.enumerate()
-			.flat_map(|(index, scope)| scope.ranges.iter().map(move |range| (range.clone(), index)))
-			.collect();
-		scope_index.sort_by_key(|(range, _)| range.start);
+		for scope in &mut scopes {
+			scope.index_children();
+		}
+		let scope_index = index_scopes(&scopes);
 		// End-of-sequence markers sort before rows starting at the same
 		// address, so a sequence that begins where another ends wins.
 		lines.sort_by_key(|row| (row.address, !row.end_sequence));
@@ -219,19 +256,13 @@ impl Symbolizer {
 	/// subroutine that contains it, outermost first.
 	fn scope_chain(&self, address: u64) -> Vec<&Scope> {
 		let mut chain = Vec::new();
-		let candidate = self
-			.scope_index
-			.partition_point(|(range, _)| range.start <= address)
-			.checked_sub(1)
-			.map(|index| &self.scope_index[index]);
-		let Some((_, index)) = candidate.filter(|(range, _)| range.contains(&address)) else {
+		let Some(mut scope) = find_scope(&self.scopes, &self.scope_index, address) else {
 			return chain;
 		};
 
-		let mut scope = &self.scopes[*index];
 		chain.push(scope);
 
-		while let Some(child) = scope.children.iter().find(|child| child.contains(address)) {
+		while let Some(child) = find_scope(&scope.children, &scope.child_index, address) {
 			chain.push(child);
 			scope = child;
 		}
@@ -288,27 +319,39 @@ struct DebugInfo {
 struct Sections<'a, 'data> {
 	dwarf: &'a Dwarf<'data>,
 	units: &'a [Unit<'data>],
+	unit_offsets: &'a [gimli::UnitSectionOffset<usize>],
 }
 
 impl DebugInfo {
 	fn read(&mut self, dwarf: &Dwarf<'_>) -> gimli::Result<()> {
 		let mut headers = dwarf.units();
 		let mut units = Vec::new();
+		let mut unit_offsets = Vec::new();
 
 		while let Some(header) = headers.next()? {
+			let offset = header.offset();
 			units.push(dwarf.unit(header)?);
+			unit_offsets.push(offset);
 		}
 
 		let sections = Sections {
 			dwarf,
 			units: &units,
+			unit_offsets: &unit_offsets,
 		};
 
 		for unit in &units {
-			self.read_lines(dwarf, unit)?;
-
+			let mut unit_files = self.read_lines(dwarf, unit)?;
 			let mut tree = unit.entries_tree(None)?;
-			read_scopes(&sections, unit, tree.root()?, &mut self.scopes)?;
+			let mut unit_scopes = Vec::new();
+			let mut reader = ScopeReader {
+				sections: &sections,
+				unit,
+				debug_info: self,
+				unit_files: &mut unit_files,
+			};
+			reader.read_scopes(tree.root()?, &mut unit_scopes)?;
+			self.scopes.extend(unit_scopes);
 		}
 
 		Ok(())
@@ -325,12 +368,16 @@ impl DebugInfo {
 		index
 	}
 
-	fn read_lines<'data>(&mut self, dwarf: &Dwarf<'data>, unit: &Unit<'data>) -> gimli::Result<()> {
+	fn read_lines<'data>(
+		&mut self,
+		dwarf: &Dwarf<'data>,
+		unit: &Unit<'data>,
+	) -> gimli::Result<HashMap<u64, usize>> {
+		let mut unit_files: HashMap<u64, usize> = HashMap::new();
 		let Some(program) = unit.line_program.clone() else {
-			return Ok(());
+			return Ok(unit_files);
 		};
 		let mut rows = program.rows();
-		let mut unit_files: HashMap<u64, usize> = HashMap::new();
 
 		while let Some((header, row)) = rows.next_row()? {
 			if row.end_sequence() {
@@ -361,48 +408,65 @@ impl DebugInfo {
 			});
 		}
 
-		Ok(())
+		Ok(unit_files)
 	}
 }
 
-/// Collect the subprograms and inlined subroutines below `node`.
-///
-/// Other entries (namespaces, lexical blocks) are transparent: their scopes
-/// attach to the nearest enclosing scope.
-fn read_scopes<'data>(
-	sections: &Sections<'_, 'data>,
-	unit: &Unit<'data>,
-	node: gimli::EntriesTreeNode<'_, '_, Slice<'data>>,
-	scopes: &mut Vec<Scope>,
-) -> gimli::Result<()> {
-	let mut children = node.children();
+struct ScopeReader<'a, 'data> {
+	sections: &'a Sections<'a, 'data>,
+	unit: &'a Unit<'data>,
+	debug_info: &'a mut DebugInfo,
+	unit_files: &'a mut HashMap<u64, usize>,
+}
 
-	while let Some(child) = children.next()? {
-		let entry = child.entry();
-		let tag = entry.tag();
+impl<'data> ScopeReader<'_, 'data> {
+	/// Collect the subprograms and inlined subroutines below `node`.
+	///
+	/// Other entries (namespaces, lexical blocks) are transparent: their scopes
+	/// attach to the nearest enclosing scope.
+	fn read_scopes(
+		&mut self,
+		node: gimli::EntriesTreeNode<'_, '_, Slice<'data>>,
+		scopes: &mut Vec<Scope>,
+	) -> gimli::Result<()> {
+		let mut children = node.children();
 
-		if tag != gimli::DW_TAG_subprogram && tag != gimli::DW_TAG_inlined_subroutine {
-			read_scopes(sections, unit, child, scopes)?;
-			continue;
-		}
+		while let Some(child) = children.next()? {
+			let entry = child.entry();
+			let tag = entry.tag();
 
-		let mut scope = Scope {
-			ranges: entry_ranges(sections.dwarf, unit, entry)?,
-			name: entry_name(sections, unit, entry, 0),
-			call_site: call_site(sections.dwarf, unit, entry),
-			children: Vec::new(),
-		};
-		read_scopes(sections, unit, child, &mut scope.children)?;
+			if tag != gimli::DW_TAG_subprogram && tag != gimli::DW_TAG_inlined_subroutine {
+				self.read_scopes(child, scopes)?;
+				continue;
+			}
 
-		if scope.ranges.is_empty() {
-			// Declarations and abstract instances own no code.
-			scopes.append(&mut scope.children);
-		} else {
+			let ranges = entry_ranges(self.sections.dwarf, self.unit, entry)?;
+			if ranges.is_empty() {
+				// Declarations and abstract instances own no code, so skip name and
+				// call-site resolution and forward any concrete descendants directly.
+				self.read_scopes(child, scopes)?;
+				continue;
+			}
+
+			let mut scope = Scope {
+				ranges,
+				name: entry_name(self.sections, self.unit, entry, 0),
+				call_site: call_site(
+					self.sections.dwarf,
+					self.unit,
+					entry,
+					self.debug_info,
+					self.unit_files,
+				),
+				children: Vec::new(),
+				child_index: Vec::new(),
+			};
+			self.read_scopes(child, &mut scope.children)?;
 			scopes.push(scope);
 		}
-	}
 
-	Ok(())
+		Ok(())
+	}
 }
 
 /// Where an inlined subroutine entry was inlined into its parent.
@@ -410,16 +474,26 @@ fn call_site<'data>(
 	dwarf: &Dwarf<'data>,
 	unit: &Unit<'data>,
 	entry: &Entry<'data>,
+	debug_info: &mut DebugInfo,
+	unit_files: &mut HashMap<u64, usize>,
 ) -> Option<SourceLocation> {
 	let Some(AttributeValue::FileIndex(file_index)) = entry.attr_value(gimli::DW_AT_call_file)
 	else {
 		return None;
 	};
 	let line = entry.attr_value(gimli::DW_AT_call_line)?.udata_value()?;
-	let header = unit.line_program.as_ref()?.header();
+	let file_id = if let Some(&cached) = unit_files.get(&file_index) {
+		cached
+	} else {
+		let header = unit.line_program.as_ref()?.header();
+		let path = file_path(dwarf, unit, header, header.file(file_index)?);
+		let interned = debug_info.intern(path);
+		unit_files.insert(file_index, interned);
+		interned
+	};
 
 	Some(SourceLocation {
-		file: file_path(dwarf, unit, header, header.file(file_index)?),
+		file: debug_info.files[file_id].clone(),
 		line: u32::try_from(line).unwrap_or(u32::MAX),
 	})
 }
@@ -475,9 +549,13 @@ fn entry_name<'data>(
 			let (origin_unit, offset) = match entry.attr_value(attribute)? {
 				AttributeValue::UnitRef(offset) => (unit, offset),
 				AttributeValue::DebugInfoRef(offset) => {
-					sections.units.iter().find_map(|candidate| {
-						Some((candidate, offset.to_unit_offset(&candidate.header)?))
-					})?
+					let target = gimli::UnitSectionOffset(offset.0);
+					let index = sections
+						.unit_offsets
+						.partition_point(|&start| start <= target)
+						.checked_sub(1)?;
+					let candidate = &sections.units[index];
+					(candidate, offset.to_unit_offset(&candidate.header)?)
 				}
 				_ => return None,
 			};
@@ -558,25 +636,36 @@ mod tests {
 	}
 
 	/// `.text` at 0x100: `outer` (0x100..0x140) inlines `middle`
-	/// (0x110..0x130), which inlines `inner` (0x118..0x120).
+	/// (0x110..0x130), which inlines `inner` (0x118..0x120), plus a second
+	/// sibling `tail` (0x130..0x138).
 	fn nested() -> Symbolizer {
 		let inner = Scope {
 			ranges: vec![0x118..0x120],
 			name: Some("inner".to_owned()),
 			call_site: location("src/middle.rs", 7),
 			children: Vec::new(),
+			child_index: Vec::new(),
 		};
 		let middle = Scope {
 			ranges: vec![0x110..0x130],
 			name: None,
 			call_site: location("src/outer.rs", 3),
 			children: vec![inner],
+			child_index: Vec::new(),
+		};
+		let tail = Scope {
+			ranges: vec![0x130..0x138],
+			name: Some("tail".to_owned()),
+			call_site: location("src/outer.rs", 11),
+			children: Vec::new(),
+			child_index: Vec::new(),
 		};
 		let outer = Scope {
 			ranges: vec![0x100..0x140],
 			name: Some("outer_dwarf".to_owned()),
 			call_site: None,
-			children: vec![middle],
+			children: vec![tail, middle],
+			child_index: Vec::new(),
 		};
 		let debug_info = DebugInfo {
 			scopes: vec![outer],
@@ -585,6 +674,7 @@ mod tests {
 				row(0x110, 1, 5),
 				row(0x118, 2, 9),
 				row(0x120, 0, 0),
+				row(0x130, 0, 12),
 				LineRow {
 					address: 0x140,
 					file: 0,
@@ -605,7 +695,8 @@ mod tests {
 
 	#[test]
 	fn frames_expand_inlined_scopes_with_call_sites() {
-		let frames = nested().frames(3); // 0x118
+		let symbolizer = nested();
+		let frames = symbolizer.frames(3); // 0x118
 
 		assert_eq!(
 			frames,
@@ -624,6 +715,13 @@ mod tests {
 				},
 			]
 		);
+
+		// Sibling out-of-order child at 0x130 resolves via sorted `child_index`,
+		// and a gap between children (0x108) resolves only to the parent.
+		let sibling = symbolizer.frames(6); // 0x130
+		assert_eq!(sibling.len(), 2);
+		assert_eq!(sibling[1].function, "tail");
+		assert_eq!(symbolizer.frames(1).len(), 1); // 0x108
 	}
 
 	#[test]
@@ -658,6 +756,7 @@ mod tests {
 					name: Some("from_dwarf".to_owned()),
 					call_site: None,
 					children: Vec::new(),
+					child_index: Vec::new(),
 				}],
 				..DebugInfo::default()
 			},
@@ -746,6 +845,8 @@ mod tests {
 		);
 		let directory = program.add_directory(LineString::String(b"src".to_vec()));
 		let file = program.add_file(LineString::String(b"lib.rs".to_vec()), directory, None);
+		let caller_file =
+			program.add_file(LineString::String(b"caller.rs".to_vec()), directory, None);
 		program.begin_sequence(Some(Address::Constant(0)));
 		for (offset, line) in [(0, 1), (0x10, 7), (0x30, 9)] {
 			let row = program.row();
@@ -789,6 +890,8 @@ mod tests {
 			gimli::DW_AT_abstract_origin,
 			Value::DebugInfoRefSup(gimli::DebugInfoOffset(0)),
 		);
+		unnamed_entry.set(gimli::DW_AT_call_file, Value::FileIndex(Some(caller_file)));
+		unnamed_entry.set(gimli::DW_AT_call_line, Value::Udata(15));
 		unnamed_entry.set(gimli::DW_AT_low_pc, Value::Address(Address::Constant(0x30)));
 		unnamed_entry.set(gimli::DW_AT_high_pc, Value::Udata(0x8));
 
@@ -893,7 +996,9 @@ mod tests {
 				},
 			]
 		);
-		assert_eq!(symbolizer.frames(6)[1].function, "<inlined>");
+		let unnamed_frames = symbolizer.frames(6);
+		assert_eq!(unnamed_frames[0].location, location("src/caller.rs", 15));
+		assert_eq!(unnamed_frames[1].function, "<inlined>");
 		assert_eq!(
 			symbolizer.frames(8),
 			vec![Frame {

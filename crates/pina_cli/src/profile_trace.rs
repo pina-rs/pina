@@ -388,7 +388,7 @@ fn run_traced_tests(
 pub fn register_tracing_declaration(manifest: &Path) -> String {
 	let declared = std::fs::read_to_string(manifest)
 		.ok()
-		.and_then(|text| text.parse::<toml::Table>().ok())
+		.and_then(|text| crate::parse_toml_value(&text).ok())
 		.and_then(|table| table.get("dev-dependencies")?.get("mollusk-svm").cloned());
 	let (source, mut features) = match declared {
 		Some(toml::Value::String(version)) => (format!("version = {version:?}"), Vec::new()),

@@ -52,14 +52,14 @@ impl<'tcx> LateLintPass<'tcx> for DenyHeapAllocationsInOnchainInstructionHandler
 		_: rustc_span::Span,
 		def_id: rustc_hir::def_id::LocalDefId,
 	) {
-		let def_path = cx.tcx.def_path_str(def_id.to_def_id());
+		let def_path = shared::cached_def_path_str(cx, def_id.to_def_id());
 		if shared::should_skip_def_path(&def_path)
 			|| !shared::def_path_matches(&def_path, TARGET_NEEDLES)
 		{
 			return;
 		}
 
-		let facts = shared::collect_function_facts(cx, body);
+		let facts = shared::cached_function_facts(cx, body);
 		for call in &facts.calls {
 			let matches_heap_pattern = TARGET_METHODS.contains(&call.method.as_str())
 				|| call

@@ -1549,7 +1549,8 @@ fn exit_anchor_error(error: &pina_cli::verify_anchor::AnchorError) -> ! {
 	std::process::exit(error.exit_code());
 }
 
-fn run_verify_toolchains(catalog: Option<&Path>, json: bool) {
+#[inline(never)]
+pub(crate) fn run_verify_toolchains(catalog: Option<&Path>, json: bool) {
 	let loaded =
 		pina_cli::verify_toolchains::load_toolchain_catalog(catalog).unwrap_or_else(|error| {
 			eprintln!("{} {error}", "Error".red().bold());
@@ -1568,7 +1569,8 @@ fn run_verify_toolchains(catalog: Option<&Path>, json: bool) {
 	);
 }
 
-fn run_verify_schema(document: Option<&str>, version: Option<&str>, list: bool) {
+#[inline(never)]
+pub(crate) fn run_verify_schema(document: Option<&str>, version: Option<&str>, list: bool) {
 	if list {
 		print!("{}", pina_cli::verify_schema::render_schema_list());
 		return;
@@ -2606,6 +2608,7 @@ fn run_skill_command(command: Option<SkillCommands>) {
 	pina_cli::skill::report(pina_cli::skill::run(action));
 }
 
+#[inline(never)]
 pub(crate) fn run_docs(topic: Option<&str>) {
 	let Some(topic) = topic else {
 		println!("Bundled documentation topics:");

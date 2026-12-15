@@ -90,10 +90,18 @@ pub(super) fn scan_current_contracts(
 ) -> Result<CurrentProgram, MigrationError> {
 	let (ir, files) =
 		parse::parse_program_with_sources(&project.program_dir, Some(&project.library_name), auto)?;
+	scan_current_contracts_from_parsed(&ir, &files, auto)
+}
+
+pub(super) fn scan_current_contracts_from_parsed(
+	ir: &crate::ir::ProgramIr,
+	files: &[parse::module_resolver::ResolvedFile],
+	auto: &MigrationAuto,
+) -> Result<CurrentProgram, MigrationError> {
 	let mut discriminators = Vec::new();
 	let mut events = Vec::new();
 	let mut opt_outs = Vec::new();
-	for resolved in &files {
+	for resolved in files {
 		// The shared parser has already validated discriminator declarations in
 		// these exact syntax trees while assembling `ir`: the same pure
 		// extractor ran over the same files inside `parse_program_with_sources`
@@ -220,7 +228,7 @@ pub(super) fn scan_current_contracts(
 	}
 
 	Ok(CurrentProgram {
-		program_id: ir.public_key,
+		program_id: ir.public_key.clone(),
 		contracts: contracts.into_values().collect(),
 		opt_outs,
 	})

@@ -779,9 +779,27 @@ pub(super) fn transition_path(
 	from: u32,
 	to: u32,
 ) -> PathBuf {
-	project
-		.program_dir
-		.join(pina_abi::transition_path(identity, from, to))
+	transition_path_in_dir(&project.program_dir, identity, from, to)
+}
+
+fn transition_path_in_dir(
+	program_dir: &Path,
+	identity: &ContractIdentity,
+	from: u32,
+	to: u32,
+) -> PathBuf {
+	program_dir.join(pina_abi::transition_path(identity, from, to))
+}
+
+pub(super) fn hash_transition_contents(source: &str) -> String {
+	// Rust normalizes CRLF to LF before tokenization. Hash the same canonical
+	// source so one reviewed transition remains stable across Git checkouts.
+	if source.contains("\r\n") {
+		let canonical = source.replace("\r\n", "\n");
+		pina_abi::sha256_bytes(canonical.as_bytes())
+	} else {
+		pina_abi::sha256_bytes(source.as_bytes())
+	}
 }
 
 pub(super) fn hash_transition_file(path: &Path) -> Result<String, MigrationError> {
@@ -791,14 +809,11 @@ pub(super) fn hash_transition_file(path: &Path) -> Result<String, MigrationError
 			source,
 		}
 	})?;
-	// Rust normalizes CRLF to LF before tokenization. Hash the same canonical
-	// source so one reviewed transition remains stable across Git checkouts.
-	let canonical = source.replace("\r\n", "\n");
-	Ok(pina_abi::sha256_bytes(canonical.as_bytes()))
+	Ok(hash_transition_contents(&source))
 }
 
 pub(super) fn verify_transition_files(
-	project: &Project,
+	program_dir: &Path,
 	ledger: &PublicationLedger,
 	key: &str,
 	history: &ContractHistory,
@@ -820,7 +835,7 @@ pub(super) fn verify_transition_files(
 				"contract `{key}` version {number} has no transition"
 			))
 		})?;
-		let path = transition_path(project, &history.identity, number - 1, number);
+		let path = transition_path_in_dir(program_dir, &history.identity, number - 1, number);
 		if !path.is_file() {
 			return Err(MigrationError::MissingTransition { path });
 		}
@@ -835,7 +850,7 @@ pub(super) fn verify_transition_files(
 		{
 			return Err(MigrationError::ManualTransitionIncomplete { path });
 		}
-		let current_hash = hash_transition_file(&path)?;
+		let current_hash = hash_transition_contents(&contents);
 		if transition.implementation_sha256.as_deref() != Some(current_hash.as_str()) {
 			if ledger.version_is_frozen(key, number) {
 				return Err(MigrationError::FrozenImplementationChanged { path });
