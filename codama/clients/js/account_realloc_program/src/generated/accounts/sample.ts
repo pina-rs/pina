@@ -196,7 +196,10 @@ export async function fetchAllMaybeSample(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeSample(maybeAccount));
+	const decoder = getSampleDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchSampleFromSeeds(

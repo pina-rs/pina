@@ -370,7 +370,10 @@ export async function fetchAllMaybeProposal(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeProposal(maybeAccount));
+	const decoder = getProposalDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchProposalFromSeeds(

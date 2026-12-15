@@ -75,7 +75,13 @@ import { homedir } from "node:os";
 export const MAX_BYTE_ARG_FILE_BYTES = 1024 * 1024;
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const HEX_PATTERN = /^[0-9a-fA-F]*$/;
+const BASE58_LOOKUP = (() => {
+	const table = new Int8Array(128).fill(-1);
+	for (let index = 0; index < BASE58_ALPHABET.length; index += 1) {
+		table[BASE58_ALPHABET.charCodeAt(index)] = index;
+	}
+	return table;
+})();
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /**
@@ -104,25 +110,64 @@ export function decodeBytesArg(flag: string, value: string): Uint8Array {
 
 /** Decode a base58-encoded byte slice. */
 export function decodeBase58(flag: string, value: string): Uint8Array {
-	let num = 0n;
-	for (const character of value) {
-		const digit = BASE58_ALPHABET.indexOf(character);
-		if (digit < 0) {
-			throw new Error(\`\${flag} must be valid base58\`);
-		}
-		num = num * 58n + BigInt(digit);
-	}
-	const bytes: number[] = [];
-	while (num > 0n) {
-		bytes.unshift(Number(num % 256n));
-		num /= 256n;
+	if (value.length === 0) {
+		return new Uint8Array(0);
 	}
 	let leading = 0;
-	for (const character of value) {
-		if (character !== "1") break;
+	while (leading < value.length && value.charCodeAt(leading) === 49) {
 		leading += 1;
 	}
-	return new Uint8Array([...new Array<number>(leading).fill(0), ...bytes]);
+	const remaining = value.length - leading;
+	if (remaining === 0) {
+		return new Uint8Array(leading);
+	}
+	const byteSize = Math.floor((remaining * 733) / 1000) + 1;
+	const wordSize = (byteSize + 3) >>> 2;
+	const words = new Uint32Array(wordSize);
+	let wordLen = 0;
+	let index = leading;
+	while (index < value.length) {
+		let mul = 1;
+		let chunk = 0;
+		const end = Math.min(index + 3, value.length);
+		for (; index < end; index += 1) {
+			const code = value.charCodeAt(index);
+			const digit = code < 128 ? BASE58_LOOKUP[code]! : -1;
+			if (digit < 0) {
+				throw new Error(\`\${flag} must be valid base58\`);
+			}
+			mul *= 58;
+			chunk = chunk * 58 + digit;
+		}
+		let carry = chunk;
+		let cursor = 0;
+		for (
+			let pos = wordSize - 1;
+			(carry !== 0 || cursor < wordLen) && pos >= 0;
+			pos -= 1, cursor += 1
+		) {
+			const acc = words[pos]! * mul + carry;
+			words[pos] = acc >>> 0;
+			carry = Math.floor(acc / 4294967296);
+		}
+		wordLen = cursor;
+	}
+	const bytes = new Uint8Array(wordSize * 4);
+	for (let pos = 0; pos < wordSize; pos += 1) {
+		const word = words[pos]!;
+		const base = pos * 4;
+		bytes[base] = word >>> 24;
+		bytes[base + 1] = (word >>> 16) & 0xff;
+		bytes[base + 2] = (word >>> 8) & 0xff;
+		bytes[base + 3] = word & 0xff;
+	}
+	let first = (wordSize - wordLen) * 4;
+	while (first < bytes.length && bytes[first] === 0) {
+		first += 1;
+	}
+	const out = new Uint8Array(leading + (bytes.length - first));
+	out.set(bytes.subarray(first), leading);
+	return out;
 }
 
 function expandHome(path: string): string {
@@ -164,15 +209,36 @@ function readBytesFile(flag: string, path: string): Uint8Array {
 	}
 }
 
+function hexNibble(code: number): number {
+	if (code >= 48 && code <= 57) return code - 48;
+	if (code >= 97 && code <= 102) return code - 87;
+	if (code >= 65 && code <= 70) return code - 55;
+	return -1;
+}
+
 function decodeHex(flag: string, value: string): Uint8Array {
-	if (value.length % 2 !== 0 || !HEX_PATTERN.test(value)) {
+	if (value.length % 2 !== 0) {
 		throw new Error(\`\${flag} must be valid even-length hexadecimal\`);
 	}
 	const out = new Uint8Array(value.length / 2);
 	for (let index = 0; index < out.length; index += 1) {
-		out[index] = Number.parseInt(value.slice(index * 2, index * 2 + 2), 16);
+		const hi = hexNibble(value.charCodeAt(index * 2));
+		const lo = hexNibble(value.charCodeAt(index * 2 + 1));
+		if (hi < 0 || lo < 0) {
+			throw new Error(\`\${flag} must be valid even-length hexadecimal\`);
+		}
+		out[index] = (hi << 4) | lo;
 	}
 	return out;
+}
+
+function base64Sextet(code: number): number {
+	if (code >= 65 && code <= 90) return code - 65;
+	if (code >= 97 && code <= 122) return code - 71;
+	if (code >= 48 && code <= 57) return code + 4;
+	if (code === 43) return 62;
+	if (code === 47) return 63;
+	return -1;
 }
 
 function decodeBase64(flag: string, value: string): Uint8Array {
@@ -183,11 +249,17 @@ function decodeBase64(flag: string, value: string): Uint8Array {
 	if (trimmed.length % 4 !== 0 || !BASE64_PATTERN.test(trimmed)) {
 		throw new Error(\`\${flag} must be valid standard base64\`);
 	}
-	const decoded = new Uint8Array(Buffer.from(trimmed, "base64"));
-	if (Buffer.from(decoded).toString("base64") !== trimmed) {
-		throw new Error(\`\${flag} must be canonical standard base64\`);
+	if (trimmed.endsWith("==")) {
+		if ((base64Sextet(trimmed.charCodeAt(trimmed.length - 3)) & 0x0f) !== 0) {
+			throw new Error(\`\${flag} must be canonical standard base64\`);
+		}
+	} else if (trimmed.endsWith("=")) {
+		if ((base64Sextet(trimmed.charCodeAt(trimmed.length - 2)) & 0x03) !== 0) {
+			throw new Error(\`\${flag} must be canonical standard base64\`);
+		}
 	}
-	return decoded;
+	const decoded = Buffer.from(trimmed, "base64");
+	return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
 }
 `;
 

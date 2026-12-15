@@ -6,7 +6,11 @@ import type { RootNode } from "codama";
 import { visit } from "codama";
 import { describe, expect, it } from "vitest";
 
-import { renderRoot, renderVisitor } from "../src/index.js";
+import {
+	renderRoot,
+	renderVisitor,
+	resolveDefaultPinaCommands,
+} from "../src/index.js";
 
 const root = {
 	kind: "rootNode",
@@ -108,5 +112,25 @@ describe("renderVisitor", () => {
 
 	it("resolves the bundled Pina CLI by default", () => {
 		expect(() => renderRoot(root, "unused")).toThrow("Pina CPI renderer");
+	});
+
+	it("prefers direct native binaries over spawning the Node launcher", () => {
+		expect(
+			resolveDefaultPinaCommands("/fake/pina.cjs", {
+				getCandidatePackages: () => [
+					"@pina-rs/cli-linux-x64-gnu",
+					"@pina-rs/cli-linux-x64-musl",
+				],
+				resolveBinary: (pkg) =>
+					pkg === "@pina-rs/cli-linux-x64-gnu" ? "/bin/pina-gnu" : null,
+			}),
+		).toEqual([["/bin/pina-gnu"]]);
+
+		expect(
+			resolveDefaultPinaCommands("/fake/pina.cjs", {
+				getCandidatePackages: () => ["@pina-rs/cli-linux-x64-gnu"],
+				resolveBinary: () => null,
+			}),
+		).toEqual([[process.execPath, "/fake/pina.cjs"]]);
 	});
 });

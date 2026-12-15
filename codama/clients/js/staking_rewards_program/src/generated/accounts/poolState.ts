@@ -206,7 +206,10 @@ export async function fetchAllMaybePoolState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodePoolState(maybeAccount));
+	const decoder = getPoolStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchPoolStateFromSeeds(

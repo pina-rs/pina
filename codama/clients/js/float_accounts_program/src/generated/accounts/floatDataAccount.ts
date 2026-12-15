@@ -191,8 +191,9 @@ export async function fetchAllMaybeFloatDataAccount(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
+	const decoder = getFloatDataAccountDecoder();
 	return maybeAccounts.map((maybeAccount) =>
-		decodeFloatDataAccount(maybeAccount)
+		decodeAccount(maybeAccount, decoder)
 	);
 }
 

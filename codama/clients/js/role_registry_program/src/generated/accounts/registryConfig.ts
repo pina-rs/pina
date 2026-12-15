@@ -183,8 +183,9 @@ export async function fetchAllMaybeRegistryConfig(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
+	const decoder = getRegistryConfigDecoder();
 	return maybeAccounts.map((maybeAccount) =>
-		decodeRegistryConfig(maybeAccount)
+		decodeAccount(maybeAccount, decoder)
 	);
 }
 

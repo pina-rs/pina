@@ -48,7 +48,7 @@ pub struct FinalizeStagedKeyIx<'argument> {
 impl<'argument> FinalizeStagedKeyIx<'argument> {
 	/// Number of bytes in the encoded instruction, including its discriminator.
 	/// Largest encoded instruction length, including its discriminator.
-	pub const MAX_DATA_LEN: usize = 65570;
+	pub const MAX_DATA_LEN: usize = 1347;
 
 	/// Encodes the discriminator and arguments into `buffer`, returning the bytes written.
 	///
@@ -69,7 +69,7 @@ impl<'argument> FinalizeStagedKeyIx<'argument> {
 		data[offset..offset + 32].copy_from_slice(&self.identity_hash);
 		offset += 32;
 		let bytes: &[u8] = &(&self.raw_public_key)[..];
-		if bytes.len() > 65535 {
+		if bytes.len() > 1312 {
 			return Err(ProgramError::InvalidInstructionData);
 		}
 		if offset + 2 > data.len() {

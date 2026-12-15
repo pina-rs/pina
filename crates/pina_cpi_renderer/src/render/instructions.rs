@@ -68,7 +68,12 @@ pub(crate) fn render_instruction_page(
 		&context,
 	)?;
 
-	let arguments = render_arguments(&instruction.arguments, types, &context)?;
+	let arguments = render_arguments(
+		instruction.name.as_ref(),
+		&instruction.arguments,
+		types,
+		&context,
+	)?;
 	let accounts = render_accounts(instruction, &context)?;
 	let variable = arguments.iter().any(|argument| argument.variable);
 	// `definedTypes` arguments write through a cursor; instructions whose
@@ -505,6 +510,7 @@ fn render_account(account: &InstructionAccountNode, context: &str) -> Result<Ren
 }
 
 fn render_arguments(
+	instruction_name: &str,
 	arguments: &[InstructionArgumentNode],
 	types: &mut TypeIndex,
 	context: &str,
@@ -517,11 +523,12 @@ fn render_arguments(
 				Some(codama_nodes::DefaultValueStrategy::Omitted)
 			)
 		})
-		.map(|argument| render_argument_with_docs(argument, types, context))
+		.map(|argument| render_argument_with_docs(instruction_name, argument, types, context))
 		.collect()
 }
 
 fn render_argument_with_docs(
+	instruction_name: &str,
 	argument: &InstructionArgumentNode,
 	types: &mut TypeIndex,
 	context: &str,
@@ -540,8 +547,14 @@ fn render_argument_with_docs(
 		});
 	}
 
-	let mut rendered =
-		RenderedArgument::render(argument.name.as_ref(), &argument.r#type, types, context)?;
+	let capacity = types.instruction_capacity(instruction_name, argument.name.as_ref());
+	let mut rendered = RenderedArgument::render(
+		argument.name.as_ref(),
+		&argument.r#type,
+		types,
+		capacity,
+		context,
+	)?;
 	// See `render_account`: the argument name is untrusted IDL input, so it goes
 	// through the newline-splitting helper rather than a raw format.
 	rendered.docs = render_doc(

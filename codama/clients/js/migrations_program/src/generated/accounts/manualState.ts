@@ -179,7 +179,10 @@ export async function fetchAllMaybeManualState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeManualState(maybeAccount));
+	const decoder = getManualStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 /** The account schema version this client was generated from. */

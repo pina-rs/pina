@@ -25,15 +25,29 @@ export function renderVisitor(
 	});
 }
 
+interface PinaLauncherModule {
+	getCandidatePackages?: () => readonly string[];
+	resolveBinary?: (packageName: string) => string | null;
+	shouldTryNextPackage?: (result: {
+		error?: Error;
+		status: number | null;
+	}) => boolean;
+}
+
+let cachedDefaultCommands:
+	| readonly (readonly [string, ...string[]])[]
+	| undefined;
+
 /** Renders one normalized Codama root through the native Pina renderer. */
 export function renderRoot(
 	root: RootNode,
 	outputDir: string,
 	options: RenderOptions = {},
 ): void {
-	const [command, ...prefixArgs] = options.pinaCommand ?? defaultPinaCommand();
-	const args = [
-		...prefixArgs,
+	const commands = options.pinaCommand
+		? [options.pinaCommand]
+		: defaultPinaCommands();
+	const tailArgs = [
 		"cpi",
 		"--stdin",
 		"--output",
@@ -42,45 +56,84 @@ export function renderRoot(
 		options.mode ?? "auto",
 	];
 	if (options.scaffold === false) {
-		args.push("--no-scaffold");
+		tailArgs.push("--no-scaffold");
 	}
-	const result = spawnSync(
-		command,
-		args,
-		{
-			encoding: "utf8",
-			input: JSON.stringify(root),
-			maxBuffer: MAX_OUTPUT_BYTES,
-			windowsHide: true,
-		},
-	);
+	const serializedRoot = JSON.stringify(root);
 
-	if (result.error) {
-		throw new Error(
-			`Failed to run the Pina CPI renderer: ${result.error.message}`,
+	for (let index = 0; index < commands.length; index += 1) {
+		const [command, ...prefixArgs] = commands[index]!;
+		const result = spawnSync(
+			command,
+			[...prefixArgs, ...tailArgs],
 			{
-				cause: result.error,
+				encoding: "utf8",
+				input: serializedRoot,
+				maxBuffer: MAX_OUTPUT_BYTES,
+				windowsHide: true,
 			},
 		);
-	}
 
-	if (result.status !== 0) {
-		const detail = diagnosticText(result.stderr) ||
-			diagnosticText(result.stdout);
-		const suffix = detail ? `: ${detail}` : "";
-		throw new Error(
-			`Pina CPI renderer exited with status ${
-				result.status ?? "unknown"
-			}${suffix}`,
-		);
+		const canFallback = index + 1 < commands.length &&
+			(result.error !== undefined ||
+				result.status === 126 ||
+				result.status === 127);
+		if (canFallback) {
+			continue;
+		}
+
+		if (result.error) {
+			throw new Error(
+				`Failed to run the Pina CPI renderer: ${result.error.message}`,
+				{
+					cause: result.error,
+				},
+			);
+		}
+
+		if (result.status !== 0) {
+			const detail = diagnosticText(result.stderr) ||
+				diagnosticText(result.stdout);
+			const suffix = detail ? `: ${detail}` : "";
+			throw new Error(
+				`Pina CPI renderer exited with status ${
+					result.status ?? "unknown"
+				}${suffix}`,
+			);
+		}
+
+		return;
 	}
 }
 
-function defaultPinaCommand(): readonly [string, ...string[]] {
+/**
+ * Resolves the native Pina binary command(s) directly from `@pina-rs/cli` so
+ * rendering does not pay for an intermediate Node.js launcher process.
+ */
+export function resolveDefaultPinaCommands(
+	launcherPath?: string,
+	launcherModule?: PinaLauncherModule,
+): readonly (readonly [string, ...string[]])[] {
 	const require = createRequire(import.meta.url);
-	const launcher = require.resolve("@pina-rs/cli/bin/pina.cjs");
+	const resolvedLauncher = launcherPath ??
+		require.resolve("@pina-rs/cli/bin/pina.cjs");
+	const launcher = launcherModule ??
+		(require(resolvedLauncher) as PinaLauncherModule);
+	const resolved: (readonly [string, ...string[]])[] = [];
+	for (const packageName of launcher.getCandidatePackages?.() ?? []) {
+		const binaryPath = launcher.resolveBinary?.(packageName);
+		if (binaryPath) {
+			resolved.push([binaryPath]);
+		}
+	}
+	if (resolved.length > 0) {
+		return resolved;
+	}
+	return [[process.execPath, resolvedLauncher]];
+}
 
-	return [process.execPath, launcher];
+function defaultPinaCommands(): readonly (readonly [string, ...string[]])[] {
+	cachedDefaultCommands ??= resolveDefaultPinaCommands();
+	return cachedDefaultCommands;
 }
 
 function diagnosticText(value: string | null): string {

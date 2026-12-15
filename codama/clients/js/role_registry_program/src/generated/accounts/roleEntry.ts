@@ -184,7 +184,10 @@ export async function fetchAllMaybeRoleEntry(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeRoleEntry(maybeAccount));
+	const decoder = getRoleEntryDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchRoleEntryFromSeeds(

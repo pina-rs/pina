@@ -120,13 +120,25 @@ const timer = setInterval(() => {
 		const invocations = readFileSync(invocationsLog, "utf8")
 			.trim()
 			.split("\n");
-		assert.equal(invocations.length, expectedExamples.length);
-		assert.equal(
-			invocations[0],
-			`generate --project ${
-				join(REPO_ROOT, "examples", expectedExamples[0])
-			} --npx node`,
+		assert.equal(invocations.length, expectedExamples.length * 2);
+
+		const phase1 = invocations.slice(0, expectedExamples.length);
+		const phase2 = invocations.slice(expectedExamples.length);
+		const expectedPhase1 = expectedExamples.map(
+			(example) =>
+				`generate --project ${
+					join(REPO_ROOT, "examples", example)
+				} --npx node --client cpi --client rust --client typescript --client cli-rust --client cli-ts`,
 		);
+		const expectedPhase2 = expectedExamples.map(
+			(example) =>
+				`generate --project ${
+					join(REPO_ROOT, "examples", example)
+				} --npx node --client dart --client cli-dart`,
+		);
+
+		assert.deepEqual(phase1.toSorted(), expectedPhase1.toSorted());
+		assert.deepEqual(phase2, expectedPhase2);
 	} finally {
 		rmSync(root, { force: true, recursive: true });
 	}

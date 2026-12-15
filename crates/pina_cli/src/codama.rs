@@ -405,7 +405,18 @@ function publishTypescript(name) {
 	const manifest = join(destination, "package.json");
 	if (scaffold && !existsSync(manifest)) {
 		mkdirSync(destination, { recursive: true });
-		copyFileSync(join(staged, "package.json"), manifest);
+		const pkg = JSON.parse(readFileSync(join(staged, "package.json"), "utf8"));
+		pkg.type = "module";
+		pkg.sideEffects = false;
+		pkg.main = "./src/generated/index.ts";
+		pkg.exports = {
+			".": {
+				types: "./src/generated/index.ts",
+				default: "./src/generated/index.ts",
+			},
+			"./*": "./*",
+		};
+		writeFileSync(manifest, `${JSON.stringify(pkg, null, "\t")}\n`, "utf8");
 		record(destination, manifest);
 	}
 }
@@ -896,28 +907,25 @@ pub fn generate_project_clients(
 		outputs.insert(*language, absolute_path(&joined)?);
 	}
 	let client_target = |language: ClientLanguage| outputs[&language].clone();
-	let generation = project
-		.client_generation
-		.iter()
-		.map(|(language, configured)| {
-			if clients.contains(language)
-				&& options.mode.is_none()
-				&& configured.mode == GenerationMode::Overwrite
-			{
-				return Err(CodamaError::ConfiguredOverwrite {
-					language: language.as_str(),
-				});
-			}
+	let mut generation = BTreeMap::new();
+	for (language, configured) in &project.client_generation {
+		if clients.contains(language)
+			&& options.mode.is_none()
+			&& configured.mode == GenerationMode::Overwrite
+		{
+			return Err(CodamaError::ConfiguredOverwrite {
+				language: language.as_str(),
+			});
+		}
 
-			Ok((
-				*language,
-				GenerationSettings {
-					mode: options.mode.unwrap_or(configured.mode),
-					scaffold: options.scaffold.unwrap_or(configured.scaffold),
-				},
-			))
-		})
-		.collect::<Result<BTreeMap<_, _>, _>>()?;
+		generation.insert(
+			*language,
+			GenerationSettings {
+				mode: options.mode.unwrap_or(configured.mode),
+				scaffold: options.scaffold.unwrap_or(configured.scaffold),
+			},
+		);
+	}
 	let mut targets = Vec::with_capacity(clients.len());
 	for language in &clients {
 		targets.push(GeneratedClientTarget {

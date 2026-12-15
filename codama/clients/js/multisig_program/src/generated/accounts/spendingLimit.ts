@@ -337,7 +337,10 @@ export async function fetchAllMaybeSpendingLimit(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeSpendingLimit(maybeAccount));
+	const decoder = getSpendingLimitDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchSpendingLimitFromSeeds(

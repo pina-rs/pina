@@ -155,7 +155,10 @@ export async function fetchAllMaybePoolVault(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodePoolVault(maybeAccount));
+	const decoder = getPoolVaultDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchPoolVaultFromSeeds(

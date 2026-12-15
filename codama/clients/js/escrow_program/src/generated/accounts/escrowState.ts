@@ -195,7 +195,10 @@ export async function fetchAllMaybeEscrowState(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeEscrowState(maybeAccount));
+	const decoder = getEscrowStateDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchEscrowStateFromSeeds(

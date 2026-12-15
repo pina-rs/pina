@@ -225,8 +225,9 @@ export async function fetchAllMaybeVerifyingKeyAccount(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
+	const decoder = getVerifyingKeyAccountDecoder();
 	return maybeAccounts.map((maybeAccount) =>
-		decodeVerifyingKeyAccount(maybeAccount)
+		decodeAccount(maybeAccount, decoder)
 	);
 }
 

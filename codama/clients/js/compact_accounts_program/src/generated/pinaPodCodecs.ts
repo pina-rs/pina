@@ -7,16 +7,13 @@
  */
 
 import {
-	addDecoderSizePrefix,
 	createDecoder,
 	type Decoder,
 	type Encoder,
-	fixDecoderSize,
 	type FixedSizeDecoder,
 	type FixedSizeEncoder,
 	fixEncoderSize,
 	getBytesDecoder,
-	getU8Decoder,
 	type ReadonlyUint8Array,
 	transformDecoder,
 	transformEncoder,
@@ -24,15 +21,41 @@ import {
 
 type Integer = bigint | number;
 type PinaPodCollection = { readonly length: number };
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function assertPinaPodString(value: string, capacity: number): void {
-	const bytes = new TextEncoder().encode(value);
-	if (bytes.length > capacity) {
+	let byteLength = 0;
+	let hasLoneSurrogate = false;
+	for (let index = 0; index < value.length; index += 1) {
+		const code = value.charCodeAt(index);
+		if (code < 0x80) {
+			byteLength += 1;
+		} else if (code < 0x800) {
+			byteLength += 2;
+		} else if (code >= 0xd800 && code <= 0xdbff) {
+			if (index + 1 < value.length) {
+				const next = value.charCodeAt(index + 1);
+				if (next >= 0xdc00 && next <= 0xdfff) {
+					byteLength += 4;
+					index += 1;
+					continue;
+				}
+			}
+			hasLoneSurrogate = true;
+			byteLength += 3;
+		} else if (code >= 0xdc00 && code <= 0xdfff) {
+			hasLoneSurrogate = true;
+			byteLength += 3;
+		} else {
+			byteLength += 3;
+		}
+	}
+	if (byteLength > capacity) {
 		throw new RangeError(
-			`PinaPod string needs ${bytes.length} UTF-8 bytes but its capacity is ${capacity}`,
+			`PinaPod string needs ${byteLength} UTF-8 bytes but its capacity is ${capacity}`,
 		);
 	}
-	if (new TextDecoder("utf-8", { fatal: true }).decode(bytes) !== value) {
+	if (hasLoneSurrogate) {
 		throw new TypeError(
 			"PinaPod strings must contain valid Unicode scalar values",
 		);
@@ -86,8 +109,9 @@ export function getPinaPodBoundedCountDecoder<TDecoded extends Integer>(
 	decoder: Decoder<TDecoded>,
 	capacity: number,
 ): Decoder<TDecoded> {
+	const bigCapacity = BigInt(capacity);
 	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) > BigInt(capacity)) {
+		if (typeof value === "number" ? value > capacity : value > bigCapacity) {
 			throw new RangeError(
 				`PinaPod collection count ${value} exceeds its capacity ${capacity}`,
 			);
@@ -152,7 +176,7 @@ export function getPinaPodBoundedStringDecoder(
 export function getPinaPodUtf8Decoder(): Decoder<string> {
 	return transformDecoder(
 		getBytesDecoder(),
-		(value) => new TextDecoder("utf-8", { fatal: true }).decode(value),
+		(value) => UTF8_DECODER.decode(value),
 	);
 }
 
@@ -176,28 +200,6 @@ export function fixPinaPodEncoderSize<TFrom, TSize extends number>(
 	return fixEncoderSize(checkedEncoder, fixedBytes);
 }
 
-/** Decodes UTF-8 strictly and preserves embedded NUL characters. */
-export function getPinaPodStringDecoder<TSize extends number>(
-	prefix: FixedSizeDecoder<bigint> | FixedSizeDecoder<number>,
-	fixedBytes: TSize,
-): FixedSizeDecoder<string, TSize> {
-	const bytes = addDecoderSizePrefix(getBytesDecoder(), prefix);
-	return transformDecoder(
-		fixDecoderSize(bytes, fixedBytes),
-		(value) => new TextDecoder("utf-8", { fatal: true }).decode(value),
-	);
-}
-
-/** Accepts only PinaPod's canonical boolean encodings. */
-export function getPinaPodBooleanDecoder(): FixedSizeDecoder<boolean, 1> {
-	return transformDecoder(getU8Decoder(), (value) => {
-		if (value !== 0 && value !== 1) {
-			throw new RangeError(`invalid PinaPod boolean: ${value}`);
-		}
-		return value === 1;
-	});
-}
-
 /** Accepts only PinaPod's `None` and `Some` option tags. */
 export function getPinaPodOptionTagDecoder<
 	TDecoded extends Integer,
@@ -206,7 +208,11 @@ export function getPinaPodOptionTagDecoder<
 	decoder: FixedSizeDecoder<TDecoded, TSize>,
 ): FixedSizeDecoder<TDecoded, TSize> {
 	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) !== 0n && BigInt(value) !== 1n) {
+		if (
+			typeof value === "number"
+				? value !== 0 && value !== 1
+				: value !== 0n && value !== 1n
+		) {
 			throw new RangeError(`invalid PinaPod option tag: ${value}`);
 		}
 		return value;
@@ -221,8 +227,14 @@ export function getPinaPodDiscriminatorDecoder<
 	expected: Integer,
 	decoder: FixedSizeDecoder<TDecoded, TSize>,
 ): FixedSizeDecoder<TDecoded, TSize> {
+	const expectedNumber = typeof expected === "number" ? expected : null;
+	const expectedBigInt = BigInt(expected);
 	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) !== BigInt(expected)) {
+		if (
+			typeof value === "number" && expectedNumber !== null
+				? value !== expectedNumber
+				: BigInt(value) !== expectedBigInt
+		) {
 			throw new RangeError(
 				`invalid discriminator: expected ${expected}, received ${value}`,
 			);
@@ -239,30 +251,22 @@ export function getPinaPodMigrationVersionDecoder<
 	expected: Integer,
 	decoder: FixedSizeDecoder<TDecoded, TSize>,
 ): FixedSizeDecoder<TDecoded, TSize> {
+	const expectedNumber = typeof expected === "number" ? expected : null;
+	const expectedBigInt = BigInt(expected);
 	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) !== BigInt(expected)) {
-			const hint = BigInt(value) < BigInt(expected)
+		const mismatch = typeof value === "number" && expectedNumber !== null
+			? value !== expectedNumber
+			: BigInt(value) !== expectedBigInt;
+		if (mismatch) {
+			const isOlder = typeof value === "number" && expectedNumber !== null
+				? value < expectedNumber
+				: BigInt(value) < expectedBigInt;
+			const hint = isOlder
 				? "the data predates this client; migrate it by sending a transaction to the program, or decode it with a client generated from an older IDL"
 				: "the data was written by a newer program; upgrade this client";
 			throw new RangeError(
 				`migration version mismatch: expected ${expected}, received ${value} (${hint})`,
 			);
-		}
-		return value;
-	});
-}
-
-/** Rejects numeric enum representations not declared by the native schema. */
-export function getPinaPodEnumDecoder<
-	TValue extends number,
-	TSize extends number,
->(
-	decoder: FixedSizeDecoder<TValue, TSize>,
-	validValues: readonly TValue[],
-): FixedSizeDecoder<TValue, TSize> {
-	return transformDecoder(decoder, (value) => {
-		if (!validValues.includes(value)) {
-			throw new RangeError(`invalid PinaPod enum discriminant: ${value}`);
 		}
 		return value;
 	});

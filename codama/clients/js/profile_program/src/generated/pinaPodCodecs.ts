@@ -8,8 +8,6 @@
 
 import {
 	addDecoderSizePrefix,
-	createDecoder,
-	type Decoder,
 	type Encoder,
 	fixDecoderSize,
 	type FixedSizeDecoder,
@@ -17,144 +15,12 @@ import {
 	fixEncoderSize,
 	getBytesDecoder,
 	getU8Decoder,
-	type ReadonlyUint8Array,
 	transformDecoder,
 	transformEncoder,
 } from "@solana/kit";
 
 type Integer = bigint | number;
-type PinaPodCollection = { readonly length: number };
-
-function assertPinaPodString(value: string, capacity: number): void {
-	const bytes = new TextEncoder().encode(value);
-	if (bytes.length > capacity) {
-		throw new RangeError(
-			`PinaPod string needs ${bytes.length} UTF-8 bytes but its capacity is ${capacity}`,
-		);
-	}
-	if (new TextDecoder("utf-8", { fatal: true }).decode(bytes) !== value) {
-		throw new TypeError(
-			"PinaPod strings must contain valid Unicode scalar values",
-		);
-	}
-}
-
-/** Rejects an oversized collection before its item encoder runs. */
-export function getPinaPodBoundedArrayEncoder<TFrom extends PinaPodCollection>(
-	encoder: Encoder<TFrom>,
-	capacity: number,
-): Encoder<TFrom> {
-	return transformEncoder(encoder, (value) => {
-		if (value.length > capacity) {
-			throw new RangeError(
-				`PinaPod collection has ${value.length} items but its capacity is ${capacity}`,
-			);
-		}
-		return value;
-	});
-}
-
-/** Rejects a decoded collection that exceeds its schema capacity. */
-export function getPinaPodBoundedArrayDecoder<
-	TTo extends PinaPodCollection,
-	TCount extends Integer,
->(
-	decoder: Decoder<TTo>,
-	countDecoder: Decoder<TCount>,
-	capacity: number,
-): Decoder<TTo> {
-	return createDecoder({
-		...decoder,
-		read: (bytes, offset) => {
-			// Security: Codama's array decoder skips its size decoder at end-of-input.
-			// Read the shared header count first so an empty tail cannot hide a nonzero count.
-			countDecoder.read(bytes, offset);
-			const [value, newOffset] = decoder.read(bytes, offset);
-			if (value.length > capacity) {
-				throw new RangeError(
-					`PinaPod collection has ${value.length} items but its capacity is ${capacity}`,
-				);
-			}
-
-			return [value, newOffset];
-		},
-	});
-}
-
-/** Rejects an oversized count before the array decoder allocates or reads items. */
-export function getPinaPodBoundedCountDecoder<TDecoded extends Integer>(
-	decoder: Decoder<TDecoded>,
-	capacity: number,
-): Decoder<TDecoded> {
-	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) > BigInt(capacity)) {
-			throw new RangeError(
-				`PinaPod collection count ${value} exceeds its capacity ${capacity}`,
-			);
-		}
-		return value;
-	});
-}
-
-/** Enforces a byte vector's capacity before its encoder runs. */
-export function getPinaPodBoundedBytesEncoder(
-	encoder: Encoder<ReadonlyUint8Array>,
-	capacity: number,
-): Encoder<ReadonlyUint8Array> {
-	return transformEncoder(encoder, (value) => {
-		if (value.length > capacity) {
-			throw new RangeError(
-				`PinaPod bytes value has ${value.length} bytes but its capacity is ${capacity}`,
-			);
-		}
-		return value;
-	});
-}
-
-/** Defensively rechecks a decoded byte vector's capacity. */
-export function getPinaPodBoundedBytesDecoder(
-	decoder: Decoder<ReadonlyUint8Array>,
-	capacity: number,
-): Decoder<ReadonlyUint8Array> {
-	return transformDecoder(decoder, (value) => {
-		if (value.length > capacity) {
-			throw new RangeError(
-				`PinaPod bytes value has ${value.length} bytes but its capacity is ${capacity}`,
-			);
-		}
-		return value;
-	});
-}
-
-/** Enforces a string's UTF-8 byte capacity before its encoder runs. */
-export function getPinaPodBoundedStringEncoder(
-	encoder: Encoder<string>,
-	capacity: number,
-): Encoder<string> {
-	return transformEncoder(encoder, (value) => {
-		assertPinaPodString(value, capacity);
-		return value;
-	});
-}
-
-/** Defensively rechecks a decoded string's UTF-8 byte capacity. */
-export function getPinaPodBoundedStringDecoder(
-	decoder: Decoder<string>,
-	capacity: number,
-): Decoder<string> {
-	return transformDecoder(decoder, (value) => {
-		assertPinaPodString(value, capacity);
-		return value;
-	});
-}
-
-/** Decodes variable-size UTF-8 strictly instead of replacing malformed input. */
-export function getPinaPodUtf8Decoder(): Decoder<string> {
-	return transformDecoder(
-		getBytesDecoder(),
-		(value) => new TextDecoder("utf-8", { fatal: true }).decode(value),
-	);
-}
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 /** Pads valid values but rejects values that would otherwise be truncated. */
 export function fixPinaPodEncoderSize<TFrom, TSize extends number>(
@@ -184,7 +50,7 @@ export function getPinaPodStringDecoder<TSize extends number>(
 	const bytes = addDecoderSizePrefix(getBytesDecoder(), prefix);
 	return transformDecoder(
 		fixDecoderSize(bytes, fixedBytes),
-		(value) => new TextDecoder("utf-8", { fatal: true }).decode(value),
+		(value) => UTF8_DECODER.decode(value),
 	);
 }
 
@@ -206,7 +72,11 @@ export function getPinaPodOptionTagDecoder<
 	decoder: FixedSizeDecoder<TDecoded, TSize>,
 ): FixedSizeDecoder<TDecoded, TSize> {
 	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) !== 0n && BigInt(value) !== 1n) {
+		if (
+			typeof value === "number"
+				? value !== 0 && value !== 1
+				: value !== 0n && value !== 1n
+		) {
 			throw new RangeError(`invalid PinaPod option tag: ${value}`);
 		}
 		return value;
@@ -221,8 +91,14 @@ export function getPinaPodDiscriminatorDecoder<
 	expected: Integer,
 	decoder: FixedSizeDecoder<TDecoded, TSize>,
 ): FixedSizeDecoder<TDecoded, TSize> {
+	const expectedNumber = typeof expected === "number" ? expected : null;
+	const expectedBigInt = BigInt(expected);
 	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) !== BigInt(expected)) {
+		if (
+			typeof value === "number" && expectedNumber !== null
+				? value !== expectedNumber
+				: BigInt(value) !== expectedBigInt
+		) {
 			throw new RangeError(
 				`invalid discriminator: expected ${expected}, received ${value}`,
 			);
@@ -239,30 +115,22 @@ export function getPinaPodMigrationVersionDecoder<
 	expected: Integer,
 	decoder: FixedSizeDecoder<TDecoded, TSize>,
 ): FixedSizeDecoder<TDecoded, TSize> {
+	const expectedNumber = typeof expected === "number" ? expected : null;
+	const expectedBigInt = BigInt(expected);
 	return transformDecoder(decoder, (value) => {
-		if (BigInt(value) !== BigInt(expected)) {
-			const hint = BigInt(value) < BigInt(expected)
+		const mismatch = typeof value === "number" && expectedNumber !== null
+			? value !== expectedNumber
+			: BigInt(value) !== expectedBigInt;
+		if (mismatch) {
+			const isOlder = typeof value === "number" && expectedNumber !== null
+				? value < expectedNumber
+				: BigInt(value) < expectedBigInt;
+			const hint = isOlder
 				? "the data predates this client; migrate it by sending a transaction to the program, or decode it with a client generated from an older IDL"
 				: "the data was written by a newer program; upgrade this client";
 			throw new RangeError(
 				`migration version mismatch: expected ${expected}, received ${value} (${hint})`,
 			);
-		}
-		return value;
-	});
-}
-
-/** Rejects numeric enum representations not declared by the native schema. */
-export function getPinaPodEnumDecoder<
-	TValue extends number,
-	TSize extends number,
->(
-	decoder: FixedSizeDecoder<TValue, TSize>,
-	validValues: readonly TValue[],
-): FixedSizeDecoder<TValue, TSize> {
-	return transformDecoder(decoder, (value) => {
-		if (!validValues.includes(value)) {
-			throw new RangeError(`invalid PinaPod enum discriminant: ${value}`);
 		}
 		return value;
 	});

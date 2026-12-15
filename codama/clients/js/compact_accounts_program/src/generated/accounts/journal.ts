@@ -370,7 +370,10 @@ export async function fetchAllMaybeJournal(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeJournal(maybeAccount));
+	const decoder = getJournalDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchJournalFromSeeds(

@@ -57,7 +57,7 @@ pub struct PostMemoIx<'argument> {
 impl<'argument> PostMemoIx<'argument> {
 	/// Number of bytes in the encoded instruction, including its discriminator.
 	/// Largest encoded instruction length, including its discriminator.
-	pub const MAX_DATA_LEN: usize = 265;
+	pub const MAX_DATA_LEN: usize = 138;
 
 	/// Encodes the discriminator and arguments into `buffer`, returning the bytes written.
 	///
@@ -78,7 +78,7 @@ impl<'argument> PostMemoIx<'argument> {
 		data[offset..offset + 8].copy_from_slice(&self.expected_revision.to_le_bytes());
 		offset += 8;
 		let bytes = (&self.memo).as_bytes();
-		if bytes.len() > 255 {
+		if bytes.len() > 128 {
 			return Err(ProgramError::InvalidInstructionData);
 		}
 		if offset + 1 > data.len() {

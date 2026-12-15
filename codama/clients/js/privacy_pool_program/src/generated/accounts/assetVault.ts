@@ -178,7 +178,10 @@ export async function fetchAllMaybeAssetVault(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeAssetVault(maybeAccount));
+	const decoder = getAssetVaultDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchAssetVaultFromSeeds(

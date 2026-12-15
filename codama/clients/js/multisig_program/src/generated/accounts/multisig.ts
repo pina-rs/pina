@@ -383,7 +383,10 @@ export async function fetchAllMaybeMultisig(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeMultisig(maybeAccount));
+	const decoder = getMultisigDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchMultisigFromSeeds(

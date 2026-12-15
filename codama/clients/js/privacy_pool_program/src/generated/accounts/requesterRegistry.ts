@@ -196,8 +196,9 @@ export async function fetchAllMaybeRequesterRegistry(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
+	const decoder = getRequesterRegistryDecoder();
 	return maybeAccounts.map((maybeAccount) =>
-		decodeRequesterRegistry(maybeAccount)
+		decodeAccount(maybeAccount, decoder)
 	);
 }
 

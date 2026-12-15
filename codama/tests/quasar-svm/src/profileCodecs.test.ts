@@ -1,4 +1,4 @@
-import { getU16Decoder, getU8Decoder, isNone, isSome } from "@solana/kit";
+import { getU16Decoder, isNone, isSome } from "@solana/kit";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -8,10 +8,7 @@ import {
 	getProfileStateDecoder,
 	getProfileStateEncoder,
 } from "../../../clients/js/profile_program/src";
-import {
-	getPinaPodEnumDecoder,
-	getPinaPodOptionTagDecoder,
-} from "../../../clients/js/profile_program/src/generated/pinaPodCodecs";
+import { getPinaPodOptionTagDecoder } from "../../../clients/js/profile_program/src/generated/pinaPodCodecs";
 
 describe("profile generated codecs", () => {
 	test("instruction encoders start the payload right after the discriminator", () => {
@@ -156,12 +153,13 @@ describe("profile generated codecs", () => {
 		expect(() => getProfileStateDecoder().decode(account)).toThrow();
 	});
 
-	test("enum validation rejects undeclared numeric variants", () => {
-		const decoder = getPinaPodEnumDecoder(getU8Decoder(), [0, 1]);
-		expect(decoder.decode(Uint8Array.of(1))).toBe(1);
-		expect(() => decoder.decode(Uint8Array.of(2))).toThrow(
-			/invalid PinaPod enum discriminant/,
+	test("tree-shakes unused PinaPod helpers out of pinaPodCodecs", async () => {
+		const helpers = await import(
+			"../../../clients/js/profile_program/src/generated/pinaPodCodecs"
 		);
+		expect("getPinaPodOptionTagDecoder" in helpers).toBe(true);
+		expect("getPinaPodEnumDecoder" in helpers).toBe(false);
+		expect("getPinaPodBoundedArrayEncoder" in helpers).toBe(false);
 	});
 });
 

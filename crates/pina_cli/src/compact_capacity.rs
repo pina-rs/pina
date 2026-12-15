@@ -181,13 +181,39 @@ impl CompactCapacityIndex {
 		&self.capacities
 	}
 
+	#[cfg(test)]
 	pub(crate) fn instruction_capacities(&self) -> &BTreeMap<(String, String), CompactCapacity> {
 		&self.instruction_capacities
+	}
+
+	pub(crate) fn capacities_for(&self, account: &str) -> Vec<(String, CompactCapacity)> {
+		filter_by_owner(&self.capacities, account)
+	}
+
+	pub(crate) fn instruction_capacities_for(
+		&self,
+		instruction: &str,
+	) -> Vec<(String, CompactCapacity)> {
+		filter_by_owner(&self.instruction_capacities, instruction)
 	}
 
 	pub(crate) fn marker_names(&self) -> &BTreeSet<String> {
 		&self.marker_names
 	}
+}
+
+#[inline(never)]
+fn filter_by_owner(
+	map: &BTreeMap<(String, String), CompactCapacity>,
+	owner: &str,
+) -> Vec<(String, CompactCapacity)> {
+	let mut result = Vec::new();
+	for ((key, field), &capacity) in map {
+		if key == owner {
+			result.push((field.clone(), capacity));
+		}
+	}
+	result
 }
 
 pub(crate) fn compact_capacity_marker_name(account: &str, field: &str) -> String {
@@ -361,5 +387,64 @@ mod tests {
 		let duplicate = CompactCapacityIndex::read(&program)
 			.expect_err("duplicate compact instruction marker must fail");
 		assert!(duplicate.contains("more than one compact field"));
+	}
+
+	#[test]
+	fn filters_account_and_instruction_capacities_by_owner() {
+		use codama_nodes::AccountNode;
+		use codama_nodes::StructFieldTypeNode;
+		use codama_nodes::StructTypeNode;
+
+		let str_ty = SizePrefixTypeNode::new(
+			StringTypeNode::utf8(),
+			NumberTypeNode::le(NumberFormat::U16),
+		);
+		let account_marker = compact_capacity_marker_name("profile", "name");
+		let ix_marker = compact_instruction_capacity_marker_name("postMemo", "memo");
+		let mut program = ProgramNode::new("demo", "11111111111111111111111111111111");
+		program.accounts.push(AccountNode::new(
+			"profile",
+			StructTypeNode::new(vec![StructFieldTypeNode::new("name", str_ty.clone())]),
+		));
+		program.instructions.push(InstructionNode {
+			name: "postMemo".into(),
+			arguments: vec![InstructionArgumentNode::new("memo", str_ty)],
+			..InstructionNode::default()
+		});
+		program.defined_types.push(DefinedTypeNode::new(
+			account_marker.as_str(),
+			FixedSizeTypeNode::new(BytesTypeNode::new(), 32),
+		));
+		program.defined_types.push(DefinedTypeNode::new(
+			ix_marker.as_str(),
+			FixedSizeTypeNode::new(BytesTypeNode::new(), 64),
+		));
+
+		let index = CompactCapacityIndex::read(&program)
+			.unwrap_or_else(|e| panic!("valid compact markers: {e}"));
+		assert_eq!(
+			index.capacities_for("profile"),
+			vec![(
+				"name".to_owned(),
+				CompactCapacity {
+					capacity: 32,
+					kind: CompactCapacityKind::String,
+					option_tag_offset: None,
+				}
+			)]
+		);
+		assert!(index.capacities_for("other").is_empty());
+		assert_eq!(
+			index.instruction_capacities_for("postMemo"),
+			vec![(
+				"memo".to_owned(),
+				CompactCapacity {
+					capacity: 64,
+					kind: CompactCapacityKind::String,
+					option_tag_offset: None,
+				}
+			)]
+		);
+		assert!(index.instruction_capacities_for("other").is_empty());
 	}
 }

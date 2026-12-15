@@ -63,11 +63,48 @@ if [ -z "$PINA_BIN" ]; then
 	PINA_BIN="${TARGET_DIR:-$ROOT/target}/debug/pina"
 fi
 
+MAX_JOBS="${PINA_GENERATE_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+if [ "$MAX_JOBS" -gt 8 ]; then
+	MAX_JOBS=8
+fi
+
+# Phase 1: generate IDL and per-program isolated clients in parallel.
+PIDS=()
+FAILED=0
 for program_dir in "${EXAMPLES[@]}"; do
 	program_name="$(basename "$program_dir")"
-
-	echo "Generating clients for $program_name"
+	echo "Generating per-program clients for $program_name"
 	# `--npx node` uses the workspace-installed renderers directly instead of
 	# downloading them, which keeps generation offline and version-pinned.
-	"$PINA_BIN" generate --project "$program_dir" --npx node
+	"$PINA_BIN" generate --project "$program_dir" --npx node \
+		--client cpi \
+		--client rust \
+		--client typescript \
+		--client cli-rust \
+		--client cli-ts &
+	PIDS+=("$!")
+	if [ "${#PIDS[@]}" -ge "$MAX_JOBS" ]; then
+		if ! wait "${PIDS[0]}"; then
+			FAILED=1
+		fi
+		PIDS=("${PIDS[@]:1}")
+	fi
+done
+for pid in "${PIDS[@]}"; do
+	if ! wait "$pid"; then
+		FAILED=1
+	fi
+done
+if [ "$FAILED" -ne 0 ]; then
+	exit 1
+fi
+
+# Phase 2: generate shared Dart client and Dart CLI packages sequentially so
+# their shared `.pina-generated.json` manifests stay deterministic and race-free.
+for program_dir in "${EXAMPLES[@]}"; do
+	program_name="$(basename "$program_dir")"
+	echo "Generating Dart clients for $program_name"
+	"$PINA_BIN" generate --project "$program_dir" --npx node \
+		--client dart \
+		--client cli-dart
 done

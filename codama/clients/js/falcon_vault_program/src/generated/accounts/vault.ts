@@ -238,7 +238,10 @@ export async function fetchAllMaybeVault(
 		addresses.map((a) => (typeof a === "string" ? a : a.address)),
 		config,
 	);
-	return maybeAccounts.map((maybeAccount) => decodeVault(maybeAccount));
+	const decoder = getVaultDecoder();
+	return maybeAccounts.map((maybeAccount) =>
+		decodeAccount(maybeAccount, decoder)
+	);
 }
 
 export async function fetchVaultFromSeeds(
