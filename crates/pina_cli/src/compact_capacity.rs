@@ -420,8 +420,7 @@ mod tests {
 			FixedSizeTypeNode::new(BytesTypeNode::new(), 64),
 		));
 
-		let index = CompactCapacityIndex::read(&program)
-			.unwrap_or_else(|e| panic!("valid compact markers: {e}"));
+		let index = CompactCapacityIndex::read(&program).expect("valid compact markers");
 		assert_eq!(
 			index.capacities_for("profile"),
 			vec![(

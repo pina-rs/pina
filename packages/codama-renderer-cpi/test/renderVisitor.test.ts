@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import {
 	renderRoot,
+	renderRootWithCommands,
 	renderVisitor,
 	resolveDefaultPinaCommands,
 } from "../src/index.js";
@@ -132,5 +133,66 @@ describe("renderVisitor", () => {
 				resolveBinary: () => null,
 			}),
 		).toEqual([[process.execPath, "/fake/pina.cjs"]]);
+	});
+
+	it("retries fallback candidates on spawn error, 126, and 127, and stops on ordinary nonzero exits", () => {
+		const writerScript = fixtureScript(`
+			import { mkdirSync, writeFileSync } from "node:fs";
+			import { join } from "node:path";
+			let input = "";
+			for await (const chunk of process.stdin) input += chunk;
+			const args = process.argv.slice(2);
+			mkdirSync(args[3], { recursive: true });
+			writeFileSync(join(args[3], "args.json"), JSON.stringify(args));
+			writeFileSync(join(args[3], "root.json"), input);
+		`);
+
+		for (
+			const firstCommand of [
+				[join(tmpdir(), "missing-pina-candidate")] as const,
+				[process.execPath, fixtureScript("process.exit(126);")] as const,
+				[process.execPath, fixtureScript("process.exit(127);")] as const,
+			]
+		) {
+			const output = mkdtempSync(join(tmpdir(), "pina-cpi-retry-"));
+			renderRootWithCommands(
+				root,
+				output,
+				[firstCommand, [process.execPath, writerScript]],
+				{ mode: "overwrite", scaffold: false },
+			);
+			expect(JSON.parse(readFileSync(join(output, "root.json"), "utf8")))
+				.toEqual(
+					root,
+				);
+			expect(JSON.parse(readFileSync(join(output, "args.json"), "utf8")))
+				.toEqual([
+					"cpi",
+					"--stdin",
+					"--output",
+					output,
+					"--mode",
+					"overwrite",
+					"--no-scaffold",
+				]);
+		}
+
+		const markerOutput = mkdtempSync(join(tmpdir(), "pina-cpi-no-retry-"));
+		const failScript = fixtureScript(`
+			process.stderr.write("ordinary failure");
+			process.exit(7);
+		`);
+		const sentinelScript = fixtureScript(`
+			import { writeFileSync } from "node:fs";
+			import { join } from "node:path";
+			writeFileSync(join(${JSON.stringify(markerOutput)}, "called"), "yes");
+		`);
+		expect(() =>
+			renderRootWithCommands(root, markerOutput, [
+				[process.execPath, failScript],
+				[process.execPath, sentinelScript],
+			])
+		).toThrow("status 7: ordinary failure");
+		expect(() => readFileSync(join(markerOutput, "called"))).toThrow();
 	});
 });

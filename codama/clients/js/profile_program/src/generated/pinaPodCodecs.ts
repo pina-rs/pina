@@ -20,7 +20,7 @@ import {
 } from "@solana/kit";
 
 type Integer = bigint | number;
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Pads valid values but rejects values that would otherwise be truncated. */
 export function fixPinaPodEncoderSize<TFrom, TSize extends number>(

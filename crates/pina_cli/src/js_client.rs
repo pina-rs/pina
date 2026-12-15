@@ -511,8 +511,9 @@ fn render_helper_module(used: &[bool; HELPER_COUNT]) -> String {
 		header_block.push_str("type PinaPodCollection = { readonly length: number };\n");
 	}
 	if preludes[HelperPrelude::Utf8Decoder as usize] {
-		header_block
-			.push_str("const UTF8_DECODER = new TextDecoder(\"utf-8\", { fatal: true });\n");
+		header_block.push_str(
+			"const UTF8_DECODER = new TextDecoder(\"utf-8\", { fatal: true, ignoreBOM: true });\n",
+		);
 	}
 	if !header_block.is_empty() {
 		out.push('\n');
@@ -2497,6 +2498,19 @@ assert.throws(() => e8.decode(Uint8Array.of(2)), /invalid PinaPod enum discrimin
 const strEnc = fixPinaPodEncoderSize(getUtf8Encoder(), 4);
 assert.equal(strEnc.encode("hi").length, 4);
 assert.throws(() => strEnc.encode("hello"), RangeError);
+
+// Leading U+FEFF BOM and ASCII control characters must round-trip intact.
+const bomInput = "\uFEFFa";
+assertPinaPodString(bomInput, 4);
+assert.throws(() => assertPinaPodString(bomInput, 3), RangeError);
+const boundedStrEnc = getPinaPodBoundedStringEncoder(getUtf8Encoder(), 4);
+const boundedStrDec = getPinaPodBoundedStringDecoder(getPinaPodUtf8Decoder(), 4);
+const bomBytes = boundedStrEnc.encode(bomInput);
+assert.deepEqual(bomBytes, Uint8Array.of(0xef, 0xbb, 0xbf, 0x61));
+assert.equal(boundedStrDec.decode(bomBytes), bomInput);
+assert.equal(boundedStrDec.decode(boundedStrEnc.encode("abc\x01")), "abc\x01");
+const fixedStrDec = getPinaPodStringDecoder(getU8Decoder(), 5);
+assert.equal(fixedStrDec.decode(Uint8Array.of(4, 0xef, 0xbb, 0xbf, 0x61)), bomInput);
 "#
 		);
 		run_typescript_test(&script).expect("optimized JS helpers must pass runtime validation");

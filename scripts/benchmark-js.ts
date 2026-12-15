@@ -328,7 +328,9 @@ if (
 	statSync(process.argv[1]).ino ===
 		statSync(fileURLToPath(import.meta.url)).ino
 ) {
-	const report = await runJsBenchmarks();
+	const report = await runJsBenchmarks(undefined, {
+		quick: process.argv.includes("--quick"),
+	});
 	if (process.argv.includes("--json")) {
 		console.log(JSON.stringify(report, null, 2));
 	} else {

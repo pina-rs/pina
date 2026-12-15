@@ -47,6 +47,19 @@ export function renderRoot(
 	const commands = options.pinaCommand
 		? [options.pinaCommand]
 		: defaultPinaCommands();
+	renderRootWithCommands(root, outputDir, commands, options);
+}
+
+/**
+ * Executes `cpi` across an ordered list of candidate Pina commands, retrying
+ * only on spawn failure or exit codes 126/127.
+ */
+export function renderRootWithCommands(
+	root: RootNode,
+	outputDir: string,
+	commands: readonly (readonly [string, ...string[]])[],
+	options: Omit<RenderOptions, "pinaCommand"> = {},
+): void {
 	const tailArgs = [
 		"cpi",
 		"--stdin",

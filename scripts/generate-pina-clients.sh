@@ -64,6 +64,10 @@ if [ -z "$PINA_BIN" ]; then
 fi
 
 MAX_JOBS="${PINA_GENERATE_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+if [[ ! "$MAX_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+	echo "Invalid PINA_GENERATE_JOBS value: $MAX_JOBS (expected a positive integer)" >&2
+	exit 1
+fi
 if [ "$MAX_JOBS" -gt 8 ]; then
 	MAX_JOBS=8
 fi
@@ -71,6 +75,21 @@ fi
 # Phase 1: generate IDL and per-program isolated clients in parallel.
 PIDS=()
 FAILED=0
+cleanup_phase1() {
+	local exit_code="$1"
+	trap - INT TERM
+	for pid in "${PIDS[@]}"; do
+		pkill -TERM -P "$pid" 2>/dev/null || true
+		kill -TERM "$pid" 2>/dev/null || true
+	done
+	for pid in "${PIDS[@]}"; do
+		wait "$pid" 2>/dev/null || true
+	done
+	exit "$exit_code"
+}
+trap 'cleanup_phase1 130' INT
+trap 'cleanup_phase1 143' TERM
+
 for program_dir in "${EXAMPLES[@]}"; do
 	program_name="$(basename "$program_dir")"
 	echo "Generating per-program clients for $program_name"
@@ -95,6 +114,7 @@ for pid in "${PIDS[@]}"; do
 		FAILED=1
 	fi
 done
+trap - INT TERM
 if [ "$FAILED" -ne 0 ]; then
 	exit 1
 fi

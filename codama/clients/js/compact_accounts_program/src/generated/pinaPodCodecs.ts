@@ -21,7 +21,7 @@ import {
 
 type Integer = bigint | number;
 type PinaPodCollection = { readonly length: number };
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function assertPinaPodString(value: string, capacity: number): void {
 	let byteLength = 0;
