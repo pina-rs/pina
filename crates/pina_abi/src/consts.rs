@@ -240,14 +240,64 @@ fn numeric_literal(value: usize) -> syn::Expr {
 /// expansion.
 const MAX_CONST_REFERENCE_DEPTH: usize = 64;
 
+/// Whether an item carries `#[cfg(test)]` (or `#[cfg(all(..., test, ...))]`).
+fn is_cfg_test(attrs: &[syn::Attribute]) -> bool {
+	attrs.iter().any(|attr| {
+		if !attr.path().is_ident("cfg") {
+			return false;
+		}
+		let Ok(meta) = attr.parse_args::<syn::Meta>() else {
+			return false;
+		};
+		meta_is_cfg_test(&meta)
+	})
+}
+
+fn meta_is_cfg_test(meta: &syn::Meta) -> bool {
+	match meta {
+		syn::Meta::Path(path) => path.is_ident("test"),
+		syn::Meta::List(list) if list.path.is_ident("all") => {
+			list.parse_args_with(
+				syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+			)
+			.is_ok_and(|nested| nested.iter().any(meta_is_cfg_test))
+		}
+		_ => false,
+	}
+}
+
+/// Derive a Rust module prefix (`""`, `"limits::"`, `"nested::limits::"`) from
+/// a source file path relative to a `src/` root.
+fn file_module_prefix(root: &Path, path: &Path) -> String {
+	let Ok(relative) = path.strip_prefix(root) else {
+		return String::new();
+	};
+	let mut segments: Vec<String> = relative
+		.components()
+		.map(|part| part.as_os_str().to_string_lossy().into_owned())
+		.collect();
+	let Some(file_name) = segments.pop() else {
+		return String::new();
+	};
+	let stem = file_name.strip_suffix(".rs").unwrap_or(&file_name);
+	if !matches!(stem, "lib" | "main" | "mod") {
+		segments.push(stem.to_owned());
+	}
+	if segments.is_empty() {
+		String::new()
+	} else {
+		format!("{}::", segments.join("::"))
+	}
+}
+
 /// Integer constants available to one schema expansion.
 ///
-/// The table records the resolved value of every `const` item it collected,
-/// including constants defined in terms of other constants. Lookup keys on the
-/// final path segment, which tolerates `crate::limits::MAX_MEMBERS` without
-/// modelling module scope. Redeclaring one capacity name in the same crate is
-/// therefore ambiguous; resolution follows the deterministic file order and the
-/// last declaration wins.
+/// Each declaration is indexed under its module-qualified path (derived from
+/// both inline `mod` blocks and file paths under `src/`). Qualified lookups
+/// (`alpha::MAX`) stay resolvable even when another module declares the same
+/// bare name (`beta::MAX`), while an ambiguous bare name (`MAX`) refuses to
+/// guess. Items inside `#[cfg(test)]` are ignored so test-only constants never
+/// shadow or poison production schema capacities.
 ///
 /// Expressions are lowered once into owned `ConstExpr` nodes rather than held
 /// as `syn::Expr` syntax nodes. A procedural macro expands inside the compiler,
@@ -256,11 +306,16 @@ const MAX_CONST_REFERENCE_DEPTH: usize = 64;
 #[derive(Clone, Default)]
 pub struct SchemaConsts {
 	resolved: BTreeMap<String, i128>,
-	expressions: Vec<(String, ConstExpr)>,
-	/// Every qualified declaration seen, so a duplicate can be detected.
-	declared: BTreeSet<String>,
-	/// Names that resolve to more than one declaration.
-	ambiguous: BTreeSet<String>,
+	/// `(owning_module_prefix, qualified_name, lowered_expr)`
+	expressions: Vec<(String, String, ConstExpr)>,
+	/// Every qualified declaration seen, so duplicate definitions at the same
+	/// path can be detected.
+	declared_qualified: BTreeSet<String>,
+	/// Qualified paths declared more than once.
+	ambiguous_qualified: BTreeSet<String>,
+	/// Map from bare identifier to its unique qualified path, or `None` once
+	/// two declarations share that bare identifier.
+	bare_targets: BTreeMap<String, Option<String>>,
 }
 
 impl std::fmt::Debug for SchemaConsts {
@@ -268,8 +323,9 @@ impl std::fmt::Debug for SchemaConsts {
 		formatter
 			.debug_struct("SchemaConsts")
 			.field("resolved", &self.resolved)
-			.field("declared", &self.declared)
-			.field("ambiguous", &self.ambiguous)
+			.field("declared_qualified", &self.declared_qualified)
+			.field("ambiguous_qualified", &self.ambiguous_qualified)
+			.field("bare_targets", &self.bare_targets)
 			.finish_non_exhaustive()
 	}
 }
@@ -341,7 +397,8 @@ impl SchemaConsts {
 					continue;
 				};
 
-				table.collect_items(&file.items);
+				let module_prefix = file_module_prefix(root, &path);
+				table.collect_items_in(&file.items, &module_prefix);
 			}
 		}
 
@@ -367,21 +424,33 @@ impl SchemaConsts {
 	/// crate comes first so its constants win over a source-included program's
 	/// same-named declarations.
 	pub fn extend(&mut self, other: Self) {
-		for (name, expression) in other.expressions {
+		for qualified in other.declared_qualified {
+			if self.declared_qualified.contains(&qualified) {
+				continue;
+			}
+			self.declared_qualified.insert(qualified.clone());
+			if other.ambiguous_qualified.contains(&qualified) {
+				self.ambiguous_qualified.insert(qualified.clone());
+			}
+		}
+		for (ident, target) in other.bare_targets {
+			self.bare_targets.entry(ident).or_insert(target);
+		}
+		for (module, name, expression) in other.expressions {
 			if !self.resolved.contains_key(&name)
 				&& !self
 					.expressions
 					.iter()
-					.any(|(existing, _)| existing == &name)
+					.any(|(_, existing, _)| existing == &name)
 			{
-				self.expressions.push((name, expression));
+				self.expressions.push((module, name, expression));
 			}
 		}
 		for (name, value) in other.resolved {
 			if !self
 				.expressions
 				.iter()
-				.any(|(existing, _)| existing == &name)
+				.any(|(_, existing, _)| existing == &name)
 			{
 				self.resolved.entry(name).or_insert(value);
 			}
@@ -600,12 +669,16 @@ impl SchemaConsts {
 	}
 
 	fn lookup_key(&self, key: &str) -> Option<i128> {
-		let ident = key.rsplit("::").next().unwrap_or(key);
-		if self.ambiguous.contains(key) || self.ambiguous.contains(ident) {
+		let qualified = if key.contains("::") {
+			key
+		} else {
+			self.bare_targets.get(key)?.as_deref()?
+		};
+		if self.ambiguous_qualified.contains(qualified) {
 			return None;
 		}
 
-		let value = *self.resolved.get(key)?;
+		let value = *self.resolved.get(qualified)?;
 
 		(value != UNRESOLVED).then_some(value)
 	}
@@ -614,55 +687,72 @@ impl SchemaConsts {
 		self.collect_items_in(items, "");
 	}
 
-	fn set_expression(&mut self, name: String, expression: ConstExpr) {
-		if let Some((_, slot)) = self
+	fn set_expression(&mut self, module: String, name: String, expression: ConstExpr) {
+		if let Some((slot_module, _, slot)) = self
 			.expressions
 			.iter_mut()
-			.find(|(existing, _)| existing == &name)
+			.find(|(_, existing, _)| existing == &name)
 		{
+			*slot_module = module;
 			*slot = expression;
 		} else {
-			self.expressions.push((name, expression));
+			self.expressions.push((module, name, expression));
 		}
 	}
 
 	/// Collect declarations, recording the module path each one lives at.
 	///
-	/// A name declared at two paths is marked ambiguous: resolving it to either
-	/// would silently change a schema's layout.
+	/// Duplicate declarations at the exact same qualified path make that path
+	/// ambiguous. Two distinct modules declaring the same bare name mark only
+	/// the unqualified name ambiguous while keeping qualified lookups
+	/// (`alpha::MAX`, `beta::MAX`) unambiguous. `#[cfg(test)]` items and
+	/// modules are skipped so test-only constants never pollute schema lookup.
 	fn collect_items_in(&mut self, items: &[syn::Item], module: &str) {
 		for item in items {
 			match item {
 				syn::Item::Const(item_const) => {
+					if is_cfg_test(&item_const.attrs) {
+						continue;
+					}
 					let ident = item_const.ident.to_string();
 					let qualified = format!("{module}{ident}");
 
-					// A repeated declaration, at one path or across two, makes
-					// every spelling of the name unsafe to resolve.
-					if self.declared.contains(&qualified) || self.declared.contains(&ident) {
-						self.ambiguous.insert(ident.clone());
-						self.ambiguous.insert(qualified.clone());
+					if !self.declared_qualified.insert(qualified.clone()) {
+						self.ambiguous_qualified.insert(qualified.clone());
+					}
+					match self.bare_targets.entry(ident) {
+						std::collections::btree_map::Entry::Vacant(slot) => {
+							slot.insert(Some(qualified.clone()));
+						}
+						std::collections::btree_map::Entry::Occupied(mut slot) => {
+							slot.insert(None);
+						}
 					}
 
-					self.declared.insert(ident);
-					self.declared.insert(qualified.clone());
 					match lower_expr(&item_const.expr, 0) {
 						Some(ConstExpr::Int(value)) => {
 							self.expressions
-								.retain(|(existing, _)| existing != &qualified);
+								.retain(|(_, existing, _)| existing != &qualified);
 							self.resolved.insert(qualified, value);
 						}
 						Some(lowered) => {
 							self.resolved.insert(qualified.clone(), UNRESOLVED);
-							self.set_expression(qualified, lowered);
+							self.set_expression(module.to_owned(), qualified, lowered);
 						}
 						None => {
 							self.resolved.remove(&qualified);
-							self.set_expression(qualified, ConstExpr::Unsupported);
+							self.set_expression(
+								module.to_owned(),
+								qualified,
+								ConstExpr::Unsupported,
+							);
 						}
 					}
 				}
 				syn::Item::Mod(item_mod) => {
+					if is_cfg_test(&item_mod.attrs) {
+						continue;
+					}
 					if let Some((_, nested)) = &item_mod.content {
 						let nested_module = format!("{module}{}::", item_mod.ident);
 						self.collect_items_in(nested, &nested_module);
@@ -680,7 +770,7 @@ impl SchemaConsts {
 		// passes can make progress.
 		for _ in 0..self.expressions.len() {
 			let mut newly_resolved = Vec::new();
-			for (name, expression) in &self.expressions {
+			for (module, name, expression) in &self.expressions {
 				// A name that never resolved is dropped from `resolved` by the
 				// cleanup below, so absence and the sentinel both mean "still
 				// owed a value".
@@ -691,7 +781,7 @@ impl SchemaConsts {
 				{
 					continue;
 				}
-				if let Some(value) = self.evaluate_const(expression) {
+				if let Some(value) = self.evaluate_const_in(expression, module) {
 					newly_resolved.push((name.clone(), value));
 				}
 			}
@@ -711,21 +801,32 @@ impl SchemaConsts {
 
 	fn evaluate(&self, expression: &syn::Expr, depth: usize) -> Option<i128> {
 		let lowered = lower_expr(expression, depth)?;
-		self.evaluate_const(&lowered)
+		self.evaluate_const_in(&lowered, "")
 	}
 
-	fn evaluate_const(&self, expression: &ConstExpr) -> Option<i128> {
+	fn evaluate_const_in(&self, expression: &ConstExpr, module: &str) -> Option<i128> {
 		match expression {
 			ConstExpr::Int(value) => Some(*value),
-			ConstExpr::Path(key) => self.lookup_key(key),
+			ConstExpr::Path(key) => {
+				if !module.is_empty() {
+					let local = format!("{module}{key}");
+					if let Some(value) = self.lookup_key(&local) {
+						return Some(value);
+					}
+				}
+				self.lookup_key(key)
+			}
 			ConstExpr::Unsupported => None,
-			ConstExpr::Neg(inner) => self.evaluate_const(inner)?.checked_neg(),
+			ConstExpr::Neg(inner) => self.evaluate_const_in(inner, module)?.checked_neg(),
 			ConstExpr::Cast(inner, target) => {
-				Some(apply_int_cast(self.evaluate_const(inner)?, *target))
+				Some(apply_int_cast(
+					self.evaluate_const_in(inner, module)?,
+					*target,
+				))
 			}
 			ConstExpr::Binary(op, left, right) => {
-				let left = self.evaluate_const(left)?;
-				let right = self.evaluate_const(right)?;
+				let left = self.evaluate_const_in(left, module)?;
+				let right = self.evaluate_const_in(right, module)?;
 
 				match op {
 					ConstBinOp::Add => left.checked_add(right),
@@ -962,15 +1063,48 @@ mod tests {
 	}
 
 	#[test]
-	fn a_name_declared_in_two_modules_does_not_resolve() {
-		// `alpha::MAX` is 4 and `beta::MAX` is 8. Picking either by file order
-		// would silently change a schema layout, so both stay unresolved.
+	fn a_name_declared_in_two_modules_resolves_only_when_qualified() {
+		// `alpha::MAX` is 4 and `beta::MAX` is 8. An unqualified `MAX` is
+		// ambiguous and stays unresolved, while module-qualified lookups and
+		// module-relative derived constants resolve unambiguously.
 		let table = table(
-			"mod alpha { pub const MAX: usize = 4; }\nmod beta { pub const MAX: usize = 8; }",
+			"mod alpha { pub const MAX: usize = 4; pub const DOUBLE: usize = MAX * 2; }\n\
+			 mod beta { pub const MAX: usize = 8; pub const DOUBLE: usize = MAX * 2; }",
 		);
 		assert!(table.resolve_path(&syn::parse_quote!(MAX)).is_none());
-		assert!(table.resolve_path(&syn::parse_quote!(alpha::MAX)).is_none());
-		assert!(table.resolve_path(&syn::parse_quote!(beta::MAX)).is_none());
+		assert!(table.resolve_path(&syn::parse_quote!(DOUBLE)).is_none());
+		assert_eq!(table.resolve_path(&syn::parse_quote!(alpha::MAX)), Some(4));
+		assert_eq!(table.resolve_path(&syn::parse_quote!(beta::MAX)), Some(8));
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(alpha::DOUBLE)),
+			Some(8)
+		);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(beta::DOUBLE)),
+			Some(16)
+		);
+	}
+
+	#[test]
+	fn cfg_test_constants_and_modules_are_ignored() {
+		let table = table(
+			"pub const MAX: usize = 4;\n\
+			 #[cfg(test)]\n\
+			 const MAX: usize = 99;\n\
+			 #[cfg(test)]\n\
+			 mod tests {\n\
+			     pub const MAX: usize = 123;\n\
+			     pub const TEST_ONLY: usize = 7;\n\
+			 }\n\
+			 #[cfg(all(test, feature = \"extra\"))]\n\
+			 const EXTRA_TEST: usize = 9;\n\
+			 #[cfg(not(test))]\n\
+			 const PROD_ONLY: usize = 12;",
+		);
+		assert_eq!(table.resolve_path(&syn::parse_quote!(MAX)), Some(4));
+		assert_eq!(table.resolve_path(&syn::parse_quote!(PROD_ONLY)), Some(12));
+		assert_eq!(table.resolve_path(&syn::parse_quote!(TEST_ONLY)), None);
+		assert_eq!(table.resolve_path(&syn::parse_quote!(EXTRA_TEST)), None);
 	}
 
 	#[test]
@@ -981,8 +1115,9 @@ mod tests {
 			table.resolve_path(&syn::parse_quote!(crate::alpha::MAX)),
 			Some(4)
 		);
-		// `MAX` alone is not in scope at the crate root.
-		assert!(table.resolve_path(&syn::parse_quote!(MAX)).is_none());
+		// A unique bare name also resolves (rustc's generated reference
+		// assertion enforces lexical visibility at the call site).
+		assert_eq!(table.resolve_path(&syn::parse_quote!(MAX)), Some(4));
 	}
 
 	#[test]
@@ -2004,9 +2139,20 @@ mod tests {
 	fn collects_constants_from_source_files() {
 		let dir = scratch_dir();
 		let nested = dir.join("nested");
+		let grouped = dir.join("grouped");
 		std::fs::create_dir_all(&nested).unwrap_or_else(|error| panic!("mkdir: {error}"));
+		std::fs::create_dir_all(&grouped).unwrap_or_else(|error| panic!("mkdir: {error}"));
 		std::fs::write(dir.join("lib.rs"), "const WIDTH: usize = 4;").unwrap();
-		std::fs::write(nested.join("limits.rs"), "pub const HEIGHT: usize = 8;").unwrap();
+		std::fs::write(
+			nested.join("limits.rs"),
+			"pub const HEIGHT: usize = 8;\npub const SHARED: usize = 10;",
+		)
+		.unwrap();
+		std::fs::write(
+			grouped.join("mod.rs"),
+			"pub const DEPTH: usize = 3;\npub const SHARED: usize = 20;",
+		)
+		.unwrap();
 		// Non-Rust and unparseable files are skipped rather than failing.
 		std::fs::write(dir.join("notes.txt"), "not rust").unwrap();
 		std::fs::write(dir.join("broken.rs"), "const OOPS: usize = ;").unwrap();
@@ -2015,6 +2161,36 @@ mod tests {
 
 		assert_eq!(table.resolve_path(&syn::parse_quote!(WIDTH)), Some(4));
 		assert_eq!(table.resolve_path(&syn::parse_quote!(HEIGHT)), Some(8));
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(nested::limits::HEIGHT)),
+			Some(8)
+		);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(grouped::DEPTH)),
+			Some(3)
+		);
+		assert_eq!(table.resolve_path(&syn::parse_quote!(SHARED)), None);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(nested::limits::SHARED)),
+			Some(10)
+		);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(grouped::SHARED)),
+			Some(20)
+		);
+		assert_eq!(
+			file_module_prefix(Path::new("/a/b"), Path::new("/other/c.rs")),
+			""
+		);
+		assert_eq!(file_module_prefix(Path::new("/a/b"), Path::new("/a/b")), "");
+		// Non-cfg or unparseable cfg attributes are not treated as `#[cfg(test)]`.
+		let non_test_const: syn::ItemConst = syn::parse_quote! {
+			#[allow(dead_code)]
+			#[cfg()]
+			#[cfg(feature = "x")]
+			const X: usize = 1;
+		};
+		assert!(!is_cfg_test(&non_test_const.attrs));
 	}
 
 	#[test]

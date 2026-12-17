@@ -5,8 +5,6 @@
 //! which the coverage job cannot instrument. The decision logic lives here
 //! instead, so the host test suite exercises it directly.
 
-use std::collections::BTreeMap;
-
 /// One reported collision: the type that claims a value, the value and width
 /// it claims, and the other account types that claim the same pair.
 #[derive(Debug, PartialEq, Eq)]
@@ -17,7 +15,19 @@ pub(crate) struct Collision<'a> {
 	pub(crate) others: String,
 }
 
-/// Resolve which account types collide on `(width, value)`.
+/// Return whether two little-endian discriminators share a byte prefix on the
+/// wire (either identical bytes at the same width, or the narrower
+/// discriminator matches the leading bytes of the wider discriminator).
+fn prefixes_collide(width_a: u64, value_a: u128, width_b: u64, value_b: u128) -> bool {
+	let min_width = usize::try_from(width_a.min(width_b)).unwrap_or(0);
+	if min_width == 0 || min_width > 16 {
+		return false;
+	}
+	value_a.to_le_bytes()[..min_width] == value_b.to_le_bytes()[..min_width]
+}
+
+/// Resolve which account types collide on wire discriminator bytes (including
+/// mixed-width byte-prefix overlaps).
 ///
 /// Pure so it can be tested on the host: the lint pass itself only runs
 /// inside the bundled driver, which the coverage job cannot instrument.
@@ -28,31 +38,31 @@ pub(crate) fn resolve_collisions<'a>(
 	discriminators: &'a [(&'a str, u64, u128)],
 	account_types: &[&str],
 ) -> Vec<Collision<'a>> {
-	let mut claims: BTreeMap<(u64, u128), Vec<&'a str>> = BTreeMap::new();
-	for (type_name, width, value) in discriminators {
-		if !account_types.contains(type_name) {
-			continue;
-		}
-		claims.entry((*width, *value)).or_default().push(type_name);
-	}
+	let accounts: Vec<(&'a str, u64, u128)> = discriminators
+		.iter()
+		.copied()
+		.filter(|(type_name, ..)| account_types.contains(type_name))
+		.collect();
 
 	let mut collisions = Vec::new();
-	for ((width, value), group) in claims {
-		if group.len() < 2 {
-			continue;
+	for (index, &(type_name, width, value)) in accounts.iter().enumerate() {
+		let mut others = Vec::new();
+		for (other_index, &(other_name, other_width, other_value)) in accounts.iter().enumerate() {
+			if index == other_index || other_name == type_name {
+				continue;
+			}
+			if prefixes_collide(width, value, other_width, other_value)
+				&& !others.contains(&other_name)
+			{
+				others.push(other_name);
+			}
 		}
-		for type_name in &group {
-			let others = group
-				.iter()
-				.filter(|candidate| *candidate != type_name)
-				.copied()
-				.collect::<Vec<_>>()
-				.join(", ");
+		if !others.is_empty() {
 			collisions.push(Collision {
 				type_name,
 				width,
 				value,
-				others,
+				others: others.join(", "),
 			});
 		}
 	}
@@ -98,14 +108,48 @@ mod tests {
 	}
 
 	#[test]
-	fn differing_widths_do_not_collide() {
-		// The width is part of the serialized layout, so a u8 31 and a u16 31
-		// are different account shapes rather than a substitution.
-		let discriminators = [("VaultLedger", 1, 31), ("AdminRegistry", 2, 31)];
+	fn differing_widths_collide_when_wire_bytes_share_a_prefix() {
+		// u8(31) = [0x1f] matches the leading byte of u16(31) = [0x1f, 0x00].
+		let colliding = [("VaultLedger", 1, 31), ("AdminRegistry", 2, 31)];
+		let collisions = resolve_collisions(&colliding, &["VaultLedger", "AdminRegistry"]);
+		assert_eq!(
+			collisions,
+			vec![
+				Collision {
+					type_name: "VaultLedger",
+					width: 1,
+					value: 31,
+					others: "AdminRegistry".to_owned(),
+				},
+				Collision {
+					type_name: "AdminRegistry",
+					width: 2,
+					value: 31,
+					others: "VaultLedger".to_owned(),
+				},
+			]
+		);
 
-		let collisions = resolve_collisions(&discriminators, &["VaultLedger", "AdminRegistry"]);
+		// u8(31) = [0x1f] does NOT match the leading byte of u16(32) = [0x20, 0x00].
+		let disjoint = [("VaultLedger", 1, 31), ("AdminRegistry", 2, 32)];
+		assert!(resolve_collisions(&disjoint, &["VaultLedger", "AdminRegistry"]).is_empty());
 
-		assert!(collisions.is_empty());
+		// Width 16 is valid; zero or oversized widths never report spurious matches.
+		assert!(prefixes_collide(16, 1, 16, 1));
+		assert!(!prefixes_collide(0, 1, 1, 1));
+		assert!(!prefixes_collide(17, 1, 17, 1));
+
+		// Duplicate claims for the same type name do not self-collide or duplicate `others`.
+		let duplicated = [
+			("VaultLedger", 1, 31),
+			("VaultLedger", 1, 31),
+			("AdminRegistry", 2, 31),
+			("AdminRegistry", 2, 31),
+		];
+		let deduped = resolve_collisions(&duplicated, &["VaultLedger", "AdminRegistry"]);
+		assert_eq!(deduped.len(), 4);
+		assert!(deduped[0].others == "AdminRegistry");
+		assert!(deduped[2].others == "VaultLedger");
 	}
 
 	#[test]

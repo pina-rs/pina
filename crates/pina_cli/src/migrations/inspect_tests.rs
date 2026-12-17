@@ -202,7 +202,7 @@ fn build_report_classifies_every_state() {
 }
 
 #[test]
-fn parse_rpc_account_data_handles_success_null_and_errors() {
+fn parse_rpc_account_info_handles_success_owner_null_and_errors() {
 	let address = solana_address::Address::from_str("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS")
 		.expect("valid address");
 	let encoded = base64::engine::general_purpose::STANDARD.encode([1, 2, 3]);
@@ -210,35 +210,74 @@ fn parse_rpc_account_data_handles_success_null_and_errors() {
 		"jsonrpc": "2.0",
 		"result": {
 			"context": { "slot": 1 },
-			"value": { "data": [encoded, "base64"], "lamports": 1 }
+			"value": {
+				"data": [encoded, "base64"],
+				"owner": "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
+				"lamports": 1
+			}
 		},
 		"id": 1
 	})
 	.to_string();
 	assert_eq!(
-		parse_rpc_account_data(&ok, &address).expect("decodes"),
-		Some(vec![1, 2, 3])
+		parse_rpc_account_info(&ok, &address).expect("decodes"),
+		Some(FetchedAccount {
+			data: vec![1, 2, 3],
+			owner: Some("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS".to_owned()),
+		})
 	);
 
 	let null =
 		"{\"jsonrpc\":\"2.0\",\"result\":{\"context\":{\"slot\":1},\"value\":null},\"id\":1}";
-	assert_eq!(parse_rpc_account_data(null, &address).expect("null"), None);
+	assert_eq!(parse_rpc_account_info(null, &address).expect("null"), None);
 
 	let rpc_error = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-1,\"message\":\"boom\"},\"id\":1}";
 	assert!(
-		parse_rpc_account_data(rpc_error, &address)
+		parse_rpc_account_info(rpc_error, &address)
 			.expect_err("rpc error")
 			.contains("boom")
 	);
 
-	assert!(parse_rpc_account_data("not json", &address).is_err());
+	assert!(parse_rpc_account_info("not json", &address).is_err());
 
 	let missing = "{\"jsonrpc\":\"2.0\",\"result\":{},\"id\":1}";
-	assert!(parse_rpc_account_data(missing, &address).is_err());
+	assert!(parse_rpc_account_info(missing, &address).is_err());
 
 	let wrong_encoding =
 		"{\"jsonrpc\":\"2.0\",\"result\":{\"value\":{\"data\":[\"AAA=\",\"base58\"]}},\"id\":1}";
-	assert!(parse_rpc_account_data(wrong_encoding, &address).is_err());
+	assert!(parse_rpc_account_info(wrong_encoding, &address).is_err());
+
+	// A foreign-owned account whose leading bytes match a local discriminator
+	// must be classified as UnknownContract rather than Current/Stale/Future.
+	let manifest = manifest();
+	let foreign = build_report_with_owner(
+		"GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
+		"http://127.0.0.1:8899",
+		Some(FetchedAccount {
+			data: account_bytes(0, 10),
+			owner: Some("11111111111111111111111111111111".to_owned()),
+		}),
+		Some("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS"),
+		&manifest,
+	);
+	assert!(foreign.exists);
+	assert_eq!(foreign.data_len, Some(12));
+	assert_eq!(foreign.contract, None);
+	assert_eq!(foreign.state, InspectState::UnknownContract);
+
+	// Matching owner decodes normally.
+	let owned = build_report_with_owner(
+		"GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
+		"http://127.0.0.1:8899",
+		Some(FetchedAccount {
+			data: account_bytes(0, 10),
+			owner: Some("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS".to_owned()),
+		}),
+		Some("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS"),
+		&manifest,
+	);
+	assert_eq!(owned.state, InspectState::Stale);
+	assert_eq!(owned.rust_name.as_deref(), Some("State"));
 }
 
 /// Serve one canned HTTP response, run `fetch_account_data` against it, and
@@ -440,9 +479,33 @@ fn run_inspect_wires_discovery_manifest_fetch_and_exit_codes() {
 			Ok(outcome) => outcome,
 			Err(error) => panic!("inspect runs: {error:?}"),
 		};
-	server.join().expect("server thread");
 	assert_eq!(report.state, InspectState::Stale);
 	assert_eq!(exit.code, 1);
+	server.join().expect("server thread");
+
+	// An account owned by a different program is classified as UnknownContract
+	// even when its leading bytes match a local discriminator and version.
+	let foreign_body = serde_json::json!({
+		"jsonrpc": "2.0",
+		"result": {
+			"value": {
+				"data": [encoded, "base64"],
+				"owner": "11111111111111111111111111111111"
+			}
+		},
+		"id": 1
+	})
+	.to_string();
+	let (foreign_url, foreign_server) = serve_one_response(foreign_body);
+	let (foreign_report, foreign_exit) = run_inspect(
+		&root,
+		"GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
+		&foreign_url,
+	)
+	.expect("inspect foreign runs");
+	assert_eq!(foreign_report.state, InspectState::UnknownContract);
+	assert_eq!(foreign_exit.code, 0);
+	foreign_server.join().expect("foreign server thread");
 
 	// Invalid addresses fail before any network activity.
 	let error =
@@ -533,6 +596,29 @@ fn discriminator_hex_decode_rejects_bad_lengths() {
 	assert!(base16_decode("zzzz", &mut out).is_err());
 	assert!(base16_decode("aabb", &mut out).is_ok());
 	assert_eq!(out, [0xaa, 0xbb]);
+}
+
+#[test]
+fn run_inspect_errors_when_project_has_no_manifest() {
+	let temp = tempfile::TempDir::new().expect("temp dir");
+	std::fs::create_dir_all(temp.path().join("src")).expect("mkdir");
+	std::fs::write(
+		temp.path().join("Cargo.toml"),
+		"[package]\nname = \"no_manifest\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+	)
+	.expect("Cargo.toml");
+	std::fs::write(temp.path().join("src/lib.rs"), "").expect("lib.rs");
+
+	let err = run_inspect(
+		temp.path(),
+		"GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
+		"http://127.0.0.1:1",
+	)
+	.expect_err("missing manifest must error");
+	assert!(
+		err.to_string().contains("no migration manifest"),
+		"unexpected error: {err}"
+	);
 }
 
 // Keep the unused-import lint honest in non-test builds of this module's

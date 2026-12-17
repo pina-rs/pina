@@ -18,6 +18,26 @@ pub(crate) fn expand(
 	expand_with_resolver(args, input, crate::migration::instruction_envelope_gate)
 }
 
+fn parse_discriminator_args(
+	args: proc_macro2::TokenStream,
+) -> Result<DiscriminatorArgs, proc_macro2::TokenStream> {
+	let nested_metas = NestedMeta::parse_meta_list(args).map_err(syn::Error::into_compile_error)?;
+	DiscriminatorArgs::from_list(&nested_metas).map_err(|error| {
+		let reason = crate::validation::darling_reason(&error);
+		syn::Error::new(
+			error.span(),
+			format!(
+				"could not parse the `#[discriminator(...)]` input: {reason} Supported arguments \
+				 are `primitive = u8 | u16 | u32 | u64`, `crate = path`, `final`, `entrypoint`, \
+				 `migrations(Account, ...)`, `migrations_max_lamports = EXPR`, `capacity_test`, \
+				 `maximum_accounts = EXPR`, `program_id = EXPR`, `skip_program_id_check`, and \
+				 `inline = \"always\" | \"hint\"`"
+			),
+		)
+		.to_compile_error()
+	})
+}
+
 fn expand_with_resolver(
 	args: proc_macro2::TokenStream,
 	input: proc_macro2::TokenStream,
@@ -31,47 +51,51 @@ fn expand_with_resolver(
 		Err(e) => return e.to_compile_error(),
 	};
 
-	// A program whose manifest records enveloped instruction contracts pins
-	// its instruction space to the versions the deployed program knows, so a
-	// zero-field instruction is version-gated exactly like one with a payload.
-	let envelope_gate = match resolve_envelope_gate(&item_enum.ident) {
-		Ok(value) => value,
-		Err(error) => return error.to_compile_error(),
+	let parsed_args = match parse_discriminator_args(args) {
+		Ok(v) => v,
+		Err(err) => return err,
 	};
 
-	expand_with_envelope_gate(args, item_enum, envelope_gate.as_ref())
+	// Only instruction-space entrypoint enums carry the instruction version
+	// envelope gate: applying it to account or event discriminator enums in
+	// the same crate would reject valid account/event bytes when their numeric
+	// discriminants overlap with a zero-field instruction.
+	let envelope_gate = if parsed_args.entrypoint.is_present() {
+		match resolve_envelope_gate(&item_enum.ident) {
+			Ok(value) => value,
+			Err(error) => return error.to_compile_error(),
+		}
+	} else {
+		None
+	};
+
+	expand_parsed(&parsed_args, item_enum, envelope_gate.as_ref())
 }
 
+#[cfg(test)]
 pub(crate) fn expand_with_envelope_gate(
 	args: proc_macro2::TokenStream,
+	item_enum: ItemEnum,
+	envelope_gate: Option<&crate::migration::InstructionEnvelopeGate>,
+) -> proc_macro2::TokenStream {
+	let parsed_args = match parse_discriminator_args(args) {
+		Ok(v) => v,
+		Err(err) => return err,
+	};
+
+	let effective_gate = parsed_args
+		.entrypoint
+		.is_present()
+		.then_some(envelope_gate)
+		.flatten();
+	expand_parsed(&parsed_args, item_enum, effective_gate)
+}
+
+fn expand_parsed(
+	args: &DiscriminatorArgs,
 	mut item_enum: ItemEnum,
 	envelope_gate: Option<&crate::migration::InstructionEnvelopeGate>,
 ) -> proc_macro2::TokenStream {
-	let nested_metas = match NestedMeta::parse_meta_list(args) {
-		Ok(value) => value,
-		Err(e) => return e.into_compile_error(),
-	};
-
-	let args = match DiscriminatorArgs::from_list(&nested_metas) {
-		Ok(v) => v,
-		Err(error) => {
-			let reason = crate::validation::darling_reason(&error);
-
-			return syn::Error::new(
-				error.span(),
-				format!(
-					"could not parse the `#[discriminator(...)]` input: {reason} Supported \
-					 arguments are `primitive = u8 | u16 | u32 | u64`, `crate = path`, `final`, \
-					 `entrypoint`, `migrations(Account, ...)`, `migrations_max_lamports = EXPR`, \
-					 `capacity_test`, `maximum_accounts = EXPR`, `program_id = EXPR`, \
-					 `skip_program_id_check`, and `inline \
-					 = \"always\" | \"hint\"`"
-				),
-			)
-			.to_compile_error();
-		}
-	};
-
 	let enum_name = item_enum.ident.clone();
 
 	let DiscriminatorArgs {
@@ -80,7 +104,7 @@ pub(crate) fn expand_with_envelope_gate(
 		is_final,
 		entrypoint,
 		..
-	} = &args;
+	} = args;
 
 	// Add #[repr(primitive)]
 	let repr_attr: Attribute = syn::parse_quote!(#[repr(#primitive)]);
@@ -96,7 +120,7 @@ pub(crate) fn expand_with_envelope_gate(
 	// diagnostics point at the enum and its variants.
 	let entrypoint_expansion = if entrypoint.is_present() {
 		match crate::entrypoint::expand_with_envelope_gate(
-			&args,
+			args,
 			&mut item_enum,
 			envelope_gate.is_some(),
 		) {
@@ -363,7 +387,7 @@ mod tests {
 		assert!(non_enum.contains("compile_error"), "got: {non_enum}");
 
 		let gate_err = super::expand_with_resolver(
-			quote::quote!(),
+			quote::quote!(entrypoint),
 			quote::quote!(
 				pub enum Instruction {
 					Run = 0,
@@ -373,5 +397,52 @@ mod tests {
 		)
 		.to_string();
 		assert!(gate_err.contains("broken manifest"), "got: {gate_err}");
+
+		// Invalid args surface a compile error through expand_with_envelope_gate too.
+		let invalid = super::expand_with_envelope_gate(
+			quote::quote!(unknown_flag = 1),
+			syn::parse_quote!(
+				pub enum BadArgs {
+					A = 0,
+				}
+			),
+			None,
+		)
+		.to_string();
+		assert!(invalid.contains("compile_error"), "got: {invalid}");
+
+		// Entrypoint enums consult the resolver; non-entrypoint enums (account
+		// and event discriminators) must never consult it.
+		let calls = std::cell::Cell::new(0_usize);
+		let resolver = |_ident: &syn::Ident| {
+			calls.set(calls.get() + 1);
+			Ok(None)
+		};
+		let _entrypoint = super::expand_with_resolver(
+			quote::quote!(entrypoint),
+			quote::quote!(
+				pub enum EntrypointKind {
+					Run = 0,
+				}
+			),
+			&resolver,
+		);
+		assert_eq!(calls.get(), 1);
+
+		let non_entrypoint = super::expand_with_resolver(
+			quote::quote!(),
+			quote::quote!(
+				pub enum AccountKind {
+					State = 0,
+				}
+			),
+			&resolver,
+		)
+		.to_string();
+		assert_eq!(calls.get(), 1);
+		assert!(
+			!non_entrypoint.contains("__pina_instruction_envelope_current"),
+			"non-entrypoint enum must not emit instruction envelope gate: {non_entrypoint}"
+		);
 	}
 }

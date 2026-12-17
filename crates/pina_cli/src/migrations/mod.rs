@@ -1218,7 +1218,13 @@ pub fn migration_status_report(start: &Path) -> Result<MigrationStatusReport, Mi
 	let project = Project::discover(start)?;
 	let (statuses, manifest) = check_project_migrations_with_manifest(&project)?;
 	let source = cost::load_profile_source(&project, manifest.as_ref());
-	let cost_preview = cost::build_cost_preview(manifest.as_ref(), &source);
+	let slot_map = manifest.as_ref().and_then(|manifest| {
+		crate::parse::parse_program_with_auto(&project.program_dir, None, &manifest.auto)
+			.ok()
+			.map(|program| cost::SlotAccountMap::from_program(&program))
+	});
+	let cost_preview =
+		cost::build_cost_preview_with_slots(manifest.as_ref(), &source, slot_map.as_ref());
 
 	Ok(MigrationStatusReport {
 		statuses,

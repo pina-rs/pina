@@ -782,7 +782,13 @@ fn write_driver_atomically(destination: &Path, driver: &[u8]) -> Result<(), Driv
 		}
 	})?;
 
-	let staging = directory.join(format!("{}.staging", driver_binary_name()));
+	static NEXT_STAGING_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+	let unique = NEXT_STAGING_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+	let staging = directory.join(format!(
+		"{}.staging.{}.{unique}",
+		driver_binary_name(),
+		std::process::id(),
+	));
 	std::fs::write(&staging, driver).map_err(|source| {
 		DriverError::WriteDriver {
 			path: staging.clone(),

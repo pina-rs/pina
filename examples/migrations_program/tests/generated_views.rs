@@ -789,6 +789,24 @@ mod versioned_visibility {
 					panic!("expected the crate-visible compact current representation")
 				}
 			}
+
+			// A stale v0 compact account shorter than v1's MIN_SIZE (3 bytes < 5)
+			// must return MigrationRequired rather than InvalidAccountData.
+			let stale_short_compact = [MigrationAccount::CompactState as u8, 0, 0];
+			assert!(stale_short_compact.len() < CompactState::MIN_SIZE);
+			assert_eq!(
+				CompactState::try_from_bytes(&stale_short_compact).err(),
+				Some(PinaProgramError::MigrationRequired.into())
+			);
+			// A stale resized fixed v0 State (42 bytes != v1's 46 bytes) must
+			// return MigrationRequired rather than InvalidAccountSize.
+			let mut stale_fixed = [0_u8; 42];
+			stale_fixed[0] = MigrationAccount::State as u8;
+			stale_fixed[1] = 0;
+			assert_eq!(
+				super::super::State::try_from_bytes(&stale_fixed).err(),
+				Some(PinaProgramError::MigrationRequired.into())
+			);
 		}
 	}
 }

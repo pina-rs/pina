@@ -353,12 +353,13 @@ pub const CONTROL_FLOW_LIMITATION_HELP: &str = "heuristic limitation: this lint 
                                                 review branch-sensitive code manually";
 
 pub fn should_skip_def_path(def_path: &str) -> bool {
-	def_path.contains("tests")
-		|| def_path.contains("benchmarks")
-		|| def_path.contains("fuzz")
-		|| def_path.contains("snapshots")
-		|| def_path.starts_with("pina::")
-		|| def_path.contains("pina_macros::")
+	def_path.starts_with("pina::")
+		|| def_path.split("::").any(|segment| {
+			matches!(
+				segment,
+				"tests" | "benchmarks" | "fuzz" | "snapshots" | "pina_macros"
+			)
+		})
 }
 
 pub fn def_path_matches(def_path: &str, needles: &[&str]) -> bool {
@@ -663,5 +664,27 @@ mod tests {
 		cache.insert(3, 8, Rc::from("session_three"));
 		assert!(cache.get(3, &7).is_none());
 		assert_eq!(cache.get(3, &8).as_deref(), Some("session_three"));
+	}
+
+	#[test]
+	fn should_skip_def_path_matches_exact_segments_only() {
+		use super::should_skip_def_path;
+
+		// Exact framework / test / bench / fuzz / snapshot segments are skipped.
+		assert!(should_skip_def_path("pina::account::load"));
+		assert!(should_skip_def_path("my_program::tests::withdraw"));
+		assert!(should_skip_def_path("my_program::benchmarks::bench_swap"));
+		assert!(should_skip_def_path("my_program::fuzz::target"));
+		assert!(should_skip_def_path("my_program::snapshots::check"));
+		assert!(should_skip_def_path("my_program::pina_macros::gen"));
+
+		// Domain names that merely contain those words as substrings must NOT be skipped.
+		assert!(!should_skip_def_path("my_program::contests::claim_prize"));
+		assert!(!should_skip_def_path("my_program::vote_snapshots::record"));
+		assert!(!should_skip_def_path("my_program::fuzzy_match::settle"));
+		assert!(!should_skip_def_path(
+			"my_program::benchmark_oracle::update"
+		));
+		assert!(!should_skip_def_path("my_pina::vault::withdraw"));
 	}
 }

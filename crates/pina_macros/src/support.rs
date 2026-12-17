@@ -72,11 +72,24 @@ pub(crate) fn generate_view_helpers(
 	// restructuring their accepted path measured compute-unit regressions
 	// across the example suites.
 	let validate_header = if account_boundary {
-		quote! {
-			if data.len() != Self::SIZE
-				|| !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data)
-			{
-				return Err(#crate_path::__account_header_error(data.len() != Self::SIZE));
+		if migration.is_some() {
+			quote! {
+				if data.len() != Self::SIZE
+					|| !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data)
+				{
+					if <Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+						<Self as #crate_path::HasMigrationVersion>::require_current_migration_version(data)?;
+					}
+					return Err(#crate_path::__account_header_error(data.len() != Self::SIZE));
+				}
+			}
+		} else {
+			quote! {
+				if data.len() != Self::SIZE
+					|| !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data)
+				{
+					return Err(#crate_path::__account_header_error(data.len() != Self::SIZE));
+				}
 			}
 		}
 	} else {

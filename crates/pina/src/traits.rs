@@ -123,6 +123,13 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 		<Self as PinaAccount>::initialize(data, initialize)
 	}
 
+	/// Whether this account carries a checked-in migration version envelope.
+	///
+	/// Defaults to `false` so non-migrated accounts pay zero code size or
+	/// compute units for stale-version size-mismatch diagnostics.
+	#[doc(hidden)]
+	const HAS_MIGRATION_ENVELOPE: bool = false;
+
 	/// Reject bytes whose migration version envelope is not current.
 	///
 	/// The default accepts every representation. The `#[account]` macro
@@ -137,7 +144,12 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 
 	/// Validate the discriminator and content of `data`.
 	fn validate_account_data(data: &[u8]) -> Result<(), ProgramError> {
-		if data.len() != size_of::<Self::Zc>() || !Self::matches_discriminator(data) {
+		if pinocchio::hint::unlikely(
+			data.len() != size_of::<Self::Zc>() || !Self::matches_discriminator(data),
+		) {
+			if const { Self::HAS_MIGRATION_ENVELOPE } && Self::matches_discriminator(data) {
+				Self::require_current_migration_envelope(data)?;
+			}
 			return Err(ProgramError::InvalidAccountData);
 		}
 
@@ -163,6 +175,9 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 		if pinocchio::hint::unlikely(
 			data.len() != size_of::<Self::Zc>() || !Self::matches_discriminator(data),
 		) {
+			if const { Self::HAS_MIGRATION_ENVELOPE } && Self::matches_discriminator(data) {
+				Self::require_current_migration_envelope(data)?;
+			}
 			return Err(ProgramError::InvalidAccountData);
 		}
 
@@ -188,6 +203,9 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 		if pinocchio::hint::unlikely(
 			data.len() != size_of::<Self::Zc>() || !Self::matches_discriminator(data),
 		) {
+			if const { Self::HAS_MIGRATION_ENVELOPE } && Self::matches_discriminator(data) {
+				Self::require_current_migration_envelope(data)?;
+			}
 			return Err(ProgramError::InvalidAccountData);
 		}
 

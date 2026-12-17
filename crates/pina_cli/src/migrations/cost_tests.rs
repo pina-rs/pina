@@ -849,3 +849,154 @@ fn serialized_preview_uses_additive_camel_case_keys() {
 		"UpdateInstruction"
 	);
 }
+
+#[test]
+fn slot_account_map_links_non_snake_case_slots_via_constraints_and_pda_names() {
+	use crate::ir::AccountIr;
+	use crate::ir::DiscriminatorIr;
+	use crate::ir::InstructionAccountIr;
+	use crate::ir::InstructionIr;
+	use crate::ir::ProgramIr;
+
+	let program = ProgramIr {
+		docs: Vec::new(),
+		name: "vault".to_owned(),
+		public_key: "11111111111111111111111111111111".to_owned(),
+		pinapod_enums: Vec::new(),
+		accounts: vec![
+			AccountIr {
+				name: "VaultState".to_owned(),
+				fields: Vec::new(),
+				discriminator: DiscriminatorIr {
+					value: 1,
+					repr_size: 1,
+				},
+				docs: Vec::new(),
+				pda_name: Some("vault_pda".to_owned()),
+			},
+			AccountIr {
+				name: "EscrowLedger".to_owned(),
+				fields: Vec::new(),
+				discriminator: DiscriminatorIr {
+					value: 2,
+					repr_size: 1,
+				},
+				docs: Vec::new(),
+				pda_name: None,
+			},
+		],
+		instructions: vec![InstructionIr {
+			name: "transfer".to_owned(),
+			rust_name: "TransferInstruction".to_owned(),
+			accounts: vec![
+				InstructionAccountIr {
+					name: "source_account".to_owned(),
+					is_writable: true,
+					is_signer: false,
+					is_optional: false,
+					default_value: None,
+					is_pda: true,
+					pda_name: Some("vault_pda".to_owned()),
+					constraints: Vec::new(),
+					docs: Vec::new(),
+				},
+				InstructionAccountIr {
+					name: "destination_ledger".to_owned(),
+					is_writable: true,
+					is_signer: false,
+					is_optional: false,
+					default_value: None,
+					is_pda: false,
+					pda_name: None,
+					constraints: vec!["type=crate::state::EscrowLedger".to_owned()],
+					docs: Vec::new(),
+				},
+			],
+			arguments: Vec::new(),
+			discriminator: DiscriminatorIr {
+				value: 0,
+				repr_size: 1,
+			},
+			docs: Vec::new(),
+		}],
+		events: Vec::new(),
+		errors: Vec::new(),
+		pdas: Vec::new(),
+	};
+
+	let slot_map = SlotAccountMap::from_program(&program);
+	assert_eq!(
+		slot_map
+			.slot_to_account
+			.get(&(
+				"TransferInstruction".to_owned(),
+				"source_account".to_owned()
+			))
+			.map(String::as_str),
+		Some("VaultState")
+	);
+	assert_eq!(
+		slot_map
+			.slot_to_account
+			.get(&(
+				"TransferInstruction".to_owned(),
+				"destination_ledger".to_owned()
+			))
+			.map(String::as_str),
+		Some("EscrowLedger")
+	);
+
+	let mut transfer_ix = instruction_history(
+		0,
+		"TransferInstruction",
+		10,
+		&["source_account", "destination_ledger", "alt_vault"],
+	);
+	if let Some(process) = transfer_ix
+		.versions
+		.last_mut()
+		.and_then(|v| v.process.as_mut())
+	{
+		process.accounts[2].pda = Some("vault_pda".to_owned());
+	}
+	let manifest = manifest(vec![
+		account_history(1, "VaultState", vec![fixed_schema(40), fixed_schema(48)]),
+		account_history(2, "EscrowLedger", vec![fixed_schema(32), fixed_schema(40)]),
+		transfer_ix,
+	]);
+
+	let preview = build_cost_preview_with_slots(
+		Some(&manifest),
+		&unavailable_source("no artifact"),
+		Some(&slot_map),
+	);
+	assert_eq!(preview.instructions.len(), 1);
+	assert!(
+		preview.instructions[0].notes.is_empty(),
+		"all three slots must link without unlinked notes: {:?}",
+		preview.instructions[0].notes
+	);
+	assert_eq!(preview.instructions[0].ladders.len(), 3);
+
+	// Without a SlotAccountMap, a slot whose `pda` name matches an account's
+	// snake_case name still resolves via the `pda.to_snake_case()` fallback.
+	let mut pda_only_ix = instruction_history(1, "PdaFallbackInstruction", 10, &["target"]);
+	if let Some(process) = pda_only_ix
+		.versions
+		.last_mut()
+		.and_then(|v| v.process.as_mut())
+	{
+		process.accounts[0].pda = Some("VaultState".to_owned());
+	}
+	let pda_manifest = self::manifest(vec![
+		account_history(1, "VaultState", vec![fixed_schema(40), fixed_schema(48)]),
+		pda_only_ix,
+	]);
+	let fallback_preview = build_cost_preview_with_slots(
+		Some(&pda_manifest),
+		&unavailable_source("no artifact"),
+		None,
+	);
+	assert!(fallback_preview.instructions[0].notes.is_empty());
+	assert_eq!(fallback_preview.instructions[0].ladders.len(), 1);
+}

@@ -279,6 +279,8 @@ pub(crate) fn expand(
 		let require_current_envelope = migration.as_ref().map(|_| {
 			let require_current = MigrationExpansion::require_current(&crate_path);
 			quote! {
+				const HAS_MIGRATION_ENVELOPE: bool = true;
+
 				fn require_current_migration_envelope(data: &[u8]) -> #crate_path::ProgramResult {
 					#require_current
 					Ok(())
@@ -543,6 +545,32 @@ fn generate_compact_view_helpers(
 		}
 	};
 
+	let validate_compact_header = if migration.is_some() {
+		quote! {
+			if <Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len()).is_err() {
+				if <Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+					<Self as #crate_path::HasMigrationVersion>::require_current_migration_version(data)?;
+				}
+				return Err(#error);
+			}
+
+			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+				return Err(#error);
+			}
+			#require_current
+		}
+	} else {
+		quote! {
+			<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
+				.map_err(|_| #error)?;
+
+			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+				return Err(#error);
+			}
+			#require_current
+		}
+	};
+
 	quote! {
 		/// The fixed header size, including the discriminator and tail length prefix.
 		pub const HEADER_SIZE: usize = <Self as #crate_path::PinaPodCompact>::HEADER_SIZE;
@@ -561,13 +589,7 @@ fn generate_compact_view_helpers(
 
 		/// Validate and borrow a compact account view.
 		pub fn try_from_bytes(data: &[u8]) -> Result<#ref_name<'_>, #crate_path::ProgramError> {
-			<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
-				.map_err(|_| #error)?;
-
-			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
-				return Err(#error);
-			}
-			#require_current
+			#validate_compact_header
 
 			#read_value
 		}
@@ -577,13 +599,7 @@ fn generate_compact_view_helpers(
 			data: &[u8],
 			patch: &#patch_name<'_>,
 		) -> Result<usize, #crate_path::ProgramError> {
-			<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
-				.map_err(|_| #error)?;
-
-			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
-				return Err(#error);
-			}
-			#require_current
+			#validate_compact_header
 
 			patch.updated_len(data).map_err(|_| #error)
 		}
@@ -609,13 +625,7 @@ fn generate_compact_view_helpers(
 			data: &mut [u8],
 			patch: &#patch_name<'_>,
 		) -> Result<Result<usize, usize>, #crate_path::ProgramError> {
-			<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
-				.map_err(|_| #error)?;
-
-			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
-				return Err(#error);
-			}
-			#require_current
+			#validate_compact_header
 
 			match patch.try_update_or_len(data).map_err(|_| #error)? {
 				Ok(encoded_len) => {
@@ -737,5 +747,92 @@ mod validation_gating_tests {
 		assert!(compact_validated.contains("PinaCompactAccount"));
 		assert!(!compact_validated.contains("fn validate_account_value"));
 		assert!(compact_validated.contains("PinaValidate > :: validate"));
+	}
+
+	#[cfg(feature = "compact")]
+	#[test]
+	fn migrated_compact_view_helpers_check_stale_migration_version_before_size_error() {
+		let item: syn::ItemStruct = syn::parse_quote! {
+			struct CompactMigrated {
+				amount: u64,
+				values: pina::Vec<u64, 4>,
+			}
+		};
+		let schema =
+			pina_abi::data_schema(&item, pina_abi::LayoutKind::Compact).expect("compact schema");
+		let mut manifest =
+			pina_abi::MigrationManifest::new("demo".to_owned(), pina_abi::MigrationVersionType::U8);
+		let identity = pina_abi::ContractIdentity::try_new(pina_abi::ContractKind::Account, 1, 1)
+			.expect("identity");
+		manifest.contracts.insert(
+			identity.key(),
+			pina_abi::ContractHistory {
+				identity,
+				rust_name: "CompactMigrated".to_owned(),
+				envelope: true,
+				versions: vec![pina_abi::SchemaVersion {
+					schema,
+					process: None,
+					transition: None,
+				}],
+			},
+		);
+		let migration = crate::migration::MigrationExpansion::load(
+			&item,
+			pina_abi::ContractKind::Account,
+			pina_abi::LayoutKind::Compact,
+			&manifest,
+			std::path::Path::new("."),
+			"",
+		)
+		.expect("load migration expansion");
+
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let discriminator: syn::Path = syn::parse_quote!(AccountType);
+		let header_name = quote::format_ident!("CompactMigratedHeader");
+		let compact_schema = crate::schema::validate_compact_schema(
+			&item,
+			&crate_path,
+			&discriminator,
+			&header_name,
+			migration.version_bytes(),
+		)
+		.expect("compact schema");
+		let error = quote!(#crate_path::ProgramError::InvalidAccountData);
+		let ref_name = quote::format_ident!("CompactMigratedRef");
+		let patch_name = quote::format_ident!("CompactMigratedPatch");
+
+		let generated = super::generate_compact_view_helpers(
+			&crate_path,
+			&error,
+			&ref_name,
+			&patch_name,
+			&compact_schema,
+			false,
+			Some(&migration),
+		)
+		.to_string();
+		assert!(
+			generated.contains("validate_storage_len (data . len ()) . is_err ()"),
+			"expected migrated compact storage len gate: {generated}"
+		);
+		assert!(
+			generated.contains("require_current_migration_version (data) ?"),
+			"expected stale version check inside compact storage len mismatch path: {generated}"
+		);
+
+		let fixed_generated = crate::support::generate_view_helpers(
+			&crate_path,
+			&error,
+			true,
+			false,
+			Some(&migration),
+		)
+		.to_string();
+		assert!(
+			fixed_generated.contains("require_current_migration_version (data) ?"),
+			"expected stale version check inside fixed account header mismatch path: \
+			 {fixed_generated}"
+		);
 	}
 }
