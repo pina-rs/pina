@@ -265,9 +265,9 @@ if is_migrate_instruction(data) {
 
 The trigger must match the program's own discriminator width. `is_migrate_instruction` tests one byte, so a program whose instruction enum uses `primitive = u16` (or `u32`, or `u64`) matches with `is_migrate_instruction_u16` (or `_u32`, `_u64`) instead — the one-byte helper never matches a two-byte `0xffff`, which would leave the reserved path unreachable. Generated entrypoints select the matching helper from the enum's `primitive`, so `#[discriminator(entrypoint)]` needs no hand-written guard at all.
 
-Its account layout is `[payer, systemProgram, accountA, accountB, …]`. Slot 0 is a writable payer funding every rent deficit (or the program address when the invocation needs no funding), slot 1 is the system program the rent transfers invoke, and each later slot is a program-owned, self-describing migratable account.
+Its account layout is `[payer, systemProgram, ...accounts]`. Slot 0 is a writable payer funding every rent deficit (or the program address when the invocation needs no funding), slot 1 is the system program the rent transfers invoke, and every trailing slot is a program-owned, self-describing migratable account in **any order**, including repeated instances of the same account type. An optional trailing `max_steps: u8` byte (`1..=255`) in instruction data caps how many adjacent versions each account advances in one transaction, letting arbitrarily long ladders advance cleanly across multiple transactions.
 
-**The ladder is derived, not declared.** `#[discriminator(entrypoint)]` wires the route on its own: the slots are read from `migrations/manifest.json`, one per enveloped account contract, in the manifest's identity-sorted order — exactly the order generated clients compose. Declaring a contract list is optional and only needed to batch several accounts of the _same_ contract in one sweep, because the manifest records contracts rather than account instances:
+**The ladder is derived, not declared.** `#[discriminator(entrypoint)]` wires the route on its own: every enveloped account contract recorded in `migrations/manifest.json` is matched by discriminator at runtime. Declaring a contract list is optional and only needed when restricting which contracts the reserved route accepts:
 
 The route calls the resize executor, so a program that serves migrations needs `pina`'s `account-resize` feature. `pina init` scaffolds it; the generated code names it when it is missing.
 
@@ -275,17 +275,16 @@ The route calls the resize executor, so a program that serves migrations needs `
 #[discriminator(entrypoint)]
 pub enum Instruction { /* … */ }
 
-// Optional ceiling, and optional slot override for same-contract batching.
+// Optional lamport cap for payer-funded growth:
 #[discriminator(
 	entrypoint,
-	migrations(State, State),
 	migrations_max_lamports = MAX_INLINE_MIGRATION_LAMPORTS,
 )]
 ```
 
-`migrations_max_lamports` is optional and defaults to zero. Declare an explicit cap to permit payer-funded growth; without one, only migrations needing no payer transfer can run. The cap covers the total lamports the reserved instruction may transfer across all slots. Allocation growth limits do not bound an existing account's rent deficit, so even a small increase can require substantial funding. `MigrateAccount` and `MigrateContext` also treat `max_lamports: None` as zero. A slot holding the program address (the placeholder generated clients write for an omitted optional account) or an index past the end of the list is skipped, so a client sends only the accounts it needs. `MigrateContext` validates ownership, rejects duplicated account slots, migrates each slot at most once, and runs each slot through the same `MigrateAccount` executor — the same step, growth, and lamport caps as the inline path.
+`migrations_max_lamports` is optional and defaults to zero. Declare an explicit cap to permit payer-funded growth; without one, only migrations needing no payer transfer can run. The cap covers the total lamports the reserved instruction may transfer across all passed accounts. Allocation growth limits do not bound an existing account's rent deficit, so even a small increase can require substantial funding. `MigrateAccount` and `MigrateContext` also treat `max_lamports: None` as zero. Any slot holding the program address is skipped as an omitted placeholder, so a client sends only the accounts it needs. `MigrateContext` validates ownership, rejects duplicated account slots and payer aliasing, dispatches every account by discriminator through `for_each_account`, and runs each slot through the same `MigrateAccount` executor — the same step, growth, and lamport caps as the inline path (or the caller-provided `max_steps` cap when chunking).
 
-That makes the client flow explicit: when an account is stale and the business instruction cannot carry a payer, prepend `[Migrate { payer }, …real instructions]` in the same transaction — the payer authorizes exactly the migration cost, and the real instruction observes current data or the whole transaction fails.
+That makes the client flow explicit: when an account is stale and the business instruction cannot carry a payer, prepend `[Migrate { payer, accounts }, …real instructions]` in the same transaction — the payer authorizes exactly the migration cost, and the real instruction observes current data or the whole transaction fails.
 
 ### Reading without migrating
 
@@ -315,14 +314,14 @@ Generated clients turn that flow into a one-call routine. Next to each migratabl
 - the generic `needsMigration` envelope check is that per-account helper (`stateNeedsMigration` for a `State` account, and so on);
 - `<account>NeedsMigration(bytes)` — a cheap envelope check that returns true only when the bytes name this account's discriminator and a version older than the client's schema. Future versions and foreign discriminators return false; the decoder explains those when the account is decoded.
 
-The clients also emit a `Migrate` instruction composer (TypeScript `getMigrateInstruction`, Dart `getMigrateInstruction`, Rust `Migrate::new().instruction()`). In the `Migrate` composer, the payer and system program slots are always sent, and `systemProgram` defaults to the system program because the program rejects anything else in slot 1. Every migratable slot is optional: omitted slots become program-address placeholders and trailing omitted migratable slots are truncated, so a client sends only the accounts it needs. The intended catch → migrate → retry loop:
+The clients also emit a self-describing, chunkable `Migrate` instruction composer (TypeScript `getMigrateInstruction`, Dart `getMigrateInstruction`, Rust `Migrate::new().instruction()`). In the `Migrate` composer, the payer and system program slots are always sent, `systemProgram` defaults to the system program because the program rejects anything else in slot 1, `accounts` accepts any mix and count of stale accounts in arbitrary order, and optional `maxSteps` (`1..=255`) caps steps per transaction. The intended catch → migrate → retry loop:
 
 ```ts
 const account = await fetchEncodedAccount(rpc, address);
 if (account.exists && stateNeedsMigration(account.data)) {
 	// `getMigrateInstruction` returns a complete instruction; add it to a
-	// transaction message like any other.
-	await send(getMigrateInstruction({ state: address, payer }));
+	// transaction message like any other. Pass `maxSteps` to chunk long ladders.
+	await send(getMigrateInstruction({ accounts: [address], payer }));
 }
 // now decode `state` and send the real instruction
 ```
@@ -424,7 +423,7 @@ Every account is owner-checked and writability-checked before anything is inspec
 
 ### Forward compatibility
 
-The reserved `Migrate` instruction above is the framework-owned instance of this pattern. `MigrateContext` runs the same `[payer, systemProgram, …accounts]` layout through the same `MigrateAccount` executor, and `run_optional` treats a slot holding the program address — or an index past the end of the list — as absent, so it is also a sweep. Generated clients emit a `Migrate` composer and the per-account `needsMigration` checks, so the standard sweep needs no hand-composed metas; the one-call `migrateIfNeeded` wrapper is tracked in #339. A hand-written sweep stays compatible with that route because it drives the same executor and produces exactly the same account state. Prefer it when the handler needs policy the generated route does not carry — extra gates, per-account caps, or a different payer rule — and prefer the reserved instruction when it does not.
+The reserved `Migrate` instruction above is the framework-owned instance of this pattern. `MigrateContext` runs the same `[payer, systemProgram, …accounts]` layout through the same `MigrateAccount` executor, skipping program-address placeholders and dispatching each remaining account by discriminator via `for_each_account` (with optional `max_steps` chunking), so it is also a self-describing sweep. Generated clients emit a `Migrate` composer and the per-account `needsMigration` checks, so the standard sweep needs no hand-composed metas; the one-call `migrateIfNeeded` wrapper is tracked in #339. A hand-written sweep stays compatible with that route because it drives the same executor and produces exactly the same account state. Prefer it when the handler needs policy the generated route does not carry — extra gates, per-account caps, or a different payer rule — and prefer the reserved instruction when it does not.
 
 ## The four scenarios
 

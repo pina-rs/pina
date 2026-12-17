@@ -1343,8 +1343,10 @@ mod tests {
 			module.contains("systemProgram ?? const Address('11111111111111111111111111111111')"),
 			"{module}"
 		);
-		assert!(module.contains("final provided = <Address?>[profileState];"));
-		assert!(module.contains("accounts: metas.sublist(0, 2 + last + 1),"));
+		assert!(module.contains("List<Address> accounts = const []"));
+		assert!(module.contains("int? maxSteps"));
+		assert!(module.contains("RangeError.range(maxSteps, 1, 255, 'maxSteps')"));
+		assert!(module.contains("for (final account in accounts)"));
 		assert!(module.contains("AccountRole.writableSigner"));
 	}
 
@@ -2223,9 +2225,8 @@ fn dart_le_read(offset: usize, width: usize) -> String {
 
 /// The generated `instructions/migrate.dart` module for one program.
 ///
-/// Mirrors the JavaScript semantics: omitted migratable slots become
-/// program-address placeholders and trailing omitted slots are truncated,
-/// so a client sends only the accounts it needs to migrate.
+/// Mirrors the JavaScript semantics: takes an arbitrary list of migratable
+/// account addresses and an optional `maxSteps` (`1..=255`) chunk cap.
 fn dart_migrate_instruction_module(program: &str, plan: &MigrationPlan) -> String {
 	let program_camel = {
 		let mut out = String::with_capacity(program.len());
@@ -2243,52 +2244,6 @@ fn dart_migrate_instruction_module(program: &str, plan: &MigrationPlan) -> Strin
 		out
 	};
 	let program_address = format!("{program_camel}ProgramAddress");
-
-	let mut slots = vec![
-		("payer".to_owned(), true),
-		("systemProgram".to_owned(), false),
-	];
-	for account in &plan.accounts {
-		slots.push((account.camel.clone(), true));
-	}
-	let parameters = slots
-		.iter()
-		.map(|(camel, _)| format!("  Address? {camel},"))
-		.collect::<Vec<_>>()
-		.join("\n");
-	let metas = slots
-		.iter()
-		.map(|(camel, writable)| {
-			if *writable && camel == "payer" {
-				format!(
-					"    AccountMeta(\n      address: {camel} ?? resolvedProgram,\n      role: \
-					 {camel} == null ? AccountRole.readonly : AccountRole.writableSigner,\n    ),"
-				)
-			} else if *writable {
-				format!(
-					"    AccountMeta(\n      address: {camel} ?? resolvedProgram,\n      role: \
-					 {camel} == null ? AccountRole.readonly : AccountRole.writable,\n    ),"
-				)
-			} else {
-				// Slot 1 must be the system program, so it defaults to that
-				// address rather than the program-address placeholder.
-				format!(
-					"    AccountMeta(\n      address: {camel} ?? const \
-					 Address('11111111111111111111111111111111'),\n      role: \
-					 AccountRole.readonly,\n    ),"
-				)
-			}
-		})
-		.collect::<Vec<_>>()
-		.join("\n");
-	// Only migratable slots are truncated: the payer and system program always
-	// occupy slots 0 and 1, because the program requires both to be present.
-	let provided = plan
-		.accounts
-		.iter()
-		.map(|account| account.camel.clone())
-		.collect::<Vec<_>>()
-		.join(", ");
 	let discriminator_bytes = plan
 		.reserved_discriminator
 		.iter()
@@ -2318,37 +2273,57 @@ const migrateDiscriminator = {reserved_value};
 Uint8List getMigrateDiscriminatorBytes() =>
     Uint8List.fromList(const [{discriminator_bytes}]);
 
-/// Creates the framework-owned `Migrate` instruction: it runs the program's
-/// on-demand account migrations on their own, so the payer authorizes exactly
-/// the migration cost and the business instruction that follows sees current
-/// data. The intended flow around any instruction that failed with a
-/// migration version mismatch is catch -> migrate -> retry.
+/// Creates the self-describing, chunkable framework `Migrate` instruction: it
+/// runs the program's on-demand account migrations on their own, so the payer
+/// authorizes exactly the migration cost and the business instruction that
+/// follows sees current data. The intended flow around any instruction that
+/// failed with a migration version mismatch is catch -> migrate -> retry.
 ///
-/// Every migratable account is optional: omitted slots become program-address
-/// placeholders and trailing omitted slots are truncated, so a client sends
-/// only the accounts it needs to migrate. The `payer` funds rent deficits and
-/// must sign; omit it when no migration needs funding. `systemProgram`
-/// defaults to the system program, the only account the program accepts in
-/// that slot.
+/// Pass any combination or count of migratable account addresses in [accounts]
+/// in any order; the program dispatches each account by discriminator under one
+/// shared lamport budget. Pass [maxSteps] (`1..=255`) to advance accounts in
+/// bounded chunks across multiple transactions. The [payer] funds rent deficits
+/// and must sign; omit it when no migration needs funding. [systemProgram]
+/// defaults to the system program, the only account the program accepts in slot
+/// 1.
 Instruction getMigrateInstruction({{
   Address? programAddress,
-{parameters}
+  Address? payer,
+  Address? systemProgram,
+  List<Address> accounts = const [],
+  int? maxSteps,
 }}) {{
   final resolvedProgram = programAddress ?? {program_address};
-  final metas = <AccountMeta>[
-{metas}
-  ];
-  final provided = <Address?>[{provided}];
-  var last = -1;
-  for (var index = 0; index < provided.length; index++) {{
-    if (provided[index] != null) {{
-      last = index;
+  final discriminator = getMigrateDiscriminatorBytes();
+  final Uint8List data;
+  if (maxSteps == null) {{
+    data = discriminator;
+  }} else {{
+    if (maxSteps < 1 || maxSteps > 255) {{
+      throw RangeError.range(maxSteps, 1, 255, 'maxSteps');
     }}
+    data = Uint8List(discriminator.length + 1)
+      ..setAll(0, discriminator)
+      ..[discriminator.length] = maxSteps;
   }}
   return Instruction(
     programAddress: resolvedProgram,
-    accounts: metas.sublist(0, 2 + last + 1),
-    data: getMigrateDiscriminatorBytes(),
+    accounts: <AccountMeta>[
+      AccountMeta(
+        address: payer ?? resolvedProgram,
+        role: payer == null ? AccountRole.readonly : AccountRole.writableSigner,
+      ),
+      AccountMeta(
+        address: systemProgram ?? const Address('11111111111111111111111111111111'),
+        role: AccountRole.readonly,
+      ),
+      for (final account in accounts)
+        AccountMeta(
+          address: account,
+          role: AccountRole.writable,
+        ),
+    ],
+    data: data,
   );
 }}
 ",
@@ -2356,9 +2331,6 @@ Instruction getMigrateInstruction({{
 		program_address = program_address,
 		reserved_value = reserved_value,
 		discriminator_bytes = discriminator_bytes,
-		parameters = parameters,
-		metas = metas,
-		provided = provided,
 	)
 }
 

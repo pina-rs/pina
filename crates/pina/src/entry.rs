@@ -1921,6 +1921,25 @@ impl<'a> ResolvedDirectInput<'a> {
 			dup_flags: 0,
 		})
 	}
+
+	/// Slices up to `MAX_ACCOUNTS` leading accounts directly from the resolved
+	/// SIMD-0449 pointer table for the reserved `Migrate` route.
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	pub fn parse_leading<const MAX_ACCOUNTS: usize, const SHARED: bool>(
+		self,
+	) -> &'a mut [AccountView] {
+		let count = self.accounts_len().min(MAX_ACCOUNTS);
+		let accounts_ptr = self.accounts_ptr.as_ptr();
+		#[cfg(feature = "account-resize")]
+		// SAFETY: `count <= self.accounts_len` pointers exist at `accounts_ptr`.
+		unsafe {
+			init_original_data_lengths::<SHARED>(accounts_ptr, count);
+		}
+		// SAFETY: `count <= self.accounts_len`, and consuming `self` by value
+		// guarantees unique mutable access for lifetime `'a`.
+		unsafe { core::slice::from_raw_parts_mut(accounts_ptr, count) }
+	}
 }
 
 /// The loader's SIMD-0449 input state, before the routed instruction validates
@@ -2083,21 +2102,10 @@ impl<'a> DirectEntrypointInput<'a> {
 	/// Slices up to `MAX_ACCOUNTS` leading accounts directly from the SIMD-0449
 	/// pointer table for the reserved `Migrate` route.
 	#[inline(always)]
-	#[allow(unsafe_code)]
 	pub fn parse_leading<const MAX_ACCOUNTS: usize, const SHARED: bool>(
 		self,
 	) -> &'a mut [AccountView] {
-		let resolved = self.resolve();
-		let count = resolved.accounts_len().min(MAX_ACCOUNTS);
-		let accounts_ptr = resolved.accounts_ptr.as_ptr();
-		#[cfg(feature = "account-resize")]
-		// SAFETY: `count <= resolved.accounts_len` pointers exist at `accounts_ptr`.
-		unsafe {
-			init_original_data_lengths::<SHARED>(accounts_ptr, count);
-		}
-		// SAFETY: `count <= resolved.accounts_len`, and consuming `self` by value
-		// guarantees unique mutable access for lifetime `'a`.
-		unsafe { core::slice::from_raw_parts_mut(accounts_ptr, count) }
+		self.resolve().parse_leading::<MAX_ACCOUNTS, SHARED>()
 	}
 }
 

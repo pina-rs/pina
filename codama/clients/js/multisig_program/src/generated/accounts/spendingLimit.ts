@@ -385,7 +385,7 @@ export const SPENDING_LIMIT_MIGRATION_VERSION = 0;
  * const account = await fetchEncodedAccount(rpc, address);
  * if (account.exists && spendingLimitNeedsMigration(account.data)) {
  * 	// Migrate first, then retry the instruction that failed.
- * 	await send(getMigrateInstruction({ spendingLimit: address, payer }));
+ * 	await send(getMigrateInstruction({ accounts: [address], payer }));
  * }
  * ```
  */

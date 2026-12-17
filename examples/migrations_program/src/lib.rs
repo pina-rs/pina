@@ -28,18 +28,12 @@ const MAX_INLINE_MIGRATION_LAMPORTS: u64 = 18_000;
 
 /// Instruction discriminator.
 ///
-/// The reserved `Migrate` instruction's ladder is derived from the manifest:
-/// one optional slot per enveloped account contract, in identity-sorted
-/// order — `[payer, systemProgram, state, manualState, compactState]` — the
-/// same order generated clients compose. An explicit `migrations(State, ...)`
-/// list remains available when a program needs several same-contract slots in
-/// one sweep under a shared lamport budget.
+/// The reserved `Migrate` instruction is derived automatically from the
+/// manifest and dispatches every passed account by discriminator, so callers
+/// can migrate arbitrary combinations and counts of `State`, `ManualState`, and
+/// `CompactState` in any order under one shared lamport budget.
 #[discriminator(
 	entrypoint,
-	// The explicit list keeps the batching demo alive: two `State` accounts
-	// share one sweep under one lamport budget. Derived ladders (the default)
-	// expose one slot per contract instead.
-	migrations(State, ManualState, CompactState, State),
 	migrations_max_lamports = MAX_INLINE_MIGRATION_LAMPORTS,
 	// This program was measured with `#[inline]`; the unconditional hint adds
 	// 240 bytes to the deployed binary without changing its dispatch cost.

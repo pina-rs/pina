@@ -724,25 +724,16 @@ fn render_instruction_account_default_value(
 /// Render the framework-owned `Migrate` instruction module for a program
 /// with migratable accounts.
 ///
-/// Slots: a writable-signer payer (the program-address placeholder marks an
-/// absent payer), the system program, then every declared migratable account
-/// in wire order. Omitted migratable accounts and an omitted payer become
-/// program-address placeholders, which the program treats exactly like absent
-/// accounts; an omitted system program defaults to the system program.
+/// Accounts are `[payer, system_program, ...accounts]`: any mix and count of
+/// stale program-owned accounts in arbitrary order under one shared lamport
+/// budget. An omitted `payer` becomes the program-address placeholder; an
+/// omitted `system_program` defaults to the system program; an optional
+/// `max_steps` byte (`1..=255`) caps how many adjacent versions each account
+/// advances in one transaction.
 pub fn render_migrate_instruction_page(
 	program: &ProgramNode,
 	primary_program_const: &str,
 ) -> String {
-	let mut slots: Vec<(String, bool)> = vec![
-		("payer".to_owned(), true),
-		("system_program".to_owned(), false),
-	];
-	for account in &program.accounts {
-		if let Some(account_envelope) = super::accounts::migration_envelope(account) {
-			slots.push((account_envelope.module_name, true));
-		}
-	}
-
 	let reserved = reserved_discriminator_bytes(program);
 	let discriminator_bytes = reserved
 		.iter()
@@ -768,39 +759,50 @@ pub fn render_migrate_instruction_page(
 	lines.push(format!("\tvec![{discriminator_bytes}]"));
 	lines.push(String::from("}"));
 	lines.push(String::new());
-	lines.push(String::from("/// Accounts."));
+	lines.push(String::from(
+		"/// Accounts and optional step cap for the self-describing, chunkable",
+	));
+	lines.push(String::from("/// reserved `Migrate` instruction."));
 	lines.push(String::from("#[derive(Clone, Debug)]"));
 	lines.push(String::from("pub struct Migrate {"));
-	for (name, _) in &slots {
-		lines.push(format!("\tpub {name}: Option<solana_pubkey::Pubkey>,"));
-	}
+	lines.push(String::from("\tpub payer: Option<solana_pubkey::Pubkey>,"));
+	lines.push(String::from(
+		"\tpub system_program: Option<solana_pubkey::Pubkey>,",
+	));
+	lines.push(String::from("\tpub accounts: Vec<solana_pubkey::Pubkey>,"));
+	lines.push(String::from(
+		"\tpub max_steps: Option<core::num::NonZeroU8>,",
+	));
 	lines.push(String::from("}"));
 	lines.push(String::new());
 	lines.push(String::from("impl Migrate {"));
 	lines.push(String::from("\tpub fn new() -> Self {"));
 	lines.push(String::from("\t\tSelf {"));
-	for (name, _) in &slots {
-		lines.push(format!("\t\t\t{name}: None,"));
-	}
+	lines.push(String::from("\t\t\tpayer: None,"));
+	lines.push(String::from("\t\t\tsystem_program: None,"));
+	lines.push(String::from("\t\t\taccounts: Vec::new(),"));
+	lines.push(String::from("\t\t\tmax_steps: None,"));
 	lines.push(String::from("\t\t}"));
 	lines.push(String::from("\t}"));
 	lines.push(String::new());
 	lines.push(String::from(
-		"\t/// Composes the reserved `Migrate` instruction.",
+		"\t/// Composes the self-describing, chunkable reserved `Migrate` instruction.",
 	));
 	lines.push(String::from("\t///"));
 	lines.push(String::from(
-		"\t/// Omitted accounts become program-address placeholders, which the",
+		"\t/// Pass any mix and count of stale program accounts in `self.accounts`",
 	));
 	lines.push(String::from(
-		"\t/// program treats as absent: send only the accounts that are stale.",
+		"\t/// (in any order). An omitted `payer` becomes the program-address",
 	));
 	lines.push(String::from(
-		"\t/// `system_program` defaults to the system program, the only account the",
+		"\t/// placeholder (valid when no account grows). `system_program` defaults",
 	));
-	lines.push(String::from("\t/// program accepts in that slot."));
 	lines.push(String::from(
-		"\t/// The payer must sign and be writable when any migration needs funding.",
+		"\t/// to the system program. Set `max_steps` to cap how many adjacent",
+	));
+	lines.push(String::from(
+		"\t/// versions each account advances in this transaction.",
 	));
 	lines.push(String::from(
 		"\tpub fn instruction(&self) -> solana_instruction::Instruction {",
@@ -818,52 +820,49 @@ pub fn render_migrate_instruction_page(
 		"\t\tremaining_accounts: &[solana_instruction::AccountMeta],",
 	));
 	lines.push(String::from("\t) -> solana_instruction::Instruction {"));
-	lines.push(format!(
-		"\t\tlet mut accounts = Vec::with_capacity({} + remaining_accounts.len());",
-		slots.len()
+	lines.push(String::from(
+		"\t\tlet mut accounts = Vec::with_capacity(2 + self.accounts.len() + remaining_accounts.len());",
 	));
-	for (name, writable) in &slots {
-		if *writable && name == "payer" {
-			lines.push(String::from("\t\tif let Some(payer) = self.payer {"));
-			lines.push(String::from(
-				"\t\t\taccounts.push(solana_instruction::AccountMeta::new(payer, true));",
-			));
-		} else if *writable {
-			lines.push(format!("\t\tif let Some({name}) = self.{name} {{"));
-			lines.push(format!(
-				"\t\t\taccounts.push(solana_instruction::AccountMeta::new({name}, false));"
-			));
-		} else {
-			// Slot 1 must be the system program (the all-zero address), so an
-			// omitted value defaults to it instead of the program placeholder.
-			lines.push(String::from(
-				"\t\taccounts.push(solana_instruction::AccountMeta::new_readonly(",
-			));
-			lines.push(format!(
-				"\t\t\tself.{name}.unwrap_or(solana_pubkey::Pubkey::new_from_array([0; 32])),"
-			));
-			lines.push(String::from("\t\t\tfalse,"));
-			lines.push(String::from("\t\t));"));
-			continue;
-		}
-		lines.push(String::from("\t\t} else {"));
-		lines.push(String::from(
-			"\t\t\taccounts.push(solana_instruction::AccountMeta::new_readonly(",
-		));
-		lines.push(format!("\t\t\t\tcrate::{primary_program_const},"));
-		lines.push(String::from("\t\t\t\tfalse,"));
-		lines.push(String::from("\t\t\t));"));
-		lines.push(String::from("\t\t}"));
-	}
+	lines.push(String::from("\t\tif let Some(payer) = self.payer {"));
+	lines.push(String::from(
+		"\t\t\taccounts.push(solana_instruction::AccountMeta::new(payer, true));",
+	));
+	lines.push(String::from("\t\t} else {"));
+	lines.push(String::from(
+		"\t\t\taccounts.push(solana_instruction::AccountMeta::new_readonly(",
+	));
+	lines.push(format!("\t\t\t\tcrate::{primary_program_const},"));
+	lines.push(String::from("\t\t\t\tfalse,"));
+	lines.push(String::from("\t\t\t));"));
+	lines.push(String::from("\t\t}"));
+	lines.push(String::from(
+		"\t\taccounts.push(solana_instruction::AccountMeta::new_readonly(",
+	));
+	lines.push(String::from(
+		"\t\t\tself.system_program.unwrap_or(solana_pubkey::Pubkey::new_from_array([0; 32])),",
+	));
+	lines.push(String::from("\t\t\tfalse,"));
+	lines.push(String::from("\t\t));"));
+	lines.push(String::from("\t\tfor account in &self.accounts {"));
+	lines.push(String::from(
+		"\t\t\taccounts.push(solana_instruction::AccountMeta::new(*account, false));",
+	));
+	lines.push(String::from("\t\t}"));
 	lines.push(String::from(
 		"\t\taccounts.extend_from_slice(remaining_accounts);",
 	));
+	lines.push(String::from(
+		"\t\tlet mut data = get_migrate_discriminator_bytes();",
+	));
+	lines.push(String::from(
+		"\t\tif let Some(max_steps) = self.max_steps {",
+	));
+	lines.push(String::from("\t\t\tdata.push(max_steps.get());"));
+	lines.push(String::from("\t\t}"));
 	lines.push(String::from("\t\tsolana_instruction::Instruction {"));
 	lines.push(format!("\t\t\tprogram_id: crate::{primary_program_const},"));
 	lines.push(String::from("\t\t\taccounts,"));
-	lines.push(String::from(
-		"\t\t\tdata: get_migrate_discriminator_bytes(),",
-	));
+	lines.push(String::from("\t\t\tdata,"));
 	lines.push(String::from("\t\t}"));
 	lines.push(String::from("\t}"));
 	lines.push(String::from("}"));
@@ -898,4 +897,22 @@ fn instruction_discriminator_width(program: &ProgramNode) -> usize {
 /// The reserved all-ones discriminator bytes at the instruction width.
 fn reserved_discriminator_bytes(program: &ProgramNode) -> Vec<u8> {
 	vec![u8::MAX; instruction_discriminator_width(program)]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn render_migrate_instruction_emits_self_describing_chunkable_builder() {
+		let program = ProgramNode::new("demo_program", "11111111111111111111111111111111");
+		let rendered = render_migrate_instruction_page(&program, "DEMO_PROGRAM_ID");
+
+		assert!(rendered.contains("pub const MIGRATE_DISCRIMINATOR: u8 = 255u8;"));
+		assert!(rendered.contains("pub accounts: Vec<solana_pubkey::Pubkey>,"));
+		assert!(rendered.contains("pub max_steps: Option<core::num::NonZeroU8>,"));
+		assert!(rendered.contains("for account in &self.accounts {"));
+		assert!(rendered.contains("if let Some(max_steps) = self.max_steps {"));
+		assert!(rendered.contains("data.push(max_steps.get());"));
+	}
 }

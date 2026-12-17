@@ -1980,10 +1980,12 @@ const decoder = getStructDecoder([
 		assert!(module.contains(concat!(
 			"input: MigrateInput<\n",
 			"\t\tTAccountPayer,\n",
-			"\t\tTAccountSystemProgram,\n",
-			"\t\tTAccountProfileState\n",
+			"\t\tTAccountSystemProgram\n",
 			"\t>,"
 		)));
+		assert!(module.contains("accounts?: readonly Address[];"));
+		assert!(module.contains("maxSteps?: number;"));
+		assert!(module.contains("maxSteps must be an integer between 1 and 255"));
 	}
 
 	#[test]
@@ -2704,7 +2706,7 @@ export const {shouting}_MIGRATION_VERSION = {version};
  * const account = await fetchEncodedAccount(rpc, address);
  * if (account.exists && {camel}NeedsMigration(account.data)) {{
  * 	// Migrate first, then retry the instruction that failed.
- * 	await send(getMigrateInstruction({{ {camel}: address, payer }}));
+ * 	await send(getMigrateInstruction({{ accounts: [address], payer }}));
  * }}
  * ```
  */
@@ -2784,149 +2786,16 @@ const SYSTEM_PROGRAM_LITERAL: &str = "\"11111111111111111111111111111111\"";
 
 /// The generated `instructions/migrate.ts` module for one program.
 ///
-/// The reserved `Migrate` instruction carries no payload beyond its
-/// all-ones discriminator. Its account list is
-/// `[payer, systemProgram, …declared migratable accounts]`: the payer is a
-/// writable signer, or the program-address placeholder when no step needs
-/// funding; a migratable slot holding the program address, or a slot past
-/// the end of the list, is treated as omitted by the program.
+/// The reserved `Migrate` instruction carries its all-ones discriminator and
+/// an optional 1-byte `maxSteps` cap (`1..=255`). Its account list is
+/// `[payer, systemProgram, ...accounts]`: the payer is a writable signer or
+/// the program-address placeholder when no step needs funding, and `accounts`
+/// may list any combination or count of migratable accounts in any order.
 fn js_migrate_instruction_module(program: &str, plan: &MigrationPlan) -> String {
 	let program_constant = format!(
 		"{}_PROGRAM_ADDRESS",
 		crate::client_migrations::shouting_snake(&snake_to_camel(program))
 	);
-
-	// (camel, pascal, role) for every declared slot in wire order.
-	let mut slots = vec![
-		("payer".to_owned(), "WritableSignerAccount".to_owned()),
-		("systemProgram".to_owned(), "ReadonlyAccount".to_owned()),
-	];
-	for account in &plan.accounts {
-		slots.push((account.camel.clone(), "WritableAccount".to_owned()));
-	}
-
-	let type_parameters = slots
-		.iter()
-		.map(|(camel, _)| {
-			format!(
-				"\tTAccount{} extends string | AccountMeta<string> = string,",
-				crate::client_migrations::pascal_case(camel)
-			)
-		})
-		.collect::<Vec<_>>()
-		.join("\n");
-	let input_type_parameters = slots
-		.iter()
-		.map(|(camel, _)| {
-			format!(
-				"\tTAccount{} extends string = string,",
-				crate::client_migrations::pascal_case(camel)
-			)
-		})
-		.collect::<Vec<_>>()
-		.join("\n");
-	// Type argument lists (the `Foo<A, B>` use sites below) reject a trailing
-	// comma in TypeScript, unlike the declaration lists above; dprint only
-	// repairs this after the fact, so emit the dprint shape directly.
-	let input_argument_names = slots
-		.iter()
-		.map(|(camel, _)| {
-			format!(
-				"\t\tTAccount{}",
-				crate::client_migrations::pascal_case(camel)
-			)
-		})
-		.collect::<Vec<_>>()
-		.join(",\n");
-	let instruction_accounts = slots
-		.iter()
-		.map(|(camel, role)| {
-			let pascal = crate::client_migrations::pascal_case(camel);
-			match role.as_str() {
-				"WritableSignerAccount" => {
-					format!(
-						"\t\t\tTAccount{pascal} extends string ?\n\t\t\t\t\t& \
-						 WritableSignerAccount<TAccount{pascal}>\n\t\t\t\t\t& \
-						 AccountSignerMeta<TAccount{pascal}>\n\t\t\t\t: TAccount{pascal},"
-					)
-				}
-				"ReadonlyAccount" => {
-					format!(
-						"\t\t\tTAccount{pascal} extends string ? \
-						 ReadonlyAccount<TAccount{pascal}>\n\t\t\t\t: TAccount{pascal},"
-					)
-				}
-				_ => {
-					format!(
-						"\t\t\tTAccount{pascal} extends string ? \
-						 WritableAccount<TAccount{pascal}>\n\t\t\t\t: TAccount{pascal},"
-					)
-				}
-			}
-		})
-		.collect::<Vec<_>>()
-		.join("\n");
-	let input_fields = slots
-		.iter()
-		.map(|(camel, role)| {
-			let pascal = crate::client_migrations::pascal_case(camel);
-			match role.as_str() {
-				"WritableSignerAccount" => {
-					format!("\t{camel}?: TransactionSigner<TAccount{pascal}>;")
-				}
-				_ => format!("\t{camel}?: Address<TAccount{pascal}>;"),
-			}
-		})
-		.collect::<Vec<_>>()
-		.join("\n");
-	let original_accounts = slots
-		.iter()
-		.map(|(camel, role)| {
-			let writable = role.as_str() != "ReadonlyAccount";
-			// The program rejects any slot-1 account other than the system
-			// program, so it defaults to that address rather than to the
-			// program-address placeholder the other slots use.
-			let fallback = if camel == "systemProgram" {
-				format!("({SYSTEM_PROGRAM_LITERAL} as Address<\"{SYSTEM_PROGRAM_ADDRESS}\">)")
-			} else {
-				"null".to_owned()
-			};
-			format!(
-				"\t\t{camel}: {{ value: input.{camel} ?? {fallback}, isWritable: {writable} }},"
-			)
-		})
-		.collect::<Vec<_>>()
-		.join("\n");
-	let metas = slots
-		.iter()
-		.map(|(camel, _)| format!("\t\tgetAccountMeta(\"{camel}\", accounts.{camel}),"))
-		.collect::<Vec<_>>()
-		.join("\n");
-	// Only migratable slots are truncated: the payer and system program always
-	// occupy slots 0 and 1, because the program requires both to be present.
-	let provided = plan
-		.accounts
-		.iter()
-		.map(|account| format!("input.{}", account.camel))
-		.collect::<Vec<_>>()
-		.join(", ");
-	let function_type_parameters = slots
-		.iter()
-		.map(|(camel, _)| {
-			format!(
-				"\tTAccount{} extends string = string,",
-				crate::client_migrations::pascal_case(camel)
-			)
-		})
-		.collect::<Vec<_>>()
-		.join("\n");
-	let return_type_arguments =
-		std::iter::once("TProgramAddress".to_owned())
-			.chain(slots.iter().map(|(camel, _)| {
-				format!("TAccount{}", crate::client_migrations::pascal_case(camel))
-			}))
-			.collect::<Vec<_>>()
-			.join(",\n\t");
 	let discriminator_bytes = plan
 		.reserved_discriminator
 		.iter()
@@ -2951,6 +2820,7 @@ fn js_migrate_instruction_module(program: &str, plan: &MigrationPlan) -> String 
 
 import {{
 	type AccountMeta,
+	AccountRole,
 	type AccountSignerMeta,
 	type Address,
 	type Instruction,
@@ -2977,53 +2847,73 @@ export function getMigrateDiscriminatorBytes(): ReadonlyUint8Array {{
 
 export type MigrateInstruction<
 	TProgram extends string = typeof {program_constant},
-{type_parameters}
-	TRemainingAccounts extends readonly AccountMeta<string>[] = [],
+	TAccountPayer extends string | AccountMeta<string> = string,
+	TAccountSystemProgram extends string | AccountMeta<string> = string,
+	TRemainingAccounts extends readonly AccountMeta<string>[] =
+		readonly WritableAccount<string>[],
 > =
 	& Instruction<TProgram>
 	& InstructionWithData<ReadonlyUint8Array>
 	& InstructionWithAccounts<
 		[
-{instruction_accounts}
+			TAccountPayer extends string ?
+					& WritableSignerAccount<TAccountPayer>
+					& AccountSignerMeta<TAccountPayer>
+				: TAccountPayer,
+			TAccountSystemProgram extends string ? ReadonlyAccount<TAccountSystemProgram>
+				: TAccountSystemProgram,
 			...TRemainingAccounts,
 		]
 	>;
 
 export type MigrateInput<
-{input_type_parameters}
+	TAccountPayer extends string = string,
+	TAccountSystemProgram extends string = string,
 > = {{
-{input_fields}
+	payer?: TransactionSigner<TAccountPayer>;
+	systemProgram?: Address<TAccountSystemProgram>;
+	accounts?: readonly Address[];
+	maxSteps?: number;
 }};
 
 /**
- * Composes the reserved `Migrate` instruction.
+ * Composes the self-describing, chunkable reserved `Migrate` instruction.
  *
- * Every migratable account is optional: omitted slots are filled with the
- * program-address placeholder and trailing omitted slots are dropped, so a
- * client sends only the accounts it needs to migrate. The `payer` funds rent
- * deficits and must be a writable signer; omit it when no migration needs
- * funding. `systemProgram` defaults to the system program, the only account
- * the program accepts in that slot. The program caps the whole
- * instruction's rent transfers at a program-chosen lamport budget.
+ * Pass any combination or count of migratable account addresses in `accounts`
+ * in any order; the program dispatches each account by discriminator under one
+ * shared lamport budget. Pass `maxSteps` (`1..=255`) to advance accounts in
+ * bounded chunks across multiple transactions. The `payer` funds rent deficits
+ * and must be a writable signer; omit it when no migration needs funding.
+ * `systemProgram` defaults to the system program, the only account the program
+ * accepts in slot 1.
  */
 export function getMigrateInstruction<
-{function_type_parameters}
+	TAccountPayer extends string = string,
+	TAccountSystemProgram extends string = string,
 	TProgramAddress extends Address = typeof {program_constant},
 >(
 	input: MigrateInput<
-{input_argument_names}
+		TAccountPayer,
+		TAccountSystemProgram
 	>,
 	config?: {{ programAddress?: TProgramAddress }},
 ): MigrateInstruction<
-	{return_type_arguments}
+	TProgramAddress,
+	TAccountPayer,
+	TAccountSystemProgram
 > {{
 	// Program address.
 	const programAddress = config?.programAddress ??
 		{program_constant};
 
-	// Original accounts.
+	// Leading accounts.
 	const originalAccounts = {{
-{original_accounts}
+		payer: {{ value: input.payer ?? null, isWritable: true }},
+		systemProgram: {{
+			value: input.systemProgram ??
+				({system_program_literal} as Address<"{system_program_address}">),
+			isWritable: false,
+		}},
 	}};
 	const accounts = originalAccounts as Record<
 		keyof typeof originalAccounts,
@@ -3031,25 +2921,45 @@ export function getMigrateInstruction<
 	>;
 	const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
-	// Migratable slots after the last provided account may be truncated: the
-	// program treats a missing trailing slot exactly like the program-address
-	// placeholder. The payer and system program slots are always sent.
-	const provided: readonly unknown[] = [{provided}];
-	let lastProvided = -1;
-	for (let index = 0; index < provided.length; index += 1) {{
-		if (provided[index] != null) {{
-			lastProvided = index;
+	const discriminator = getMigrateDiscriminatorBytes();
+	let data: ReadonlyUint8Array = discriminator;
+	if (input.maxSteps !== undefined) {{
+		if (
+			!Number.isInteger(input.maxSteps) ||
+			input.maxSteps < 1 ||
+			input.maxSteps > 255
+		) {{
+			throw new RangeError(
+				`Migrate maxSteps must be an integer between 1 and 255, received ${{
+					String(input.maxSteps)
+				}}`,
+			);
 		}}
+		const bytes = new Uint8Array(discriminator.length + 1);
+		bytes.set(discriminator, 0);
+		bytes[discriminator.length] = input.maxSteps;
+		data = bytes;
 	}}
+
+	const migratableMetas: WritableAccount<string>[] = (input.accounts ?? []).map(
+		(accountAddress) => ({{
+			address: accountAddress,
+			role: AccountRole.WRITABLE,
+		}}),
+	);
 
 	return Object.freeze({{
 		accounts: [
-{metas}
-		].slice(0, 2 + lastProvided + 1),
-		data: getMigrateDiscriminatorBytes(),
+			getAccountMeta("payer", accounts.payer),
+			getAccountMeta("systemProgram", accounts.systemProgram),
+			...migratableMetas,
+		],
+		data,
 		programAddress,
 	}} as MigrateInstruction<
-		{return_type_arguments}
+		TProgramAddress,
+		TAccountPayer,
+		TAccountSystemProgram
 	>);
 }}
 "#,
@@ -3060,16 +2970,8 @@ export function getMigrateInstruction<
 			.copied()
 			.unwrap_or(u8::MAX),
 		discriminator_bytes = discriminator_bytes,
-		type_parameters = type_parameters,
-		input_type_parameters = input_type_parameters,
-		instruction_accounts = instruction_accounts,
-		input_fields = input_fields,
-		original_accounts = original_accounts,
-		metas = metas,
-		provided = provided,
-		input_argument_names = input_argument_names,
-		function_type_parameters = function_type_parameters,
-		return_type_arguments = return_type_arguments,
+		system_program_literal = SYSTEM_PROGRAM_LITERAL,
+		system_program_address = SYSTEM_PROGRAM_ADDRESS,
 	)
 }
 

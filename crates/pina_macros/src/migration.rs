@@ -200,7 +200,7 @@ impl MigrationExpansion {
 			struct_name.to_string().to_snake_case(),
 		);
 		let transition_modules = versions.iter().enumerate().skip(1).map(|(to, version)| {
-			version
+			let transition = version
 				.transition
 				.as_ref()
 				.expect("validated instruction history has adjacent transitions");
@@ -208,14 +208,26 @@ impl MigrationExpansion {
 			let name = format_ident!("v{}_to_v{}", from, to);
 			// `transition_path` keys on the on-chain version numbers, which are
 			// `u32`; the enumeration index is a `usize`.
-			let (from, to) = (from as u32, to as u32);
-			let relative = pina_abi::transition_path(&self.history.identity, from, to)
+			let (from_u32, to_u32) = (from as u32, to as u32);
+			let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
 				.to_string_lossy()
 				.replace('\\', "/");
 			let include_path = format!("/{}{}", self.manifest_prefix, relative);
+			let aliases = (transition.mode == TransitionMode::Manual).then(|| {
+				manual_transition_type_aliases(
+					crate_path,
+					struct_name,
+					from_u32,
+					to_u32,
+					current,
+					versions[from].schema.layout,
+					version.schema.layout,
+				)
+			});
 
 			quote! {
 				pub(crate) mod #name {
+					#aliases
 					include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
 				}
 			}
@@ -255,19 +267,40 @@ impl MigrationExpansion {
 						.as_ref()
 						.expect("validated history has adjacent transition");
 					let transition_name = format_ident!("v{}_to_v{}", to - 1, to);
+					let step_source_size = sizes[(to - 1) as usize];
+					let destination_size = sizes[to as usize];
+					let step_source_type = historical_struct_name(struct_name, to - 1);
+					let step_destination_type = if to == current {
+						struct_name.clone()
+					} else {
+						historical_struct_name(struct_name, to)
+					};
 					let invoke = match transition.mode {
 						TransitionMode::Automatic => {
 							quote!(#module_name::#transition_name::migrate(workspace);)
 						}
 						TransitionMode::Manual => {
 							quote! {
-								if !#module_name::#transition_name::migrate(workspace) {
-									return Err(#crate_path::ProgramError::InvalidInstructionData);
-								}
+								let mut __pina_src = [0_u8; #step_source_size];
+								__pina_src.copy_from_slice(&workspace[..#step_source_size]);
+								let __pina_from = <#step_source_type as #crate_path::PinaPodFixed>::read_exact(&__pina_src)
+									.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
+								let __pina_disc = __pina_from.discriminator;
+								<#step_destination_type as #crate_path::PinaPodFixed>::initialize(
+									&mut workspace[..#destination_size],
+									|__pina_to| {
+										__pina_to.discriminator = __pina_disc;
+										if #module_name::#transition_name::migrate(__pina_from, __pina_to) {
+											::core::result::Result::Ok(())
+										} else {
+											::core::result::Result::Err(#crate_path::PinaPodError::InvalidValue)
+										}
+									},
+								)
+								.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
 							}
 						}
 					};
-					let destination_size = sizes[to as usize];
 					let validate = if to == current {
 						quote! {
 							<#struct_name as #crate_path::PinaPodFixed>::validate_exact(
@@ -344,7 +377,7 @@ impl MigrationExpansion {
 		};
 
 		Ok(quote! {
-			#[allow(dead_code)]
+			#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
 			mod #module_name {
 				#(#transition_modules)*
 			}
@@ -453,7 +486,7 @@ impl MigrationExpansion {
 			struct_name.to_string().to_snake_case(),
 		);
 		let transition_modules = versions.iter().enumerate().skip(1).map(|(to, version)| {
-			version
+			let transition = version
 				.transition
 				.as_ref()
 				.expect("automatic history has every adjacent transition");
@@ -461,14 +494,28 @@ impl MigrationExpansion {
 			let name = format_ident!("v{}_to_v{}", from, to);
 			// `transition_path` keys on the on-chain version numbers, which are
 			// `u32`; the enumeration index is a `usize`.
-			let (from, to) = (from as u32, to as u32);
-			let relative = pina_abi::transition_path(&self.history.identity, from, to)
+			let (from_u32, to_u32) = (from as u32, to as u32);
+			let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
 				.to_string_lossy()
 				.replace('\\', "/");
 			let include_path = format!("/{}{}", self.manifest_prefix, relative);
+			let typed = transition.mode == TransitionMode::Manual
+				&& sizes[from] <= pina_abi::MAX_MIGRATION_WORKSPACE;
+			let aliases = typed.then(|| {
+				manual_transition_type_aliases(
+					crate_path,
+					struct_name,
+					from_u32,
+					to_u32,
+					current,
+					versions[from].schema.layout,
+					version.schema.layout,
+				)
+			});
 
 			quote! {
 				pub(crate) mod #name {
+					#aliases
 					include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
 				}
 			}
@@ -519,10 +566,49 @@ impl MigrationExpansion {
 			.enumerate()
 			.take(versions.len().saturating_sub(1))
 			.map(|(number, _version)| {
-				let number = number as u32;
-				let transition_name = format_ident!("v{}_to_v{}", number, number + 1);
-				quote! {
-					#number => #module_name::#transition_name::migrate(destination),
+				let number_u32 = number as u32;
+				let destination_version = &versions[number + 1];
+				let transition = destination_version
+					.transition
+					.as_ref()
+					.expect("validated history has adjacent transition");
+				let transition_name = format_ident!("v{}_to_v{}", number_u32, number_u32 + 1);
+				let step_source_size = sizes[number];
+				if transition.mode == TransitionMode::Manual
+					&& step_source_size <= pina_abi::MAX_MIGRATION_WORKSPACE
+				{
+					let step_source_type = historical_struct_name(struct_name, number_u32);
+					let step_dest_type = if number_u32 + 1 == current {
+						struct_name.clone()
+					} else {
+						historical_struct_name(struct_name, number_u32 + 1)
+					};
+					let step_dest_size = sizes[number + 1];
+					quote! {
+						#number_u32 => {
+							let mut __pina_src = [0_u8; #step_source_size];
+							let Some(__pina_src_slice) = destination.get(..#step_source_size) else {
+								return;
+							};
+							__pina_src.copy_from_slice(__pina_src_slice);
+							let Ok(__pina_from) = <#step_source_type as #crate_path::PinaPodFixed>::read_exact(&__pina_src) else {
+								return;
+							};
+							let __pina_disc = __pina_from.discriminator;
+							let Some(__pina_dst) = destination.get_mut(..#step_dest_size) else {
+								return;
+							};
+							let _ = <#step_dest_type as #crate_path::PinaPodFixed>::initialize(__pina_dst, |__pina_to| {
+								__pina_to.discriminator = __pina_disc;
+								#module_name::#transition_name::migrate(__pina_from, __pina_to);
+								::core::result::Result::Ok(())
+							});
+						}
+					}
+				} else {
+					quote! {
+						#number_u32 => #module_name::#transition_name::migrate(destination),
+					}
 				}
 			});
 		let historical_validation_arms = versions
@@ -571,7 +657,7 @@ impl MigrationExpansion {
 		};
 
 		Ok(Some(quote! {
-			#[allow(dead_code)]
+			#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
 			mod #module_name {
 				#(#transition_modules)*
 			}
@@ -818,12 +904,14 @@ impl MigrationExpansion {
 	) -> syn::Result<proc_macro2::TokenStream> {
 		let versions = &self.history.versions;
 		let current = self.current_version;
+		let disc_bytes = usize::from(self.discriminator_bytes);
+		let header_size = disc_bytes + self.version_bytes();
 		let module_name = format_ident!(
 			"__pina_{}_account_migrations",
 			struct_name.to_string().to_snake_case(),
 		);
 		let transition_modules = versions.iter().enumerate().skip(1).map(|(to, version)| {
-			version
+			let transition = version
 				.transition
 				.as_ref()
 				.expect("validated account history has adjacent transitions");
@@ -831,14 +919,28 @@ impl MigrationExpansion {
 			let name = format_ident!("v{}_to_v{}", from, to);
 			// `transition_path` keys on the on-chain version numbers, which are
 			// `u32`; the enumeration index is a `usize`.
-			let (from, to) = (from as u32, to as u32);
-			let relative = pina_abi::transition_path(&self.history.identity, from, to)
+			let (from_u32, to_u32) = (from as u32, to as u32);
+			let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
 				.to_string_lossy()
 				.replace('\\', "/");
 			let include_path = format!("/{}{}", self.manifest_prefix, relative);
+			let typed = transition.mode == TransitionMode::Manual
+				&& uses_typed_manual(&versions[from].schema, header_size);
+			let aliases = typed.then(|| {
+				manual_transition_type_aliases(
+					crate_path,
+					struct_name,
+					from_u32,
+					to_u32,
+					current,
+					versions[from].schema.layout,
+					version.schema.layout,
+				)
+			});
 
 			quote! {
 				pub(crate) mod #name {
+					#aliases
 					include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
 				}
 			}
@@ -868,43 +970,246 @@ impl MigrationExpansion {
 			.enumerate()
 		{
 			let destination = &versions[index + 1];
+			let transition = destination
+				.transition
+				.as_ref()
+				.expect("validated account history has adjacent transitions");
 			let from = index as u32;
 			let to = from + 1;
 			let source_type = historical_struct_name(struct_name, from);
 			let destination_type = (to != current).then(|| historical_struct_name(struct_name, to));
+			let dest_ident = destination_type
+				.clone()
+				.unwrap_or_else(|| struct_name.clone());
 			let transition_name = format_ident!("v{from}_to_v{to}");
-			let validate_source = match source.schema.layout {
-				LayoutKind::Fixed => {
-					quote! {
-						<#source_type as #crate_path::PinaPodFixed>::read_exact(data)
-							.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+			let typed_manual = transition.mode == TransitionMode::Manual
+				&& uses_typed_manual(&source.schema, header_size);
+
+			let source_fixed_size = source
+				.schema
+				.fixed_payload_size()
+				.and_then(|size| header_size.checked_add(size));
+			let dest_fixed_size = destination
+				.schema
+				.fixed_payload_size()
+				.and_then(|size| header_size.checked_add(size));
+			let source_max_size = checked_total_size(
+				source_max_size(&source.schema, header_size),
+				struct_name,
+				"historical migration size overflowed",
+			)?;
+
+			let (validate_and_size, apply_body) = if typed_manual {
+				match (source.schema.layout, destination.schema.layout) {
+					(LayoutKind::Fixed, LayoutKind::Fixed) => {
+						let src_size = checked_total_size(
+							source_fixed_size,
+							struct_name,
+							"fixed source size overflowed",
+						)?;
+						let dst_size = checked_total_size(
+							dest_fixed_size,
+							struct_name,
+							"fixed destination size overflowed",
+						)?;
+						let work_size = src_size.max(dst_size);
+						(
+							quote! {
+								<#source_type as #crate_path::PinaPodFixed>::read_exact(data)
+									.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+								let target_size = #dst_size;
+								let working_size = #work_size;
+							},
+							quote! {
+								let mut __pina_src = [0_u8; #src_size];
+								let Some(__pina_src_slice) = destination.get(..#src_size) else {
+									return;
+								};
+								__pina_src.copy_from_slice(__pina_src_slice);
+								let Ok(__pina_from) = <#source_type as #crate_path::PinaPodFixed>::read_exact(&__pina_src) else {
+									return;
+								};
+								let __pina_disc = __pina_from.discriminator;
+								let Some(__pina_dst) = destination.get_mut(..#dst_size) else {
+									return;
+								};
+								let _ = <#dest_ident as #crate_path::PinaPodFixed>::initialize(__pina_dst, |__pina_to| {
+									__pina_to.discriminator = __pina_disc;
+									#module_name::#transition_name::migrate(__pina_from, __pina_to);
+									::core::result::Result::Ok(())
+								});
+							},
+						)
 					}
-				}
-				LayoutKind::Compact => {
-					quote! {
-						<#source_type as #crate_path::PinaPodCompact>::validate(data)
-							.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+					(LayoutKind::Fixed, LayoutKind::Compact) => {
+						let src_size = checked_total_size(
+							source_fixed_size,
+							struct_name,
+							"fixed source size overflowed",
+						)?;
+						(
+							quote! {
+								let __pina_from = <#source_type as #crate_path::PinaPodFixed>::read_exact(data)
+									.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+								let target_size = #module_name::#transition_name::target_size(__pina_from)
+									.ok_or(#crate_path::PinaProgramError::MigrationUnavailable)?;
+								let working_size = data.len().max(target_size);
+							},
+							quote! {
+								let mut __pina_src = [0_u8; #src_size];
+								let Some(__pina_src_slice) = destination.get(..#src_size) else {
+									return;
+								};
+								__pina_src.copy_from_slice(__pina_src_slice);
+								let Ok(__pina_from) = <#source_type as #crate_path::PinaPodFixed>::read_exact(&__pina_src) else {
+									return;
+								};
+								let __pina_disc = __pina_from.discriminator;
+								let Some(__pina_dst) = destination.get_mut(..target_size) else {
+									return;
+								};
+								let mut __pina_writer = #crate_path::CompactMigrationWriter::<#dest_ident>::new(
+									__pina_dst,
+									&__pina_disc,
+								);
+								#module_name::#transition_name::migrate(__pina_from, &mut __pina_writer);
+							},
+						)
 					}
-				}
-			};
-			let dynamic = source.schema.layout == LayoutKind::Compact
-				|| destination.schema.layout == LayoutKind::Compact;
-			let sizes = if dynamic {
-				quote! {
-					let target_size = #module_name::#transition_name::target_size(data)
-						.ok_or(#crate_path::PinaProgramError::MigrationUnavailable)?;
-					let working_size = #module_name::#transition_name::working_size(
-						data,
-						target_size,
-					)
-					.ok_or(#crate_path::PinaProgramError::MigrationUnavailable)?;
+					(LayoutKind::Compact, LayoutKind::Fixed) => {
+						let source_ref = format_ident!("{}Ref", source_type);
+						let dst_size = checked_total_size(
+							dest_fixed_size,
+							struct_name,
+							"fixed destination size overflowed",
+						)?;
+						(
+							quote! {
+								let _ = #source_ref::new(data)
+									.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+								let target_size = #dst_size;
+								let working_size = data.len().max(target_size);
+							},
+							quote! {
+								let mut __pina_src = [0_u8; #source_max_size];
+								let (Some(__pina_src_slice), Some(__pina_src_buf)) =
+									(destination.get(..source_len), __pina_src.get_mut(..source_len))
+								else {
+									return;
+								};
+								__pina_src_buf.copy_from_slice(__pina_src_slice);
+								let mut __pina_disc = [0_u8; #disc_bytes];
+								let Some(__pina_disc_slice) = __pina_src.get(..#disc_bytes) else {
+									return;
+								};
+								__pina_disc.copy_from_slice(__pina_disc_slice);
+								let Ok(__pina_from) = #source_ref::new(&__pina_src[..source_len]) else {
+									return;
+								};
+								let Some(__pina_dst) = destination.get_mut(..#dst_size) else {
+									return;
+								};
+								let _ = <#dest_ident as #crate_path::PinaPodFixed>::initialize(__pina_dst, |__pina_to| {
+									__pina_to.discriminator = __pina_disc;
+									#module_name::#transition_name::migrate(&__pina_from, __pina_to);
+									::core::result::Result::Ok(())
+								});
+							},
+						)
+					}
+					(LayoutKind::Compact, LayoutKind::Compact) => {
+						let source_ref = format_ident!("{}Ref", source_type);
+						(
+							quote! {
+								let __pina_from = #source_ref::new(data)
+									.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+								let target_size = #module_name::#transition_name::target_size(&__pina_from)
+									.ok_or(#crate_path::PinaProgramError::MigrationUnavailable)?;
+								let working_size = data.len().max(target_size);
+							},
+							quote! {
+								let mut __pina_src = [0_u8; #source_max_size];
+								let (Some(__pina_src_slice), Some(__pina_src_buf)) =
+									(destination.get(..source_len), __pina_src.get_mut(..source_len))
+								else {
+									return;
+								};
+								__pina_src_buf.copy_from_slice(__pina_src_slice);
+								let mut __pina_disc = [0_u8; #disc_bytes];
+								let Some(__pina_disc_slice) = __pina_src.get(..#disc_bytes) else {
+									return;
+								};
+								__pina_disc.copy_from_slice(__pina_disc_slice);
+								let Ok(__pina_from) = #source_ref::new(&__pina_src[..source_len]) else {
+									return;
+								};
+								let Some(__pina_dst) = destination.get_mut(..target_size) else {
+									return;
+								};
+								let mut __pina_writer = #crate_path::CompactMigrationWriter::<#dest_ident>::new(
+									__pina_dst,
+									&__pina_disc,
+								);
+								#module_name::#transition_name::migrate(&__pina_from, &mut __pina_writer);
+							},
+						)
+					}
 				}
 			} else {
-				quote! {
-					let target_size = #module_name::#transition_name::DESTINATION_SIZE;
-					let working_size = #module_name::#transition_name::WORKING_SIZE;
-				}
+				let validate_source = match source.schema.layout {
+					LayoutKind::Fixed => {
+						quote! {
+							<#source_type as #crate_path::PinaPodFixed>::read_exact(data)
+								.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+						}
+					}
+					LayoutKind::Compact => {
+						quote! {
+							<#source_type as #crate_path::PinaPodCompact>::validate(data)
+								.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+						}
+					}
+				};
+				let dynamic = source.schema.layout == LayoutKind::Compact
+					|| destination.schema.layout == LayoutKind::Compact;
+				let sizes = if dynamic {
+					quote! {
+						let target_size = #module_name::#transition_name::target_size(data)
+							.ok_or(#crate_path::PinaProgramError::MigrationUnavailable)?;
+						let working_size = #module_name::#transition_name::working_size(
+							data,
+							target_size,
+						)
+						.ok_or(#crate_path::PinaProgramError::MigrationUnavailable)?;
+					}
+				} else {
+					let src_size = checked_total_size(
+						source_fixed_size,
+						struct_name,
+						"fixed source size overflowed",
+					)?;
+					let dst_size = checked_total_size(
+						dest_fixed_size,
+						struct_name,
+						"fixed destination size overflowed",
+					)?;
+					let work_size = src_size.max(dst_size);
+					quote! {
+						let target_size = #dst_size;
+						let working_size = #work_size;
+					}
+				};
+				(
+					quote! {
+						#validate_source
+						#sizes
+					},
+					quote! {
+						#module_name::#transition_name::migrate(destination);
+					},
+				)
 			};
+
 			let validate_size = match (&destination.schema.layout, destination_type) {
 				(LayoutKind::Fixed, None) => {
 					quote! {
@@ -939,8 +1244,7 @@ impl MigrationExpansion {
 			};
 			planner_arms.push(quote! {
 				#from => {
-					#validate_source
-					#sizes
+					#validate_and_size
 					#validate_size
 					#crate_path::AccountMigrationPlan::try_with_working_size(
 						#from,
@@ -948,12 +1252,14 @@ impl MigrationExpansion {
 						target_size,
 						working_size,
 						1,
-						#from,
+						(#from, data.len(), target_size),
 					)
 				}
 			});
 			apply_arms.push(quote! {
-				#from => #module_name::#transition_name::migrate(destination),
+				#from => {
+					#apply_body
+				}
 			});
 		}
 
@@ -1030,7 +1336,7 @@ impl MigrationExpansion {
 		let max_inline = current.min(u32::from(MAX_INLINE_STEPS)) as u16;
 
 		Ok(quote! {
-			#[allow(dead_code)]
+			#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
 			mod #module_name {
 				#(#transition_modules)*
 			}
@@ -1038,7 +1344,7 @@ impl MigrationExpansion {
 			#(#historical_structs)*
 
 			impl #crate_path::MigratableAccount for #struct_name {
-				type Plan = u32;
+				type Plan = (u32, usize, usize);
 
 				const MAX_INLINE_STEPS: u16 = #max_inline;
 
@@ -1057,7 +1363,9 @@ impl MigrationExpansion {
 				}
 
 				fn apply_migration(plan: Self::Plan, destination: &mut [u8]) {
-					match plan {
+					let (step, source_len, target_size) = plan;
+					let _ = (source_len, target_size);
+					match step {
 						#(#apply_arms)*
 						_ => {}
 					}
@@ -1795,6 +2103,75 @@ fn verify_transition_files(
 	Ok(())
 }
 
+fn source_max_size(schema: &DataSchema, header_size: usize) -> Option<usize> {
+	schema
+		.maximum_payload_size()
+		.and_then(|size| header_size.checked_add(size))
+}
+
+fn checked_total_size(
+	size: Option<usize>,
+	struct_name: &syn::Ident,
+	message: &str,
+) -> syn::Result<usize> {
+	size.ok_or_else(|| syn::Error::new_spanned(struct_name, message))
+}
+
+fn uses_typed_manual(schema: &DataSchema, header_size: usize) -> bool {
+	source_max_size(schema, header_size)
+		.is_some_and(|size| size <= pina_abi::MAX_MIGRATION_WORKSPACE)
+}
+
+fn manual_transition_type_aliases(
+	crate_path: &syn::Path,
+	struct_name: &syn::Ident,
+	from: u32,
+	to: u32,
+	current: u32,
+	source_layout: LayoutKind,
+	dest_layout: LayoutKind,
+) -> proc_macro2::TokenStream {
+	let source_ident = historical_struct_name(struct_name, from);
+	let dest_ident = if to == current {
+		struct_name.clone()
+	} else {
+		historical_struct_name(struct_name, to)
+	};
+	let from_alias = match source_layout {
+		LayoutKind::Fixed => {
+			quote! {
+				pub(crate) type From = <super::super::#source_ident as #crate_path::PinaPodFixed>::Zc;
+			}
+		}
+		LayoutKind::Compact => {
+			let source_ref = format_ident!("{}Ref", source_ident);
+			quote! {
+				pub(crate) type From<'a> = super::super::#source_ref<'a>;
+			}
+		}
+	};
+	let to_aliases = match dest_layout {
+		LayoutKind::Fixed => {
+			quote! {
+				pub(crate) type To = <super::super::#dest_ident as #crate_path::PinaPodFixed>::Zc;
+			}
+		}
+		LayoutKind::Compact => {
+			let dest_patch = format_ident!("{}Patch", dest_ident);
+			quote! {
+				pub(crate) type To = super::super::#dest_ident;
+				pub(crate) type ToPatch<'a> = super::super::#dest_patch<'a>;
+				pub(crate) type Writer<'a> = #crate_path::CompactMigrationWriter<'a, super::super::#dest_ident>;
+			}
+		}
+	};
+
+	quote! {
+		#from_alias
+		#to_aliases
+	}
+}
+
 fn historical_struct(
 	crate_path: &syn::Path,
 	struct_name: &syn::Ident,
@@ -1829,7 +2206,7 @@ fn historical_struct(
 		.schema
 		.physical()
 		.map_err(|error| syn::Error::new_spanned(struct_name, error))?;
-	let (attribute, proof) = match (version.schema.layout, &physical) {
+	let (attribute, envelope_attr, proof) = match (version.schema.layout, &physical) {
 		(LayoutKind::Fixed, PhysicalLayout::Fixed { size, .. }) => {
 			let payload_size = usize::try_from(*size).map_err(|_| {
 				syn::Error::new_spanned(struct_name, "historical fixed schema exceeds usize")
@@ -1842,6 +2219,7 @@ fn historical_struct(
 				})?;
 			(
 				quote!(#[pinapod(crate = #crate_path::pinapod, no_inherent)]),
+				quote!(#[pinapod(skip_accessor)]),
 				quote! {
 					const _: () = {
 						::core::assert!(::core::mem::size_of::<<#name as #crate_path::PinaPodFixed>::Zc>() == #expected_size);
@@ -1852,6 +2230,7 @@ fn historical_struct(
 		(
 			LayoutKind::Compact,
 			PhysicalLayout::Compact {
+				fields: compact_fields,
 				header_size,
 				maximum_size,
 				tail_alignment,
@@ -1882,8 +2261,52 @@ fn historical_struct(
 			let tail_alignment = usize::try_from(*tail_alignment).map_err(|_| {
 				syn::Error::new_spanned(struct_name, "historical compact alignment exceeds usize")
 			})?;
+			let tails: Vec<_> = compact_fields
+				.iter()
+				.filter_map(|field| field.tail.as_ref().map(|tail| (&field.name, tail)))
+				.collect();
+			let projected_bytes = if tails.iter().any(|(_, tail)| tail.optional) {
+				quote!()
+			} else {
+				let count_args: Vec<_> = tails
+					.iter()
+					.map(|(field_name, _)| format_ident!("{field_name}_count"))
+					.collect();
+				let checks_and_adds: Vec<_> = tails
+					.iter()
+					.zip(&count_args)
+					.map(|((_, tail), count)| {
+						let capacity = usize::try_from(tail.capacity).unwrap_or(usize::MAX);
+						let elem_size = usize::try_from(tail.element_size).unwrap_or(usize::MAX);
+						quote! {
+							if #count > #capacity {
+								return Err(#crate_path::ProgramError::InvalidAccountData);
+							}
+							let tail_size = #count
+								.checked_mul(#elem_size)
+								.ok_or(#crate_path::ProgramError::InvalidAccountData)?;
+							size = size
+								.checked_add(tail_size)
+								.ok_or(#crate_path::ProgramError::InvalidAccountData)?;
+						}
+					})
+					.collect();
+				quote! {
+					#[allow(dead_code)]
+					impl #name {
+						pub fn projected_bytes(
+							#(#count_args: usize),*
+						) -> ::core::result::Result<usize, #crate_path::ProgramError> {
+							let mut size = <Self as #crate_path::PinaPodCompact>::HEADER_SIZE;
+							#(#checks_and_adds)*
+							Ok(size)
+						}
+					}
+				}
+			};
 			(
 				quote!(#[pinapod(crate = #crate_path::pinapod, compact, no_inherent)]),
+				quote!(#[pinapod(skip_accessor, skip_patch)]),
 				quote! {
 					const _: () = {
 						::core::assert!(<#name as #crate_path::PinaPodCompact>::HEADER_SIZE == #header_size);
@@ -1891,6 +2314,8 @@ fn historical_struct(
 						::core::assert!(<#name as #crate_path::PinaPodCompact>::MAX_SIZE == #maximum_size);
 						::core::assert!(<#name as #crate_path::PinaPodCompact>::TAIL_ALIGNMENT == #tail_alignment);
 					};
+
+					#projected_bytes
 				},
 			)
 		}
@@ -1908,7 +2333,9 @@ fn historical_struct(
 		#[derive(#crate_path::pinapod::PinaPod)]
 		#attribute
 		#visibility struct #name {
+			#envelope_attr
 			discriminator: [u8; #discriminator_bytes],
+			#envelope_attr
 			migration_version: [u8; #version_bytes],
 			#(#fields,)*
 		}
@@ -3471,5 +3898,295 @@ mod tests {
 
 		verify_transition_files(&item, dir.path(), history)
 			.expect("CRLF transition must verify against LF hash");
+	}
+
+	fn schema_of(layout: LayoutKind, fields: &[(&str, &str)]) -> pina_abi::DataSchema {
+		pina_abi::DataSchema::try_new(
+			layout,
+			fields
+				.iter()
+				.map(|(name, rust_type)| {
+					pina_abi::FieldSchema {
+						name: (*name).to_owned(),
+						rust_type: (*rust_type).to_owned(),
+					}
+				})
+				.collect(),
+		)
+		.expect("valid test schema")
+	}
+
+	fn manual_version(schema: pina_abi::DataSchema) -> pina_abi::SchemaVersion {
+		pina_abi::SchemaVersion {
+			schema,
+			process: None,
+			transition: Some(pina_abi::Transition {
+				mode: TransitionMode::Manual,
+				renames: Vec::new(),
+				implementation_sha256: Some(pina_abi::sha256_bytes(b"stub")),
+			}),
+		}
+	}
+
+	fn automatic_version(schema: pina_abi::DataSchema) -> pina_abi::SchemaVersion {
+		pina_abi::SchemaVersion {
+			schema,
+			process: None,
+			transition: Some(pina_abi::Transition {
+				mode: TransitionMode::Automatic,
+				renames: Vec::new(),
+				implementation_sha256: Some(pina_abi::sha256_bytes(b"auto")),
+			}),
+		}
+	}
+
+	fn make_expansion(
+		kind: ContractKind,
+		rust_name: &str,
+		versions: Vec<pina_abi::SchemaVersion>,
+	) -> MigrationExpansion {
+		let identity = pina_abi::ContractIdentity::try_new(kind, 1, 1).expect("valid identity");
+		let current_version = u32::try_from(versions.len().saturating_sub(1)).expect("version");
+		let history = pina_abi::ContractHistory {
+			identity,
+			rust_name: rust_name.to_owned(),
+			envelope: true,
+			versions,
+		};
+		MigrationExpansion {
+			current_version,
+			version_type: pina_abi::MigrationVersionType::U8,
+			discriminator_bytes: 1,
+			discriminator_value: 1,
+			history,
+			manifest_prefix: String::new(),
+		}
+	}
+
+	#[test]
+	fn typed_manual_transitions_cover_all_layouts_and_oversized_raw_fallback() {
+		let squeeze = |tokens: proc_macro2::TokenStream| -> String {
+			tokens
+				.to_string()
+				.chars()
+				.filter(|ch| !ch.is_whitespace())
+				.collect()
+		};
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let vis: syn::Visibility = syn::parse_quote!(pub);
+		let name: syn::Ident = syn::parse_quote!(State);
+
+		// 1. Instruction manual transitions (`v0 -> v1 -> v2`) use typed `From`/`To`
+		//    + `initialize` with exact source/destination sizes & types for each step.
+		let ix_expansion = make_expansion(
+			ContractKind::Instruction,
+			"UpdateIx",
+			vec![
+				pina_abi::SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("value", "u64")]),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("memo", "u16")],
+				)),
+				manual_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("memo", "u32")],
+				)),
+			],
+		);
+		let ix_tokens = squeeze(
+			ix_expansion
+				.instruction_implementation(&crate_path, &syn::parse_quote!(UpdateIx))
+				.expect("instruction expansion"),
+		);
+		assert!(ix_tokens.contains("pub(crate)typeFrom="));
+		assert!(ix_tokens.contains("letmut__pina_src=[0_u8;10usize];"));
+		assert!(ix_tokens.contains("letmut__pina_src=[0_u8;12usize];"));
+		assert!(ix_tokens.contains(
+			"<__PinaMigrationUpdateIxV0as::pina::PinaPodFixed>::read_exact(&__pina_src)"
+		));
+		assert!(ix_tokens.contains(
+			"<__PinaMigrationUpdateIxV1as::pina::PinaPodFixed>::read_exact(&__pina_src)"
+		));
+		assert!(ix_tokens.contains(
+			"<__PinaMigrationUpdateIxV1as::pina::PinaPodFixed>::initialize(&mutworkspace[..12usize]"
+		));
+		assert!(
+			ix_tokens
+				.contains("<UpdateIxas::pina::PinaPodFixed>::initialize(&mutworkspace[..14usize]")
+		);
+		assert!(ix_tokens.contains(
+			"<__PinaMigrationUpdateIxV1as::pina::PinaPodFixed>::validate_exact(&workspace[..12usize]"
+		));
+		assert!(
+			ix_tokens
+				.contains("<UpdateIxas::pina::PinaPodFixed>::validate_exact(&workspace[..14usize]")
+		);
+		assert!(!ix_tokens.contains("__PinaMigrationUpdateIxV2"));
+
+		// 2. Fixed -> Fixed -> Fixed account (`<= MAX_MIGRATION_WORKSPACE`) uses typed handles
+		//    with exact aliases and sizes for both intermediate and final destinations.
+		let fixed_typed = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				pina_abi::SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("amount", "u8")]),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(LayoutKind::Fixed, &[("amount", "u16")])),
+				manual_version(schema_of(LayoutKind::Fixed, &[("amount", "u32")])),
+			],
+		);
+		let fixed_typed_tokens = squeeze(
+			fixed_typed
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("fixed typed expansion")
+				.expect("fixed typed tokens"),
+		);
+		assert!(fixed_typed_tokens.contains(
+			"pub(crate)modv0_to_v1{pub(crate)typeFrom=<super::super::__PinaMigrationStateV0as::pina::PinaPodFixed>::Zc;pub(crate)typeTo=<super::super::__PinaMigrationStateV1as::pina::PinaPodFixed>::Zc;"
+		));
+		assert!(fixed_typed_tokens.contains(
+			"pub(crate)modv1_to_v2{pub(crate)typeFrom=<super::super::__PinaMigrationStateV1as::pina::PinaPodFixed>::Zc;pub(crate)typeTo=<super::super::Stateas::pina::PinaPodFixed>::Zc;"
+		));
+		assert!(fixed_typed_tokens.contains("destination.get_mut(..4usize)"));
+		assert!(fixed_typed_tokens.contains("destination.get_mut(..6usize)"));
+		assert!(
+			fixed_typed_tokens
+				.contains("<__PinaMigrationStateV1as::pina::PinaPodFixed>::initialize")
+		);
+		assert!(fixed_typed_tokens.contains("<Stateas::pina::PinaPodFixed>::initialize"));
+		assert!(
+			!fixed_typed_tokens
+				.contains("<__PinaMigrationStateV0as::pina::PinaPodFixed>::initialize")
+		);
+		assert!(!fixed_typed_tokens.contains("__PinaMigrationStateV2"));
+
+		// 3. Fixed -> Fixed account (`> MAX_MIGRATION_WORKSPACE`) falls back to raw bytes.
+		let fixed_oversized = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				pina_abi::SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("blob", "[u8; 1024]")]),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(LayoutKind::Fixed, &[("blob", "[u8; 1025]")])),
+			],
+		);
+		let fixed_oversized_tokens = squeeze(
+			fixed_oversized
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("fixed oversized expansion")
+				.expect("fixed oversized tokens"),
+		);
+		assert!(!fixed_oversized_tokens.contains("pub(crate)typeFrom="));
+		assert!(fixed_oversized_tokens.contains("v0_to_v1::migrate(destination)"));
+
+		// 4. Variable-history account covering all 4 typed layout pairs
+		//    (Fixed->Fixed, Fixed->Compact, Compact->Compact, Compact->Fixed),
+		//    automatic raw step, oversized raw Fixed->Fixed, and historical compact `projected_bytes`.
+		let mixed = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				pina_abi::SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("amount", "u8")]),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(LayoutKind::Fixed, &[("amount", "u16")])),
+				manual_version(schema_of(LayoutKind::Compact, &[("name", "String<5>")])),
+				manual_version(schema_of(
+					LayoutKind::Compact,
+					&[("name", "String<5>"), ("tags", "Vec<u16, 2>")],
+				)),
+				manual_version(schema_of(LayoutKind::Fixed, &[("blob", "[u8; 1024]")])),
+				manual_version(schema_of(LayoutKind::Fixed, &[("blob", "[u8; 1025]")])),
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("blob", "[u8; 1025]"), ("tail", "u8")],
+				)),
+			],
+		);
+		let mixed_tokens = squeeze(
+			mixed
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("mixed compact/fixed expansion")
+				.expect("mixed tokens"),
+		);
+		assert!(mixed_tokens.contains("letmut__pina_src=[0_u8;3usize];"));
+		assert!(mixed_tokens.contains("letmut__pina_src=[0_u8;4usize];"));
+		assert!(mixed_tokens.contains("CompactMigrationWriter"));
+		assert!(mixed_tokens.contains("pub(crate)typeFrom<'a>="));
+		assert!(mixed_tokens.contains("pub(crate)typeToPatch<'a>="));
+		assert!(mixed_tokens.contains("pubfnprojected_bytes"));
+		assert!(mixed_tokens.contains("skip_accessor,skip_patch"));
+		assert!(mixed_tokens.contains("typePlan=(u32,usize,usize)"));
+		assert!(mixed_tokens.contains("lettarget_size=1027usize;"));
+		assert!(mixed_tokens.contains("v4_to_v5::migrate(destination)"));
+		assert!(mixed_tokens.contains("v5_to_v6::migrate(destination)"));
+		assert!(!mixed_tokens.contains("v0_to_v1::migrate(destination)"));
+		assert!(!mixed_tokens.contains("v4_to_v5::target_size"));
+
+		// 5. Compact -> Compact with optional tail omits `projected_bytes`, and oversized
+		//    raw transitions (`Compact->Compact`, `Compact->Fixed`, `Fixed->Compact`)
+		//    all use raw `target_size(data)` / `working_size` while `Fixed->Fixed` uses
+		//    compile-time fixed sizes.
+		let oversized_compact = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				pina_abi::SchemaVersion {
+					schema: schema_of(
+						LayoutKind::Compact,
+						&[("blob", "[u8; 1024]"), ("note", "Option<String<4>>")],
+					),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(
+					LayoutKind::Compact,
+					&[("blob", "[u8; 1024]"), ("name", "String<4>")],
+				)),
+				manual_version(schema_of(LayoutKind::Fixed, &[("blob", "[u8; 1024]")])),
+				manual_version(schema_of(
+					LayoutKind::Compact,
+					&[("blob", "[u8; 1024]"), ("name", "String<4>")],
+				)),
+			],
+		);
+		let oversized_compact_tokens = squeeze(
+			oversized_compact
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("oversized compact expansion")
+				.expect("oversized compact tokens"),
+		);
+		assert!(
+			!oversized_compact_tokens.contains("impl__PinaMigrationStateV0{pubfnprojected_bytes")
+		);
+		assert!(
+			oversized_compact_tokens.contains("impl__PinaMigrationStateV1{pubfnprojected_bytes")
+		);
+		assert!(!oversized_compact_tokens.contains("CompactMigrationWriter"));
+		assert!(oversized_compact_tokens.contains("v0_to_v1::target_size(data)"));
+		assert!(oversized_compact_tokens.contains("v1_to_v2::target_size(data)"));
+		assert!(oversized_compact_tokens.contains("v2_to_v3::target_size(data)"));
+		assert!(oversized_compact_tokens.contains("v0_to_v1::working_size"));
+		assert!(oversized_compact_tokens.contains("v1_to_v2::working_size"));
+		assert!(oversized_compact_tokens.contains("v2_to_v3::working_size"));
+
+		// 6. `checked_total_size` surfaces overflow as a spanned `syn::Error`.
+		assert_eq!(
+			checked_total_size(Some(16), &name, "overflow").ok(),
+			Some(16)
+		);
+		assert!(checked_total_size(None, &name, "overflow").is_err());
 	}
 }

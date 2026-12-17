@@ -16,14 +16,14 @@ pub fn get_migrate_discriminator_bytes() -> Vec<u8> {
 	vec![255]
 }
 
-/// Accounts.
+/// Accounts and optional step cap for the self-describing, chunkable
+/// reserved `Migrate` instruction.
 #[derive(Clone, Debug)]
 pub struct Migrate {
 	pub payer: Option<solana_pubkey::Pubkey>,
 	pub system_program: Option<solana_pubkey::Pubkey>,
-	pub state: Option<solana_pubkey::Pubkey>,
-	pub manual_state: Option<solana_pubkey::Pubkey>,
-	pub compact_state: Option<solana_pubkey::Pubkey>,
+	pub accounts: Vec<solana_pubkey::Pubkey>,
+	pub max_steps: Option<core::num::NonZeroU8>,
 }
 
 impl Migrate {
@@ -31,19 +31,18 @@ impl Migrate {
 		Self {
 			payer: None,
 			system_program: None,
-			state: None,
-			manual_state: None,
-			compact_state: None,
+			accounts: Vec::new(),
+			max_steps: None,
 		}
 	}
 
-	/// Composes the reserved `Migrate` instruction.
+	/// Composes the self-describing, chunkable reserved `Migrate` instruction.
 	///
-	/// Omitted accounts become program-address placeholders, which the
-	/// program treats as absent: send only the accounts that are stale.
-	/// `system_program` defaults to the system program, the only account the
-	/// program accepts in that slot.
-	/// The payer must sign and be writable when any migration needs funding.
+	/// Pass any mix and count of stale program accounts in `self.accounts`
+	/// (in any order). An omitted `payer` becomes the program-address
+	/// placeholder (valid when no account grows). `system_program` defaults
+	/// to the system program. Set `max_steps` to cap how many adjacent
+	/// versions each account advances in this transaction.
 	pub fn instruction(&self) -> solana_instruction::Instruction {
 		self.instruction_with_remaining_accounts(&[])
 	}
@@ -52,7 +51,7 @@ impl Migrate {
 		&self,
 		remaining_accounts: &[solana_instruction::AccountMeta],
 	) -> solana_instruction::Instruction {
-		let mut accounts = Vec::with_capacity(5 + remaining_accounts.len());
+		let mut accounts = Vec::with_capacity(2 + self.accounts.len() + remaining_accounts.len());
 		if let Some(payer) = self.payer {
 			accounts.push(solana_instruction::AccountMeta::new(payer, true));
 		} else {
@@ -66,35 +65,18 @@ impl Migrate {
 				.unwrap_or(solana_pubkey::Pubkey::new_from_array([0; 32])),
 			false,
 		));
-		if let Some(state) = self.state {
-			accounts.push(solana_instruction::AccountMeta::new(state, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::MIGRATIONS_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(manual_state) = self.manual_state {
-			accounts.push(solana_instruction::AccountMeta::new(manual_state, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::MIGRATIONS_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(compact_state) = self.compact_state {
-			accounts.push(solana_instruction::AccountMeta::new(compact_state, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::MIGRATIONS_PROGRAM_ID,
-				false,
-			));
+		for account in &self.accounts {
+			accounts.push(solana_instruction::AccountMeta::new(*account, false));
 		}
 		accounts.extend_from_slice(remaining_accounts);
+		let mut data = get_migrate_discriminator_bytes();
+		if let Some(max_steps) = self.max_steps {
+			data.push(max_steps.get());
+		}
 		solana_instruction::Instruction {
 			program_id: crate::MIGRATIONS_PROGRAM_ID,
 			accounts,
-			data: get_migrate_discriminator_bytes(),
+			data,
 		}
 	}
 }

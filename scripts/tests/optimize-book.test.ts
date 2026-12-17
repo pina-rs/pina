@@ -138,7 +138,7 @@ test("minifyStandaloneHtml preserves .cmd and .tree line breaks in flow-interact
 	);
 	assert.match(
 		out,
-		/<div class="cmd"><span class="comment">\/\/ TODO\(pina-manual-migration\):[^\n]*\npub\(crate\) const SOURCE_SIZE: usize = 42;/,
+		/<div class="cmd"><span class="comment">\/\/ TODO\(pina-manual-migration\):[^\n]*\npub\(crate\) fn migrate\(from: &amp;From, to: &amp;mut To\) \{/,
 	);
 	assert.match(out, /<div class="tree"><span class="d">migrations\/<\/span>\n/);
 });

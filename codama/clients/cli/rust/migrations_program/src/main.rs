@@ -25,12 +25,10 @@ use solana_sdk::pubkey::Pubkey;
 ///
 /// Instruction discriminator.
 ///
-/// The reserved `Migrate` instruction's ladder is derived from the manifest:
-/// one optional slot per enveloped account contract, in identity-sorted
-/// order — `[payer, systemProgram, state, manualState, compactState]` — the
-/// same order generated clients compose. An explicit `migrations(State, ...)`
-/// list remains available when a program needs several same-contract slots in
-/// one sweep under a shared lamport budget.
+/// The reserved `Migrate` instruction is derived automatically from the
+/// manifest and dispatches every passed account by discriminator, so callers
+/// can migrate arbitrary combinations and counts of `State`, `ManualState`, and
+/// `CompactState` in any order under one shared lamport budget.
 #[derive(Debug, Parser)]
 #[command(name = "migrations-program-cli", version = env!("CARGO_PKG_VERSION"), propagate_version = true)]
 struct Cli {

@@ -256,7 +256,7 @@ export const COMPACT_STATE_MIGRATION_VERSION = 1;
  * const account = await fetchEncodedAccount(rpc, address);
  * if (account.exists && compactStateNeedsMigration(account.data)) {
  * 	// Migrate first, then retry the instruction that failed.
- * 	await send(getMigrateInstruction({ compactState: address, payer }));
+ * 	await send(getMigrateInstruction({ accounts: [address], payer }));
  * }
  * ```
  */

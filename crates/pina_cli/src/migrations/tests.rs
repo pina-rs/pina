@@ -146,8 +146,8 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		&[],
 	)
 	.unwrap_or_else(|error| panic!("manual account transition: {error:?}"));
-	assert!(account_source.contains("fn migrate(data: &mut [u8]) {"));
-	assert!(!account_source.contains("fn migrate(data: &mut [u8]) -> bool"));
+	assert!(account_source.contains("fn migrate(from: &From, to: &mut To) {"));
+	assert!(!account_source.contains("fn migrate(from: &From, to: &mut To) -> bool"));
 	assert!(account_source.contains("conversion must be total"));
 
 	let instruction_source = manual_transition_source(
@@ -161,7 +161,89 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 	)
 	.unwrap_or_else(|error| panic!("manual transition: {error:?}"));
 
-	assert!(instruction_source.contains("fn migrate(data: &mut [u8]) -> bool"));
+	assert!(instruction_source.contains("fn migrate(from: &From, to: &mut To) -> bool"));
+
+	// Fixed -> Compact uses `from: &From` and `to: &mut Writer<'_>`.
+	let compact_destination = schema(LayoutKind::Compact, &[("code", "String<5>")]);
+	let fixed_to_compact = manual_transition_source(
+		&account,
+		MigrationVersionType::U8,
+		&source,
+		0,
+		1,
+		&compact_destination,
+		&[],
+	)
+	.unwrap_or_else(|error| panic!("fixed->compact manual transition: {error:?}"));
+	assert!(fixed_to_compact.contains("fn target_size(from: &From) -> Option<usize>"));
+	assert!(fixed_to_compact.contains("fn migrate(from: &From, to: &mut Writer<'_>)"));
+
+	// Sources exceeding `MAX_MIGRATION_WORKSPACE` (1,024 bytes) fall back to raw
+	// in-place slice signatures to stay within the SBF stack budget.
+	let oversized_source = SchemaVersion {
+		schema: schema(LayoutKind::Fixed, &[("blob", "[u8; 1024]")]),
+		process: None,
+		transition: None,
+	};
+	let oversized_account = manual_transition_source(
+		&account,
+		MigrationVersionType::U8,
+		&oversized_source,
+		0,
+		1,
+		&destination,
+		&[],
+	)
+	.unwrap_or_else(|error| panic!("oversized account transition: {error:?}"));
+	assert!(oversized_account.contains("pub(crate) const SOURCE_SIZE: usize = 1026;"));
+	assert!(oversized_account.contains("fn migrate(data: &mut [u8]) {"));
+
+	let oversized_compact = SchemaVersion {
+		schema: schema(
+			LayoutKind::Compact,
+			&[("blob", "[u8; 1024]"), ("name", "String<4>")],
+		),
+		process: None,
+		transition: None,
+	};
+	let oversized_compact_src = manual_transition_source(
+		&account,
+		MigrationVersionType::U8,
+		&oversized_compact,
+		0,
+		1,
+		&compact_destination,
+		&[],
+	)
+	.unwrap_or_else(|error| panic!("oversized compact transition: {error:?}"));
+	assert!(oversized_compact_src.contains("fn target_size(data: &[u8]) -> Option<usize>"));
+	assert!(oversized_compact_src.contains("fn migrate(data: &mut [u8]) {"));
+
+	let oversized_fixed_to_compact = manual_transition_source(
+		&account,
+		MigrationVersionType::U8,
+		&oversized_source,
+		0,
+		1,
+		&compact_destination,
+		&[],
+	)
+	.expect("oversized fixed->compact transition");
+	assert!(oversized_fixed_to_compact.contains("fn target_size(data: &[u8]) -> Option<usize>"));
+	assert!(oversized_fixed_to_compact.contains("fn working_size("));
+
+	let oversized_compact_to_fixed = manual_transition_source(
+		&account,
+		MigrationVersionType::U8,
+		&oversized_compact,
+		0,
+		1,
+		&destination,
+		&[],
+	)
+	.expect("oversized compact->fixed transition");
+	assert!(oversized_compact_to_fixed.contains("fn target_size(_: &[u8]) -> Option<usize>"));
+	assert!(oversized_compact_to_fixed.contains("fn working_size("));
 }
 
 #[test]
@@ -190,8 +272,8 @@ fn compact_account_transition_uses_checked_runtime_sizing() {
 	.unwrap_or_else(|error| panic!("manual transition: {error:?}"));
 
 	assert!(generated.contains("Source version: 0 (variable bytes)"));
-	assert!(generated.contains("fn target_size(data: &[u8]) -> Option<usize>"));
-	assert!(generated.contains("fn working_size("));
+	assert!(generated.contains("fn target_size(from: &From<'_>) -> Option<usize>"));
+	assert!(generated.contains("fn migrate(from: &From<'_>, to: &mut Writer<'_>)"));
 	assert!(!generated.contains("const SOURCE_SIZE: usize = dynamic"));
 }
 
@@ -395,7 +477,8 @@ fn direction_and_manual_sizing_cover_every_layout_shape() {
 	)
 	.unwrap_or_else(|error| panic!("manual transition: {error:?}"));
 
-	assert!(generated.contains("Some(11)"));
+	assert!(generated.contains("fn migrate(from: &From<'_>, to: &mut To)"));
+	assert!(generated.contains("Destination version: 1 (11 bytes)"));
 }
 
 #[test]
@@ -4370,8 +4453,12 @@ fn manual_answers_generate_an_editable_transition_for_a_rename() {
 		"the developer owns the body: {generated}"
 	);
 	assert!(
-		generated.contains("SOURCE_SIZE: usize = 10"),
+		generated.contains("Source version: 0 (10 bytes)"),
 		"the preflight still describes the stored shape: {generated}"
+	);
+	assert!(
+		generated.contains("fn migrate(from: &From, to: &mut To)"),
+		"the scaffold uses typed From/To handles: {generated}"
 	);
 }
 

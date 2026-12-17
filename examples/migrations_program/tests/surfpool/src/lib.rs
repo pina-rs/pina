@@ -245,61 +245,208 @@ fn reserved_migrate_instruction_skips_placeholders_and_rejects_foreign_accounts(
 	});
 }
 
-/// The reserved instruction reads at most its declared slots, and an account
-/// after the last one fails it with `TooManyAccountKeys`, so nothing is
-/// migrated. That makes the slot count a true limit, which
-/// `ENTRYPOINT_ACCOUNT_CAPACITY` relies on to bound the entrypoint array.
+/// The reserved instruction is self-describing: callers pass any mix and count
+/// of stale accounts in arbitrary order (including repeated instances of the
+/// same account type) without fixed positional slots, and an unknown
+/// discriminator fails closed before any mutation commits.
 #[test]
 #[ignore = "run with pina test"]
-fn reserved_migrate_instruction_rejects_an_account_past_its_slots() {
+fn reserved_migrate_batches_arbitrary_order_and_rejects_unknown_discriminators() {
 	pina_test::run(async {
 		let program_id = Pubkey::new_from_array(ID.to_bytes());
 		let mut program = ProgramTest::start(program_id)
 			.await
 			.expect("start isolated program test");
 		let authority = program.payer();
-		let state = Pubkey::new_from_array([0x26; 32]);
+		let state_a = Pubkey::new_from_array([0x29; 32]);
+		let state_b = Pubkey::new_from_array([0x2a; 32]);
+		let manual_state = Pubkey::new_from_array([0x2b; 32]);
+		let compact_state = Pubkey::new_from_array([0x2c; 32]);
+
+		// Install two `State` accounts (prefunded so growing both fits well
+		// inside the single-tx budget), a v0 `ManualState`, and a v0
+		// `CompactState`, then pass them in reverse/mixed order.
+		for (address, value) in [(state_a, 11_u64), (state_b, 22_u64)] {
+			program
+				.install_historical_account(&HistoricalAccount::new(
+					0,
+					address,
+					program_id,
+					historical_state_data(&authority, value),
+				))
+				.expect("install historical state");
+			program
+				.fund(&address, 20_000)
+				.expect("prefund historical state");
+		}
 		program
 			.install_historical_account(&HistoricalAccount::new(
 				0,
-				state,
+				manual_state,
 				program_id,
-				historical_state_data(&authority, 7),
+				vec![2, 0, 42],
 			))
-			.expect("install historical state");
+			.expect("install v0 manual state");
+		program
+			.fund(&manual_state, 20_000)
+			.expect("prefund historical manual state");
+		program
+			.install_historical_account(&HistoricalAccount::new(
+				0,
+				compact_state,
+				program_id,
+				vec![3, 0, 4, b'L', b'o', b'g', b'z'],
+			))
+			.expect("install v0 compact state");
 
-		// `[payer, systemProgram, State, ManualState, CompactState, State]`,
-		// with the unused slots holding the placeholder, then one more.
-		let error = program
+		program
 			.send(
 				&[MIGRATE_DISCRIMINATOR],
 				vec![
 					AccountMeta::new(authority, true),
 					AccountMeta::new_readonly(system_program(), false),
-					AccountMeta::new(state, false),
-					AccountMeta::new_readonly(program_id, false),
-					AccountMeta::new_readonly(program_id, false),
-					AccountMeta::new_readonly(program_id, false),
-					AccountMeta::new_readonly(program_id, false),
+					AccountMeta::new(compact_state, false),
+					AccountMeta::new(state_b, false),
+					AccountMeta::new(manual_state, false),
+					AccountMeta::new(state_a, false),
 				],
 			)
-			.expect_err("an account past the last slot must be rejected");
+			.expect("execute self-describing multi-instance Migrate");
 
-		assert_eq!(error.operation(), "execute program instruction");
+		for (address, expected_value) in [(state_a, 11_u64), (state_b, 22_u64)] {
+			let migrated = program.account(&address).expect("read migrated state");
+			assert_eq!(migrated.data.len(), CURRENT_STATE_SIZE);
+			assert_eq!(migrated.data[1], 2);
+			assert_eq!(&migrated.data[34..42], &expected_value.to_le_bytes());
+		}
+		let manual = program
+			.account(&manual_state)
+			.expect("read migrated manual state");
+		assert_eq!(&manual.data, &[2, 2, 2, b'4', b'2']);
+		let compact = program
+			.account(&compact_state)
+			.expect("read migrated compact state");
+		assert_eq!(compact.data.len(), 9);
+		assert_eq!(&compact.data[0..2], &[3, 1]);
+
+		// A program-owned account with an unknown discriminator is rejected.
+		let unknown = Pubkey::new_from_array([0x2d; 32]);
+		program
+			.install_historical_account(&HistoricalAccount::new(
+				0,
+				unknown,
+				program_id,
+				vec![99, 0, 1, 2],
+			))
+			.expect("install unknown-discriminator account");
+		let rejection = program.send(
+			&[MIGRATE_DISCRIMINATOR],
+			vec![
+				AccountMeta::new(authority, true),
+				AccountMeta::new_readonly(system_program(), false),
+				AccountMeta::new(unknown, false),
+			],
+		);
 		assert!(
-			error.message().contains("0xfffffffe"),
-			"expected TooManyAccountKeys, got: {}",
-			error.message()
+			rejection.is_err(),
+			"unknown discriminator account must be rejected"
 		);
+
+		program.stop().expect("stop isolated program test");
+	});
+}
+
+/// The reserved instruction accepts an optional trailing `max_steps: u8` byte
+/// so multi-step ladders can advance across multiple transactions, while a
+/// zero step cap is rejected with `InvalidInstructionData`.
+#[test]
+#[ignore = "run with pina test"]
+fn reserved_migrate_advances_ladders_in_chunks_with_max_steps() {
+	pina_test::run(async {
+		let program_id = Pubkey::new_from_array(ID.to_bytes());
+		let mut program = ProgramTest::start(program_id)
+			.await
+			.expect("start isolated program test");
+		let authority = program.payer();
+		let state = Pubkey::new_from_array([0x2e; 32]);
+		let manual_state = Pubkey::new_from_array([0x2f; 32]);
+
+		program
+			.install_historical_account(&HistoricalAccount::new(
+				0,
+				state,
+				program_id,
+				historical_state_data(&authority, 99),
+			))
+			.expect("install v0 state");
+		program
+			.install_historical_account(&HistoricalAccount::new(
+				0,
+				manual_state,
+				program_id,
+				vec![2, 0, 255],
+			))
+			.expect("install v0 manual state");
+
+		// A zero step cap must fail closed without mutating any account.
+		let zero_err = program
+			.send(
+				&[MIGRATE_DISCRIMINATOR, 0],
+				vec![
+					AccountMeta::new(authority, true),
+					AccountMeta::new_readonly(system_program(), false),
+					AccountMeta::new(state, false),
+				],
+			)
+			.expect_err("max_steps = 0 must be rejected");
+		assert_eq!(zero_err.operation(), "execute program instruction");
 		assert_eq!(
-			program
-				.account(&state)
-				.expect("read stale state")
-				.data
-				.len(),
-			42,
-			"the rejected instruction must not migrate the state"
+			program.account(&state).expect("read untouched state").data[1],
+			0
 		);
+
+		// Chunk 1 (`max_steps = 1`): both accounts advance v0 -> v1 and stop.
+		program
+			.send(
+				&[MIGRATE_DISCRIMINATOR, 1],
+				vec![
+					AccountMeta::new(authority, true),
+					AccountMeta::new_readonly(system_program(), false),
+					AccountMeta::new(state, false),
+					AccountMeta::new(manual_state, false),
+				],
+			)
+			.expect("execute first max_steps = 1 chunk");
+
+		let state_v1 = program.account(&state).expect("read v1 state");
+		assert_eq!(state_v1.data.len(), 43);
+		assert_eq!(state_v1.data[1], 1);
+		let manual_v1 = program
+			.account(&manual_state)
+			.expect("read v1 manual state");
+		assert_eq!(&manual_v1.data, &[2, 1, 255, 0]);
+
+		// Chunk 2 (`max_steps = 1`): both accounts advance v1 -> v2 (current).
+		program
+			.send(
+				&[MIGRATE_DISCRIMINATOR, 1],
+				vec![
+					AccountMeta::new(authority, true),
+					AccountMeta::new_readonly(system_program(), false),
+					AccountMeta::new(state, false),
+					AccountMeta::new(manual_state, false),
+				],
+			)
+			.expect("execute second max_steps = 1 chunk");
+
+		let state_v2 = program.account(&state).expect("read v2 state");
+		assert_eq!(state_v2.data.len(), CURRENT_STATE_SIZE);
+		assert_eq!(state_v2.data[1], 2);
+		assert_eq!(&state_v2.data[34..42], &99_u64.to_le_bytes());
+		let manual_v2 = program
+			.account(&manual_state)
+			.expect("read v2 manual state");
+		assert_eq!(&manual_v2.data, &[2, 2, 3, b'2', b'5', b'5']);
 
 		program.stop().expect("stop isolated program test");
 	});
