@@ -245,11 +245,17 @@ pub trait HasMigrationVersion: HasDiscriminator {
 		let stored = Self::read_migration_version(data)?;
 		let current = Self::CURRENT_VERSION;
 
-		Ok(match stored.cmp(&current) {
-			core::cmp::Ordering::Equal => StoredVersion::Current(stored),
-			core::cmp::Ordering::Less => StoredVersion::Stale { stored, current },
-			core::cmp::Ordering::Greater => StoredVersion::Future { stored, current },
-		})
+		#[allow(
+			clippy::comparison_chain,
+			reason = "direct < / > branches avoid LLVM lowering core::cmp::Ordering into an SBF lookup table"
+		)]
+		if stored < current {
+			Ok(StoredVersion::Stale { stored, current })
+		} else if stored > current {
+			Ok(StoredVersion::Future { stored, current })
+		} else {
+			Ok(StoredVersion::Current(stored))
+		}
 	}
 
 	/// Write the generated current version into an initialized envelope.
@@ -261,9 +267,10 @@ pub trait HasMigrationVersion: HasDiscriminator {
 	/// Write one generated historical or current version into an initialized
 	/// envelope.
 	///
-	/// Account migrations use this only after the destination for that exact
-	/// adjacent version has validated. Application code should write only the
-	/// current version through [`Self::write_current_migration_version`].
+	/// Account migrations commit the destination version and immediately
+	/// validate the destination representation before proceeding or returning.
+	/// Application code should write only the current version through
+	/// [`Self::write_current_migration_version`].
 	#[inline(always)]
 	fn write_migration_version(version: Self::Version, data: &mut [u8]) -> ProgramResult {
 		let bytes = data
@@ -280,11 +287,15 @@ pub trait HasMigrationVersion: HasDiscriminator {
 	/// to avoid interpreting stale bytes as the latest layout.
 	#[inline(always)]
 	fn require_current_migration_version(data: &[u8]) -> ProgramResult {
-		match Self::inspect_migration_version(data)? {
-			StoredVersion::Current(_) => Ok(()),
-			StoredVersion::Stale { .. } => Err(PinaProgramError::MigrationRequired.into()),
-			StoredVersion::Future { .. } => Err(PinaProgramError::InvalidMigrationVersion.into()),
+		let stored = Self::read_migration_version(data)?;
+		if stored < Self::CURRENT_VERSION {
+			return Err(PinaProgramError::MigrationRequired.into());
 		}
+		if stored > Self::CURRENT_VERSION {
+			return Err(PinaProgramError::InvalidMigrationVersion.into());
+		}
+
+		Ok(())
 	}
 }
 
@@ -391,12 +402,13 @@ where
 }
 
 /// Normalize current or historical instruction bytes and invoke `handler`
-/// without allocating or zero-filling a stack migration workspace when `data`
-/// is already at the current version.
+/// without zero-filling the migration workspace when `data` is already at the
+/// current version.
 ///
-/// The stale conversion path is placed in a `#[cold]` helper so current-version
-/// instructions keep their hot path linear and avoid zero-filling a migration
-/// workspace on entry.
+/// Keeping `handler` at a single call site lets LLVM inline the handler on the
+/// hot current-version path without spilling accounts, while the `#[cold]`
+/// `#[inline(never)]` helper isolates stale-version normalization off the hot
+/// path.
 #[doc(hidden)]
 #[inline(always)]
 pub fn __with_current_instruction_data<T, R, const WORKING_SIZE: usize>(
@@ -429,6 +441,7 @@ where
 }
 
 #[cold]
+#[inline(never)]
 fn migrate_stale_instruction_array<T, const WORKING_SIZE: usize>(
 	data: &[u8],
 ) -> Result<[u8; WORKING_SIZE], ProgramError>
@@ -840,8 +853,13 @@ mod executor {
 				*funding = 0;
 			} else if working_size > self.account.data_len() {
 				// The resize is the first effect; its failure also leaves the
-				// account untouched. The tail's own size check then skips it.
+				// account untouched. Once the resize succeeds, zero-fill the
+				// newly grown tail so a manual transition never sees realloc
+				// residue even though the tail's own size check skips it.
+				let old_len = self.account.data_len();
 				self.account.resize(working_size)?;
+				let mut data = finish_after_mutation(self.account.try_borrow_mut());
+				data[old_len..].fill(0);
 			}
 
 			Ok(())
@@ -863,10 +881,13 @@ mod executor {
 			}
 			{
 				let mut data = finish_after_mutation(self.account.try_borrow_mut());
-				finish_after_mutation(T::validate_migration_destination(step.to, &data));
 				let version = finish_after_mutation(T::Version::try_from_u32(step.to));
 				finish_after_mutation(T::write_migration_version(version, &mut data));
-				finish_after_mutation(T::validate_migration_destination(step.to, &data));
+				if step.to == self.current {
+					finish_after_mutation(T::validate_current_migration(&data));
+				} else {
+					finish_after_mutation(T::validate_migration_destination(step.to, &data));
+				}
 			}
 
 			self.from = step.to;
@@ -923,14 +944,14 @@ mod executor {
 			self.ctx.complete_step_after_effect::<T>(&mut planned);
 		}
 
-		/// Validate the final representation and report the outcome.
+		/// Report the completed migration outcome.
+		///
+		/// The final `complete_step_after_effect` already committed
+		/// `T::CURRENT_VERSION` and ran `T::validate_current_migration`.
 		fn finish<T>(self) -> AccountMigrationOutcome<T::Version>
 		where
 			T: MigratableAccount,
 		{
-			let data = finish_after_mutation(self.ctx.account.try_borrow());
-			finish_after_mutation(T::validate_current_migration(&data));
-
 			AccountMigrationOutcome::Migrated {
 				from: finish_after_mutation(T::Version::try_from_u32(self.ctx.stored)),
 				to: T::CURRENT_VERSION,
@@ -1078,7 +1099,7 @@ mod executor {
 			};
 
 			let mut mutating = ladder.first_step::<T>()?;
-			while mutating.ctx.from < mutating.ctx.current {
+			for _ in 1..total_steps {
 				mutating.step::<T>();
 			}
 
@@ -3193,5 +3214,321 @@ mod tests {
 			Err(PinaProgramError::MigrationRequired.into())
 		);
 		assert_eq!(&*account.try_borrow().unwrap(), &[7, 0, 42]);
+	}
+
+	#[cfg(feature = "account-resize")]
+	#[test]
+	fn executor_zero_fills_prefunded_first_effect_resize_and_validates_once_per_step() {
+		use core::sync::atomic::AtomicUsize;
+		use core::sync::atomic::Ordering;
+
+		use pinocchio::Resize as _;
+
+		static VALIDATE_DEST_CALLS: AtomicUsize = AtomicUsize::new(0);
+		static VALIDATE_CURRENT_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+		struct ResidueCheckAccount;
+
+		impl HasDiscriminator for ResidueCheckAccount {
+			type Type = u8;
+
+			const VALUE: Self::Type = 21;
+		}
+
+		impl HasMigrationVersion for ResidueCheckAccount {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 2;
+		}
+
+		impl MigratableAccount for ResidueCheckAccount {
+			type Plan = u32;
+
+			const MAX_INLINE_STEPS: u16 = 2;
+
+			fn plan_migration(
+				data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				match data {
+					[Self::VALUE, 0, _] => AccountMigrationPlan::try_new(0, 1, 4, 1, 0),
+					[Self::VALUE, 1, _, 0] => AccountMigrationPlan::try_new(1, 2, 5, 1, 1),
+					_ => Err(ProgramError::InvalidAccountData),
+				}
+			}
+
+			fn apply_migration(_plan: Self::Plan, _destination: &mut [u8]) {
+				// Deliberately leave newly grown tail bytes untouched: both the
+				// first-effect resize (step 0 -> 1) and the subsequent resize
+				// (step 1 -> 2) must have zero-filled them.
+			}
+
+			fn validate_migration_destination(version: u32, data: &[u8]) -> ProgramResult {
+				VALIDATE_DEST_CALLS.fetch_add(1, Ordering::Relaxed);
+				match (version, data) {
+					(1, [Self::VALUE, 1, 42, 0]) | (2, [Self::VALUE, 2, 42, 0, 0]) => Ok(()),
+					_ => Err(ProgramError::InvalidAccountData),
+				}
+			}
+
+			fn validate_current_migration(data: &[u8]) -> ProgramResult {
+				VALIDATE_CURRENT_CALLS.fetch_add(1, Ordering::Relaxed);
+				Self::require_current_migration_version(data)?;
+				match data {
+					[Self::VALUE, 2, 42, 0, 0] => Ok(()),
+					_ => Err(ProgramError::InvalidAccountData),
+				}
+			}
+		}
+
+		assert_eq!(
+			ResidueCheckAccount::plan_migration(&[]),
+			Err(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			ResidueCheckAccount::validate_migration_destination(1, &[]),
+			Err(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			ResidueCheckAccount::validate_current_migration(&[21, 2, 0]),
+			Err(ProgramError::InvalidAccountData)
+		);
+
+		VALIDATE_DEST_CALLS.store(0, Ordering::Relaxed);
+		VALIDATE_CURRENT_CALLS.store(0, Ordering::Relaxed);
+
+		let owner = Address::new_from_array([9; 32]);
+		// Start with 5 non-zero bytes, shrink to 3 so bytes [3..5] hold
+		// non-zero realloc residue, then migrate from 3 -> 4 -> 5 bytes.
+		let mut stored = TestAccount::<8>::new(
+			Address::new_from_array([3; 32]),
+			owner,
+			10_000,
+			&[21, 0, 42, 0xAA, 0xBB],
+		);
+		let mut account = stored.view();
+		account.resize(3).expect("shrink to leave residue");
+
+		let outcome = MigrateAccount {
+			account: &mut account,
+			payer: None,
+			program_id: &owner,
+			max_lamports: Some(0),
+		}
+		.invoke_with_rent::<ResidueCheckAccount>(test_rent())
+		.expect("prefunded grow migration");
+
+		assert_eq!(
+			outcome,
+			AccountMigrationOutcome::Migrated {
+				from: 0,
+				to: 2,
+				steps: 2,
+			}
+		);
+		assert_eq!(&*account.try_borrow().unwrap(), &[21, 2, 42, 0, 0]);
+		// Step 0->1 calls validate_migration_destination once; step 1->2 calls
+		// validate_current_migration once (no double validation or finish re-check).
+		assert_eq!(VALIDATE_DEST_CALLS.load(Ordering::Relaxed), 1);
+		assert_eq!(VALIDATE_CURRENT_CALLS.load(Ordering::Relaxed), 1);
+	}
+
+	#[cfg(feature = "account-resize")]
+	#[test]
+	#[allow(unsafe_code)]
+	fn stale_resized_migrated_account_returns_migration_required_on_all_loaders() {
+		use crate::AccountInfoValidation as _;
+		use crate::AsAccount as _;
+		use crate::PinaAccount;
+		use crate::PinaPodFixed;
+
+		#[repr(C)]
+		#[derive(Clone, Copy)]
+		struct ResizedEnvelopedZc {
+			discriminator: [u8; 1],
+			migration_version: [u8; 1],
+			value: [u8; 8],
+			added: [u8; 4],
+		}
+
+		impl pinapod::ZcValidate for ResizedEnvelopedZc {
+			const TRIVIALLY_VALID: bool = true;
+
+			fn validate_ref(_: &Self) -> Result<(), pinapod::PinaPodError> {
+				Ok(())
+			}
+		}
+
+		// SAFETY: `ResizedEnvelopedZc` is `#[repr(C)]`, alignment 1, no padding, all bit patterns valid.
+		unsafe impl pinapod::ZcElem for ResizedEnvelopedZc {}
+
+		struct ResizedEnveloped;
+
+		impl pinapod::PinaPod for ResizedEnveloped {}
+
+		// SAFETY: `ResizedEnvelopedZc` is the complete fixed representation of `ResizedEnveloped`.
+		unsafe impl PinaPodFixed for ResizedEnveloped {
+			type Zc = ResizedEnvelopedZc;
+		}
+
+		impl HasDiscriminator for ResizedEnveloped {
+			type Type = u8;
+
+			const VALUE: Self::Type = 33;
+		}
+
+		impl HasMigrationVersion for ResizedEnveloped {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 1;
+		}
+
+		impl PinaAccount for ResizedEnveloped {
+			const HAS_HISTORICAL_MIGRATIONS: bool = true;
+
+			fn require_current_migration_envelope(data: &[u8]) -> ProgramResult {
+				<Self as HasMigrationVersion>::require_current_migration_version(data)?;
+				Ok(())
+			}
+
+			fn write_zc_discriminator(value: &mut <Self as PinaPodFixed>::Zc) {
+				value.discriminator = [Self::VALUE];
+				value.migration_version = [Self::CURRENT_VERSION];
+			}
+		}
+
+		let owner = Address::new_from_array([9; 32]);
+		// Verify current-version initialization and read succeed cleanly.
+		let mut current_bytes = [0_u8; 14];
+		<ResizedEnveloped as PinaAccount>::initialize(&mut current_bytes, |zc| {
+			zc.value = 7_u64.to_le_bytes();
+			zc.added = 3_u32.to_le_bytes();
+			Ok(())
+		})
+		.expect("initialize current version");
+		assert!(ResizedEnveloped::validate_account_data(&current_bytes).is_ok());
+		let current_ref = ResizedEnveloped::try_from_bytes(&current_bytes).expect("read current");
+		assert!(<ResizedEnvelopedZc as pinapod::ZcValidate>::validate_ref(current_ref).is_ok());
+		assert_eq!(current_ref.value, 7_u64.to_le_bytes());
+		assert_eq!(
+			ResizedEnveloped::try_from_bytes_mut(&mut current_bytes)
+				.expect("read current mut")
+				.added,
+			3_u32.to_le_bytes()
+		);
+
+		// v0 had 10 bytes (disc + version=0 + value); v1 has 14 bytes.
+		let mut stale_bytes = [33_u8, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+		assert_eq!(
+			ResizedEnveloped::validate_account_data(&stale_bytes),
+			Err(PinaProgramError::MigrationRequired.into())
+		);
+		assert_eq!(
+			ResizedEnveloped::try_from_bytes(&stale_bytes).err(),
+			Some(PinaProgramError::MigrationRequired.into())
+		);
+		assert_eq!(
+			ResizedEnveloped::try_from_bytes_mut(&mut stale_bytes).err(),
+			Some(PinaProgramError::MigrationRequired.into())
+		);
+
+		let mut stored_stale =
+			TestAccount::<16>::new(Address::new_from_array([4; 32]), owner, 1_000, &stale_bytes);
+		let mut stale_view = stored_stale.view();
+		assert_eq!(
+			stale_view.as_account::<ResizedEnveloped>(&owner).err(),
+			Some(PinaProgramError::MigrationRequired.into())
+		);
+		assert_eq!(
+			stale_view.as_account_mut::<ResizedEnveloped>(&owner).err(),
+			Some(PinaProgramError::MigrationRequired.into())
+		);
+		assert_eq!(
+			stale_view.assert_type::<ResizedEnveloped>(&owner).err(),
+			Some(PinaProgramError::MigrationRequired.into())
+		);
+		assert_eq!(
+			crate::__load_account_inlined::<ResizedEnveloped>(&stale_view, &owner).err(),
+			Some(PinaProgramError::MigrationRequired.into())
+		);
+		assert_eq!(
+			crate::__load_account_mut_inlined::<ResizedEnveloped>(&mut stale_view, &owner).err(),
+			Some(PinaProgramError::MigrationRequired.into())
+		);
+
+		// Future version at wrong size returns InvalidMigrationVersion.
+		let future_bytes = [33_u8, 2, 0, 0];
+		assert_eq!(
+			ResizedEnveloped::validate_account_data(&future_bytes),
+			Err(PinaProgramError::InvalidMigrationVersion.into())
+		);
+
+		// Current version at wrong size still returns InvalidAccountSize / InvalidAccountData.
+		let mut truncated_current = [33_u8, 1, 0, 0];
+		assert_eq!(
+			ResizedEnveloped::validate_account_data(&truncated_current),
+			Err(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			ResizedEnveloped::try_from_bytes(&truncated_current).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			ResizedEnveloped::try_from_bytes_mut(&mut truncated_current).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		let mut stored_truncated = TestAccount::<16>::new(
+			Address::new_from_array([5; 32]),
+			owner,
+			1_000,
+			&truncated_current,
+		);
+		let truncated_view = stored_truncated.view();
+		assert_eq!(
+			truncated_view.as_account::<ResizedEnveloped>(&owner).err(),
+			Some(PinaProgramError::InvalidAccountSize.into())
+		);
+
+		// Wrong discriminator at wrong size still returns InvalidAccountData / InvalidAccountSize.
+		let mut wrong_disc = [99_u8, 0, 0, 0];
+		assert_eq!(
+			ResizedEnveloped::validate_account_data(&wrong_disc),
+			Err(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			ResizedEnveloped::try_from_bytes(&wrong_disc).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			ResizedEnveloped::try_from_bytes_mut(&mut wrong_disc).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		let mut stored_wrong_disc =
+			TestAccount::<16>::new(Address::new_from_array([6; 32]), owner, 1_000, &wrong_disc);
+		let mut wrong_disc_view = stored_wrong_disc.view();
+		assert_eq!(
+			wrong_disc_view.as_account::<ResizedEnveloped>(&owner).err(),
+			Some(PinaProgramError::InvalidAccountSize.into())
+		);
+		assert_eq!(
+			wrong_disc_view
+				.as_account_mut::<ResizedEnveloped>(&owner)
+				.err(),
+			Some(PinaProgramError::InvalidAccountSize.into())
+		);
+		assert_eq!(
+			wrong_disc_view
+				.assert_type::<ResizedEnveloped>(&owner)
+				.err(),
+			Some(PinaProgramError::InvalidAccountSize.into())
+		);
+		assert_eq!(
+			crate::__load_account_inlined::<ResizedEnveloped>(&wrong_disc_view, &owner).err(),
+			Some(PinaProgramError::InvalidAccountSize.into())
+		);
+		assert_eq!(
+			crate::__load_account_mut_inlined::<ResizedEnveloped>(&mut wrong_disc_view, &owner)
+				.err(),
+			Some(PinaProgramError::InvalidAccountSize.into())
+		);
 	}
 }

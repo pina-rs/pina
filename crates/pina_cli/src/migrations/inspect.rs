@@ -124,6 +124,15 @@ pub enum InspectError {
 /// otherwise block the command forever.
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Account payload and owner returned by `getAccountInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FetchedAccount {
+	/// Raw decoded account bytes.
+	pub(crate) data: Vec<u8>,
+	/// Base58 owner program address when present in the RPC response.
+	pub(crate) owner: Option<String>,
+}
+
 /// Fetch the raw account data for `address` over JSON-RPC.
 ///
 /// Split from the pure decode logic so tests can exercise the transport
@@ -134,6 +143,14 @@ pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// discriminator and silently classifies every account as
 /// [`InspectState::UnknownContract`].
 pub fn fetch_account_data(rpc_url: &str, address: &Address) -> Result<Option<Vec<u8>>, String> {
+	fetch_account_info(rpc_url, address).map(|account| account.map(|fetched| fetched.data))
+}
+
+/// Fetch raw account data and owner for `address` over JSON-RPC.
+pub(crate) fn fetch_account_info(
+	rpc_url: &str,
+	address: &Address,
+) -> Result<Option<FetchedAccount>, String> {
 	let body = serde_json::json!({
 		"jsonrpc": "2.0",
 		"id": 1,
@@ -151,13 +168,13 @@ pub fn fetch_account_data(rpc_url: &str, address: &Address) -> Result<Option<Vec
 		.body_mut()
 		.read_to_string()
 		.map_err(|error| error.to_string())?;
-	parse_rpc_account_data(&text, address)
+	parse_rpc_account_info(&text, address)
 }
 
-/// Parse a `getAccountInfo` JSON-RPC response into raw account data.
+/// Parse a `getAccountInfo` JSON-RPC response into raw account data and owner.
 ///
 /// `Ok(None)` means the RPC answered that the account does not exist.
-fn parse_rpc_account_data(text: &str, address: &Address) -> Result<Option<Vec<u8>>, String> {
+fn parse_rpc_account_info(text: &str, address: &Address) -> Result<Option<FetchedAccount>, String> {
 	let value: serde_json::Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
 	if let Some(error) = value.get("error") {
 		return Err(error
@@ -172,6 +189,10 @@ fn parse_rpc_account_data(text: &str, address: &Address) -> Result<Option<Vec<u8
 	if account.is_null() {
 		return Ok(None);
 	}
+	let owner = account
+		.get("owner")
+		.and_then(serde_json::Value::as_str)
+		.map(str::to_owned);
 	let encoding = account
 		.get("data")
 		.and_then(|data| data.get(1))
@@ -189,7 +210,10 @@ fn parse_rpc_account_data(text: &str, address: &Address) -> Result<Option<Vec<u8
 		.decode(encoded)
 		.map_err(|error| error.to_string())?;
 	let _ = address;
-	Ok(Some(decoded))
+	Ok(Some(FetchedAccount {
+		data: decoded,
+		owner,
+	}))
 }
 
 /// Decode the discriminator and version envelope from raw account data.
@@ -316,16 +340,39 @@ pub fn build_report(
 	data: Option<Vec<u8>>,
 	manifest: &MigrationManifest,
 ) -> InspectReport {
+	build_report_with_owner(
+		address,
+		rpc_url,
+		data.map(|bytes| {
+			FetchedAccount {
+				data: bytes,
+				owner: None,
+			}
+		}),
+		None,
+		manifest,
+	)
+}
+
+/// Inspect one fetched account against the checked-in manifest while verifying
+/// that its on-chain owner matches `expected_owner` when both are known.
+pub(crate) fn build_report_with_owner(
+	address: &str,
+	rpc_url: &str,
+	account: Option<FetchedAccount>,
+	expected_owner: Option<&str>,
+	manifest: &MigrationManifest,
+) -> InspectReport {
 	let mut report = InspectReport {
 		address: address.to_owned(),
 		rpc_url: rpc_url.to_owned(),
-		exists: data.is_some(),
-		data_len: data.as_ref().map(Vec::len),
+		exists: account.is_some(),
+		data_len: account.as_ref().map(|fetched| fetched.data.len()),
 		contract: None,
 		rust_name: None,
 		stored_version: None,
 		current_version: None,
-		state: if data.is_some() {
+		state: if account.is_some() {
 			InspectState::UnknownContract
 		} else {
 			InspectState::Empty
@@ -333,10 +380,15 @@ pub fn build_report(
 		hops: Vec::new(),
 	};
 
-	let Some(data) = data else {
+	let Some(account) = account else {
 		return report;
 	};
-	if let Some((history, stored, state)) = decode_envelope(manifest, &data) {
+	if let (Some(actual_owner), Some(expected)) = (account.owner.as_deref(), expected_owner)
+		&& actual_owner != expected
+	{
+		return report;
+	}
+	if let Some((history, stored, state)) = decode_envelope(manifest, &account.data) {
 		report.contract = Some(history.identity.key());
 		report.rust_name = Some(history.rust_name.clone());
 		report.stored_version = Some(stored);
@@ -354,16 +406,29 @@ pub fn build_report(
 	report
 }
 
-/// Load the migration manifest for the project containing `start`.
-fn load_project_manifest(start: &Path) -> Result<MigrationManifest, InspectError> {
+/// Load the migration manifest and optional declared program ID for the project
+/// containing `start`.
+fn load_project_manifest(
+	start: &Path,
+) -> Result<(MigrationManifest, Option<String>), InspectError> {
 	let project = Project::discover(start)?;
 	let manifest_path = project.program_dir.join(MANIFEST_PATH);
-	super::load_manifest(&manifest_path)?.ok_or_else(|| {
+	let manifest = super::load_manifest(&manifest_path)?.ok_or_else(|| {
 		InspectError::Manifest(super::MigrationError::InvalidHistory(format!(
 			"no migration manifest at {}",
 			manifest_path.display()
 		)))
-	})
+	})?;
+	let program_id = project.library_source.parent().and_then(|src_dir| {
+		crate::parse::module_resolver::resolve_crate(src_dir, &project.library_source)
+			.ok()
+			.and_then(|files| {
+				let file_refs: Vec<&syn::File> =
+					files.iter().map(|resolved| &resolved.file).collect();
+				crate::parse::program_id::extract_unambiguous_program_id_from_files(&file_refs)
+			})
+	});
+	Ok((manifest, program_id))
 }
 
 /// Run the full inspect flow: fetch, decode, report, and classify the exit.
@@ -381,15 +446,21 @@ pub fn run_inspect(
 			reason: error.to_string(),
 		}
 	})?;
-	let manifest = load_project_manifest(project)?;
-	let data = fetch_account_data(rpc_url, &parsed_address).map_err(|reason| {
+	let (manifest, expected_owner) = load_project_manifest(project)?;
+	let account = fetch_account_info(rpc_url, &parsed_address).map_err(|reason| {
 		InspectError::Fetch {
 			address: address.to_owned(),
 			rpc_url: rpc_url.to_owned(),
 			reason,
 		}
 	})?;
-	let report = build_report(address, rpc_url, data, &manifest);
+	let report = build_report_with_owner(
+		address,
+		rpc_url,
+		account,
+		expected_owner.as_deref(),
+		&manifest,
+	);
 	let code = match report.state {
 		InspectState::Stale | InspectState::Future => 1,
 		InspectState::Current | InspectState::UnknownContract | InspectState::Empty => 0,

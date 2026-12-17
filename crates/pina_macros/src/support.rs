@@ -55,7 +55,13 @@ pub(crate) fn generate_view_helpers(
 	has_validation: bool,
 	migration: Option<&MigrationExpansion>,
 ) -> proc_macro2::TokenStream {
-	let require_current = migration.map(|_| MigrationExpansion::require_current(crate_path));
+	let has_historical_account_migrations =
+		account_boundary && migration.is_some_and(MigrationExpansion::has_historical_versions);
+	let require_current = if has_historical_account_migrations {
+		None
+	} else {
+		migration.map(|_| MigrationExpansion::require_current(crate_path))
+	};
 	// Length and discriminator failures are reported separately so a decode
 	// failure names what actually went wrong instead of collapsing both into a
 	// single generic error. The length error is contract-appropriate: accounts
@@ -71,7 +77,18 @@ pub(crate) fn generate_view_helpers(
 	// instruction and event readers byte-identical to before, because
 	// restructuring their accepted path measured compute-unit regressions
 	// across the example suites.
-	let validate_header = if account_boundary {
+	let validate_header = if has_historical_account_migrations {
+		let check_version = MigrationExpansion::require_current(crate_path);
+		quote! {
+			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+				return Err(#crate_path::__account_header_error(data.len() != Self::SIZE));
+			}
+			#check_version
+			if data.len() != Self::SIZE {
+				return Err(#crate_path::PinaProgramError::InvalidAccountSize.into());
+			}
+		}
+	} else if account_boundary {
 		quote! {
 			if data.len() != Self::SIZE
 				|| !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data)

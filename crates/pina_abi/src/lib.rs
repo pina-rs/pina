@@ -125,6 +125,22 @@ pub fn sha256_bytes(bytes: impl AsRef<[u8]>) -> String {
 	hex(&Sha256::digest(bytes.as_ref()))
 }
 
+/// SHA-256 encoded as lowercase hexadecimal after normalizing CRLF line endings
+/// to LF, matching Rust's source normalization across platforms.
+#[must_use]
+pub fn sha256_normalized_source(bytes: impl AsRef<[u8]>) -> String {
+	let bytes = bytes.as_ref();
+	let mut canonical = Vec::with_capacity(bytes.len());
+	let mut iter = bytes.iter().copied().peekable();
+	while let Some(byte) = iter.next() {
+		if byte == b'\r' && iter.peek() == Some(&b'\n') {
+			continue;
+		}
+		canonical.push(byte);
+	}
+	sha256_bytes(canonical)
+}
+
 /// Program-wide integer encoding for every migration version envelope.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -4827,5 +4843,16 @@ mod tests {
 				"current/{file} must match the 0.21 fixture"
 			);
 		}
+	}
+
+	#[test]
+	fn sha256_normalized_source_normalizes_crlf_only() {
+		let lf = b"fn migrate(data: &mut [u8]) {\n\tlet _ = data;\n}\n";
+		let crlf = b"fn migrate(data: &mut [u8]) {\r\n\tlet _ = data;\r\n}\r\n";
+		let bare_cr = b"fn migrate() {}\r";
+
+		assert_eq!(sha256_normalized_source(lf), sha256_bytes(lf));
+		assert_eq!(sha256_normalized_source(crlf), sha256_bytes(lf));
+		assert_eq!(sha256_normalized_source(bare_cr), sha256_bytes(bare_cr));
 	}
 }

@@ -156,19 +156,41 @@ fn data_len_matches(account: AccountView, len: usize) -> bool {
 
 #[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
-fn validate_fixed_account_size(account: AccountView, len: usize) -> ProgramResult {
-	if pinocchio::hint::unlikely(account.data_len() != len) {
-		log_restated_failure!(
-			"account has an invalid data length for the fixed account type",
-			"address: {}",
-			account.address().as_ref()
-		);
-		log_caller();
+fn validate_fixed_account_size_for<T: PinaAccount>(account: AccountView) -> ProgramResult {
+	if pinocchio::hint::unlikely(account.data_len() != size_of::<T::Zc>()) {
+		return if const { T::HAS_HISTORICAL_MIGRATIONS } {
+			check_stale_resized_account::<T>(account)
+		} else {
+			log_restated_failure!(
+				"account has an invalid data length for the fixed account type",
+				"address: {}",
+				account.address().as_ref()
+			);
+			log_caller();
 
-		return Err(PinaProgramError::InvalidAccountSize.into());
+			Err(PinaProgramError::InvalidAccountSize.into())
+		};
 	}
 
 	Ok(())
+}
+
+#[cold]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn check_stale_resized_account<T: PinaAccount>(account: AccountView) -> ProgramResult {
+	let data = account.try_borrow()?;
+	if T::matches_discriminator(&data) {
+		T::require_current_migration_envelope(&data)?;
+	}
+	log_restated_failure!(
+		"account has an invalid data length for the fixed account type",
+		"address: {}",
+		account.address().as_ref()
+	);
+	log_caller();
+
+	Err(PinaProgramError::InvalidAccountSize.into())
 }
 
 #[inline(always)]
@@ -223,7 +245,7 @@ fn program_matches(account: AccountView, program_id: &Address) -> bool {
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn validate_type<T: PinaAccount>(account: AccountView, program_id: &Address) -> ProgramResult {
 	validate_owner(account, program_id)?;
-	validate_fixed_account_size(account, size_of::<T::Zc>())?;
+	validate_fixed_account_size_for::<T>(account)?;
 
 	let data = account.try_borrow()?;
 
@@ -748,7 +770,7 @@ impl AsAccount for AccountView {
 		T: PinaAccount,
 	{
 		self.assert_owner(program_id)?;
-		validate_fixed_account_size(*self, size_of::<T::Zc>())?;
+		validate_fixed_account_size_for::<T>(*self)?;
 
 		Ref::try_map(self.try_borrow()?, |data| T::try_from_bytes(data))
 			.map_err(|(_guard, error)| error)
@@ -760,7 +782,7 @@ impl AsAccount for AccountView {
 		T: PinaAccount,
 	{
 		self.assert_writable()?.assert_owner(program_id)?;
-		validate_fixed_account_size(*self, size_of::<T::Zc>())?;
+		validate_fixed_account_size_for::<T>(*self)?;
 
 		RefMut::try_map(self.try_borrow_mut()?, |data| T::try_from_bytes_mut(data))
 			.map_err(|(_guard, error)| error)
@@ -778,7 +800,7 @@ pub fn __load_account_inlined<'account, T: PinaAccount>(
 	program_id: &Address,
 ) -> Result<Ref<'account, T::Zc>, ProgramError> {
 	validate_owner(*account, program_id)?;
-	validate_fixed_account_size(*account, size_of::<T::Zc>())?;
+	validate_fixed_account_size_for::<T>(*account)?;
 
 	Ref::try_map(account.try_borrow()?, |data| T::try_from_bytes(data))
 		.map_err(|(_guard, error)| error)
@@ -797,7 +819,7 @@ pub fn __load_account_mut_inlined<'account, T: PinaAccount>(
 ) -> Result<RefMut<'account, T::Zc>, ProgramError> {
 	validate_writable(*account)?;
 	validate_owner(*account, program_id)?;
-	validate_fixed_account_size(*account, size_of::<T::Zc>())?;
+	validate_fixed_account_size_for::<T>(*account)?;
 
 	RefMut::try_map(account.try_borrow_mut()?, |data| {
 		T::try_from_bytes_mut(data)

@@ -123,6 +123,14 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 		<Self as PinaAccount>::initialize(data, initialize)
 	}
 
+	/// Whether this account has at least one historical migration version
+	/// (`CURRENT_VERSION > 0`).
+	///
+	/// Defaults to `false` so unmigrated and v0-only accounts pay zero code
+	/// size or compute units for stale-version size-mismatch diagnostics.
+	#[doc(hidden)]
+	const HAS_HISTORICAL_MIGRATIONS: bool = false;
+
 	/// Reject bytes whose migration version envelope is not current.
 	///
 	/// The default accepts every representation. The `#[account]` macro
@@ -137,11 +145,7 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 
 	/// Validate the discriminator and content of `data`.
 	fn validate_account_data(data: &[u8]) -> Result<(), ProgramError> {
-		if data.len() != size_of::<Self::Zc>() || !Self::matches_discriminator(data) {
-			return Err(ProgramError::InvalidAccountData);
-		}
-
-		Self::require_current_migration_envelope(data)?;
+		validate_pina_account_header::<Self>(data)?;
 
 		#[cfg(not(feature = "validation"))]
 		{
@@ -160,13 +164,7 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 
 	/// Validate `data`, then borrow `PinaPod`'s immutable zero-copy companion.
 	fn try_from_bytes(data: &[u8]) -> Result<&Self::Zc, ProgramError> {
-		if pinocchio::hint::unlikely(
-			data.len() != size_of::<Self::Zc>() || !Self::matches_discriminator(data),
-		) {
-			return Err(ProgramError::InvalidAccountData);
-		}
-
-		Self::require_current_migration_envelope(data)?;
+		validate_pina_account_header::<Self>(data)?;
 
 		#[cfg(not(feature = "validation"))]
 		{
@@ -185,13 +183,7 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 
 	/// Validate `data`, then borrow `PinaPod`'s mutable zero-copy companion.
 	fn try_from_bytes_mut(data: &mut [u8]) -> Result<&mut Self::Zc, ProgramError> {
-		if pinocchio::hint::unlikely(
-			data.len() != size_of::<Self::Zc>() || !Self::matches_discriminator(data),
-		) {
-			return Err(ProgramError::InvalidAccountData);
-		}
-
-		Self::require_current_migration_envelope(data)?;
+		validate_pina_account_header::<Self>(data)?;
 
 		#[cfg(not(feature = "validation"))]
 		{
@@ -208,6 +200,27 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 			Ok(value)
 		}
 	}
+}
+
+#[inline(always)]
+fn validate_pina_account_header<T: PinaAccount>(data: &[u8]) -> ProgramResult {
+	if const { T::HAS_HISTORICAL_MIGRATIONS } {
+		if pinocchio::hint::unlikely(!T::matches_discriminator(data)) {
+			return Err(ProgramError::InvalidAccountData);
+		}
+		T::require_current_migration_envelope(data)?;
+		if pinocchio::hint::unlikely(data.len() != size_of::<T::Zc>()) {
+			return Err(ProgramError::InvalidAccountData);
+		}
+		return Ok(());
+	}
+
+	if pinocchio::hint::unlikely(
+		data.len() != size_of::<T::Zc>() || !T::matches_discriminator(data),
+	) {
+		return Err(ProgramError::InvalidAccountData);
+	}
+	T::require_current_migration_envelope(data)
 }
 
 /// Macro-generated zero-fill fast path for [`PinaAccount::__initialize_zeroed`].

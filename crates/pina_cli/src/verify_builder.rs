@@ -1201,6 +1201,24 @@ pub fn build_reproduce_instructions(
 		}
 	};
 
+	let (rustflags_arg, output_so_path) = match toolchain.driver {
+		VerifyDriver::CargoBuildSbf => {
+			(
+				String::new(),
+				format!("out/deploy/{}.so", build.library_name),
+			)
+		}
+		VerifyDriver::SbpfLinker => {
+			(
+				format!(" -e RUSTFLAGS=\"{REMAP_RUSTFLAGS}\""),
+				format!(
+					"out/bpfel-unknown-none/release/lib{}.so",
+					build.library_name
+				),
+			)
+		}
+	};
+
 	let steps = vec![
 		format!("git clone {repo} src && git -C src checkout --detach {rev}"),
 		format!(
@@ -1211,16 +1229,15 @@ pub fn build_reproduce_instructions(
 			"docker run --rm --platform=linux/amd64 --network=none --read-only --cap-drop=ALL \
 			 --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,size=512m -e HOME=/tmp/home \
 			 -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/target -e SOURCE_DATE_EPOCH=0 -e \
-			 CARGO_INCREMENTAL=0 -e TZ=UTC -e LC_ALL=C -e RUSTFLAGS=\"{REMAP_RUSTFLAGS}\" -v \
-			 \"$PWD/src:/work:ro\" -v \"$PWD/vendor:/vendor:ro\" -v \
-			 \"$PWD/vendor-config.toml:/vendor-config/config.toml:ro\" -v \
-			 \"$PWD/out:/target:rw\" -w /work/{} {image_ref} /bin/sh -ec 'mkdir -p /tmp/home/.cache \
+			 CARGO_INCREMENTAL=0 -e TZ=UTC -e LC_ALL=C{rustflags_arg} -v \"$PWD/src:/work:ro\" \
+			 -v \"$PWD/vendor:/vendor:ro\" -v \"$PWD/vendor-config.toml:/vendor-config/config.toml:ro\" \
+			 -v \"$PWD/out:/target:rw\" -w /work/{} {image_ref} /bin/sh -ec 'mkdir -p /tmp/home/.cache \
 			 /tmp/cargo && {{ [ ! -d /opt/solana/platform-tools ] || ln -sfn \
 			 /opt/solana/platform-tools /tmp/home/.cache/solana; }} && cp /vendor-config/config.toml \
 			 /tmp/cargo/config.toml && exec {compile_cmd}'",
 			build.workspace_path
 		),
-		format!("sha256sum out/deploy/{}.so", build.library_name),
+		format!("sha256sum {output_so_path}"),
 	];
 
 	ReproduceInstructions {
@@ -1596,6 +1613,8 @@ mod tests {
 		assert!(sbf_repro.steps[2].contains("cargo-build-sbf"));
 		assert!(sbf_repro.steps[2].contains("--manifest-path /work/Cargo.toml"));
 		assert!(sbf_repro.steps[2].contains("--no-default-features"));
+		assert!(!sbf_repro.steps[2].contains("RUSTFLAGS="));
+		assert_eq!(sbf_repro.steps[3], "sha256sum out/deploy/demo.so");
 
 		let linker_repro = build_reproduce_instructions(
 			&source_info,
@@ -1613,6 +1632,11 @@ mod tests {
 		assert!(linker_repro.steps[1].contains("src/ws/Cargo.toml"));
 		assert!(linker_repro.steps[2].contains("--manifest-path /work/ws/prog/Cargo.toml"));
 		assert!(linker_repro.steps[2].contains("bpfel-unknown-none"));
+		assert!(linker_repro.steps[2].contains("RUSTFLAGS="));
+		assert_eq!(
+			linker_repro.steps[3],
+			"sha256sum out/bpfel-unknown-none/release/libdemo.so"
+		);
 	}
 
 	#[test]

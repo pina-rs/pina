@@ -59,6 +59,17 @@ pub fn find_discriminator_collisions(ir: &ProgramIr) -> Vec<DiscriminatorCollisi
 	collisions
 }
 
+/// Return whether two little-endian discriminators share a byte prefix on the
+/// wire (either exact match at the same width, or the narrower discriminator's
+/// bytes equal the leading bytes of the wider discriminator).
+fn discriminators_collide(val_a: u64, repr_a: usize, val_b: u64, repr_b: usize) -> bool {
+	let min_width = repr_a.min(repr_b);
+	if min_width == 0 || min_width > 8 {
+		return false;
+	}
+	val_a.to_le_bytes()[..min_width] == val_b.to_le_bytes()[..min_width]
+}
+
 /// Generic O(n²) collision check within a single kind.
 fn check_collisions_within<T>(
 	kind: &'static str,
@@ -70,13 +81,16 @@ fn check_collisions_within<T>(
 		let (name_a, val_a, repr_a) = extract(item_a);
 		for item_b in &items[(i + 1)..] {
 			let (name_b, val_b, repr_b) = extract(item_b);
-			if val_a == val_b && repr_a == repr_b {
+			if discriminators_collide(val_a, repr_a, val_b, repr_b) {
+				let min_width = repr_a.min(repr_b);
+				let mut prefix = [0_u8; 8];
+				prefix[..min_width].copy_from_slice(&val_a.to_le_bytes()[..min_width]);
 				collisions.push(DiscriminatorCollision {
 					kind,
 					name_a: name_a.to_owned(),
 					name_b: name_b.to_owned(),
-					discriminator_value: val_a,
-					repr_size: repr_a,
+					discriminator_value: u64::from_le_bytes(prefix),
+					repr_size: min_width,
 				});
 			}
 		}
@@ -279,16 +293,51 @@ mod tests {
 	}
 
 	#[test]
-	fn different_repr_size_no_collision() {
-		// Same numeric value but different repr sizes should NOT collide.
-		let ir = make_program(
+	fn mixed_width_prefix_collisions_are_detected() {
+		// u8(1) = [0x01] is a byte prefix of u16(1) = [0x01, 0x00], so an
+		// account with u16(1) passes the u8(1) discriminator check.
+		let colliding = make_program(
 			vec![
-				make_account_with_repr("A", 1, 1), // u8 discriminator
-				make_account_with_repr("B", 1, 2), // u16 discriminator
+				make_account_with_repr("A", 1, 1),
+				make_account_with_repr("B", 1, 2),
 			],
 			vec![],
 		);
-		assert!(find_discriminator_collisions(&ir).is_empty());
+		let collisions = find_discriminator_collisions(&colliding);
+		assert_eq!(collisions.len(), 1);
+		assert_eq!(collisions[0].name_a, "A");
+		assert_eq!(collisions[0].name_b, "B");
+		assert_eq!(collisions[0].discriminator_value, 1);
+		assert_eq!(collisions[0].repr_size, 1);
+
+		// Wider-first with non-zero upper byte (`u16(0x0201)` = [0x01, 0x02]
+		// vs `u8(1)` = [0x01]) still reports the shared 1-byte prefix `1`.
+		let wider_first = make_program(
+			vec![
+				make_account_with_repr("Wide", 0x0201, 2),
+				make_account_with_repr("Narrow", 1, 1),
+			],
+			vec![],
+		);
+		let wider_collisions = find_discriminator_collisions(&wider_first);
+		assert_eq!(wider_collisions.len(), 1);
+		assert_eq!(wider_collisions[0].discriminator_value, 1);
+		assert_eq!(wider_collisions[0].repr_size, 1);
+
+		// u8(1) = [0x01] is NOT a prefix of u16(2) = [0x02, 0x00].
+		let disjoint = make_program(
+			vec![
+				make_account_with_repr("A", 1, 1),
+				make_account_with_repr("B", 2, 2),
+			],
+			vec![],
+		);
+		assert!(find_discriminator_collisions(&disjoint).is_empty());
+
+		// Width 8 is valid; out-of-bounds widths (0 or >8) do not panic or report spurious matches.
+		assert!(discriminators_collide(1, 8, 1, 8));
+		assert!(!discriminators_collide(1, 0, 1, 1));
+		assert!(!discriminators_collide(1, 9, 1, 9));
 	}
 
 	#[test]

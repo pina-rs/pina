@@ -70,6 +70,22 @@ struct Route {
 	accounts: Path,
 	/// Trailing segment of `accounts`, used in diagnostics and capacity tests.
 	accounts_name: Ident,
+	/// Concrete discriminant value when the variant uses an integer literal.
+	discriminant_value: Option<u64>,
+}
+
+/// Extract a concrete `u64` literal value from a variant discriminant when it
+/// is written as a plain (or parenthesized/grouped) integer literal.
+fn literal_discriminant_value(expr: &Expr) -> Option<u64> {
+	match expr {
+		Expr::Lit(syn::ExprLit {
+			lit: syn::Lit::Int(lit),
+			..
+		}) => lit.base10_parse::<u64>().ok(),
+		Expr::Paren(paren) => literal_discriminant_value(&paren.expr),
+		Expr::Group(group) => literal_discriminant_value(&group.expr),
+		_ => None,
+	}
 }
 
 /// Resolve the routed variants, or report the first unusable one.
@@ -81,6 +97,10 @@ fn resolve_routes(item_enum: &ItemEnum) -> syn::Result<Vec<Route>> {
 
 	for variant in &item_enum.variants {
 		let variant_name = variant.ident.clone();
+		let discriminant_value = variant
+			.discriminant
+			.as_ref()
+			.and_then(|(_, expr)| literal_discriminant_value(expr));
 		let mut declared_accounts = None;
 
 		for attribute in &variant.attrs {
@@ -143,6 +163,7 @@ fn resolve_routes(item_enum: &ItemEnum) -> syn::Result<Vec<Route>> {
 			variant: variant_name,
 			accounts,
 			accounts_name,
+			discriminant_value,
 		});
 	}
 
@@ -160,8 +181,9 @@ fn resolve_routes(item_enum: &ItemEnum) -> syn::Result<Vec<Route>> {
 ///
 /// A variant whose instruction the manifest records with a version envelope
 /// is routed through that instruction's `process_versioned`, which normalizes
-/// a historical payload first. The discriminator comparison is a constant, so
-/// only the matching route survives compilation.
+/// a historical payload first. Literal discriminants match directly at macro
+/// expansion time so unrelated routes never instantiate another instruction's
+/// `process_versioned`.
 fn dispatch_arm(
 	crate_path: &Path,
 	enum_name: &Ident,
@@ -171,7 +193,7 @@ fn dispatch_arm(
 	let Route {
 		variant, accounts, ..
 	} = route;
-	let versioned = versioned_returns(enum_name, route, enveloped);
+	let invoke = invoke_process(crate_path, enum_name, route, enveloped);
 
 	quote_spanned! {variant.span()=>
 		#enum_name::#variant => {
@@ -182,42 +204,81 @@ fn dispatch_arm(
 				&mut [#crate_path::AccountView],
 			)>>::try_from((program_id, accounts))?;
 
-			#(#versioned)*
-			<#accounts as #crate_path::ProcessAccountInfos>::process(__pina_accounts, data)
+			#invoke
 		}
 	}
 }
 
-/// The early returns that route an enveloped instruction through its
-/// `process_versioned`, for `process_instruction` (returning `ProgramResult`).
-fn versioned_returns<'a>(
-	enum_name: &'a Ident,
-	route: &'a Route,
-	enveloped: &'a [(u64, Ident)],
-) -> impl Iterator<Item = proc_macro2::TokenStream> + 'a {
-	let variant = &route.variant;
+/// Emit the `process` or `process_versioned` tail for `process_instruction`.
+fn invoke_process(
+	crate_path: &Path,
+	enum_name: &Ident,
+	route: &Route,
+	enveloped: &[(u64, Ident)],
+) -> proc_macro2::TokenStream {
+	let Route {
+		variant,
+		accounts,
+		discriminant_value,
+		..
+	} = route;
 
-	enveloped.iter().map(move |(value, instruction)| {
+	if let Some(disc_val) = discriminant_value {
+		if let Some((_, instruction)) = enveloped.iter().find(|(value, _)| *value == *disc_val) {
+			return quote_spanned! {variant.span()=>
+				#instruction::process_versioned(__pina_accounts, data)
+			};
+		}
+		return quote_spanned! {variant.span()=>
+			<#accounts as #crate_path::ProcessAccountInfos>::process(__pina_accounts, data)
+		};
+	}
+
+	let checks = enveloped.iter().map(|(value, instruction)| {
 		let value = Literal::u64_unsuffixed(*value);
 		quote_spanned! {variant.span()=>
 			if #enum_name::#variant as u64 == #value {
 				return #instruction::process_versioned(__pina_accounts, data);
 			}
 		}
-	})
+	});
+	quote_spanned! {variant.span()=>
+		#(#checks)*
+		<#accounts as #crate_path::ProcessAccountInfos>::process(__pina_accounts, data)
+	}
 }
 
-/// The early returns that route an enveloped instruction through its
-/// `process_versioned`, for `__dispatch` (returning `u64`).
-fn versioned_dispatch_returns<'a>(
-	crate_path: &'a Path,
-	enum_name: &'a Ident,
-	route: &'a Route,
-	enveloped: &'a [(u64, Ident)],
-) -> impl Iterator<Item = proc_macro2::TokenStream> + 'a {
-	let variant = &route.variant;
+/// Emit the `process` or `process_versioned` tail for `__dispatch` (returning
+/// `u64`).
+fn invoke_dispatch_process(
+	crate_path: &Path,
+	enum_name: &Ident,
+	route: &Route,
+	enveloped: &[(u64, Ident)],
+) -> proc_macro2::TokenStream {
+	let Route {
+		variant,
+		accounts,
+		discriminant_value,
+		..
+	} = route;
 
-	enveloped.iter().map(move |(value, instruction)| {
+	if let Some(disc_val) = discriminant_value {
+		if let Some((_, instruction)) = enveloped.iter().find(|(value, _)| *value == *disc_val) {
+			return quote_spanned! {variant.span()=>
+				#crate_path::__result_to_u64::<SHARED_ERROR>(
+					#instruction::process_versioned(__pina_accounts, data),
+				)
+			};
+		}
+		return quote_spanned! {variant.span()=>
+			#crate_path::__result_to_u64::<SHARED_ERROR>(
+				<#accounts as #crate_path::ProcessAccountInfos>::process(__pina_accounts, data),
+			)
+		};
+	}
+
+	let checks = enveloped.iter().map(|(value, instruction)| {
 		let value = Literal::u64_unsuffixed(*value);
 		quote_spanned! {variant.span()=>
 			if #enum_name::#variant as u64 == #value {
@@ -226,7 +287,13 @@ fn versioned_dispatch_returns<'a>(
 				);
 			}
 		}
-	})
+	});
+	quote_spanned! {variant.span()=>
+		#(#checks)*
+		#crate_path::__result_to_u64::<SHARED_ERROR>(
+			<#accounts as #crate_path::ProcessAccountInfos>::process(__pina_accounts, data),
+		)
+	}
 }
 
 /// Everything the entrypoint expansion emits besides the enum itself.
@@ -310,7 +377,7 @@ pub(crate) fn expand_with_envelope_gate(
 			let Route {
 				variant, accounts, ..
 			} = route;
-			let versioned = versioned_returns(&enum_name, route, &enveloped);
+			let invoke = invoke_process(crate_path, &enum_name, route, &enveloped);
 			quote_spanned! {variant.span()=>
 				#const_ident => {
 					let __pina_accounts = <#accounts as ::core::convert::TryFrom<(
@@ -318,8 +385,7 @@ pub(crate) fn expand_with_envelope_gate(
 						&mut [#crate_path::AccountView],
 					)>>::try_from((program_id, accounts))?;
 
-					#(#versioned)*
-					<#accounts as #crate_path::ProcessAccountInfos>::process(__pina_accounts, data)
+					#invoke
 				}
 			}
 		}
@@ -329,7 +395,7 @@ pub(crate) fn expand_with_envelope_gate(
 		let Route {
 			variant, accounts, ..
 		} = route;
-		let versioned = versioned_dispatch_returns(crate_path, &enum_name, route, &enveloped);
+		let invoke = invoke_dispatch_process(crate_path, &enum_name, route, &enveloped);
 		let prechecked_gate = if direct {
 			quote!(MODE == #crate_path::ROUTE_EXACT)
 		} else {
@@ -499,10 +565,7 @@ pub(crate) fn expand_with_envelope_gate(
 
 			#parse_accounts_block
 
-			#(#versioned)*
-			#crate_path::__result_to_u64::<SHARED_ERROR>(
-				<#accounts as #crate_path::ProcessAccountInfos>::process(__pina_accounts, data),
-			)
+			#invoke
 		}
 	};
 
@@ -1215,17 +1278,75 @@ mod tests {
 	/// normalized through `process_versioned`; every other route is unchanged.
 	#[test]
 	fn enveloped_instructions_dispatch_through_their_versioned_process() {
-		let route = Route {
-			variant: syn::parse_quote!(Update),
-			accounts: syn::parse_quote!(UpdateAccounts),
-			accounts_name: syn::parse_quote!(UpdateAccounts),
-		};
 		let crate_path: Path = syn::parse_quote!(::pina);
 		let enum_name: Ident = syn::parse_quote!(MigrationInstruction);
 		let enveloped = [(0, syn::parse_quote!(UpdateInstruction))];
 
+		// Literal discriminant matching an enveloped instruction emits a direct
+		// call without referencing any unrelated `process_versioned` or dead
+		// `process` fallthrough.
+		let literal_enveloped = Route {
+			variant: syn::parse_quote!(Update),
+			accounts: syn::parse_quote!(UpdateAccounts),
+			accounts_name: syn::parse_quote!(UpdateAccounts),
+			discriminant_value: Some(0),
+		};
+		let direct = squeezed(
+			&dispatch_arm(&crate_path, &enum_name, &literal_enveloped, &enveloped).to_string(),
+		);
+		assert!(
+			direct.contains("UpdateInstruction::process_versioned(__pina_accounts,data)"),
+			"direct: {direct}"
+		);
+		assert!(
+			!direct.contains("ProcessAccountInfos>::process"),
+			"direct must not emit unreachable fallback: {direct}"
+		);
+		let direct_dispatch = squeezed(
+			&invoke_dispatch_process(&crate_path, &enum_name, &literal_enveloped, &enveloped)
+				.to_string(),
+		);
+		assert!(
+			direct_dispatch.contains(
+				"::pina::__result_to_u64::<SHARED_ERROR>(UpdateInstruction::process_versioned(__pina_accounts,data),)"
+			),
+			"direct_dispatch: {direct_dispatch}"
+		);
+
+		// Literal discriminant for a non-enveloped route emits zero
+		// `process_versioned` calls, avoiding O(R * E) monomorphization.
+		let literal_plain = Route {
+			variant: syn::parse_quote!(Other),
+			accounts: syn::parse_quote!(OtherAccounts),
+			accounts_name: syn::parse_quote!(OtherAccounts),
+			discriminant_value: Some(1),
+		};
+		let plain_arm = squeezed(
+			&dispatch_arm(&crate_path, &enum_name, &literal_plain, &enveloped).to_string(),
+		);
+		assert!(
+			!plain_arm.contains("process_versioned"),
+			"non-enveloped literal route must not reference process_versioned: {plain_arm}"
+		);
+		assert!(plain_arm.contains("ProcessAccountInfos>::process(__pina_accounts,data)"));
+		let plain_dispatch = squeezed(
+			&invoke_dispatch_process(&crate_path, &enum_name, &literal_plain, &enveloped)
+				.to_string(),
+		);
+		assert!(
+			!plain_dispatch.contains("process_versioned"),
+			"non-enveloped literal dispatch must not reference process_versioned: {plain_dispatch}"
+		);
+
+		// Non-literal const discriminant falls back to constant-folded guards.
+		let non_literal = Route {
+			variant: syn::parse_quote!(Update),
+			accounts: syn::parse_quote!(UpdateAccounts),
+			accounts_name: syn::parse_quote!(UpdateAccounts),
+			discriminant_value: None,
+		};
 		let routed =
-			squeezed(&dispatch_arm(&crate_path, &enum_name, &route, &enveloped).to_string());
+			squeezed(&dispatch_arm(&crate_path, &enum_name, &non_literal, &enveloped).to_string());
 		assert!(
 			routed.contains("ifMigrationInstruction::Updateasu64==0{"),
 			"routed: {routed}"
@@ -1234,16 +1355,10 @@ mod tests {
 			routed.contains("returnUpdateInstruction::process_versioned(__pina_accounts,data);"),
 			"routed: {routed}"
 		);
-		// The ordinary process remains the fallthrough for other variants.
 		assert!(routed.contains("ProcessAccountInfos>::process(__pina_accounts,data)"));
 
-		let plain = squeezed(&dispatch_arm(&crate_path, &enum_name, &route, &[]).to_string());
-		assert!(!plain.contains("process_versioned"), "plain: {plain}");
-
 		let dispatch_versioned = squeezed(
-			&versioned_dispatch_returns(&crate_path, &enum_name, &route, &enveloped)
-				.map(|ts| ts.to_string())
-				.collect::<String>(),
+			&invoke_dispatch_process(&crate_path, &enum_name, &non_literal, &enveloped).to_string(),
 		);
 		assert!(
 			dispatch_versioned.contains("ifMigrationInstruction::Updateasu64==0{"),
@@ -1254,6 +1369,20 @@ mod tests {
 				"return::pina::__result_to_u64::<SHARED_ERROR>(UpdateInstruction::process_versioned(__pina_accounts,data),);"
 			),
 			"dispatch_versioned: {dispatch_versioned}"
+		);
+
+		// Literal discriminant parser handles literals, parens, groups, and rejects paths.
+		assert_eq!(literal_discriminant_value(&syn::parse_quote!(42)), Some(42));
+		assert_eq!(literal_discriminant_value(&syn::parse_quote!((7))), Some(7));
+		let grouped = Expr::Group(syn::ExprGroup {
+			attrs: Vec::new(),
+			group_token: syn::token::Group::default(),
+			expr: Box::new(syn::parse_quote!(9)),
+		});
+		assert_eq!(literal_discriminant_value(&grouped), Some(9));
+		assert_eq!(
+			literal_discriminant_value(&syn::parse_quote!(CONST_ID)),
+			None
 		);
 	}
 
@@ -1862,6 +1991,22 @@ mod tests {
 		let disabled =
 			CapacityTestArg::from_bool(false).unwrap_or_else(|error| panic!("bool: {error}"));
 		assert!(!disabled.is_enabled());
+	}
+
+	#[test]
+	fn literal_discriminant_value_handles_literals_parens_groups_and_paths() {
+		assert_eq!(literal_discriminant_value(&syn::parse_quote!(7)), Some(7));
+		assert_eq!(literal_discriminant_value(&syn::parse_quote!((9))), Some(9));
+		let grouped = Expr::Group(syn::ExprGroup {
+			attrs: Vec::new(),
+			group_token: syn::token::Group::default(),
+			expr: Box::new(syn::parse_quote!(11)),
+		});
+		assert_eq!(literal_discriminant_value(&grouped), Some(11));
+		assert_eq!(
+			literal_discriminant_value(&syn::parse_quote!(CONST_ID)),
+			None
+		);
 	}
 
 	fn ladder_of(name: &str) -> Path {

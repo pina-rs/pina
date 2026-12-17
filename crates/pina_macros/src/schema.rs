@@ -51,27 +51,102 @@ pub(crate) fn resolve_capacities(item: &mut ItemStruct) -> proc_macro2::TokenStr
 /// "../../src/lib.rs"]`), so its macros expand with the harness's manifest
 /// directory; scanning only that one would miss every constant the program
 /// declares.
-fn capacity_consts() -> &'static SchemaConsts {
-	use std::sync::OnceLock;
+///
+/// The cache is keyed by source directories and a metadata fingerprint of their
+/// `.rs` files so long-lived proc-macro servers (such as `rust-analyzer`) see
+/// edits immediately while single-shot `rustc` runs still scan disk once.
+fn capacity_consts() -> std::sync::Arc<SchemaConsts> {
+	let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").ok();
+	let program_dir = crate::migration::discover_program_dir().map(|(dir, _)| dir);
+	let dirs = collect_capacity_const_dirs(manifest_dir.as_deref(), program_dir.as_deref());
+	capacity_consts_for_dirs(dirs)
+}
 
-	static CONSTS: OnceLock<SchemaConsts> = OnceLock::new();
+fn collect_capacity_const_dirs(
+	manifest_dir: Option<&str>,
+	program_dir: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+	let Some(manifest_dir) = manifest_dir else {
+		return Vec::new();
+	};
+	let manifest_src = std::path::PathBuf::from(manifest_dir).join("src");
+	let mut dirs = vec![manifest_src.clone()];
+	if let Some(program_dir) = program_dir {
+		let program_src = program_dir.join("src");
+		if program_src != manifest_src {
+			dirs.push(program_src);
+		}
+	}
+	dirs
+}
 
-	CONSTS.get_or_init(|| {
-		let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") else {
-			return SchemaConsts::empty();
-		};
-		let manifest_dir = std::path::PathBuf::from(manifest_dir);
+fn capacity_consts_for_dirs(dirs: Vec<std::path::PathBuf>) -> std::sync::Arc<SchemaConsts> {
+	use std::collections::BTreeMap;
+	use std::path::PathBuf;
+	use std::sync::Arc;
+	use std::sync::Mutex;
+	use std::time::SystemTime;
 
-		let mut table = SchemaConsts::from_source_dir(&manifest_dir.join("src"));
-		if let Some((program_dir, _)) = crate::migration::discover_program_dir() {
-			let program_src = program_dir.join("src");
-			if program_src != manifest_dir.join("src") {
-				table.extend(SchemaConsts::from_source_dir(&program_src));
+	if dirs.is_empty() {
+		return Arc::new(SchemaConsts::empty());
+	}
+
+	type Fingerprint = Vec<(PathBuf, u64, Option<SystemTime>)>;
+
+	struct CachedConsts {
+		files: Fingerprint,
+		consts: Arc<SchemaConsts>,
+	}
+
+	fn fingerprint_dirs(dirs: &[PathBuf]) -> Fingerprint {
+		let mut files = Vec::new();
+		let mut pending: Vec<PathBuf> = dirs.to_vec();
+		while let Some(dir) = pending.pop() {
+			let Ok(entries) = std::fs::read_dir(&dir) else {
+				continue;
+			};
+			for entry in entries.flatten() {
+				let path = entry.path();
+				if path.is_dir() {
+					pending.push(path);
+				} else if path.extension().is_some_and(|ext| ext == "rs") {
+					let meta = entry.metadata().ok();
+					let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+					let modified = meta.and_then(|m| m.modified().ok());
+					files.push((path, len, modified));
+				}
 			}
 		}
+		files.sort_by(|a, b| a.0.cmp(&b.0));
+		files
+	}
 
-		table
-	})
+	static CACHE: Mutex<BTreeMap<Vec<PathBuf>, CachedConsts>> = Mutex::new(BTreeMap::new());
+
+	let files = fingerprint_dirs(&dirs);
+
+	let mut guard = CACHE
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
+	if let Some(cached) = guard.get(&dirs)
+		&& cached.files == files
+	{
+		return Arc::clone(&cached.consts);
+	}
+
+	let mut table = SchemaConsts::from_source_dir(&dirs[0]);
+	for extra_dir in &dirs[1..] {
+		table.extend(SchemaConsts::from_source_dir(extra_dir));
+	}
+	let consts = Arc::new(table);
+	guard.insert(
+		dirs,
+		CachedConsts {
+			files,
+			consts: Arc::clone(&consts),
+		},
+	);
+	consts
 }
 
 /// Validate a schema and emit compile-time type and layout proofs.
@@ -1445,5 +1520,51 @@ mod tests {
 			expanded.contains("FixedU64 < U16 >"),
 			"source-type proof missing: {expanded}"
 		);
+	}
+
+	#[test]
+	fn capacity_consts_cache_reuses_and_invalidates_on_source_edit() {
+		assert!(super::collect_capacity_const_dirs(None, None).is_empty());
+		assert!(
+			super::capacity_consts_for_dirs(Vec::new())
+				.resolve_path(&syn::parse_quote!(CAP))
+				.is_none()
+		);
+
+		let dir =
+			std::env::temp_dir().join(format!("pina-macros-schema-cache-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let nested = dir.join("nested");
+		std::fs::create_dir_all(&nested).expect("mkdir");
+		let file = nested.join("limits.rs");
+		std::fs::write(&file, "pub const CAP: usize = 4;").expect("write v1");
+		std::fs::write(dir.join("notes.txt"), "ignored").expect("write non-rs");
+
+		let dir_str = dir.to_string_lossy();
+		assert_eq!(
+			super::collect_capacity_const_dirs(Some(&dir_str), Some(&dir)),
+			vec![dir.join("src")]
+		);
+		let other = dir.join("program");
+		assert_eq!(
+			super::collect_capacity_const_dirs(Some(&dir_str), Some(&other)),
+			vec![dir.join("src"), other.join("src")]
+		);
+
+		let extra = dir.join("extra_absent");
+		let first = super::capacity_consts_for_dirs(vec![dir.clone(), extra.clone()]);
+		assert_eq!(first.resolve_path(&syn::parse_quote!(CAP)), Some(4));
+
+		// Second lookup with unchanged files returns the exact cached Arc.
+		let second = super::capacity_consts_for_dirs(vec![dir.clone(), extra.clone()]);
+		assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+		// Modifying the file invalidates the cache immediately.
+		std::fs::write(&file, "pub const CAP: usize = 16; // updated").expect("write v2");
+		let third = super::capacity_consts_for_dirs(vec![dir.clone(), extra]);
+		assert!(!std::sync::Arc::ptr_eq(&first, &third));
+		assert_eq!(third.resolve_path(&syn::parse_quote!(CAP)), Some(16));
+
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

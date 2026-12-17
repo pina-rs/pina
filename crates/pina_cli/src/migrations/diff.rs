@@ -141,7 +141,9 @@ pub(super) fn resolve_field_changes(
 		// exactly. `--manual` is the escape hatch that makes a differing type
 		// legal: the developer writes the conversion, so the width and meaning
 		// of the destination are theirs to decide.
-		if from_type != to_type && !manual.contains(to.as_str()) {
+		if pina_abi::wire_type(from_type) != pina_abi::wire_type(to_type)
+			&& !manual.contains(to.as_str())
+		{
 			return Err(MigrationError::InvalidHistory(format!(
 				"contract `{contract}`: `--rename {from}:{to}` changes the field type \
 				 (`{from_type}` to `{to_type}`); add `--manual {to}` to write that conversion by \

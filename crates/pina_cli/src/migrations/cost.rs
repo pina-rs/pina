@@ -279,10 +279,71 @@ pub(crate) fn load_profile_source(
 	}
 }
 
+/// Account-slot resolution hints extracted from the parsed program IR.
+///
+/// Maps declarative `type = Account` constraints and PDA identities to their
+/// checked-in account contract Rust struct names so slots named differently
+/// from their account type (for example `source_vault` holding `VaultState`)
+/// still link to the right migration ladder.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SlotAccountMap {
+	/// `(instruction_rust_name, slot_name) -> account_rust_name`
+	pub(crate) slot_to_account: BTreeMap<(String, String), String>,
+	/// `pda_name -> account_rust_name`
+	pub(crate) pda_to_account: BTreeMap<String, String>,
+}
+
+impl SlotAccountMap {
+	/// Extract slot-to-account bindings from a parsed [`crate::ir::ProgramIr`]
+	/// and its source files.
+	pub(crate) fn from_program_and_sources(
+		program: &crate::ir::ProgramIr,
+		files: &[&syn::File],
+	) -> Self {
+		let mut pda_to_account = BTreeMap::new();
+		for account in &program.accounts {
+			if let Some(pda_name) = &account.pda_name {
+				pda_to_account.insert(pda_name.clone(), account.name.clone());
+			}
+		}
+
+		let mut slot_to_account = crate::parse::extract_inferred_slot_accounts(files);
+		for instruction in &program.instructions {
+			for account in &instruction.accounts {
+				if let Some(account_name) = account
+					.pda_name
+					.as_deref()
+					.and_then(|pda| pda_to_account.get(pda).cloned())
+				{
+					slot_to_account
+						.entry((instruction.rust_name.clone(), account.name.clone()))
+						.or_insert(account_name);
+				}
+			}
+		}
+
+		Self {
+			slot_to_account,
+			pda_to_account,
+		}
+	}
+}
+
 /// Build the preview from a manifest and, when available, a static profile.
+#[cfg(test)]
 pub(crate) fn build_cost_preview(
 	manifest: Option<&MigrationManifest>,
 	source: &ProfileSource,
+) -> MigrationCostPreview {
+	build_cost_preview_with_slots(manifest, source, None)
+}
+
+/// Build the preview from a manifest, optional static profile, and optional
+/// IR-derived account slot mapping.
+pub(crate) fn build_cost_preview_with_slots(
+	manifest: Option<&MigrationManifest>,
+	source: &ProfileSource,
+	slot_map: Option<&SlotAccountMap>,
 ) -> MigrationCostPreview {
 	let mut preview = MigrationCostPreview {
 		rent_lamports_per_byte: RENT_EXEMPT_LAMPORTS_PER_BYTE,
@@ -311,6 +372,11 @@ pub(crate) fn build_cost_preview(
 			.push(account_cost_preview(history, manifest.version_type, source));
 	}
 
+	let accounts_by_name = preview
+		.contracts
+		.iter()
+		.map(|contract| (contract.rust_name.as_str(), contract))
+		.collect::<BTreeMap<_, _>>();
 	let accounts_by_slot = preview
 		.contracts
 		.iter()
@@ -335,13 +401,32 @@ pub(crate) fn build_cost_preview(
 					.accounts
 					.iter()
 					.filter(|account| account.writable && !account.signer)
-					.map(|account| (account.name.to_snake_case(), account.name.clone())),
+					.map(|account| {
+						(
+							account.name.to_snake_case(),
+							(account.name.clone(), account.pda.clone()),
+						)
+					}),
 			);
 		}
 		let mut notes = Vec::new();
 		let mut ladders = Vec::new();
-		for (slot, name) in candidates {
-			let Some(contract) = accounts_by_slot.get(&slot) else {
+		for (slot, (name, pda)) in candidates {
+			let contract = slot_map
+				.and_then(|map| {
+					map.slot_to_account
+						.get(&(history.rust_name.clone(), name.clone()))
+						.and_then(|account_name| accounts_by_name.get(account_name.as_str()))
+				})
+				.or_else(|| {
+					let pda = pda.as_deref()?;
+					slot_map
+						.and_then(|map| map.pda_to_account.get(pda))
+						.and_then(|account_name| accounts_by_name.get(account_name.as_str()))
+						.or_else(|| accounts_by_slot.get(&pda.to_snake_case()))
+				})
+				.or_else(|| accounts_by_slot.get(&slot));
+			let Some(contract) = contract else {
 				notes.push(format!(
 					"cannot link writable slot `{name}` to a checked-in account contract, so its \
 					 ladder cost is not included"

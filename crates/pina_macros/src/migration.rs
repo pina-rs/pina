@@ -78,6 +78,10 @@ impl MigrationExpansion {
 		})
 	}
 
+	pub(crate) fn has_historical_versions(&self) -> bool {
+		self.current_version > 0
+	}
+
 	pub(crate) fn version_bytes(&self) -> usize {
 		self.version_type.bytes()
 	}
@@ -1170,9 +1174,13 @@ impl InstructionEnvelopeGate {
 							.ok_or(#crate_path::ProgramError::InvalidInstructionData)?;
 						let mut stored = [0_u8; #version_bytes];
 						stored.copy_from_slice(encoded);
-						if #version_type::from_le_bytes(stored) > current {
+						let stored = #version_type::from_le_bytes(stored);
+						if stored > current {
 							return Err(#crate_path::PinaProgramError::InvalidMigrationVersion
 								.into());
+						}
+						if stored == current && bytes.len() != #header_end {
+							return Err(#crate_path::ProgramError::InvalidInstructionData);
 						}
 					}
 					Self::try_from(value)
@@ -1425,12 +1433,6 @@ fn read_manifest_at(
 			format!("invalid migration manifest {}: {error}", path.display()),
 		)
 	})?;
-	manifest.validate().map_err(|error| {
-		syn::Error::new_spanned(
-			item,
-			format!("invalid migration manifest {}: {error}", path.display()),
-		)
-	})?;
 	Ok(Some(manifest))
 }
 
@@ -1584,12 +1586,6 @@ fn read_validated_manifest(
 			format!("invalid migration manifest {}: {error}", path.display()),
 		)
 	})?;
-	manifest.validate().map_err(|error| {
-		syn::Error::new_spanned(
-			enum_name,
-			format!("invalid migration manifest {}: {error}", path.display()),
-		)
-	})?;
 
 	Ok(Some(manifest))
 }
@@ -1721,12 +1717,6 @@ fn verify_ladder(
 			format!("invalid migration manifest `migrations/manifest.json`: {error}"),
 		)
 	})?;
-	manifest.validate().map_err(|error| {
-		syn::Error::new_spanned(
-			enum_name,
-			format!("invalid migration manifest `migrations/manifest.json`: {error}"),
-		)
-	})?;
 
 	require_ladder_contracts(&manifest, ladder)
 }
@@ -1790,7 +1780,7 @@ fn verify_transition_files(
 				),
 			));
 		}
-		let hash = pina_abi::sha256_bytes(&bytes);
+		let hash = pina_abi::sha256_normalized_source(&bytes);
 		if transition.implementation_sha256.as_deref() != Some(hash.as_str()) {
 			return Err(syn::Error::new_spanned(
 				item,
@@ -2009,7 +1999,15 @@ fn render_abi_type(
 			) {
 				Ok(quote!(#crate_path::#ident #arguments))
 			} else {
-				Ok(quote!(#ident #arguments))
+				let leading_colon = &path.path.leading_colon;
+				let prefix: Vec<&syn::Ident> = path
+					.path
+					.segments
+					.iter()
+					.take(path.path.segments.len().saturating_sub(1))
+					.map(|seg| &seg.ident)
+					.collect();
+				Ok(quote!(#leading_colon #(#prefix ::)* #ident #arguments))
 			}
 		}
 		_ => {
@@ -3408,5 +3406,70 @@ mod tests {
 			Some(dir.path()),
 		)
 		.unwrap_or_else(|error| panic!("recorded contract: {error}"));
+	}
+
+	#[test]
+	fn render_abi_type_preserves_module_paths_for_user_types() {
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let span: syn::Ident = syn::parse_quote!(State);
+
+		let qualified = abi_type_tokens("types::Status", &crate_path, &span)
+			.expect("module-qualified type")
+			.to_string();
+		assert_eq!(qualified, "types :: Status");
+
+		let rooted = abi_type_tokens("::ext::types::Status", &crate_path, &span)
+			.expect("root-qualified type")
+			.to_string();
+		assert_eq!(rooted, ":: ext :: types :: Status");
+
+		let builtin = abi_type_tokens("pina::Address", &crate_path, &span)
+			.expect("builtin Address")
+			.to_string();
+		assert_eq!(builtin, ":: pina :: Address");
+	}
+
+	#[test]
+	fn verify_transition_files_accepts_crlf_matching_lf_hash() {
+		let dir = TempDir::new().unwrap_or_else(|error| panic!("tempdir: {error}"));
+		let item = item_struct("State");
+		let mut manifest = manifest_for(&item, ContractKind::Account, MigrationAuto::none());
+		let history = manifest
+			.contracts
+			.values_mut()
+			.next()
+			.expect("single contract");
+		let lf_source = "pub(crate) fn migrate(data: &mut [u8]) {\n\tlet _ = data;\n}\n";
+		let crlf_source = lf_source.replace('\n', "\r\n");
+		let v1_schema = pina_abi::DataSchema::try_new(
+			LayoutKind::Fixed,
+			vec![
+				pina_abi::FieldSchema {
+					name: "value".to_owned(),
+					rust_type: "u64".to_owned(),
+				},
+				pina_abi::FieldSchema {
+					name: "extra".to_owned(),
+					rust_type: "u8".to_owned(),
+				},
+			],
+		)
+		.expect("v1 schema");
+		history.versions.push(pina_abi::SchemaVersion {
+			schema: v1_schema,
+			process: None,
+			transition: Some(pina_abi::Transition {
+				mode: TransitionMode::Automatic,
+				renames: Vec::new(),
+				implementation_sha256: Some(pina_abi::sha256_bytes(lf_source.as_bytes())),
+			}),
+		});
+		let rel = pina_abi::transition_path(&history.identity, 0, 1);
+		let full = dir.path().join(rel);
+		std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
+		std::fs::write(&full, crlf_source.as_bytes()).expect("write crlf transition");
+
+		verify_transition_files(&item, dir.path(), history)
+			.expect("CRLF transition must verify against LF hash");
 	}
 }

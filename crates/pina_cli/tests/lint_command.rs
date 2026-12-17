@@ -142,7 +142,9 @@ fn lint_runs_cargo_check_with_the_configured_driver() {
 	);
 
 	let log = fixture.log();
-	assert!(log.contains("cargo check --locked"), "log: {log}");
+	assert!(log.contains("cargo check --manifest-path"), "log: {log}");
+	assert!(!log.contains("--locked"), "log: {log}");
+	assert!(!log.contains("--features bpf-entrypoint"), "log: {log}");
 	assert!(log.contains("--package lint-fixture"), "log: {log}");
 	assert!(log.contains("--manifest-path"), "log: {log}");
 	let library = log
@@ -172,6 +174,34 @@ fn lint_runs_cargo_check_with_the_configured_driver() {
 			.all(|character| character.is_ascii_hexdigit()),
 		"driver build identity: {identity}"
 	);
+}
+
+#[test]
+fn lint_passes_locked_and_bpf_entrypoint_when_present() {
+	let fixture = Fixture::new("pina-lint-locked-feature", None);
+	fs::write(fixture.project.join("Cargo.lock"), "# lock\n")
+		.unwrap_or_else(|error| panic!("failed to write Cargo.lock: {error}"));
+	let manifest = fs::read_to_string(fixture.project.join("Cargo.toml"))
+		.unwrap_or_else(|error| panic!("failed to read Cargo.toml: {error}"));
+	fs::write(
+		fixture.project.join("Cargo.toml"),
+		format!("{manifest}\n[features]\nbpf-entrypoint = []\n"),
+	)
+	.unwrap_or_else(|error| panic!("failed to update Cargo.toml: {error}"));
+
+	let output = fixture
+		.command()
+		.output()
+		.unwrap_or_else(|error| panic!("failed to run pina lint: {error}"));
+	assert!(
+		output.status.success(),
+		"pina lint failed: {}",
+		String::from_utf8_lossy(&output.stderr)
+	);
+
+	let log = fixture.log();
+	assert!(log.contains("cargo check --locked"), "log: {log}");
+	assert!(log.contains("--features bpf-entrypoint"), "log: {log}");
 }
 
 #[test]

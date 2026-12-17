@@ -30,6 +30,7 @@ impl std::fmt::Debug for ResolvedFile {
 struct PendingModule {
 	path: PathBuf,
 	child_base_dir: PathBuf,
+	module_prefix: String,
 }
 
 /// Resolve all source files in a crate starting from `lib.rs`.
@@ -46,7 +47,8 @@ pub fn resolve_crate(src_dir: &Path, lib_path: &Path) -> Result<Vec<ResolvedFile
 		path: lib_path.to_path_buf(),
 		file,
 	}];
-	let mut pending = discover_module_paths(src_dir, &files[0].file, &mut seen)?;
+	let mut module_prefixes = vec![String::new()];
+	let mut pending = discover_module_paths(src_dir, "", &files[0].file, &mut seen)?;
 
 	while !pending.is_empty() {
 		let mut next_pending = Vec::new();
@@ -57,6 +59,7 @@ pub fn resolve_crate(src_dir: &Path, lib_path: &Path) -> Result<Vec<ResolvedFile
 			let file = syn::parse_file(&source).map_err(|e| IdlError::parse(&module.path, &e))?;
 			next_pending.extend(discover_module_paths(
 				&module.child_base_dir,
+				&module.module_prefix,
 				&file,
 				&mut seen,
 			)?);
@@ -64,6 +67,7 @@ pub fn resolve_crate(src_dir: &Path, lib_path: &Path) -> Result<Vec<ResolvedFile
 				path: module.path,
 				file,
 			});
+			module_prefixes.push(module.module_prefix);
 		}
 
 		pending = next_pending;
@@ -73,10 +77,11 @@ pub fn resolve_crate(src_dir: &Path, lib_path: &Path) -> Result<Vec<ResolvedFile
 	// reads the same source the macros expand, so the constants are resolved
 	// here, once, and every extractor downstream sees the numbers it already
 	// understands.
-	let consts = pina_abi::SchemaConsts::from_files(
+	let consts = pina_abi::SchemaConsts::from_module_files(
 		&files
 			.iter()
-			.map(|resolved| &resolved.file)
+			.zip(&module_prefixes)
+			.map(|(resolved, prefix)| (prefix.as_str(), &resolved.file))
 			.collect::<Vec<_>>(),
 	);
 	for resolved in &mut files {
@@ -89,6 +94,7 @@ pub fn resolve_crate(src_dir: &Path, lib_path: &Path) -> Result<Vec<ResolvedFile
 /// Discover file-based `mod` declarations in a parsed file.
 fn discover_module_paths(
 	base_dir: &Path,
+	parent_prefix: &str,
 	file: &syn::File,
 	seen: &mut Vec<PathBuf>,
 ) -> Result<Vec<PendingModule>, IdlError> {
@@ -160,6 +166,7 @@ fn discover_module_paths(
 		modules.push(PendingModule {
 			path: mod_path.clone(),
 			child_base_dir,
+			module_prefix: format!("{parent_prefix}{mod_name}::"),
 		});
 	}
 
@@ -463,5 +470,30 @@ mod tests {
 		assert!(formatted.contains("ResolvedFile"));
 		assert!(formatted.contains("src/lib.rs"));
 		assert!(formatted.contains("items: 1"));
+	}
+
+	#[test]
+	fn resolves_same_named_constants_in_separate_module_files() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let src = dir.path().join("src");
+		fs::create_dir_all(&src).expect("mkdir");
+		fs::write(
+			src.join("lib.rs"),
+			"mod alpha;\nmod beta;\npub struct Split {\n\tpub a: [u8; alpha::MAX],\n\tpub b: [u8; beta::MAX],\n}\n",
+		)
+		.expect("write lib.rs");
+		fs::write(src.join("alpha.rs"), "pub const MAX: usize = 4;\n").expect("write alpha.rs");
+		fs::write(src.join("beta.rs"), "pub const MAX: usize = 8;\n").expect("write beta.rs");
+
+		let files = resolve_crate(&src, &src.join("lib.rs")).expect("resolve crate");
+		let fields = fields_of(&files);
+		assert!(
+			fields.contains("[u8 ; 4]"),
+			"expected alpha::MAX=4: {fields}"
+		);
+		assert!(
+			fields.contains("[u8 ; 8]"),
+			"expected beta::MAX=8: {fields}"
+		);
 	}
 }

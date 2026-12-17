@@ -112,21 +112,7 @@ pub fn lint_project(options: &LintOptions) -> Result<LintOutput, LintError> {
 	for (name, value) in driver_library_environment(&driver.sysroot) {
 		command.env(name, value);
 	}
-	if options.fix {
-		command
-			.arg("fix")
-			.arg("--allow-dirty")
-			.arg("--allow-staged")
-			.arg("--allow-no-vcs");
-	} else {
-		command.arg("check");
-	}
-	command
-		.arg("--locked")
-		.arg("--manifest-path")
-		.arg(manifest)
-		.arg("--package")
-		.arg(&project.package_name);
+	command.args(lint_cargo_args(&project, &manifest, options.fix));
 
 	// Cargo's project [env] entries with force=true override parent environment
 	// values. Command-line config wins over those entries, including relative
@@ -165,6 +151,57 @@ pub fn lint_project(options: &LintOptions) -> Result<LintOutput, LintError> {
 	})
 }
 
+/// Build the `cargo` subcommand arguments for `lint_project`.
+fn lint_cargo_args(project: &Project, manifest: &std::path::Path, fix: bool) -> Vec<OsString> {
+	let mut args = Vec::new();
+	if fix {
+		args.extend([
+			OsString::from("fix"),
+			OsString::from("--allow-dirty"),
+			OsString::from("--allow-staged"),
+			OsString::from("--allow-no-vcs"),
+		]);
+	} else {
+		args.push(OsString::from("check"));
+	}
+	if has_cargo_lock(project) {
+		args.push(OsString::from("--locked"));
+	}
+	args.push(OsString::from("--manifest-path"));
+	args.push(manifest.as_os_str().to_os_string());
+	args.push(OsString::from("--package"));
+	args.push(OsString::from(&project.package_name));
+	if manifest_has_feature(manifest, "bpf-entrypoint") {
+		args.push(OsString::from("--features"));
+		args.push(OsString::from("bpf-entrypoint"));
+	}
+	args
+}
+
+/// Whether `project` (or an ancestor workspace directory) has a `Cargo.lock`
+/// file that `--locked` can verify.
+fn has_cargo_lock(project: &Project) -> bool {
+	[project.program_dir.as_path(), project.root.as_path()]
+		.into_iter()
+		.flat_map(std::path::Path::ancestors)
+		.any(|dir| dir.join("Cargo.lock").is_file())
+}
+
+/// Whether the Cargo manifest at `manifest_path` declares `feature` in its
+/// `[features]` table.
+fn manifest_has_feature(manifest_path: &std::path::Path, feature: &str) -> bool {
+	let Ok(contents) = std::fs::read_to_string(manifest_path) else {
+		return false;
+	};
+	let Ok(parsed) = contents.parse::<toml::Table>() else {
+		return false;
+	};
+	parsed
+		.get("features")
+		.and_then(toml::Value::as_table)
+		.is_some_and(|features| features.contains_key(feature))
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -192,5 +229,81 @@ mod tests {
 		assert_eq!(output.package_name, "counter");
 		assert!(output.fix);
 		assert_eq!(output.driver_origin.as_str(), "cached");
+	}
+
+	#[test]
+	fn manifest_has_feature_detects_declared_features_only() {
+		let temp = tempfile::TempDir::new().expect("temp dir");
+		let missing = temp.path().join("missing.toml");
+		assert!(!manifest_has_feature(&missing, "bpf-entrypoint"));
+
+		let broken = temp.path().join("broken.toml");
+		std::fs::write(&broken, "[features\n").expect("write broken");
+		assert!(!manifest_has_feature(&broken, "bpf-entrypoint"));
+
+		let manifest = temp.path().join("Cargo.toml");
+		std::fs::write(
+			&manifest,
+			"[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[features]\nbpf-entrypoint = []\n",
+		)
+		.expect("write manifest");
+		assert!(manifest_has_feature(&manifest, "bpf-entrypoint"));
+		assert!(!manifest_has_feature(&manifest, "other-feature"));
+	}
+
+	#[test]
+	fn lint_cargo_args_gates_locked_and_bpf_entrypoint_feature() {
+		let temp = tempfile::TempDir::new().expect("temp dir");
+		let workspace = temp.path().join("ws");
+		let member = workspace.join("programs/demo");
+		std::fs::create_dir_all(member.join("src")).expect("mkdir");
+		let manifest = member.join("Cargo.toml");
+		std::fs::write(
+			&manifest,
+			"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+		)
+		.expect("cargo toml");
+		std::fs::write(member.join("src/lib.rs"), "").expect("lib.rs");
+
+		let project = Project::discover(&member).expect("discover");
+		let args = lint_cargo_args(&project, &manifest, false);
+		assert_eq!(
+			args,
+			vec![
+				OsString::from("check"),
+				OsString::from("--manifest-path"),
+				manifest.as_os_str().to_os_string(),
+				OsString::from("--package"),
+				OsString::from("demo"),
+			]
+		);
+
+		std::fs::write(workspace.join("Cargo.lock"), "# lock\n").expect("write ancestor lock");
+		std::fs::write(
+			&manifest,
+			"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\nbpf-entrypoint = []\n",
+		)
+		.expect("cargo toml with feature");
+		let args = lint_cargo_args(&project, &manifest, true);
+		assert_eq!(
+			args,
+			vec![
+				OsString::from("fix"),
+				OsString::from("--allow-dirty"),
+				OsString::from("--allow-staged"),
+				OsString::from("--allow-no-vcs"),
+				OsString::from("--locked"),
+				OsString::from("--manifest-path"),
+				manifest.as_os_str().to_os_string(),
+				OsString::from("--package"),
+				OsString::from("demo"),
+				OsString::from("--features"),
+				OsString::from("bpf-entrypoint"),
+			]
+		);
+
+		std::fs::remove_file(workspace.join("Cargo.lock")).expect("remove ancestor lock");
+		std::fs::write(member.join("Cargo.lock"), "# lock\n").expect("write local lock");
+		assert!(has_cargo_lock(&project));
 	}
 }

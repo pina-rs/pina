@@ -3309,6 +3309,130 @@ fn flag_answers_contradicting_persisted_answers_fail_closed() {
 	);
 }
 
+#[test]
+fn explicit_rename_accepts_wire_equivalent_respellings() {
+	let stored = DataSchema::try_new(
+		LayoutKind::Fixed,
+		vec![FieldSchema {
+			name: "amount".to_owned(),
+			rust_type: "u64".to_owned(),
+		}],
+	)
+	.expect("stored schema");
+	let destination = DataSchema::try_new(
+		LayoutKind::Fixed,
+		vec![FieldSchema {
+			name: "total".to_owned(),
+			rust_type: "PodU64".to_owned(),
+		}],
+	)
+	.expect("destination schema");
+	let mut answers = MigrationAnswers::default();
+	answers
+		.renames
+		.insert("amount".to_owned(), "total".to_owned());
+	let mut warnings = Vec::new();
+	let mut reader: &[u8] = b"";
+	let mut transcript = Vec::new();
+	let mut prompts = PromptIo::new(&mut reader, &mut transcript, true);
+
+	let intent = resolve_field_changes(
+		"account:1:01",
+		&stored,
+		&destination,
+		&SourceIntent::default(),
+		&answers,
+		&mut warnings,
+		&mut prompts,
+	)
+	.expect("u64 -> PodU64 rename is wire-equivalent and must succeed without --manual");
+	assert_eq!(
+		intent.renames,
+		vec![pina_abi::RenameMapping {
+			from: "amount".to_owned(),
+			to: "total".to_owned(),
+		}]
+	);
+}
+
+#[test]
+fn layout_comment_uses_header_size_for_optional_compact_tails() {
+	let stored = DataSchema::try_new(
+		LayoutKind::Compact,
+		vec![FieldSchema {
+			name: "note".to_owned(),
+			rust_type: "Option<PodString<300, 2>>".to_owned(),
+		}],
+	)
+	.expect("compact optional schema");
+	let destination = DataSchema::try_new(
+		LayoutKind::Compact,
+		vec![
+			FieldSchema {
+				name: "flag".to_owned(),
+				rust_type: "u8".to_owned(),
+			},
+			FieldSchema {
+				name: "note".to_owned(),
+				rust_type: "Option<PodString<300, 2>>".to_owned(),
+			},
+		],
+	)
+	.expect("destination schema");
+
+	let comment = layout_comment(&stored, &destination, &[]);
+	// `Option<PodString<300, 2>>` has a 2-byte length prefix in the tail, while
+	// its header slot is only the 1-byte presence tag (`0..1` in stored, `1..2`
+	// in destination after `flag`).
+	assert!(
+		comment.contains("0..1") && comment.contains("1..2") && !comment.contains("0..2"),
+		"optional compact tail header range must use header_size (1), not prefix_bytes (2):\n{comment}"
+	);
+}
+
+#[test]
+fn legacy_make_automatic_header_does_not_produce_stale_backup() {
+	let fixture = publication_fixture();
+	publish_current(&fixture);
+
+	// Evolve the published v0 schema to draft v1 and overwrite the generated
+	// automatic file with the legacy `pina migrations make` header.
+	write_state_source(&fixture, "value: u64, extra: u8");
+	create_migrations_with_answers(
+		&fixture.root,
+		&MigrationAnswers {
+			no_interactive: true,
+			..MigrationAnswers::default()
+		},
+	)
+	.expect("create v1");
+
+	let transition_file = fixture
+		.root
+		.join("migrations/transitions/account_1_01/v0_to_v1.rs");
+	let contents = std::fs::read_to_string(&transition_file).expect("read v1 transition");
+	let legacy = contents.replace("pina migrations create", "pina migrations make");
+	std::fs::write(&transition_file, legacy).expect("write legacy header");
+
+	// Changing the draft v1 schema regenerates the automatic transition and
+	// must recognize the legacy header instead of creating a `.rs.stale` file.
+	write_state_source(&fixture, "value: u64, extra: u16");
+	let out = create_migrations_with_answers(
+		&fixture.root,
+		&MigrationAnswers {
+			no_interactive: true,
+			..MigrationAnswers::default()
+		},
+	)
+	.expect("regenerate draft v1");
+	assert!(
+		out.stale_manual_transitions.is_empty(),
+		"legacy automatic header must not produce stale manual backup: {:?}",
+		out.stale_manual_transitions
+	);
+	assert!(!transition_file.with_extension("rs.stale").exists());
+}
+
 /// The generated ABI layout test is the machine-checked replacement for the
 /// hand-written offset asserts every consumer maintains today. It must record
 /// the current size, every field offset, and the envelope geometry from the
