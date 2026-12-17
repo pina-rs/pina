@@ -4,6 +4,110 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.26.1](https://github.com/pina-rs/pina/releases/tag/v0.26.1) (2026-12-15)
+
+Grouped release for `core`.
+
+### Features
+
+#### Add batch Ed25519 verification and optimize examples
+
+_Packages:_ 🟠 _pina_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #805](https://github.com/pina-rs/pina/pull/805)
+
+- Add allocation-free same-message batch Ed25519 verification (`verify_batch_same_message`, `verify_batch_same_message_slices`, `is_valid_batch_same_message`, `is_valid_batch_same_message_slices`) to `pina::ed25519`, folding up to 16 signatures into a single `sol_curve_multiscalar_mul` syscall using deterministic 128-bit Fiat-Shamir weights.
+- Wire batch Ed25519 verification and single-pass `Multisig` loading into `multisig_program::ProposalApproveSigned`, and replace remaining canonical `assert_seeds` searches with stored-bump `is_derived_address` checks.
+- Replace canonical `assert_seeds` searches and duplicate account loads with stored-bump checks across `falcon_vault_program`, `quantum_vault_program`, and `privacy_pool_program`.
+- Batch 2-output Merkle tree updates (`insert_two_leaves`) and remove redundant zero-fills, unused `alloc` feature, and SBF software `sha2` in `privacy_pool_program`.
+- Vectorize `heap_alloc_program::fill_and_sum` with 8-byte SWAR lane accumulation.
+- Add a host benchmark for 16-signature batch Ed25519 verification in `crates/pina/tests/benchmarks.rs`.
+
+#### Optimize pina and pina_macros SBF codegen
+
+_Packages:_ 🟠 _pina_, 🟢 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #806](https://github.com/pina-rs/pina/pull/806)
+
+- Add shared `#[doc(hidden)]` runtime helpers (`__account_header_error`, `__is_same_account`, and `__with_current_instruction_data`) in `pina` and route generated macro code through them to deduplicate cold error stubs, use single-register pointer equality for `distinct_from` on SBF, and keep current-version instruction migration free of stack workspace zero-fills.
+- Remove `core::fmt::Debug` formatting from SBF `abort_after_mutation` panics in `pina::migration` to avoid pulling `ProgramError` formatting machinery into SBF binaries.
+- Route `#[pda]` `assert_seeds` and `assert_stored_bump` through `pina::is_derived_address` so stored-bump validation skips the redundant ed25519 curve check.
+- Skip no-op `PinaValidate::validate` calls and redundant compact post-write re-parses when a schema declares no application validation rules, and mark declarative comparison and `distinct_from` error paths cold with `pinocchio::hint::cold_path()`.
+- Add focused host benchmarks for validation-free compact instruction initialization and current-version migration dispatch in `crates/pina/tests/benchmarks.rs`.
+
+#### Shrink client bundles, CPI buffers, and CLI decoders
+
+_Packages:_ 🟢 _pina_cli_, 🟢 _pina_cpi_renderer_, 🟢 _pina_codama_renderer_cli_, 🟠 _pina_codama_renderer_cpi_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #807](https://github.com/pina-rs/pina/pull/807)
+
+- Tree-shake generated TypeScript `pinaPodCodecs.ts` helpers to emit only functions referenced by each client (-65% total helper size across all 31 generated clients), optimize UTF-8 validation and integer fast paths, hoist `fetchAllMaybe*` decoders out of `Array.map`, and emit ESM `"type": "module"` + `"sideEffects": false` manifests.
+- Optimize generated Dart `pina_pod_codecs.dart` helpers with zero-copy `Uint8List.sublistView`, native `int` fast paths for widths `<= 4`, and allocation-free UTF-8 length validation.
+- Bound variable-width CPI instruction `MAX_DATA_LEN` buffers using Pina's compact instruction capacity markers in `pina_cpi_renderer`, dropping all 9 variable CPI instructions from up to 65,587 B to <= 2,431 B (safely within Solana's 4 KiB SBF stack limit).
+- Replace O(n^2) `BigInt` + `unshift`/`insert(0)` Base58 decoders in TypeScript and Dart CLI renderers with 3-digit 32-bit-limb lookup decoders (~14x faster on 2,420-byte ML-DSA-44 signatures), plus nibble hex decoding and zero-copy canonical Base64 validation.
+- Resolve native `@pina-rs/cli` binaries in-process inside `@pina-rs/codama-renderer-cpi` to skip spawning an intermediate Node.js launcher process.
+- Parallelize per-program isolated client generation in `scripts/generate-pina-clients.sh` while keeping shared Dart manifests deterministic, and add `scripts/benchmark-js.ts` + `scripts/tests/benchmark-js.test.ts` regression gates.
+
+### Fixes
+
+#### Optimize SBF PDA loaders, token loaders, and Keccak
+
+_Packages:_ 🟢 _pina_, 🟢 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #799](https://github.com/pina-rs/pina/pull/799)
+
+- Fuse stored-bump PDA verification and account loading via `__load_pda_inlined` / `__load_pda_mut_inlined`, preserving verified owner, size, and writability assumptions across `is_derived_address`.
+- Optimize Token-2022 mint/account loaders and outline cold ATA mismatch logging.
+- Unroll `keccak_p1600` to reduce SBF compute units and binary size across post-quantum programs.
+
+#### Shrink CLI binaries, trim deps, and track CLI size
+
+_Packages:_ 🟢 _pina_cli_, 🟢 _pina_macros_, 🟢 _pina_cpi_renderer_, 🟢 _pina_profile_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #804](https://github.com/pina-rs/pina/pull/804)
+
+- Add a dedicated `[profile.dist]` release profile (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`) for distributed `pina` CLI binaries in `build-release.yml` and `performance.yml`.
+- Track deterministic `pina` CLI binary size alongside command timings in `scripts/benchmark-cli.ts`, and build `pina_cli` with `--release` in `scripts/profile-tracked-examples.ts`.
+- Narrow `pina_profile`'s `object` dependency to `read_core` + `elf` using `ElfFile64`, removing five unused binary format parsers from `pina_profile` and `pina_cli`.
+- Replace `cap-tempfile` in `pina_cpi_renderer` with capability-relative atomic temporary file replacement on `cap_std::fs::Dir`, removing `cap-tempfile`, `uuid`, and `rustix-linux-procfs` from the CLI closure.
+- Route `js_client` and `dart_client` IDL loading through `parse_codama_root` to avoid duplicate `RootNode` serde monomorphizations.
+- Gate `pina_abi`'s `schemars` dependency behind a default-enabled `schema` feature so `pina_macros` no longer pulls `schemars_derive` into downstream Solana program builds.
+- Fix the inverted `[profile.release.build-override]` template in `pina init` so build scripts and proc macros compile at `opt-level = 0` instead of `opt-level = 3` with `codegen-units = 1`.
+
+#### Clear inherited git state before the hermetic rebuild
+
+_Packages:_ 🟢 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #792](https://github.com/pina-rs/pina/pull/792)
+
+`pina verify --rebuild` clones and inspects a foreign repository, but it inherited whatever `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and the other variables `git rev-parse --local-env-vars` lists. Git exports those to hooks and child processes so a hook can find the repository it was invoked for, so a rebuild started from a git hook — or any shell that already exports them — pointed its `git init`/`add`/`fetch`/`checkout` at the invoking repository instead of the temporary clone, and failed with `fatal: this operation must be run in a work tree`.
+
+`run_git` now clears the local git environment through the same `sanitize_git_environment` helper the verifiable-build path already uses, so the clone is hermetic regardless of the caller. The `verify_program` unit test that creates its own fixture repository clears the same variables, matching what `git help hooks` prescribes for hooks that operate on a foreign repository.
+
+#### Speed up profiling, ABI consts, CLI commands, and lints
+
+_Packages:_ 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_profile_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #808](https://github.com/pina-rs/pina/pull/808)
+
+- Replace linear syscall lookup, redundant ELF/DWARF reparses, and quadratic call-chain expansion in `pina_profile` with compile-time sorted lookup tables, single-pass ELF loading, binary-searched DWARF scopes/units, cached line tables, and borrowed trace aggregation.
+- Lower `pina_abi` schema constant expressions into owned AST nodes once instead of stringifying and reparsing with `syn` on every fixpoint iteration.
+- Avoid double project discovery and double Rust AST parsing in `pina idl` and `pina spec`, avoid re-reading transition files during migration verification, bypass Clap for `pina verify schema` and `pina verify toolchains`, and recognize all fresh-bump and rent-prefetched PDA creation builder methods.
+- Cache per-body `FunctionFacts` and per-`DefId` path strings across late lint passes in `pina_lints`.
+
+### Documentation
+
+#### Revamp documentation, MDT templates, skill, and website
+
+_Packages:_ ⚪ _pina_, ⚪ _pina_cli_, ⚪ _pina_lints_, ⚪ _pina_macros_, ⚪ _pina_cli_renderer_, ⚪ _pina_codama_renderer_, ⚪ _pina_cpi_renderer_, ⚪ _pina_profile_, ⚪ _pina_sdk_ids_, ⚪ _pina_test_, ⚪ _pina_codama_renderer_cpi_, ⚪ _pina_codama_renderer_cli_, ⚪ _pina_cli_npm_, ⚪ _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #791](https://github.com/pina-rs/pina/pull/791)
+
+- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).
+- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.
+- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.
+- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6).
+
 ## [0.26.0](https://github.com/pina-rs/pina/releases/tag/v0.26.0) (2026-12-04)
 
 Grouped release for `core`.

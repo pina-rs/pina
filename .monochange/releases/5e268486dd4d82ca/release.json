@@ -1,0 +1,1626 @@
+{
+	"schema_version": "0.12",
+	"kind": "monochange.releaseRecord",
+	"created_at": "2026-12-15T15:32:17Z",
+	"command": "release",
+	"version": null,
+	"versions": {
+		"abi": "0.21.2",
+		"core": "0.26.1"
+	},
+	"release_targets": [
+		{
+			"id": "abi",
+			"kind": "group",
+			"version": "0.21.2",
+			"version_format": "namespaced",
+			"tag": true,
+			"release": true,
+			"tag_name": "abi/v0.21.2",
+			"rendered_title": "abi v0.21.2 (2026-12-15)",
+			"rendered_changelog_title": "[0.21.2](https://github.com/pina-rs/pina/releases/tag/abi/v0.21.2) (2026-12-15)",
+			"members": [
+				"pina_abi"
+			]
+		},
+		{
+			"id": "core",
+			"kind": "group",
+			"version": "0.26.1",
+			"version_format": "primary",
+			"tag": true,
+			"release": true,
+			"tag_name": "v0.26.1",
+			"rendered_title": "v0.26.1 (2026-12-15)",
+			"rendered_changelog_title": "[0.26.1](https://github.com/pina-rs/pina/releases/tag/v0.26.1) (2026-12-15)",
+			"members": [
+				"pina",
+				"pina_cli",
+				"pina_lints",
+				"pina_macros",
+				"pina_cli_renderer",
+				"pina_codama_renderer",
+				"pina_cpi_renderer",
+				"pina_profile",
+				"pina_sdk_ids",
+				"pina_test",
+				"pina_codama_nodes",
+				"pina_codama_renderer_cpi",
+				"pina_codama_renderer_cli",
+				"pina_cli_npm",
+				"pina_cli_darwin_arm64",
+				"pina_cli_darwin_x64",
+				"pina_cli_freebsd_x64",
+				"pina_cli_linux_arm64_gnu",
+				"pina_cli_linux_arm64_musl",
+				"pina_cli_linux_x64_gnu",
+				"pina_cli_linux_x64_musl",
+				"pina_cli_win32_arm64_msvc",
+				"pina_cli_win32_x64_msvc",
+				"pina_skill"
+			]
+		}
+	],
+	"released_packages": [
+		"@pina-rs/cli",
+		"@pina-rs/cli-darwin-arm64",
+		"@pina-rs/cli-darwin-x64",
+		"@pina-rs/cli-freebsd-x64",
+		"@pina-rs/cli-linux-arm64-gnu",
+		"@pina-rs/cli-linux-arm64-musl",
+		"@pina-rs/cli-linux-x64-gnu",
+		"@pina-rs/cli-linux-x64-musl",
+		"@pina-rs/cli-win32-arm64-msvc",
+		"@pina-rs/cli-win32-x64-msvc",
+		"@pina-rs/codama-nodes",
+		"@pina-rs/codama-renderer-cli",
+		"@pina-rs/codama-renderer-cpi",
+		"@pina-rs/skill",
+		"pina",
+		"pina_abi",
+		"pina_cli",
+		"pina_cli_renderer",
+		"pina_codama_renderer",
+		"pina_cpi_renderer",
+		"pina_lints",
+		"pina_macros",
+		"pina_profile",
+		"pina_sdk_ids",
+		"pina_test"
+	],
+	"changed_files": [
+		"Cargo.lock",
+		"Cargo.toml",
+		"changelog.md",
+		"crates/pina/Cargo.toml",
+		"crates/pina_abi/Cargo.toml",
+		"crates/pina_abi/changelog.md",
+		"crates/pina_cli/Cargo.toml",
+		"crates/pina_cli_renderer/Cargo.toml",
+		"crates/pina_codama_renderer/Cargo.toml",
+		"crates/pina_cpi_renderer/Cargo.toml",
+		"crates/pina_lints/Cargo.toml",
+		"crates/pina_macros/Cargo.toml",
+		"crates/pina_profile/Cargo.toml",
+		"crates/pina_sdk_ids/Cargo.toml",
+		"crates/pina_test/Cargo.toml",
+		"packages/codama-renderer-cli/package.json",
+		"packages/codama-renderer-cpi/package.json",
+		"packages/nodes-from-pina/package.json",
+		"packages/pina__cli/package.json",
+		"packages/pina__cli-darwin-arm64/package.json",
+		"packages/pina__cli-darwin-x64/package.json",
+		"packages/pina__cli-freebsd-x64/package.json",
+		"packages/pina__cli-linux-arm64-gnu/package.json",
+		"packages/pina__cli-linux-arm64-musl/package.json",
+		"packages/pina__cli-linux-x64-gnu/package.json",
+		"packages/pina__cli-linux-x64-musl/package.json",
+		"packages/pina__cli-win32-arm64-msvc/package.json",
+		"packages/pina__cli-win32-x64-msvc/package.json",
+		"packages/pina__skill/package.json",
+		"pnpm-lock.yaml"
+	],
+	"package_publications": [
+		{
+			"package": "pina",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_abi",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.21.2",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_darwin_arm64",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_darwin_x64",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_freebsd_x64",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_arm64_gnu",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_arm64_musl",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_x64_gnu",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_x64_musl",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_npm",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_renderer",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_win32_arm64_msvc",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_win32_x64_msvc",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_nodes",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_renderer",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_renderer_cli",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_renderer_cpi",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cpi_renderer",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_lints",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_macros",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_profile",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_sdk_ids",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_skill",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_test",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.26.1",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			},
+			"timeout": {
+				"timeout_seconds": 900,
+				"retries": 2
+			}
+		}
+	],
+	"updated_changelogs": [
+		"changelog.md",
+		"crates/pina_abi/changelog.md"
+	],
+	"deleted_changesets": [
+		".changeset/cli-binary-size-and-benchmarks.md",
+		".changeset/clients-and-bundles-optimizations.md",
+		".changeset/examples-and-batch-ed25519.md",
+		".changeset/hermetic-verify-git-environment.md",
+		".changeset/optimize-sbf-dispatch-loaders-and-cpi.md",
+		".changeset/pina-and-macro-sbf-optimizations.md",
+		".changeset/profile-cli-abi-lints-perf.md",
+		".changeset/revamp-documentation.md"
+	],
+	"changesets": [
+		{
+			"path": ".changeset/cli-binary-size-and-benchmarks.md",
+			"summary": "Shrink CLI binaries, trim deps, and track CLI size",
+			"details": "- Add a dedicated `[profile.dist]` release profile (`lto = \"thin\"`, `codegen-units = 1`, `strip = \"symbols\"`, `panic = \"abort\"`) for distributed `pina` CLI binaries in `build-release.yml` and `performance.yml`.\n- Track deterministic `pina` CLI binary size alongside command timings in `scripts/benchmark-cli.ts`, and build `pina_cli` with `--release` in `scripts/profile-tracked-examples.ts`.\n- Narrow `pina_profile`'s `object` dependency to `read_core` + `elf` using `ElfFile64`, removing five unused binary format parsers from `pina_profile` and `pina_cli`.\n- Replace `cap-tempfile` in `pina_cpi_renderer` with capability-relative atomic temporary file replacement on `cap_std::fs::Dir`, removing `cap-tempfile`, `uuid`, and `rustix-linux-procfs` from the CLI closure.\n- Route `js_client` and `dart_client` IDL loading through `parse_codama_root` to avoid duplicate `RootNode` serde monomorphizations.\n- Gate `pina_abi`'s `schemars` dependency behind a default-enabled `schema` feature so `pina_macros` no longer pulls `schemars_derive` into downstream Solana program builds.\n- Fix the inverted `[profile.release.build-override]` template in `pina init` so build scripts and proc macros compile at `opt-level = 0` instead of `opt-level = 3` with `codegen-units = 1`.",
+			"targets": [
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_cpi_renderer",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_profile",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "7f11d42019aa399557a2d028f9a4d7edc59e0ebb",
+						"short_sha": "7f11d42",
+						"url": "https://github.com/pina-rs/pina/commit/7f11d42019aa399557a2d028f9a4d7edc59e0ebb",
+						"authored_at": "2026-12-14T12:35:22Z",
+						"committed_at": "2026-12-14T12:35:22Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#804",
+						"title": "perf(cli): shrink CLI release binary, trim deps, fix init build-override, and benchmark size",
+						"url": "https://github.com/pina-rs/pina/pull/804",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "7f11d42019aa399557a2d028f9a4d7edc59e0ebb",
+						"short_sha": "7f11d42",
+						"url": "https://github.com/pina-rs/pina/commit/7f11d42019aa399557a2d028f9a4d7edc59e0ebb",
+						"authored_at": "2026-12-14T12:35:22Z",
+						"committed_at": "2026-12-14T12:35:22Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#804",
+						"title": "perf(cli): shrink CLI release binary, trim deps, fix init build-override, and benchmark size",
+						"url": "https://github.com/pina-rs/pina/pull/804",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/clients-and-bundles-optimizations.md",
+			"summary": "Shrink client bundles, CPI buffers, and CLI decoders",
+			"details": "- Tree-shake generated TypeScript `pinaPodCodecs.ts` helpers to emit only functions referenced by each client (-65% total helper size across all 31 generated clients), optimize UTF-8 validation and integer fast paths, hoist `fetchAllMaybe*` decoders out of `Array.map`, and emit ESM `\"type\": \"module\"` + `\"sideEffects\": false` manifests.\n- Optimize generated Dart `pina_pod_codecs.dart` helpers with zero-copy `Uint8List.sublistView`, native `int` fast paths for widths `<= 4`, and allocation-free UTF-8 length validation.\n- Bound variable-width CPI instruction `MAX_DATA_LEN` buffers using Pina's compact instruction capacity markers in `pina_cpi_renderer`, dropping all 9 variable CPI instructions from up to 65,587 B to <= 2,431 B (safely within Solana's 4 KiB SBF stack limit).\n- Replace O(n^2) `BigInt` + `unshift`/`insert(0)` Base58 decoders in TypeScript and Dart CLI renderers with 3-digit 32-bit-limb lookup decoders (~14x faster on 2,420-byte ML-DSA-44 signatures), plus nibble hex decoding and zero-copy canonical Base64 validation.\n- Resolve native `@pina-rs/cli` binaries in-process inside `@pina-rs/codama-renderer-cpi` to skip spawning an intermediate Node.js launcher process.\n- Parallelize per-program isolated client generation in `scripts/generate-pina-clients.sh` while keeping shared Dart manifests deterministic, and add `scripts/benchmark-js.ts` + `scripts/tests/benchmark-js.test.ts` regression gates.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_cpi_renderer",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_codama_renderer_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_codama_renderer_cpi",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "3b10a0fe00e8674971a3b734ce3fd599a7eb3cfa",
+						"short_sha": "3b10a0f",
+						"url": "https://github.com/pina-rs/pina/commit/3b10a0fe00e8674971a3b734ce3fd599a7eb3cfa",
+						"authored_at": "2026-12-15T10:21:24Z",
+						"committed_at": "2026-12-15T10:21:24Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#807",
+						"title": "perf(clients,cpi): tree-shake JS codecs, bound CPI buffers, and speed up CLI decoders",
+						"url": "https://github.com/pina-rs/pina/pull/807",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "3b10a0fe00e8674971a3b734ce3fd599a7eb3cfa",
+						"short_sha": "3b10a0f",
+						"url": "https://github.com/pina-rs/pina/commit/3b10a0fe00e8674971a3b734ce3fd599a7eb3cfa",
+						"authored_at": "2026-12-15T10:21:24Z",
+						"committed_at": "2026-12-15T10:21:24Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#807",
+						"title": "perf(clients,cpi): tree-shake JS codecs, bound CPI buffers, and speed up CLI decoders",
+						"url": "https://github.com/pina-rs/pina/pull/807",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/examples-and-batch-ed25519.md",
+			"summary": "Add batch Ed25519 verification and optimize examples",
+			"details": "- Add allocation-free same-message batch Ed25519 verification (`verify_batch_same_message`, `verify_batch_same_message_slices`, `is_valid_batch_same_message`, `is_valid_batch_same_message_slices`) to `pina::ed25519`, folding up to 16 signatures into a single `sol_curve_multiscalar_mul` syscall using deterministic 128-bit Fiat-Shamir weights.\n- Wire batch Ed25519 verification and single-pass `Multisig` loading into `multisig_program::ProposalApproveSigned`, and replace remaining canonical `assert_seeds` searches with stored-bump `is_derived_address` checks.\n- Replace canonical `assert_seeds` searches and duplicate account loads with stored-bump checks across `falcon_vault_program`, `quantum_vault_program`, and `privacy_pool_program`.\n- Batch 2-output Merkle tree updates (`insert_two_leaves`) and remove redundant zero-fills, unused `alloc` feature, and SBF software `sha2` in `privacy_pool_program`.\n- Vectorize `heap_alloc_program::fill_and_sum` with 8-byte SWAR lane accumulation.\n- Add a host benchmark for 16-signature batch Ed25519 verification in `crates/pina/tests/benchmarks.rs`.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "565bfc4e43bc8714601a31ea748a5f4c18e58ca9",
+						"short_sha": "565bfc4",
+						"url": "https://github.com/pina-rs/pina/commit/565bfc4e43bc8714601a31ea748a5f4c18e58ca9",
+						"authored_at": "2026-12-14T23:53:07Z",
+						"committed_at": "2026-12-14T23:53:07Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#805",
+						"title": "perf(ed25519,examples): add batch Ed25519 verifier and optimize example SBF programs",
+						"url": "https://github.com/pina-rs/pina/pull/805",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "565bfc4e43bc8714601a31ea748a5f4c18e58ca9",
+						"short_sha": "565bfc4",
+						"url": "https://github.com/pina-rs/pina/commit/565bfc4e43bc8714601a31ea748a5f4c18e58ca9",
+						"authored_at": "2026-12-14T23:53:07Z",
+						"committed_at": "2026-12-14T23:53:07Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#805",
+						"title": "perf(ed25519,examples): add batch Ed25519 verifier and optimize example SBF programs",
+						"url": "https://github.com/pina-rs/pina/pull/805",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/hermetic-verify-git-environment.md",
+			"summary": "Clear inherited git state before the hermetic rebuild",
+			"details": "`pina verify --rebuild` clones and inspects a foreign repository, but it inherited whatever `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and the other variables `git rev-parse --local-env-vars` lists. Git exports those to hooks and child processes so a hook can find the repository it was invoked for, so a rebuild started from a git hook — or any shell that already exports them — pointed its `git init`/`add`/`fetch`/`checkout` at the invoking repository instead of the temporary clone, and failed with `fatal: this operation must be run in a work tree`.\n\n`run_git` now clears the local git environment through the same `sanitize_git_environment` helper the verifiable-build path already uses, so the clone is hermetic regardless of the caller. The `verify_program` unit test that creates its own fixture repository clears the same variables, matching what `git help hooks` prescribes for hooks that operate on a foreign repository.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "e78548ab0885f376da07e7c74fa038350a7e56af",
+						"short_sha": "e78548a",
+						"url": "https://github.com/pina-rs/pina/commit/e78548ab0885f376da07e7c74fa038350a7e56af",
+						"authored_at": "2026-12-11T14:00:13Z",
+						"committed_at": "2026-12-11T14:00:13Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#792",
+						"title": "ci(tools): pin monochange 0.26.0, mdt 0.9.10 and monochange/actions v0.12.6",
+						"url": "https://github.com/pina-rs/pina/pull/792",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "e78548ab0885f376da07e7c74fa038350a7e56af",
+						"short_sha": "e78548a",
+						"url": "https://github.com/pina-rs/pina/commit/e78548ab0885f376da07e7c74fa038350a7e56af",
+						"authored_at": "2026-12-11T14:00:13Z",
+						"committed_at": "2026-12-11T14:00:13Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#792",
+						"title": "ci(tools): pin monochange 0.26.0, mdt 0.9.10 and monochange/actions v0.12.6",
+						"url": "https://github.com/pina-rs/pina/pull/792",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/optimize-sbf-dispatch-loaders-and-cpi.md",
+			"summary": "Optimize SBF PDA loaders, token loaders, and Keccak",
+			"details": "- Fuse stored-bump PDA verification and account loading via `__load_pda_inlined` / `__load_pda_mut_inlined`, preserving verified owner, size, and writability assumptions across `is_derived_address`.\n- Optimize Token-2022 mint/account loaders and outline cold ATA mismatch logging.\n- Unroll `keccak_p1600` to reduce SBF compute units and binary size across post-quantum programs.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "3e3590776ae60ee6a0211932c2bac47074d04230",
+						"short_sha": "3e35907",
+						"url": "https://github.com/pina-rs/pina/commit/3e3590776ae60ee6a0211932c2bac47074d04230",
+						"authored_at": "2026-12-13T10:51:35Z",
+						"committed_at": "2026-12-13T10:51:35Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#799",
+						"title": "perf(pina): optimize SBF dispatch, PDA/token loaders, and CPI helpers",
+						"url": "https://github.com/pina-rs/pina/pull/799",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "3e3590776ae60ee6a0211932c2bac47074d04230",
+						"short_sha": "3e35907",
+						"url": "https://github.com/pina-rs/pina/commit/3e3590776ae60ee6a0211932c2bac47074d04230",
+						"authored_at": "2026-12-13T10:51:35Z",
+						"committed_at": "2026-12-13T10:51:35Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#799",
+						"title": "perf(pina): optimize SBF dispatch, PDA/token loaders, and CPI helpers",
+						"url": "https://github.com/pina-rs/pina/pull/799",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/pina-and-macro-sbf-optimizations.md",
+			"summary": "Optimize pina and pina_macros SBF codegen",
+			"details": "- Add shared `#[doc(hidden)]` runtime helpers (`__account_header_error`, `__is_same_account`, and `__with_current_instruction_data`) in `pina` and route generated macro code through them to deduplicate cold error stubs, use single-register pointer equality for `distinct_from` on SBF, and keep current-version instruction migration free of stack workspace zero-fills.\n- Remove `core::fmt::Debug` formatting from SBF `abort_after_mutation` panics in `pina::migration` to avoid pulling `ProgramError` formatting machinery into SBF binaries.\n- Route `#[pda]` `assert_seeds` and `assert_stored_bump` through `pina::is_derived_address` so stored-bump validation skips the redundant ed25519 curve check.\n- Skip no-op `PinaValidate::validate` calls and redundant compact post-write re-parses when a schema declares no application validation rules, and mark declarative comparison and `distinct_from` error paths cold with `pinocchio::hint::cold_path()`.\n- Add focused host benchmarks for validation-free compact instruction initialization and current-version migration dispatch in `crates/pina/tests/benchmarks.rs`.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "1c4f3ac15bf4c3ac2b0591117c8389789050f217",
+						"short_sha": "1c4f3ac",
+						"url": "https://github.com/pina-rs/pina/commit/1c4f3ac15bf4c3ac2b0591117c8389789050f217",
+						"authored_at": "2026-12-15T01:31:54Z",
+						"committed_at": "2026-12-15T01:31:54Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#806",
+						"title": "perf(pina,macros): shrink SBF codegen for migrations, validation, accounts, and PDAs",
+						"url": "https://github.com/pina-rs/pina/pull/806",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "1c4f3ac15bf4c3ac2b0591117c8389789050f217",
+						"short_sha": "1c4f3ac",
+						"url": "https://github.com/pina-rs/pina/commit/1c4f3ac15bf4c3ac2b0591117c8389789050f217",
+						"authored_at": "2026-12-15T01:31:54Z",
+						"committed_at": "2026-12-15T01:31:54Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#806",
+						"title": "perf(pina,macros): shrink SBF codegen for migrations, validation, accounts, and PDAs",
+						"url": "https://github.com/pina-rs/pina/pull/806",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/profile-cli-abi-lints-perf.md",
+			"summary": "Speed up profiling, ABI consts, CLI commands, and lints",
+			"details": "- Replace linear syscall lookup, redundant ELF/DWARF reparses, and quadratic call-chain expansion in `pina_profile` with compile-time sorted lookup tables, single-pass ELF loading, binary-searched DWARF scopes/units, cached line tables, and borrowed trace aggregation.\n- Lower `pina_abi` schema constant expressions into owned AST nodes once instead of stringifying and reparsing with `syn` on every fixpoint iteration.\n- Avoid double project discovery and double Rust AST parsing in `pina idl` and `pina spec`, avoid re-reading transition files during migration verification, bypass Clap for `pina verify schema` and `pina verify toolchains`, and recognize all fresh-bump and rent-prefetched PDA creation builder methods.\n- Cache per-body `FunctionFacts` and per-`DefId` path strings across late lint passes in `pina_lints`.",
+			"targets": [
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_profile",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_lints",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "c6ccd633a84a84d7e80b213f0ccd96d58fd35cbc",
+						"short_sha": "c6ccd63",
+						"url": "https://github.com/pina-rs/pina/commit/c6ccd633a84a84d7e80b213f0ccd96d58fd35cbc",
+						"authored_at": "2026-12-15T15:09:09Z",
+						"committed_at": "2026-12-15T15:09:09Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#808",
+						"title": "perf(profile,abi,cli,lints): optimize profiler, const eval, CLI parsing, and lint caches",
+						"url": "https://github.com/pina-rs/pina/pull/808",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "c6ccd633a84a84d7e80b213f0ccd96d58fd35cbc",
+						"short_sha": "c6ccd63",
+						"url": "https://github.com/pina-rs/pina/commit/c6ccd633a84a84d7e80b213f0ccd96d58fd35cbc",
+						"authored_at": "2026-12-15T15:09:09Z",
+						"committed_at": "2026-12-15T15:09:09Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#808",
+						"title": "perf(profile,abi,cli,lints): optimize profiler, const eval, CLI parsing, and lint caches",
+						"url": "https://github.com/pina-rs/pina/pull/808",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/revamp-documentation.md",
+			"summary": "Revamp documentation, MDT templates, skill, and website",
+			"details": "- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).\n- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.\n- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.\n- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6).",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_cli_renderer",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_codama_renderer",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_cpi_renderer",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_lints",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_profile",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_sdk_ids",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_test",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_codama_renderer_cli",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_codama_renderer_cpi",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_cli_npm",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "c88bc3801df2cdf87c449607855ca885502a4d55",
+						"short_sha": "c88bc38",
+						"url": "https://github.com/pina-rs/pina/commit/c88bc3801df2cdf87c449607855ca885502a4d55",
+						"authored_at": "2026-12-09T17:58:29Z",
+						"committed_at": "2026-12-09T17:58:29Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#791",
+						"title": "docs: revamp documentation, agent skill, MDT templates, and website",
+						"url": "https://github.com/pina-rs/pina/pull/791",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "c88bc3801df2cdf87c449607855ca885502a4d55",
+						"short_sha": "c88bc38",
+						"url": "https://github.com/pina-rs/pina/commit/c88bc3801df2cdf87c449607855ca885502a4d55",
+						"authored_at": "2026-12-09T17:58:29Z",
+						"committed_at": "2026-12-09T17:58:29Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#791",
+						"title": "docs: revamp documentation, agent skill, MDT templates, and website",
+						"url": "https://github.com/pina-rs/pina/pull/791",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		}
+	],
+	"changelogs": [
+		{
+			"owner_id": "core",
+			"owner_kind": "group",
+			"output": "default",
+			"stream": "default",
+			"path": "changelog.md",
+			"format": "keep_a_changelog",
+			"notes": {
+				"title": "[0.26.1](https://github.com/pina-rs/pina/releases/tag/v0.26.1) (2026-12-15)",
+				"summary": [
+					"Grouped release for `core`."
+				],
+				"sections": [
+					{
+						"title": "Features",
+						"collapsed": false,
+						"entries": [
+							"#### Add batch Ed25519 verification and optimize examples\n\n_Packages:_ 🟠 _pina_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #805](https://github.com/pina-rs/pina/pull/805)\n\n- Add allocation-free same-message batch Ed25519 verification (`verify_batch_same_message`, `verify_batch_same_message_slices`, `is_valid_batch_same_message`, `is_valid_batch_same_message_slices`) to `pina::ed25519`, folding up to 16 signatures into a single `sol_curve_multiscalar_mul` syscall using deterministic 128-bit Fiat-Shamir weights.\n- Wire batch Ed25519 verification and single-pass `Multisig` loading into `multisig_program::ProposalApproveSigned`, and replace remaining canonical `assert_seeds` searches with stored-bump `is_derived_address` checks.\n- Replace canonical `assert_seeds` searches and duplicate account loads with stored-bump checks across `falcon_vault_program`, `quantum_vault_program`, and `privacy_pool_program`.\n- Batch 2-output Merkle tree updates (`insert_two_leaves`) and remove redundant zero-fills, unused `alloc` feature, and SBF software `sha2` in `privacy_pool_program`.\n- Vectorize `heap_alloc_program::fill_and_sum` with 8-byte SWAR lane accumulation.\n- Add a host benchmark for 16-signature batch Ed25519 verification in `crates/pina/tests/benchmarks.rs`.",
+							"#### Optimize pina and pina_macros SBF codegen\n\n_Packages:_ 🟠 _pina_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #806](https://github.com/pina-rs/pina/pull/806)\n\n- Add shared `#[doc(hidden)]` runtime helpers (`__account_header_error`, `__is_same_account`, and `__with_current_instruction_data`) in `pina` and route generated macro code through them to deduplicate cold error stubs, use single-register pointer equality for `distinct_from` on SBF, and keep current-version instruction migration free of stack workspace zero-fills.\n- Remove `core::fmt::Debug` formatting from SBF `abort_after_mutation` panics in `pina::migration` to avoid pulling `ProgramError` formatting machinery into SBF binaries.\n- Route `#[pda]` `assert_seeds` and `assert_stored_bump` through `pina::is_derived_address` so stored-bump validation skips the redundant ed25519 curve check.\n- Skip no-op `PinaValidate::validate` calls and redundant compact post-write re-parses when a schema declares no application validation rules, and mark declarative comparison and `distinct_from` error paths cold with `pinocchio::hint::cold_path()`.\n- Add focused host benchmarks for validation-free compact instruction initialization and current-version migration dispatch in `crates/pina/tests/benchmarks.rs`.",
+							"#### Shrink client bundles, CPI buffers, and CLI decoders\n\n_Packages:_ 🟢 _pina_cli_, 🟢 _pina_cpi_renderer_, 🟢 _pina_codama_renderer_cli_, 🟠 _pina_codama_renderer_cpi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #807](https://github.com/pina-rs/pina/pull/807)\n\n- Tree-shake generated TypeScript `pinaPodCodecs.ts` helpers to emit only functions referenced by each client (-65% total helper size across all 31 generated clients), optimize UTF-8 validation and integer fast paths, hoist `fetchAllMaybe*` decoders out of `Array.map`, and emit ESM `\"type\": \"module\"` + `\"sideEffects\": false` manifests.\n- Optimize generated Dart `pina_pod_codecs.dart` helpers with zero-copy `Uint8List.sublistView`, native `int` fast paths for widths `<= 4`, and allocation-free UTF-8 length validation.\n- Bound variable-width CPI instruction `MAX_DATA_LEN` buffers using Pina's compact instruction capacity markers in `pina_cpi_renderer`, dropping all 9 variable CPI instructions from up to 65,587 B to <= 2,431 B (safely within Solana's 4 KiB SBF stack limit).\n- Replace O(n^2) `BigInt` + `unshift`/`insert(0)` Base58 decoders in TypeScript and Dart CLI renderers with 3-digit 32-bit-limb lookup decoders (~14x faster on 2,420-byte ML-DSA-44 signatures), plus nibble hex decoding and zero-copy canonical Base64 validation.\n- Resolve native `@pina-rs/cli` binaries in-process inside `@pina-rs/codama-renderer-cpi` to skip spawning an intermediate Node.js launcher process.\n- Parallelize per-program isolated client generation in `scripts/generate-pina-clients.sh` while keeping shared Dart manifests deterministic, and add `scripts/benchmark-js.ts` + `scripts/tests/benchmark-js.test.ts` regression gates."
+						]
+					},
+					{
+						"title": "Fixes",
+						"collapsed": false,
+						"entries": [
+							"#### Optimize SBF PDA loaders, token loaders, and Keccak\n\n_Packages:_ 🟢 _pina_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #799](https://github.com/pina-rs/pina/pull/799)\n\n- Fuse stored-bump PDA verification and account loading via `__load_pda_inlined` / `__load_pda_mut_inlined`, preserving verified owner, size, and writability assumptions across `is_derived_address`.\n- Optimize Token-2022 mint/account loaders and outline cold ATA mismatch logging.\n- Unroll `keccak_p1600` to reduce SBF compute units and binary size across post-quantum programs.",
+							"#### Shrink CLI binaries, trim deps, and track CLI size\n\n_Packages:_ 🟢 _pina_cli_, 🟢 _pina_macros_, 🟢 _pina_cpi_renderer_, 🟢 _pina_profile_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #804](https://github.com/pina-rs/pina/pull/804)\n\n- Add a dedicated `[profile.dist]` release profile (`lto = \"thin\"`, `codegen-units = 1`, `strip = \"symbols\"`, `panic = \"abort\"`) for distributed `pina` CLI binaries in `build-release.yml` and `performance.yml`.\n- Track deterministic `pina` CLI binary size alongside command timings in `scripts/benchmark-cli.ts`, and build `pina_cli` with `--release` in `scripts/profile-tracked-examples.ts`.\n- Narrow `pina_profile`'s `object` dependency to `read_core` + `elf` using `ElfFile64`, removing five unused binary format parsers from `pina_profile` and `pina_cli`.\n- Replace `cap-tempfile` in `pina_cpi_renderer` with capability-relative atomic temporary file replacement on `cap_std::fs::Dir`, removing `cap-tempfile`, `uuid`, and `rustix-linux-procfs` from the CLI closure.\n- Route `js_client` and `dart_client` IDL loading through `parse_codama_root` to avoid duplicate `RootNode` serde monomorphizations.\n- Gate `pina_abi`'s `schemars` dependency behind a default-enabled `schema` feature so `pina_macros` no longer pulls `schemars_derive` into downstream Solana program builds.\n- Fix the inverted `[profile.release.build-override]` template in `pina init` so build scripts and proc macros compile at `opt-level = 0` instead of `opt-level = 3` with `codegen-units = 1`.",
+							"#### Clear inherited git state before the hermetic rebuild\n\n_Packages:_ 🟢 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #792](https://github.com/pina-rs/pina/pull/792)\n\n`pina verify --rebuild` clones and inspects a foreign repository, but it inherited whatever `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and the other variables `git rev-parse --local-env-vars` lists. Git exports those to hooks and child processes so a hook can find the repository it was invoked for, so a rebuild started from a git hook — or any shell that already exports them — pointed its `git init`/`add`/`fetch`/`checkout` at the invoking repository instead of the temporary clone, and failed with `fatal: this operation must be run in a work tree`.\n\n`run_git` now clears the local git environment through the same `sanitize_git_environment` helper the verifiable-build path already uses, so the clone is hermetic regardless of the caller. The `verify_program` unit test that creates its own fixture repository clears the same variables, matching what `git help hooks` prescribes for hooks that operate on a foreign repository.",
+							"#### Speed up profiling, ABI consts, CLI commands, and lints\n\n_Packages:_ 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_profile_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #808](https://github.com/pina-rs/pina/pull/808)\n\n- Replace linear syscall lookup, redundant ELF/DWARF reparses, and quadratic call-chain expansion in `pina_profile` with compile-time sorted lookup tables, single-pass ELF loading, binary-searched DWARF scopes/units, cached line tables, and borrowed trace aggregation.\n- Lower `pina_abi` schema constant expressions into owned AST nodes once instead of stringifying and reparsing with `syn` on every fixpoint iteration.\n- Avoid double project discovery and double Rust AST parsing in `pina idl` and `pina spec`, avoid re-reading transition files during migration verification, bypass Clap for `pina verify schema` and `pina verify toolchains`, and recognize all fresh-bump and rent-prefetched PDA creation builder methods.\n- Cache per-body `FunctionFacts` and per-`DefId` path strings across late lint passes in `pina_lints`."
+						]
+					},
+					{
+						"title": "Documentation",
+						"collapsed": false,
+						"entries": [
+							"#### Revamp documentation, MDT templates, skill, and website\n\n_Packages:_ ⚪ _pina_, ⚪ _pina_cli_, ⚪ _pina_lints_, ⚪ _pina_macros_, ⚪ _pina_cli_renderer_, ⚪ _pina_codama_renderer_, ⚪ _pina_cpi_renderer_, ⚪ _pina_profile_, ⚪ _pina_sdk_ids_, ⚪ _pina_test_, ⚪ _pina_codama_renderer_cpi_, ⚪ _pina_codama_renderer_cli_, ⚪ _pina_cli_npm_, ⚪ _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #791](https://github.com/pina-rs/pina/pull/791)\n\n- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).\n- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.\n- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.\n- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6)."
+						]
+					}
+				]
+			},
+			"rendered": "## [0.26.1](https://github.com/pina-rs/pina/releases/tag/v0.26.1) (2026-12-15)\n\nGrouped release for `core`.\n\n### Features\n\n#### Add batch Ed25519 verification and optimize examples\n\n_Packages:_ 🟠 _pina_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #805](https://github.com/pina-rs/pina/pull/805)\n\n- Add allocation-free same-message batch Ed25519 verification (`verify_batch_same_message`, `verify_batch_same_message_slices`, `is_valid_batch_same_message`, `is_valid_batch_same_message_slices`) to `pina::ed25519`, folding up to 16 signatures into a single `sol_curve_multiscalar_mul` syscall using deterministic 128-bit Fiat-Shamir weights.\n- Wire batch Ed25519 verification and single-pass `Multisig` loading into `multisig_program::ProposalApproveSigned`, and replace remaining canonical `assert_seeds` searches with stored-bump `is_derived_address` checks.\n- Replace canonical `assert_seeds` searches and duplicate account loads with stored-bump checks across `falcon_vault_program`, `quantum_vault_program`, and `privacy_pool_program`.\n- Batch 2-output Merkle tree updates (`insert_two_leaves`) and remove redundant zero-fills, unused `alloc` feature, and SBF software `sha2` in `privacy_pool_program`.\n- Vectorize `heap_alloc_program::fill_and_sum` with 8-byte SWAR lane accumulation.\n- Add a host benchmark for 16-signature batch Ed25519 verification in `crates/pina/tests/benchmarks.rs`.\n\n#### Optimize pina and pina_macros SBF codegen\n\n_Packages:_ 🟠 _pina_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #806](https://github.com/pina-rs/pina/pull/806)\n\n- Add shared `#[doc(hidden)]` runtime helpers (`__account_header_error`, `__is_same_account`, and `__with_current_instruction_data`) in `pina` and route generated macro code through them to deduplicate cold error stubs, use single-register pointer equality for `distinct_from` on SBF, and keep current-version instruction migration free of stack workspace zero-fills.\n- Remove `core::fmt::Debug` formatting from SBF `abort_after_mutation` panics in `pina::migration` to avoid pulling `ProgramError` formatting machinery into SBF binaries.\n- Route `#[pda]` `assert_seeds` and `assert_stored_bump` through `pina::is_derived_address` so stored-bump validation skips the redundant ed25519 curve check.\n- Skip no-op `PinaValidate::validate` calls and redundant compact post-write re-parses when a schema declares no application validation rules, and mark declarative comparison and `distinct_from` error paths cold with `pinocchio::hint::cold_path()`.\n- Add focused host benchmarks for validation-free compact instruction initialization and current-version migration dispatch in `crates/pina/tests/benchmarks.rs`.\n\n#### Shrink client bundles, CPI buffers, and CLI decoders\n\n_Packages:_ 🟢 _pina_cli_, 🟢 _pina_cpi_renderer_, 🟢 _pina_codama_renderer_cli_, 🟠 _pina_codama_renderer_cpi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #807](https://github.com/pina-rs/pina/pull/807)\n\n- Tree-shake generated TypeScript `pinaPodCodecs.ts` helpers to emit only functions referenced by each client (-65% total helper size across all 31 generated clients), optimize UTF-8 validation and integer fast paths, hoist `fetchAllMaybe*` decoders out of `Array.map`, and emit ESM `\"type\": \"module\"` + `\"sideEffects\": false` manifests.\n- Optimize generated Dart `pina_pod_codecs.dart` helpers with zero-copy `Uint8List.sublistView`, native `int` fast paths for widths `<= 4`, and allocation-free UTF-8 length validation.\n- Bound variable-width CPI instruction `MAX_DATA_LEN` buffers using Pina's compact instruction capacity markers in `pina_cpi_renderer`, dropping all 9 variable CPI instructions from up to 65,587 B to <= 2,431 B (safely within Solana's 4 KiB SBF stack limit).\n- Replace O(n^2) `BigInt` + `unshift`/`insert(0)` Base58 decoders in TypeScript and Dart CLI renderers with 3-digit 32-bit-limb lookup decoders (~14x faster on 2,420-byte ML-DSA-44 signatures), plus nibble hex decoding and zero-copy canonical Base64 validation.\n- Resolve native `@pina-rs/cli` binaries in-process inside `@pina-rs/codama-renderer-cpi` to skip spawning an intermediate Node.js launcher process.\n- Parallelize per-program isolated client generation in `scripts/generate-pina-clients.sh` while keeping shared Dart manifests deterministic, and add `scripts/benchmark-js.ts` + `scripts/tests/benchmark-js.test.ts` regression gates.\n\n### Fixes\n\n#### Optimize SBF PDA loaders, token loaders, and Keccak\n\n_Packages:_ 🟢 _pina_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #799](https://github.com/pina-rs/pina/pull/799)\n\n- Fuse stored-bump PDA verification and account loading via `__load_pda_inlined` / `__load_pda_mut_inlined`, preserving verified owner, size, and writability assumptions across `is_derived_address`.\n- Optimize Token-2022 mint/account loaders and outline cold ATA mismatch logging.\n- Unroll `keccak_p1600` to reduce SBF compute units and binary size across post-quantum programs.\n\n#### Shrink CLI binaries, trim deps, and track CLI size\n\n_Packages:_ 🟢 _pina_cli_, 🟢 _pina_macros_, 🟢 _pina_cpi_renderer_, 🟢 _pina_profile_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #804](https://github.com/pina-rs/pina/pull/804)\n\n- Add a dedicated `[profile.dist]` release profile (`lto = \"thin\"`, `codegen-units = 1`, `strip = \"symbols\"`, `panic = \"abort\"`) for distributed `pina` CLI binaries in `build-release.yml` and `performance.yml`.\n- Track deterministic `pina` CLI binary size alongside command timings in `scripts/benchmark-cli.ts`, and build `pina_cli` with `--release` in `scripts/profile-tracked-examples.ts`.\n- Narrow `pina_profile`'s `object` dependency to `read_core` + `elf` using `ElfFile64`, removing five unused binary format parsers from `pina_profile` and `pina_cli`.\n- Replace `cap-tempfile` in `pina_cpi_renderer` with capability-relative atomic temporary file replacement on `cap_std::fs::Dir`, removing `cap-tempfile`, `uuid`, and `rustix-linux-procfs` from the CLI closure.\n- Route `js_client` and `dart_client` IDL loading through `parse_codama_root` to avoid duplicate `RootNode` serde monomorphizations.\n- Gate `pina_abi`'s `schemars` dependency behind a default-enabled `schema` feature so `pina_macros` no longer pulls `schemars_derive` into downstream Solana program builds.\n- Fix the inverted `[profile.release.build-override]` template in `pina init` so build scripts and proc macros compile at `opt-level = 0` instead of `opt-level = 3` with `codegen-units = 1`.\n\n#### Clear inherited git state before the hermetic rebuild\n\n_Packages:_ 🟢 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #792](https://github.com/pina-rs/pina/pull/792)\n\n`pina verify --rebuild` clones and inspects a foreign repository, but it inherited whatever `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and the other variables `git rev-parse --local-env-vars` lists. Git exports those to hooks and child processes so a hook can find the repository it was invoked for, so a rebuild started from a git hook — or any shell that already exports them — pointed its `git init`/`add`/`fetch`/`checkout` at the invoking repository instead of the temporary clone, and failed with `fatal: this operation must be run in a work tree`.\n\n`run_git` now clears the local git environment through the same `sanitize_git_environment` helper the verifiable-build path already uses, so the clone is hermetic regardless of the caller. The `verify_program` unit test that creates its own fixture repository clears the same variables, matching what `git help hooks` prescribes for hooks that operate on a foreign repository.\n\n#### Speed up profiling, ABI consts, CLI commands, and lints\n\n_Packages:_ 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_profile_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #808](https://github.com/pina-rs/pina/pull/808)\n\n- Replace linear syscall lookup, redundant ELF/DWARF reparses, and quadratic call-chain expansion in `pina_profile` with compile-time sorted lookup tables, single-pass ELF loading, binary-searched DWARF scopes/units, cached line tables, and borrowed trace aggregation.\n- Lower `pina_abi` schema constant expressions into owned AST nodes once instead of stringifying and reparsing with `syn` on every fixpoint iteration.\n- Avoid double project discovery and double Rust AST parsing in `pina idl` and `pina spec`, avoid re-reading transition files during migration verification, bypass Clap for `pina verify schema` and `pina verify toolchains`, and recognize all fresh-bump and rent-prefetched PDA creation builder methods.\n- Cache per-body `FunctionFacts` and per-`DefId` path strings across late lint passes in `pina_lints`.\n\n### Documentation\n\n#### Revamp documentation, MDT templates, skill, and website\n\n_Packages:_ ⚪ _pina_, ⚪ _pina_cli_, ⚪ _pina_lints_, ⚪ _pina_macros_, ⚪ _pina_cli_renderer_, ⚪ _pina_codama_renderer_, ⚪ _pina_cpi_renderer_, ⚪ _pina_profile_, ⚪ _pina_sdk_ids_, ⚪ _pina_test_, ⚪ _pina_codama_renderer_cpi_, ⚪ _pina_codama_renderer_cli_, ⚪ _pina_cli_npm_, ⚪ _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #791](https://github.com/pina-rs/pina/pull/791)\n\n- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).\n- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.\n- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.\n- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6)."
+		},
+		{
+			"owner_id": "abi",
+			"owner_kind": "group",
+			"output": "default",
+			"stream": "default",
+			"path": "crates/pina_abi/changelog.md",
+			"format": "keep_a_changelog",
+			"notes": {
+				"title": "[0.21.2](https://github.com/pina-rs/pina/releases/tag/abi/v0.21.2) (2026-12-15)",
+				"summary": [
+					"Grouped release for `abi`."
+				],
+				"sections": [
+					{
+						"title": "Fixes",
+						"collapsed": false,
+						"entries": [
+							"#### Shrink CLI binaries, trim deps, and track CLI size\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #804](https://github.com/pina-rs/pina/pull/804)\n\n- Add a dedicated `[profile.dist]` release profile (`lto = \"thin\"`, `codegen-units = 1`, `strip = \"symbols\"`, `panic = \"abort\"`) for distributed `pina` CLI binaries in `build-release.yml` and `performance.yml`.\n- Track deterministic `pina` CLI binary size alongside command timings in `scripts/benchmark-cli.ts`, and build `pina_cli` with `--release` in `scripts/profile-tracked-examples.ts`.\n- Narrow `pina_profile`'s `object` dependency to `read_core` + `elf` using `ElfFile64`, removing five unused binary format parsers from `pina_profile` and `pina_cli`.\n- Replace `cap-tempfile` in `pina_cpi_renderer` with capability-relative atomic temporary file replacement on `cap_std::fs::Dir`, removing `cap-tempfile`, `uuid`, and `rustix-linux-procfs` from the CLI closure.\n- Route `js_client` and `dart_client` IDL loading through `parse_codama_root` to avoid duplicate `RootNode` serde monomorphizations.\n- Gate `pina_abi`'s `schemars` dependency behind a default-enabled `schema` feature so `pina_macros` no longer pulls `schemars_derive` into downstream Solana program builds.\n- Fix the inverted `[profile.release.build-override]` template in `pina init` so build scripts and proc macros compile at `opt-level = 0` instead of `opt-level = 3` with `codegen-units = 1`.",
+							"#### Speed up profiling, ABI consts, CLI commands, and lints\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #808](https://github.com/pina-rs/pina/pull/808)\n\n- Replace linear syscall lookup, redundant ELF/DWARF reparses, and quadratic call-chain expansion in `pina_profile` with compile-time sorted lookup tables, single-pass ELF loading, binary-searched DWARF scopes/units, cached line tables, and borrowed trace aggregation.\n- Lower `pina_abi` schema constant expressions into owned AST nodes once instead of stringifying and reparsing with `syn` on every fixpoint iteration.\n- Avoid double project discovery and double Rust AST parsing in `pina idl` and `pina spec`, avoid re-reading transition files during migration verification, bypass Clap for `pina verify schema` and `pina verify toolchains`, and recognize all fresh-bump and rent-prefetched PDA creation builder methods.\n- Cache per-body `FunctionFacts` and per-`DefId` path strings across late lint passes in `pina_lints`."
+						]
+					},
+					{
+						"title": "Documentation",
+						"collapsed": false,
+						"entries": [
+							"#### Revamp documentation, MDT templates, skill, and website\n\n_Packages:_ ⚪ _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #791](https://github.com/pina-rs/pina/pull/791)\n\n- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).\n- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.\n- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.\n- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6)."
+						]
+					}
+				]
+			},
+			"rendered": "## [0.21.2](https://github.com/pina-rs/pina/releases/tag/abi/v0.21.2) (2026-12-15)\n\nGrouped release for `abi`.\n\n### Fixes\n\n#### Shrink CLI binaries, trim deps, and track CLI size\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #804](https://github.com/pina-rs/pina/pull/804)\n\n- Add a dedicated `[profile.dist]` release profile (`lto = \"thin\"`, `codegen-units = 1`, `strip = \"symbols\"`, `panic = \"abort\"`) for distributed `pina` CLI binaries in `build-release.yml` and `performance.yml`.\n- Track deterministic `pina` CLI binary size alongside command timings in `scripts/benchmark-cli.ts`, and build `pina_cli` with `--release` in `scripts/profile-tracked-examples.ts`.\n- Narrow `pina_profile`'s `object` dependency to `read_core` + `elf` using `ElfFile64`, removing five unused binary format parsers from `pina_profile` and `pina_cli`.\n- Replace `cap-tempfile` in `pina_cpi_renderer` with capability-relative atomic temporary file replacement on `cap_std::fs::Dir`, removing `cap-tempfile`, `uuid`, and `rustix-linux-procfs` from the CLI closure.\n- Route `js_client` and `dart_client` IDL loading through `parse_codama_root` to avoid duplicate `RootNode` serde monomorphizations.\n- Gate `pina_abi`'s `schemars` dependency behind a default-enabled `schema` feature so `pina_macros` no longer pulls `schemars_derive` into downstream Solana program builds.\n- Fix the inverted `[profile.release.build-override]` template in `pina init` so build scripts and proc macros compile at `opt-level = 0` instead of `opt-level = 3` with `codegen-units = 1`.\n\n#### Speed up profiling, ABI consts, CLI commands, and lints\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #808](https://github.com/pina-rs/pina/pull/808)\n\n- Replace linear syscall lookup, redundant ELF/DWARF reparses, and quadratic call-chain expansion in `pina_profile` with compile-time sorted lookup tables, single-pass ELF loading, binary-searched DWARF scopes/units, cached line tables, and borrowed trace aggregation.\n- Lower `pina_abi` schema constant expressions into owned AST nodes once instead of stringifying and reparsing with `syn` on every fixpoint iteration.\n- Avoid double project discovery and double Rust AST parsing in `pina idl` and `pina spec`, avoid re-reading transition files during migration verification, bypass Clap for `pina verify schema` and `pina verify toolchains`, and recognize all fresh-bump and rent-prefetched PDA creation builder methods.\n- Cache per-body `FunctionFacts` and per-`DefId` path strings across late lint passes in `pina_lints`.\n\n### Documentation\n\n#### Revamp documentation, MDT templates, skill, and website\n\n_Packages:_ ⚪ _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #791](https://github.com/pina-rs/pina/pull/791)\n\n- Consolidate crate READMEs, module docs, CLI bundled docs, lint reference, and book chapters onto single-source MDT templates (`templates/crates.t.md`, `templates/lints.t.md`, `templates/pina-overview.t.md`).\n- Refresh `@pina-rs/skill` and `pina skill` topics (`SKILL.md` and all five references) plus `pina --help` so coding agents have complete coverage with or without the standalone skill package.\n- Remove version-to-version upgrade prose and historical scratch docs; align tutorials, examples, security guide, root `readme.md`, and `pina.rs` landing/book pages with the current codebase.\n- Refresh yanked and advisory-flagged lockfile entries (`serde` 1.0.230, `ark-crypto-primitives` 0.5.1, `rustix` 1.1.6)."
+		}
+	],
+	"provider": {
+		"kind": "github",
+		"owner": "pina-rs",
+		"repo": "pina",
+		"host": null
+	}
+}
