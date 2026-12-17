@@ -419,14 +419,15 @@ fn load_project_manifest(
 			manifest_path.display()
 		)))
 	})?;
-	let src_dir = project.program_dir.join("src");
-	let lib_path = src_dir.join("lib.rs");
-	let program_id = crate::parse::module_resolver::resolve_crate(&src_dir, &lib_path)
-		.ok()
-		.and_then(|files| {
-			let file_refs: Vec<&syn::File> = files.iter().map(|resolved| &resolved.file).collect();
-			crate::parse::program_id::extract_unambiguous_program_id_from_files(&file_refs)
-		});
+	let program_id = project.library_source.parent().and_then(|src_dir| {
+		crate::parse::module_resolver::resolve_crate(src_dir, &project.library_source)
+			.ok()
+			.and_then(|files| {
+				let file_refs: Vec<&syn::File> =
+					files.iter().map(|resolved| &resolved.file).collect();
+				crate::parse::program_id::extract_unambiguous_program_id_from_files(&file_refs)
+			})
+	});
 	Ok((manifest, program_id))
 }
 

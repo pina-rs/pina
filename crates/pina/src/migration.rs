@@ -402,12 +402,13 @@ where
 }
 
 /// Normalize current or historical instruction bytes and invoke `handler`
-/// without allocating or zero-filling a stack migration workspace when `data`
-/// is already at the current version.
+/// without zero-filling the migration workspace when `data` is already at the
+/// current version.
 ///
-/// The stale conversion path is placed in a `#[cold]` helper so current-version
-/// instructions keep their hot path linear and avoid zero-filling a migration
-/// workspace on entry.
+/// Keeping `handler` at a single call site lets LLVM inline the handler on the
+/// hot current-version path without spilling accounts, while the `#[cold]`
+/// `#[inline(never)]` helper isolates stale-version normalization off the hot
+/// path.
 #[doc(hidden)]
 #[inline(always)]
 pub fn __with_current_instruction_data<T, R, const WORKING_SIZE: usize>(
@@ -421,25 +422,29 @@ where
 		return Err(ProgramError::InvalidInstructionData);
 	}
 
-	match T::inspect_migration_version(data)? {
+	let migrated: [u8; WORKING_SIZE];
+	let (current_bytes, source_version) = match T::inspect_migration_version(data)? {
 		StoredVersion::Current(current) => {
 			T::validate_current_instruction(data)?;
-			handler(data, current)
+			(data, current)
 		}
-		StoredVersion::Future { .. } => Err(PinaProgramError::InvalidMigrationVersion.into()),
+		StoredVersion::Future { .. } => {
+			return Err(PinaProgramError::InvalidMigrationVersion.into());
+		}
 		StoredVersion::Stale { stored, .. } => {
-			with_stale_instruction_data::<T, R, WORKING_SIZE>(data, stored, handler)
+			migrated = migrate_stale_instruction_array::<T, WORKING_SIZE>(data)?;
+			(&migrated[..T::CURRENT_SIZE], stored)
 		}
-	}
+	};
+
+	handler(current_bytes, source_version)
 }
 
 #[cold]
 #[inline(never)]
-fn with_stale_instruction_data<T, R, const WORKING_SIZE: usize>(
+fn migrate_stale_instruction_array<T, const WORKING_SIZE: usize>(
 	data: &[u8],
-	stored: T::Version,
-	handler: impl FnOnce(&[u8], T::Version) -> Result<R, ProgramError>,
-) -> Result<R, ProgramError>
+) -> Result<[u8; WORKING_SIZE], ProgramError>
 where
 	T: MigratableInstruction,
 {
@@ -451,7 +456,7 @@ where
 	T::migrate_stale_instruction(data, &mut workspace[..T::WORKING_SIZE])?;
 	T::write_current_migration_version(&mut workspace[..T::CURRENT_SIZE])?;
 	T::validate_current_instruction(&workspace[..T::CURRENT_SIZE])?;
-	handler(&workspace[..T::CURRENT_SIZE], stored)
+	Ok(workspace)
 }
 
 /// A current instruction representation paired with the version the client
