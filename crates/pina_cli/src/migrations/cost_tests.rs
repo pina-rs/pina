@@ -851,80 +851,75 @@ fn serialized_preview_uses_additive_camel_case_keys() {
 }
 
 #[test]
-fn slot_account_map_links_non_snake_case_slots_via_constraints_and_pda_names() {
-	use crate::ir::AccountIr;
-	use crate::ir::DiscriminatorIr;
-	use crate::ir::InstructionAccountIr;
-	use crate::ir::InstructionIr;
-	use crate::ir::ProgramIr;
+fn slot_account_map_links_non_snake_case_slots_via_inferred_loads_and_pda_names() {
+	let source = syn::parse_file(
+		r#"
+		declare_id!("11111111111111111111111111111111");
 
-	let program = ProgramIr {
-		docs: Vec::new(),
-		name: "vault".to_owned(),
-		public_key: "11111111111111111111111111111111".to_owned(),
-		pinapod_enums: Vec::new(),
-		accounts: vec![
-			AccountIr {
-				name: "VaultState".to_owned(),
-				fields: Vec::new(),
-				discriminator: DiscriminatorIr {
-					value: 1,
-					repr_size: 1,
-				},
-				docs: Vec::new(),
-				pda_name: Some("vault_pda".to_owned()),
-			},
-			AccountIr {
-				name: "EscrowLedger".to_owned(),
-				fields: Vec::new(),
-				discriminator: DiscriminatorIr {
-					value: 2,
-					repr_size: 1,
-				},
-				docs: Vec::new(),
-				pda_name: None,
-			},
-		],
-		instructions: vec![InstructionIr {
-			name: "transfer".to_owned(),
-			rust_name: "TransferInstruction".to_owned(),
-			accounts: vec![
-				InstructionAccountIr {
-					name: "source_account".to_owned(),
-					is_writable: true,
-					is_signer: false,
-					is_optional: false,
-					default_value: None,
-					is_pda: true,
-					pda_name: Some("vault_pda".to_owned()),
-					constraints: Vec::new(),
-					docs: Vec::new(),
-				},
-				InstructionAccountIr {
-					name: "destination_ledger".to_owned(),
-					is_writable: true,
-					is_signer: false,
-					is_optional: false,
-					default_value: None,
-					is_pda: false,
-					pda_name: None,
-					constraints: vec!["type=crate::state::EscrowLedger".to_owned()],
-					docs: Vec::new(),
-				},
-			],
-			arguments: Vec::new(),
-			discriminator: DiscriminatorIr {
-				value: 0,
-				repr_size: 1,
-			},
-			docs: Vec::new(),
-		}],
-		events: Vec::new(),
-		errors: Vec::new(),
-		pdas: Vec::new(),
-	};
+		#[discriminator]
+		pub enum AccountKind {
+			VaultState = 1,
+			EscrowLedger = 2,
+			OtherLedger = 3,
+		}
 
-	let slot_map = SlotAccountMap::from_program(&program);
+		#[discriminator(entrypoint)]
+		pub enum MyInstruction {
+			#[accounts(TransferAccounts)]
+			Transfer = 0,
+			#[accounts(UntouchedAccounts)]
+			Untouched = 1,
+		}
+
+		#[account(discriminator = AccountKind)]
+		#[pda(seeds = [b"vault"], bump = bump)]
+		pub struct VaultState {
+			pub bump: u8,
+		}
+
+		#[account(discriminator = AccountKind)]
+		pub struct EscrowLedger {
+			pub amount: u64,
+		}
+
+		#[account(discriminator = AccountKind)]
+		pub struct OtherLedger {
+			pub amount: u64,
+		}
+
+		#[instruction(discriminator = MyInstruction, variant = Transfer)]
+		pub struct TransferInstruction {}
+
+		#[instruction(discriminator = MyInstruction, variant = Untouched)]
+		pub struct UntouchedInstruction {}
+
+		#[derive(Accounts)]
+		pub struct TransferAccounts<'a> {
+			pub source_account: &'a AccountView,
+			pub destination_ledger: &'a AccountView,
+			pub ambiguous_slot: &'a AccountView,
+		}
+
+		#[derive(Accounts)]
+		pub struct UntouchedAccounts<'a> {
+			pub raw: &'a AccountView,
+		}
+
+		impl<'a> ProcessAccountInfos<'a> for TransferAccounts<'a> {
+			fn process(&self, _data: &[u8]) -> ProgramResult {
+				let _vault = self.source_account.as_account::<VaultState>(&ID)?;
+				let _ledger = self.destination_ledger.as_account::<crate::state::EscrowLedger>(&ID)?;
+				let _a = self.ambiguous_slot.as_account::<EscrowLedger>(&ID)?;
+				let _b = self.ambiguous_slot.as_account::<OtherLedger>(&ID)?;
+				Ok(())
+			}
+		}
+		"#,
+	)
+	.expect("parse real program source");
+
+	let program = crate::parse::assemble_program_ir(&source, "vault").expect("assemble program");
+	let slot_map = SlotAccountMap::from_program_and_sources(&program, &[&source]);
 	assert_eq!(
 		slot_map
 			.slot_to_account
@@ -945,6 +940,69 @@ fn slot_account_map_links_non_snake_case_slots_via_constraints_and_pda_names() {
 			.map(String::as_str),
 		Some("EscrowLedger")
 	);
+	assert!(
+		!slot_map.slot_to_account.contains_key(&(
+			"TransferInstruction".to_owned(),
+			"ambiguous_slot".to_owned()
+		)),
+		"slots loading multiple account types must stay unlinked"
+	);
+
+	// Manual dispatch with an accountless arm, an unmatched variant, plus a
+	// PDA-only slot without a processor body also resolves cleanly.
+	let manual_source = syn::parse_file(
+		r#"
+		declare_id!("11111111111111111111111111111111");
+		#[discriminator]
+		pub enum ManualIx {
+			Ping = 0,
+			Touch = 1,
+			Unmatched = 2,
+		}
+		#[instruction(discriminator = ManualIx, variant = Touch)]
+		pub struct TouchInstruction {}
+		#[derive(Accounts)]
+		pub struct TouchAccounts<'a> {
+			pub ledger: &'a AccountView,
+		}
+		impl<'a> ProcessAccountInfos<'a> for TouchAccounts<'a> {
+			fn process(&self, _data: &[u8]) -> ProgramResult {
+				let _ = self.ledger.as_account::<EscrowLedger>(&ID)?;
+				Ok(())
+			}
+		}
+		pub fn process_instruction(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
+			match ManualIx::try_from_bytes(data)? {
+				ManualIx::Ping => Ok(()),
+				ManualIx::Touch => TouchAccounts::try_from((program_id, accounts))?.process(data),
+				ManualIx::Unmatched => TouchAccounts::try_from((program_id, accounts))?.process(data),
+			}
+		}
+		"#,
+	)
+	.expect("parse manual dispatch source");
+	let extra_empty = syn::parse_file("pub struct Unused;").expect("parse extra file");
+	let manual_slots =
+		crate::parse::extract_inferred_slot_accounts(&[&manual_source, &extra_empty]);
+	assert_eq!(
+		manual_slots
+			.get(&("TouchInstruction".to_owned(), "ledger".to_owned()))
+			.map(String::as_str),
+		Some("EscrowLedger")
+	);
+
+	// Also confirm PDA-only linking when no processor body loads the slot.
+	let pda_only_map = SlotAccountMap::from_program_and_sources(&program, &[]);
+	assert_eq!(
+		pda_only_map
+			.slot_to_account
+			.get(&(
+				"TransferInstruction".to_owned(),
+				"source_account".to_owned()
+			))
+			.map(String::as_str),
+		Some("VaultState")
+	);
 
 	let mut transfer_ix = instruction_history(
 		0,
@@ -957,7 +1015,7 @@ fn slot_account_map_links_non_snake_case_slots_via_constraints_and_pda_names() {
 		.last_mut()
 		.and_then(|v| v.process.as_mut())
 	{
-		process.accounts[2].pda = Some("vault_pda".to_owned());
+		process.accounts[2].pda = Some("vault".to_owned());
 	}
 	let manifest = manifest(vec![
 		account_history(1, "VaultState", vec![fixed_schema(40), fixed_schema(48)]),

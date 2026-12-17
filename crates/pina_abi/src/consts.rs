@@ -95,7 +95,8 @@ fn apply_int_cast(value: i128, target: IntCast) -> i128 {
 	}
 }
 
-/// Normalize a constant path into its module-qualified lookup key.
+/// Normalize a constant path into its lookup key, preserving `crate::`,
+/// `self::`, and `super::` scope prefixes for module-aware resolution.
 fn const_path_key(path: &syn::Path) -> Option<String> {
 	let mut segments = path.segments.iter();
 	let last = segments.next_back()?;
@@ -110,11 +111,8 @@ fn const_path_key(path: &syn::Path) -> Option<String> {
 		if !is_module {
 			return None;
 		}
-		// `crate::limits::MAX` and `limits::MAX` name the same declaration.
-		if !matches!(text.as_str(), "crate" | "self" | "super") {
-			qualified.push_str(&text);
-			qualified.push_str("::");
-		}
+		qualified.push_str(&text);
+		qualified.push_str("::");
 	}
 
 	let ident = last.ident.to_string();
@@ -344,6 +342,21 @@ impl SchemaConsts {
 
 		for file in files {
 			table.collect_items(&file.items);
+		}
+
+		table.resolve_all();
+		table
+	}
+
+	/// Collect and resolve every integer constant declared in `files`,
+	/// prefixing each file's items with its logical module path (for example
+	/// `""` for `lib.rs` and `"limits::"` for `limits.rs`).
+	#[must_use]
+	pub fn from_module_files(files: &[(&str, &syn::File)]) -> Self {
+		let mut table = Self::default();
+
+		for (module_prefix, file) in files {
+			table.collect_items_in(&file.items, module_prefix);
 		}
 
 		table.resolve_all();
@@ -665,7 +678,38 @@ impl SchemaConsts {
 	/// rather than matched against an unrelated free constant of the same name.
 	fn lookup(&self, path: &syn::Path) -> Option<i128> {
 		let key = const_path_key(path)?;
-		self.lookup_key(&key)
+		self.resolve_scoped_key(&key, "")
+	}
+
+	fn resolve_scoped_key(&self, key: &str, module: &str) -> Option<i128> {
+		if let Some(rest) = key.strip_prefix("crate::") {
+			return self.lookup_key(rest);
+		}
+		if let Some(rest) = key.strip_prefix("self::") {
+			let target = format!("{module}{rest}");
+			return self.lookup_key(&target);
+		}
+		if key.starts_with("super::") {
+			let mut scope: Vec<&str> = module.split("::").filter(|seg| !seg.is_empty()).collect();
+			let mut rest = key;
+			while let Some(next) = rest.strip_prefix("super::") {
+				scope.pop()?;
+				rest = next;
+			}
+			let target = if scope.is_empty() {
+				rest.to_owned()
+			} else {
+				format!("{}::{rest}", scope.join("::"))
+			};
+			return self.lookup_key(&target);
+		}
+		if !module.is_empty() {
+			let local = format!("{module}{key}");
+			if self.declared_qualified.contains(&local) {
+				return self.lookup_key(&local);
+			}
+		}
+		self.lookup_key(key)
 	}
 
 	fn lookup_key(&self, key: &str) -> Option<i128> {
@@ -807,15 +851,7 @@ impl SchemaConsts {
 	fn evaluate_const_in(&self, expression: &ConstExpr, module: &str) -> Option<i128> {
 		match expression {
 			ConstExpr::Int(value) => Some(*value),
-			ConstExpr::Path(key) => {
-				if !module.is_empty() {
-					let local = format!("{module}{key}");
-					if let Some(value) = self.lookup_key(&local) {
-						return Some(value);
-					}
-				}
-				self.lookup_key(key)
-			}
+			ConstExpr::Path(key) => self.resolve_scoped_key(key, module),
 			ConstExpr::Unsupported => None,
 			ConstExpr::Neg(inner) => self.evaluate_const_in(inner, module)?.checked_neg(),
 			ConstExpr::Cast(inner, target) => {
@@ -2306,5 +2342,71 @@ mod tests {
 			Some(11)
 		);
 		assert_eq!(dup_literal.resolve_path(&syn::parse_quote!(X)), None);
+	}
+
+	#[test]
+	fn resolves_crate_self_super_and_blocks_shadowed_local_fallback() {
+		let scoped = table(
+			"const ROOT_VAL: usize = 3;\n\
+			 mod limits {\n\
+			     pub const MAX: usize = 4;\n\
+			 }\n\
+			 mod outer {\n\
+			     pub const PARENT_VAL: usize = 10;\n\
+			     pub mod inner {\n\
+			         pub mod limits {\n\
+			             pub const MAX: usize = 4 * 2;\n\
+			         }\n\
+			         pub const FROM_CRATE: usize = crate::limits::MAX;\n\
+			         pub const FROM_SELF: usize = self::limits::MAX;\n\
+			         pub const FROM_SUPER: usize = super::PARENT_VAL;\n\
+			         pub const FROM_SUPER_SUPER: usize = super::super::ROOT_VAL;\n\
+			         pub const FROM_LOCAL_EXPR: usize = limits::MAX;\n\
+			         pub const INVALID_SUPER: usize = super::super::super::ROOT_VAL;\n\
+			     }\n\
+			 }",
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(outer::inner::FROM_CRATE)),
+			Some(4)
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(outer::inner::FROM_SELF)),
+			Some(8)
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(outer::inner::FROM_SUPER)),
+			Some(10)
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(outer::inner::FROM_SUPER_SUPER)),
+			Some(3)
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(outer::inner::FROM_LOCAL_EXPR)),
+			Some(8)
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(outer::inner::INVALID_SUPER)),
+			None
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(crate::limits::MAX)),
+			Some(4)
+		);
+		assert_eq!(
+			scoped.resolve_path(&syn::parse_quote!(self::limits::MAX)),
+			Some(4)
+		);
+
+		let lib = syn::parse_str::<syn::File>("const ROOT: usize = 2;").expect("lib");
+		let alpha = syn::parse_str::<syn::File>("pub const MAX: usize = 4;").expect("alpha");
+		let beta = syn::parse_str::<syn::File>("pub const MAX: usize = 9;").expect("beta");
+		let multi =
+			SchemaConsts::from_module_files(&[("", &lib), ("alpha::", &alpha), ("beta::", &beta)]);
+		assert_eq!(multi.resolve_path(&syn::parse_quote!(ROOT)), Some(2));
+		assert_eq!(multi.resolve_path(&syn::parse_quote!(alpha::MAX)), Some(4));
+		assert_eq!(multi.resolve_path(&syn::parse_quote!(beta::MAX)), Some(9));
+		assert_eq!(multi.resolve_path(&syn::parse_quote!(MAX)), None);
 	}
 }

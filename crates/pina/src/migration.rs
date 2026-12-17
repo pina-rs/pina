@@ -245,11 +245,17 @@ pub trait HasMigrationVersion: HasDiscriminator {
 		let stored = Self::read_migration_version(data)?;
 		let current = Self::CURRENT_VERSION;
 
-		Ok(match stored.cmp(&current) {
-			core::cmp::Ordering::Equal => StoredVersion::Current(stored),
-			core::cmp::Ordering::Less => StoredVersion::Stale { stored, current },
-			core::cmp::Ordering::Greater => StoredVersion::Future { stored, current },
-		})
+		#[allow(
+			clippy::comparison_chain,
+			reason = "direct < / > branches avoid LLVM lowering core::cmp::Ordering into an SBF lookup table"
+		)]
+		if stored < current {
+			Ok(StoredVersion::Stale { stored, current })
+		} else if stored > current {
+			Ok(StoredVersion::Future { stored, current })
+		} else {
+			Ok(StoredVersion::Current(stored))
+		}
 	}
 
 	/// Write the generated current version into an initialized envelope.
@@ -261,9 +267,10 @@ pub trait HasMigrationVersion: HasDiscriminator {
 	/// Write one generated historical or current version into an initialized
 	/// envelope.
 	///
-	/// Account migrations use this only after the destination for that exact
-	/// adjacent version has validated. Application code should write only the
-	/// current version through [`Self::write_current_migration_version`].
+	/// Account migrations commit the destination version and immediately
+	/// validate the destination representation before proceeding or returning.
+	/// Application code should write only the current version through
+	/// [`Self::write_current_migration_version`].
 	#[inline(always)]
 	fn write_migration_version(version: Self::Version, data: &mut [u8]) -> ProgramResult {
 		let bytes = data
@@ -280,11 +287,15 @@ pub trait HasMigrationVersion: HasDiscriminator {
 	/// to avoid interpreting stale bytes as the latest layout.
 	#[inline(always)]
 	fn require_current_migration_version(data: &[u8]) -> ProgramResult {
-		match Self::inspect_migration_version(data)? {
-			StoredVersion::Current(_) => Ok(()),
-			StoredVersion::Stale { .. } => Err(PinaProgramError::MigrationRequired.into()),
-			StoredVersion::Future { .. } => Err(PinaProgramError::InvalidMigrationVersion.into()),
+		let stored = Self::read_migration_version(data)?;
+		if stored < Self::CURRENT_VERSION {
+			return Err(PinaProgramError::MigrationRequired.into());
 		}
+		if stored > Self::CURRENT_VERSION {
+			return Err(PinaProgramError::InvalidMigrationVersion.into());
+		}
+
+		Ok(())
 	}
 }
 
@@ -3367,7 +3378,7 @@ mod tests {
 		}
 
 		impl PinaAccount for ResizedEnveloped {
-			const HAS_MIGRATION_ENVELOPE: bool = true;
+			const HAS_HISTORICAL_MIGRATIONS: bool = true;
 
 			fn require_current_migration_envelope(data: &[u8]) -> ProgramResult {
 				<Self as HasMigrationVersion>::require_current_migration_version(data)?;

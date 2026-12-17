@@ -78,6 +78,10 @@ impl MigrationExpansion {
 		})
 	}
 
+	pub(crate) fn has_historical_versions(&self) -> bool {
+		self.current_version > 0
+	}
+
 	pub(crate) fn version_bytes(&self) -> usize {
 		self.version_type.bytes()
 	}

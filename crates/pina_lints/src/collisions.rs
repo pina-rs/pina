@@ -6,13 +6,15 @@
 //! instead, so the host test suite exercises it directly.
 
 /// One reported collision: the type that claims a value, the value and width
-/// it claims, and the other account types that claim the same pair.
+/// it claims, the other account types whose wire bytes collide with it, and
+/// whether any colliding counterpart uses a different discriminator width.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Collision<'a> {
 	pub(crate) type_name: &'a str,
 	pub(crate) width: u64,
 	pub(crate) value: u128,
 	pub(crate) others: String,
+	pub(crate) mixed_width: bool,
 }
 
 /// Return whether two little-endian discriminators share a byte prefix on the
@@ -47,6 +49,7 @@ pub(crate) fn resolve_collisions<'a>(
 	let mut collisions = Vec::new();
 	for (index, &(type_name, width, value)) in accounts.iter().enumerate() {
 		let mut others = Vec::new();
+		let mut mixed_width = false;
 		for (other_index, &(other_name, other_width, other_value)) in accounts.iter().enumerate() {
 			if index == other_index || other_name == type_name {
 				continue;
@@ -54,6 +57,7 @@ pub(crate) fn resolve_collisions<'a>(
 			if prefixes_collide(width, value, other_width, other_value)
 				&& !others.contains(&other_name)
 			{
+				mixed_width |= other_width != width;
 				others.push(other_name);
 			}
 		}
@@ -63,10 +67,51 @@ pub(crate) fn resolve_collisions<'a>(
 				width,
 				value,
 				others: others.join(", "),
+				mixed_width,
 			});
 		}
 	}
 	collisions
+}
+
+/// Render the `(primary_message, note, help)` diagnostic tuple for a reported
+/// account discriminator collision, distinguishing mixed-width wire-prefix
+/// overlaps from exact same-width collisions.
+pub(crate) fn format_collision_diagnostic(
+	collision: &Collision<'_>,
+) -> (String, &'static str, &'static str) {
+	let plural = if collision.width == 1 { "" } else { "s" };
+	if collision.mixed_width {
+		(
+			format!(
+				"account discriminator value {value} ({width} byte{plural}) overlaps on the wire \
+				 with {others}",
+				value = collision.value,
+				width = collision.width,
+				others = collision.others,
+			),
+			"account discriminators of different widths whose leading little-endian bytes match \
+			 can pass the narrower type's discriminator check on accounts created for the wider \
+			 type: a type-cosplay path",
+			"give every account type non-overlapping discriminator byte prefixes or use one \
+			 shared discriminator width across the program",
+		)
+	} else {
+		(
+			format!(
+				"account discriminator value {value} ({width} byte{plural}) is also claimed by \
+				 {others}",
+				value = collision.value,
+				width = collision.width,
+				others = collision.others,
+			),
+			"two account types that share a discriminator value and a serialized width pass every \
+			 typed loader check (owner, discriminator, exact size), so either account \
+			 deserializes as the other: the type-cosplay class",
+			"give every account type across every discriminator enum a unique value; one enum for \
+			 all accounts of a program makes this impossible by construction",
+		)
+	}
 }
 
 #[cfg(test)]
@@ -87,12 +132,14 @@ mod tests {
 					width: 1,
 					value: 31,
 					others: "AdminRegistry".to_owned(),
+					mixed_width: false,
 				},
 				Collision {
 					type_name: "AdminRegistry",
 					width: 1,
 					value: 31,
 					others: "VaultLedger".to_owned(),
+					mixed_width: false,
 				},
 			]
 		);
@@ -120,12 +167,14 @@ mod tests {
 					width: 1,
 					value: 31,
 					others: "AdminRegistry".to_owned(),
+					mixed_width: true,
 				},
 				Collision {
 					type_name: "AdminRegistry",
 					width: 2,
 					value: 31,
 					others: "VaultLedger".to_owned(),
+					mixed_width: true,
 				},
 			]
 		);
@@ -149,7 +198,9 @@ mod tests {
 		let deduped = resolve_collisions(&duplicated, &["VaultLedger", "AdminRegistry"]);
 		assert_eq!(deduped.len(), 4);
 		assert!(deduped[0].others == "AdminRegistry");
+		assert!(deduped[0].mixed_width);
 		assert!(deduped[2].others == "VaultLedger");
+		assert!(deduped[2].mixed_width);
 	}
 
 	#[test]
@@ -173,5 +224,24 @@ mod tests {
 		assert_eq!(collisions[0].others, "B, C");
 		assert_eq!(collisions[1].others, "A, C");
 		assert_eq!(collisions[2].others, "A, B");
+		assert!(!collisions[0].mixed_width);
+
+		let (same_msg, same_note, same_help) = format_collision_diagnostic(&collisions[0]);
+		assert!(same_msg.contains("is also claimed by B, C"));
+		assert!(same_msg.contains("1 byte)"));
+		assert!(same_note.contains("type-cosplay"));
+		assert!(same_help.contains("unique value"));
+
+		let mixed = Collision {
+			type_name: "AdminRegistry",
+			width: 2,
+			value: 31,
+			others: "VaultLedger".to_owned(),
+			mixed_width: true,
+		};
+		let (mixed_msg, mixed_note, mixed_help) = format_collision_diagnostic(&mixed);
+		assert!(mixed_msg.contains("2 bytes) overlaps on the wire with VaultLedger"));
+		assert!(mixed_note.contains("leading little-endian bytes"));
+		assert!(mixed_help.contains("shared discriminator width"));
 	}
 }

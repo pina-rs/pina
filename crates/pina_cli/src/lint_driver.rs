@@ -782,6 +782,15 @@ fn write_driver_atomically(destination: &Path, driver: &[u8]) -> Result<(), Driv
 		}
 	})?;
 
+	struct StagingCleanup(Option<PathBuf>);
+	impl Drop for StagingCleanup {
+		fn drop(&mut self) {
+			if let Some(path) = self.0.take() {
+				let _ = std::fs::remove_file(path);
+			}
+		}
+	}
+
 	static NEXT_STAGING_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 	let unique = NEXT_STAGING_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 	let staging = directory.join(format!(
@@ -789,6 +798,7 @@ fn write_driver_atomically(destination: &Path, driver: &[u8]) -> Result<(), Driv
 		driver_binary_name(),
 		std::process::id(),
 	));
+	let mut cleanup = StagingCleanup(Some(staging.clone()));
 	std::fs::write(&staging, driver).map_err(|source| {
 		DriverError::WriteDriver {
 			path: staging.clone(),
@@ -797,12 +807,13 @@ fn write_driver_atomically(destination: &Path, driver: &[u8]) -> Result<(), Driv
 	})?;
 	set_executable(&staging)?;
 	std::fs::rename(&staging, destination).map_err(|source| {
-		let _ = std::fs::remove_file(&staging);
 		DriverError::WriteDriver {
 			path: destination.to_path_buf(),
 			source,
 		}
-	})
+	})?;
+	cleanup.0 = None;
+	Ok(())
 }
 
 /// Compile the driver from the `pina_lints` release matching this CLI.
@@ -1333,10 +1344,19 @@ mod tests {
 		assert_ne!(digest, sha256_hex(b""), "different inputs must differ");
 	}
 
+	fn has_staging_files(directory: &Path) -> bool {
+		let prefix = format!("{}.staging", driver_binary_name());
+		std::fs::read_dir(directory)
+			.expect("read cache directory")
+			.filter_map(Result::ok)
+			.any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+	}
+
 	#[test]
 	fn install_writes_an_executable_driver_atomically() {
 		let directory = tempfile::tempdir().expect("temp directory");
-		let destination = directory.path().join("nested").join(driver_binary_name());
+		let nested = directory.path().join("nested");
+		let destination = nested.join(driver_binary_name());
 
 		install_built(&destination, b"driver bytes").expect("install the driver");
 
@@ -1346,10 +1366,8 @@ mod tests {
 		);
 		assert!(is_executable(&destination), "the driver must be executable");
 		assert!(
-			!destination
-				.with_file_name(format!("{}.staging", driver_binary_name()))
-				.exists(),
-			"the staging file must not survive a successful install"
+			!has_staging_files(&nested),
+			"no staging file may survive a successful install"
 		);
 	}
 
@@ -1366,9 +1384,25 @@ mod tests {
 			b"fresh driver"
 		);
 		assert!(
-			!destination
-				.with_file_name(format!("{}.staging", driver_binary_name()))
-				.exists()
+			!has_staging_files(directory.path()),
+			"no staging file may survive a replacement install"
+		);
+	}
+
+	#[test]
+	fn install_cleans_up_staging_file_when_rename_fails() {
+		let directory = tempfile::tempdir().expect("temp directory");
+		// Place a non-empty directory at the destination so `rename` fails.
+		let destination = directory.path().join(driver_binary_name());
+		std::fs::create_dir_all(&destination).expect("create blocking directory");
+		std::fs::write(destination.join("blocker"), b"x").expect("write blocker");
+
+		let error = install_built(&destination, b"driver bytes")
+			.expect_err("renaming a file over a directory must fail");
+		assert!(matches!(error, DriverError::WriteDriver { .. }));
+		assert!(
+			!has_staging_files(directory.path()),
+			"staging file must be removed when install fails"
 		);
 	}
 

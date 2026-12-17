@@ -276,17 +276,8 @@ pub(crate) fn expand(
 		// generic read paths (`as_account`, `as_account_mut`, and every
 		// `T: PinaAccount` caller) reject stale versions exactly like the
 		// generated inherent readers do.
-		let require_current_envelope = migration.as_ref().map(|_| {
-			let require_current = MigrationExpansion::require_current(&crate_path);
-			quote! {
-				const HAS_MIGRATION_ENVELOPE: bool = true;
-
-				fn require_current_migration_envelope(data: &[u8]) -> #crate_path::ProgramResult {
-					#require_current
-					Ok(())
-				}
-			}
-		});
+		let require_current_envelope =
+			emit_require_current_envelope(&crate_path, migration.as_ref());
 		quote! {
 			impl #crate_path::PinaAccount for #struct_name {
 				#application_validation_hook
@@ -545,31 +536,27 @@ fn generate_compact_view_helpers(
 		}
 	};
 
-	let validate_compact_header = if migration.is_some() {
-		quote! {
-			if <Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len()).is_err() {
-				if <Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
-					<Self as #crate_path::HasMigrationVersion>::require_current_migration_version(data)?;
+	let validate_compact_header =
+		if migration.is_some_and(MigrationExpansion::has_historical_versions) {
+			quote! {
+				if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+					return Err(#error);
 				}
-				return Err(#error);
+				#require_current
+				<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
+					.map_err(|_| #error)?;
 			}
+		} else {
+			quote! {
+				<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
+					.map_err(|_| #error)?;
 
-			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
-				return Err(#error);
+				if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
+					return Err(#error);
+				}
+				#require_current
 			}
-			#require_current
-		}
-	} else {
-		quote! {
-			<Self as #crate_path::PinaPodCompact>::validate_storage_len(data.len())
-				.map_err(|_| #error)?;
-
-			if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
-				return Err(#error);
-			}
-			#require_current
-		}
-	};
+		};
 
 	quote! {
 		/// The fixed header size, including the discriminator and tail length prefix.
@@ -760,47 +747,127 @@ mod validation_gating_tests {
 		};
 		let schema =
 			pina_abi::data_schema(&item, pina_abi::LayoutKind::Compact).expect("compact schema");
-		let mut manifest =
-			pina_abi::MigrationManifest::new("demo".to_owned(), pina_abi::MigrationVersionType::U8);
 		let identity = pina_abi::ContractIdentity::try_new(pina_abi::ContractKind::Account, 1, 1)
 			.expect("identity");
-		manifest.contracts.insert(
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let discriminator: syn::Path = syn::parse_quote!(AccountType);
+		let header_name = quote::format_ident!("CompactMigratedHeader");
+		let error = quote!(#crate_path::ProgramError::InvalidAccountData);
+		let ref_name = quote::format_ident!("CompactMigratedRef");
+		let patch_name = quote::format_ident!("CompactMigratedPatch");
+
+		// A v0-only contract has no historical versions, so it keeps the fast
+		// size-first check with zero overhead.
+		let mut v0_manifest =
+			pina_abi::MigrationManifest::new("demo".to_owned(), pina_abi::MigrationVersionType::U8);
+		v0_manifest.contracts.insert(
 			identity.key(),
 			pina_abi::ContractHistory {
-				identity,
+				identity: identity.clone(),
 				rust_name: "CompactMigrated".to_owned(),
 				envelope: true,
 				versions: vec![pina_abi::SchemaVersion {
-					schema,
+					schema: schema.clone(),
 					process: None,
 					transition: None,
 				}],
 			},
 		);
-		let migration = crate::migration::MigrationExpansion::load(
+		let v0_migration = crate::migration::MigrationExpansion::load(
 			&item,
 			pina_abi::ContractKind::Account,
 			pina_abi::LayoutKind::Compact,
-			&manifest,
+			&v0_manifest,
 			std::path::Path::new("."),
 			"",
 		)
-		.expect("load migration expansion");
-
-		let crate_path: syn::Path = syn::parse_quote!(::pina);
-		let discriminator: syn::Path = syn::parse_quote!(AccountType);
-		let header_name = quote::format_ident!("CompactMigratedHeader");
+		.expect("load v0 migration expansion");
+		assert!(!v0_migration.has_historical_versions());
 		let compact_schema = crate::schema::validate_compact_schema(
 			&item,
 			&crate_path,
 			&discriminator,
 			&header_name,
-			migration.version_bytes(),
+			v0_migration.version_bytes(),
 		)
 		.expect("compact schema");
-		let error = quote!(#crate_path::ProgramError::InvalidAccountData);
-		let ref_name = quote::format_ident!("CompactMigratedRef");
-		let patch_name = quote::format_ident!("CompactMigratedPatch");
+		let v0_generated = super::generate_compact_view_helpers(
+			&crate_path,
+			&error,
+			&ref_name,
+			&patch_name,
+			&compact_schema,
+			false,
+			Some(&v0_migration),
+		)
+		.to_string();
+		let v0_len_pos = v0_generated
+			.find("validate_storage_len")
+			.expect("v0 validate_storage_len");
+		let v0_ver_pos = v0_generated
+			.find("require_current_migration_version")
+			.expect("v0 require_current_migration_version");
+		assert!(
+			v0_len_pos < v0_ver_pos,
+			"v0-only compact helper should keep size check before version check: {v0_generated}"
+		);
+
+		// A multi-version contract checks discriminator and migration version
+		// once before checking storage length so resized stale accounts return
+		// `MigrationRequired`.
+		let unique = format!(
+			"pina_account_view_helper_test_{}_{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.map(|d| d.as_nanos())
+				.unwrap_or(0)
+		);
+		let dir = std::env::temp_dir().join(unique);
+		let transition_rel = pina_abi::transition_path(&identity, 0, 1);
+		let transition_path = dir.join(&transition_rel);
+		std::fs::create_dir_all(transition_path.parent().expect("parent")).expect("create dir");
+		let transition_src = "pub(crate) fn migrate(_data: &mut [u8]) {}\n";
+		std::fs::write(&transition_path, transition_src).expect("write transition");
+		let transition_hash = pina_abi::sha256_normalized_source(transition_src.as_bytes());
+
+		let mut v1_manifest =
+			pina_abi::MigrationManifest::new("demo".to_owned(), pina_abi::MigrationVersionType::U8);
+		v1_manifest.contracts.insert(
+			identity.key(),
+			pina_abi::ContractHistory {
+				identity,
+				rust_name: "CompactMigrated".to_owned(),
+				envelope: true,
+				versions: vec![
+					pina_abi::SchemaVersion {
+						schema: schema.clone(),
+						process: None,
+						transition: None,
+					},
+					pina_abi::SchemaVersion {
+						schema,
+						process: None,
+						transition: Some(pina_abi::Transition {
+							mode: pina_abi::TransitionMode::Manual,
+							renames: Vec::new(),
+							implementation_sha256: Some(transition_hash),
+						}),
+					},
+				],
+			},
+		);
+		let v1_migration = crate::migration::MigrationExpansion::load(
+			&item,
+			pina_abi::ContractKind::Account,
+			pina_abi::LayoutKind::Compact,
+			&v1_manifest,
+			&dir,
+			"",
+		)
+		.expect("load v1 migration expansion");
+		let _ = std::fs::remove_dir_all(&dir);
+		assert!(v1_migration.has_historical_versions());
 
 		let generated = super::generate_compact_view_helpers(
 			&crate_path,
@@ -809,16 +876,19 @@ mod validation_gating_tests {
 			&patch_name,
 			&compact_schema,
 			false,
-			Some(&migration),
+			Some(&v1_migration),
 		)
 		.to_string();
+		let ver_pos = generated
+			.find("require_current_migration_version")
+			.expect("v1 require_current_migration_version");
+		let len_pos = generated
+			.find("validate_storage_len")
+			.expect("v1 validate_storage_len");
 		assert!(
-			generated.contains("validate_storage_len (data . len ()) . is_err ()"),
-			"expected migrated compact storage len gate: {generated}"
-		);
-		assert!(
-			generated.contains("require_current_migration_version (data) ?"),
-			"expected stale version check inside compact storage len mismatch path: {generated}"
+			ver_pos < len_pos,
+			"expected version check before storage len check for migrated compact account: \
+			 {generated}"
 		);
 
 		let fixed_generated = crate::support::generate_view_helpers(
@@ -826,13 +896,87 @@ mod validation_gating_tests {
 			&error,
 			true,
 			false,
-			Some(&migration),
+			Some(&v1_migration),
+		)
+		.to_string();
+		let fixed_ver_pos = fixed_generated
+			.find("require_current_migration_version")
+			.expect("fixed require_current_migration_version");
+		let fixed_size_pos = fixed_generated
+			.find("InvalidAccountSize")
+			.expect("fixed InvalidAccountSize");
+		assert!(
+			fixed_ver_pos < fixed_size_pos,
+			"expected version check before InvalidAccountSize for migrated fixed account: \
+			 {fixed_generated}"
+		);
+		assert_eq!(
+			fixed_generated
+				.matches("require_current_migration_version")
+				.count(),
+			1,
+			"fixed view helper must not duplicate require_current_migration_version: \
+			 {fixed_generated}"
+		);
+
+		let fixed_v0 = crate::support::generate_view_helpers(
+			&crate_path,
+			&error,
+			true,
+			false,
+			Some(&v0_migration),
 		)
 		.to_string();
 		assert!(
-			fixed_generated.contains("require_current_migration_version (data) ?"),
-			"expected stale version check inside fixed account header mismatch path: \
-			 {fixed_generated}"
+			!fixed_v0.contains("InvalidAccountSize"),
+			"v0-only fixed account must not emit historical InvalidAccountSize split: {fixed_v0}"
 		);
+
+		let ix_v1 = crate::support::generate_view_helpers(
+			&crate_path,
+			&error,
+			false,
+			false,
+			Some(&v1_migration),
+		)
+		.to_string();
+		assert!(
+			!ix_v1.contains("InvalidAccountSize"),
+			"non-account instruction/event helper must never emit InvalidAccountSize: {ix_v1}"
+		);
+
+		assert!(super::emit_require_current_envelope(&crate_path, None).is_none());
+		let v0_hook = super::emit_require_current_envelope(&crate_path, Some(&v0_migration))
+			.expect("v0 envelope hook")
+			.to_string();
+		assert!(!v0_hook.contains("HAS_HISTORICAL_MIGRATIONS"));
+		assert!(v0_hook.contains("require_current_migration_envelope"));
+
+		let v1_hook = super::emit_require_current_envelope(&crate_path, Some(&v1_migration))
+			.expect("v1 envelope hook")
+			.to_string();
+		assert!(v1_hook.contains("const HAS_HISTORICAL_MIGRATIONS : bool = true"));
+		assert!(v1_hook.contains("require_current_migration_envelope"));
 	}
+}
+
+fn emit_require_current_envelope(
+	crate_path: &syn::Path,
+	migration: Option<&MigrationExpansion>,
+) -> Option<proc_macro2::TokenStream> {
+	let migration = migration?;
+	let require_current = MigrationExpansion::require_current(crate_path);
+	let has_historical = migration.has_historical_versions().then(|| {
+		quote!(
+			const HAS_HISTORICAL_MIGRATIONS: bool = true;
+		)
+	});
+	Some(quote! {
+		#has_historical
+
+		fn require_current_migration_envelope(data: &[u8]) -> #crate_path::ProgramResult {
+			#require_current
+			Ok(())
+		}
+	})
 }

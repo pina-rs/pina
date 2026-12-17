@@ -158,17 +158,18 @@ fn data_len_matches(account: AccountView, len: usize) -> bool {
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn validate_fixed_account_size_for<T: PinaAccount>(account: AccountView) -> ProgramResult {
 	if pinocchio::hint::unlikely(account.data_len() != size_of::<T::Zc>()) {
-		if const { T::HAS_MIGRATION_ENVELOPE } {
-			return check_stale_resized_account::<T>(account);
-		}
-		log_restated_failure!(
-			"account has an invalid data length for the fixed account type",
-			"address: {}",
-			account.address().as_ref()
-		);
-		log_caller();
+		return if const { T::HAS_HISTORICAL_MIGRATIONS } {
+			check_stale_resized_account::<T>(account)
+		} else {
+			log_restated_failure!(
+				"account has an invalid data length for the fixed account type",
+				"address: {}",
+				account.address().as_ref()
+			);
+			log_caller();
 
-		return Err(PinaProgramError::InvalidAccountSize.into());
+			Err(PinaProgramError::InvalidAccountSize.into())
+		};
 	}
 
 	Ok(())

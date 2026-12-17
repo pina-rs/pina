@@ -294,8 +294,12 @@ pub(crate) struct SlotAccountMap {
 }
 
 impl SlotAccountMap {
-	/// Extract slot-to-account bindings from a parsed [`crate::ir::ProgramIr`].
-	pub(crate) fn from_program(program: &crate::ir::ProgramIr) -> Self {
+	/// Extract slot-to-account bindings from a parsed [`crate::ir::ProgramIr`]
+	/// and its source files.
+	pub(crate) fn from_program_and_sources(
+		program: &crate::ir::ProgramIr,
+		files: &[&syn::File],
+	) -> Self {
 		let mut pda_to_account = BTreeMap::new();
 		for account in &program.accounts {
 			if let Some(pda_name) = &account.pda_name {
@@ -303,25 +307,17 @@ impl SlotAccountMap {
 			}
 		}
 
-		let mut slot_to_account = BTreeMap::new();
+		let mut slot_to_account = crate::parse::extract_inferred_slot_accounts(files);
 		for instruction in &program.instructions {
 			for account in &instruction.accounts {
-				let typed = account.constraints.iter().find_map(|constraint| {
-					constraint
-						.strip_prefix("type=")
-						.map(|ty| ty.rsplit("::").next().unwrap_or(ty).to_owned())
-				});
-				let resolved = typed.or_else(|| {
-					account
-						.pda_name
-						.as_deref()
-						.and_then(|pda| pda_to_account.get(pda).cloned())
-				});
-				if let Some(account_name) = resolved {
-					slot_to_account.insert(
-						(instruction.rust_name.clone(), account.name.clone()),
-						account_name,
-					);
+				if let Some(account_name) = account
+					.pda_name
+					.as_deref()
+					.and_then(|pda| pda_to_account.get(pda).cloned())
+				{
+					slot_to_account
+						.entry((instruction.rust_name.clone(), account.name.clone()))
+						.or_insert(account_name);
 				}
 			}
 		}

@@ -285,6 +285,61 @@ pub fn assemble_program_ir_multi_with_auto(
 	)
 }
 
+/// Extract `(instruction_rust_name, slot_name) -> account_type` mappings
+/// inferred from each instruction processor's typed account loads (such as
+/// `self.ledger.as_account::<EscrowLedger>(&ID)`).
+///
+/// Only slots that unambiguously load a single account type are recorded.
+pub(crate) fn extract_inferred_slot_accounts(
+	files: &[&syn::File],
+) -> std::collections::BTreeMap<(String, String), String> {
+	let helpers = validation::HelperFunctions::collect(files);
+	let mut instruction_structs = Vec::new();
+	let mut dispatch = Vec::new();
+	let mut validation_facts: HashMap<String, HashMap<String, validation::FieldFacts>> =
+		HashMap::new();
+
+	for file in files {
+		instruction_structs
+			.extend(instruction_data::extract_instruction_structs(file).unwrap_or_default());
+		if dispatch.is_empty() {
+			let manual = entrypoint::extract_dispatch_map(file);
+			dispatch = if manual.is_empty() {
+				entrypoint::extract_dispatch_from_attribute(file)
+			} else {
+				manual
+			};
+		}
+		validation_facts.extend(validation::extract_validation_facts(file, &helpers));
+	}
+
+	let mut inferred = std::collections::BTreeMap::new();
+	for entry in &dispatch {
+		let Some(accounts_struct_name) = &entry.accounts_struct else {
+			continue;
+		};
+		let Some(ix_struct) = instruction_structs
+			.iter()
+			.find(|ix| ix.variant == entry.variant)
+		else {
+			continue;
+		};
+		let Some(fields) = validation_facts.get(accounts_struct_name) else {
+			continue;
+		};
+		for (field_name, facts) in fields {
+			if facts.account_types.len() == 1
+				&& let Some(ty) = facts.account_types.iter().next()
+			{
+				let simple = ty.rsplit("::").next().unwrap_or(ty).to_owned();
+				inferred.insert((ix_struct.name.clone(), field_name.clone()), simple);
+			}
+		}
+	}
+
+	inferred
+}
+
 /// Program-level docs lowered from the crate's own documentation.
 ///
 /// The crate root's module docs (`//!`) lead, so generated clients use them

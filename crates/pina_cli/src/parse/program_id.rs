@@ -44,6 +44,42 @@ pub(crate) fn try_extract_program_id(file: &File) -> Result<Option<String>, IdlE
 	Ok(program_id)
 }
 
+/// Extract a single unconditional `declare_id!` address across `files`.
+///
+/// Returns `None` when no `declare_id!` exists, when any `declare_id!` is
+/// gated behind `#[cfg(...)]` (so static source parsing cannot know which
+/// feature set is active), or when multiple distinct addresses are declared.
+pub(crate) fn extract_unambiguous_program_id_from_files(files: &[&File]) -> Option<String> {
+	let mut found: Option<String> = None;
+
+	for file in files {
+		for item in &file.items {
+			let Item::Macro(item_macro) = item else {
+				continue;
+			};
+			if !path_ends_with(&item_macro.mac.path, "declare_id") {
+				continue;
+			}
+			if item_macro
+				.attrs
+				.iter()
+				.any(|attr| attr.path().is_ident("cfg"))
+			{
+				return None;
+			}
+			let literal = syn::parse2::<syn::LitStr>(item_macro.mac.tokens.clone()).ok()?;
+			let address = literal.value().parse::<Address>().ok()?.to_string();
+			match &found {
+				Some(existing) if existing != &address => return None,
+				None => found = Some(address),
+				_ => {}
+			}
+		}
+	}
+
+	found
+}
+
 fn path_ends_with(path: &syn::Path, ident: &str) -> bool {
 	path.segments.last().is_some_and(|seg| seg.ident == ident)
 }
@@ -146,5 +182,51 @@ mod tests {
 			let error = try_extract_program_id(&file).unwrap_err().to_string();
 			assert!(error.contains("single string literal"), "{error}");
 		}
+	}
+
+	#[test]
+	fn unambiguous_program_id_rejects_cfg_gated_and_distinct_declarations() {
+		let unconditional = syn::parse_file(
+			r#"
+			pub fn helper() {}
+			other_macro!();
+			declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+			"#,
+		)
+		.expect("parse unconditional");
+		let duplicate_same =
+			syn::parse_file(r#"declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");"#)
+				.expect("parse duplicate");
+		assert_eq!(
+			extract_unambiguous_program_id_from_files(&[&unconditional, &duplicate_same])
+				.as_deref(),
+			Some("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS")
+		);
+
+		let cfg_gated = syn::parse_file(
+			r#"
+			#[cfg(feature = "mainnet")]
+			declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+			#[cfg(not(feature = "mainnet"))]
+			declare_id!("11111111111111111111111111111111");
+			"#,
+		)
+		.expect("parse cfg_gated");
+		assert_eq!(
+			extract_unambiguous_program_id_from_files(&[&cfg_gated]),
+			None
+		);
+
+		let distinct = syn::parse_file(
+			r#"
+			declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+			declare_id!("11111111111111111111111111111111");
+			"#,
+		)
+		.expect("parse distinct");
+		assert_eq!(
+			extract_unambiguous_program_id_from_files(&[&distinct]),
+			None
+		);
 	}
 }

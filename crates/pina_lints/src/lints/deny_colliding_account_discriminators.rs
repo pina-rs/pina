@@ -22,6 +22,7 @@ use rustc_middle::ty::TyKind;
 use rustc_middle::ty::UintTy;
 use rustc_span::Span;
 
+use crate::collisions::format_collision_diagnostic;
 use crate::collisions::resolve_collisions;
 use crate::diagnostics;
 
@@ -221,23 +222,10 @@ impl<'tcx> LateLintPass<'tcx> for DenyCollidingAccountDiscriminators {
 			};
 			diagnostics::emit(cx, DENY_COLLIDING_ACCOUNT_DISCRIMINATORS, |diag| {
 				diag.span(*span);
-				diag.primary_message(format!(
-					"account discriminator value {value} ({width} byte{plural}) is also claimed \
-					 by {others}",
-					value = collision.value,
-					width = collision.width,
-					others = collision.others,
-					plural = if collision.width == 1 { "" } else { "s" },
-				));
-				diag.note(
-					"two account types that share a discriminator value and a serialized width \
-					 pass every typed loader check (owner, discriminator, exact size), so either \
-					 account deserializes as the other: the type-cosplay class",
-				);
-				diag.help(
-					"give every account type across every discriminator enum a unique value; one \
-					 enum for all accounts of a program makes this impossible by construction",
-				);
+				let (primary, note, help) = format_collision_diagnostic(&collision);
+				diag.primary_message(primary);
+				diag.note(note);
+				diag.help(help);
 			});
 		}
 	}
