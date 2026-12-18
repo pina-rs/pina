@@ -754,8 +754,13 @@ fn expand_with_resolved_migrations(
 
 	let uniqueness_marker = {
 		let marker = Ident::new(UNIQUENESS_MARKER, enum_name.span());
+		let manifest_dep = crate::migration::manifest_dependency_tokens_for(
+			crate::migration::discover_program_dir(),
+		);
 
 		quote! {
+			#manifest_dep
+
 			#[doc(hidden)]
 			#[macro_export]
 			macro_rules! #marker {

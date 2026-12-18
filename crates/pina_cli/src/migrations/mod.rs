@@ -1,8 +1,6 @@
 //! Migrations CLI: schema diffing, transition generation, publication
 //! bookkeeping, and the disambiguation flow that ties them together.
 
-mod abi_layout;
-mod build_script;
 mod cost;
 mod diff;
 mod ledger;
@@ -23,11 +21,6 @@ use std::io::IsTerminal as _;
 use std::path::Path;
 use std::path::PathBuf;
 
-pub use abi_layout::ABI_LAYOUT_TEST_PATH;
-use abi_layout::generate as generate_abi_layout;
-pub use build_script::BuildScriptStatus;
-use build_script::ensure_build_script;
-use build_script::verify_build_script;
 pub use cost::AccountCostPreview;
 pub use cost::InstructionCostPreview;
 pub use cost::InstructionLadder;
@@ -44,7 +37,6 @@ pub use ledger::begin_publication_attempt;
 pub use ledger::discard_unsent_publication;
 use ledger::load_manifest;
 use ledger::load_publication_ledger_for_manifest;
-pub use ledger::pin_legacy_publications;
 pub use ledger::reconcile_publication;
 pub use ledger::record_publication;
 use ledger::validate_ledger_for_manifest;
@@ -71,7 +63,6 @@ use scan::scan_current_contracts_from_parsed;
 use scan::validate_program_configuration;
 use serde::Serialize;
 use storage::acquire_migration_lock;
-use storage::write_atomic;
 use storage::write_json_atomic;
 use transition::TransitionRequest;
 use transition::create_transition;
@@ -112,9 +103,6 @@ pub struct CreateMigrationsOutput {
 	/// The width this run replaced, when `--version-type` changed it.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub previous_version_type: Option<MigrationVersionType>,
-	/// Build-script action taken for the recorded auto policy.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub build_script: Option<BuildScriptStatus>,
 	/// Program ID the unpublished history was bound to before this run moved
 	/// it to the current `declare_id!`.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -212,24 +200,12 @@ pub enum MigrationError {
 	InvalidHistory(String),
 
 	#[error(
-		"The generated ABI layout test {path} is stale and no longer matches the manifest. Run \
-		 `pina migrations create` to regenerate it."
-	)]
-	AbiLayoutTestStale { path: PathBuf },
-
-	#[error(
-		"The generated ABI layout test {path} is missing. Run `pina migrations create` to create \
-		 it."
-	)]
-	AbiLayoutTestMissing { path: PathBuf },
-
-	#[error(
 		"These contracts would enter the migration version envelope while their contract kind is \
 		 already published: {contracts}. For a contract that was itself published, every byte \
-		 after the discriminator shifts, so regenerate clients, update fixtures and hand-written \
-		 decoders, and commit the regenerated layout test. For a new contract, or one whose \
-		 discriminator changed, nothing live shifts, but existing decoders of that kind must \
-		 expect the envelope. Re-run with `--envelope-ack` to record the change."
+		 after the discriminator shifts, so regenerate clients and update fixtures and \
+		 hand-written decoders. For a new contract, or one whose discriminator changed, nothing \
+		 live shifts, but existing decoders of that kind must expect the envelope. Re-run with \
+		 `--envelope-ack` to record the change."
 	)]
 	EnvelopeAcknowledgementRequired { contracts: String },
 
@@ -279,16 +255,6 @@ pub enum MigrationError {
 		 manifest still holds its snapshot. Run `pina migrations create` to release it."
 	)]
 	StaleSnapshot { name: String, identity: String },
-
-	#[error(
-		"Migration auto policy requires the exact line `{directive}` in {path}. Run `pina \
-		 migrations create` to scaffold a missing script, or add that line to the existing build \
-		 script."
-	)]
-	BuildScriptRerunMissing {
-		path: PathBuf,
-		directive: &'static str,
-	},
 
 	#[error(
 		"Instruction process `{name}` changed incompatibly under discriminator `{identity}`: \
@@ -447,6 +413,16 @@ pub(crate) fn recorded_program_id(program_dir: &Path) -> Option<String> {
 		.map(|manifest| manifest.program_id)
 }
 
+/// Whether `ledger` contains any freezing publication receipt or freezing
+/// pending deployment.
+fn has_freezing_publication(ledger: &PublicationLedger) -> bool {
+	!ledger.frozen.is_empty()
+		|| ledger
+			.pending
+			.as_ref()
+			.is_some_and(|pending| pending.freezes)
+}
+
 /// Apply a `--version-type` request, returning the width it replaced.
 ///
 /// The width sizes every enveloped contract's version field, so it may change
@@ -460,7 +436,7 @@ fn change_version_type(
 	let Some(requested) = requested.filter(|requested| *requested != manifest.version_type) else {
 		return Ok(None);
 	};
-	if !ledger.receipts.is_empty() || ledger.pending.is_some() {
+	if has_freezing_publication(ledger) {
 		return Err(MigrationError::VersionTypeFrozen {
 			recorded: manifest.version_type.to_string(),
 			requested: requested.to_string(),
@@ -545,6 +521,11 @@ pub fn create_migrations_with_answers(
 	validate_ledger_for_manifest(&ledger, &manifest)?;
 	let previous_version_type = change_version_type(&mut manifest, &ledger, answers.version_type)?;
 	let version_type = manifest.version_type;
+	let recorded_defined_types = manifest.defined_types.clone();
+	let mut effective_defined_types = recorded_defined_types.clone();
+	for (name, schema) in &current.defined_types {
+		effective_defined_types.insert(name.clone(), schema.clone());
+	}
 
 	let mut output = CreateMigrationsOutput {
 		manifest: manifest_path.clone(),
@@ -604,6 +585,8 @@ pub fn create_migrations_with_answers(
 				&key,
 				history,
 				source,
+				&current.defined_types,
+				&recorded_defined_types,
 				&mut output,
 			)?;
 			continue;
@@ -624,7 +607,9 @@ pub fn create_migrations_with_answers(
 				.fields
 				.iter()
 				.any(|field| answers.manual.contains(&field.name));
-		if source.matches_wire(latest) && !converts_to_manual {
+		if source.matches_wire_with_defined(latest, &current.defined_types, &recorded_defined_types)
+			&& !converts_to_manual
+		{
 			refresh_draft_transition_hash(&project, &ledger, &key, history, &mut output)?;
 			output.unchanged_contracts.push(key);
 			continue;
@@ -633,8 +618,10 @@ pub fn create_migrations_with_answers(
 		let latest_version = history
 			.current_version()
 			.expect("decoded migration histories always contain a current version");
+		let same_schema_wire = latest.schema.sha256_with_defined(&recorded_defined_types)
+			== source.schema.sha256_with_defined(&current.defined_types);
 		if ledger.version_is_frozen(&key, latest_version) {
-			if latest.schema.same_wire(&source.schema) {
+			if same_schema_wire {
 				extend_published_process(&key, history, source, &mut output)?;
 				continue;
 			}
@@ -668,6 +655,7 @@ pub fn create_migrations_with_answers(
 					destination_process: source.process.as_ref(),
 					preserve_manual: false,
 					version_type,
+					defined_types: &effective_defined_types,
 				},
 				&mut output,
 			)?;
@@ -719,9 +707,9 @@ pub fn create_migrations_with_answers(
 						// layouts it was written against. A process-only
 						// change keeps it; any change to the destination
 						// schema or to the recorded intent regenerates it.
-						preserve_manual: latest.schema.same_wire(&source.schema)
-							&& !converts_to_manual,
+						preserve_manual: same_schema_wire,
 						version_type,
+						defined_types: &effective_defined_types,
 					},
 					&mut output,
 				)?;
@@ -766,22 +754,36 @@ pub fn create_migrations_with_answers(
 		output.released_snapshots.push(key);
 	}
 
+	let mut referenced_defined = BTreeSet::new();
+	for wire in manifest
+		.contracts
+		.values()
+		.flat_map(|history| &history.versions)
+		.flat_map(|version| &version.schema.fields)
+		.filter_map(|field| pina_abi::WireType::parse(&field.rust_type).ok())
+	{
+		let mut names = BTreeSet::new();
+		wire.collect_defined_type_refs(&mut names);
+		referenced_defined.extend(names.into_iter().map(str::to_owned));
+	}
+	manifest.defined_types = effective_defined_types
+		.into_iter()
+		.filter(|(name, _)| referenced_defined.contains(name))
+		.collect();
+
 	manifest.auto = auto;
 	manifest
 		.validate()
 		.map_err(MigrationError::InvalidHistory)?;
+	ledger::validate_frozen_contracts_in_manifest(&ledger, &manifest)?;
 	write_json_atomic(&manifest_path, &manifest)?;
 	write_json_atomic(&publication_path, &ledger)?;
-	write_abi_layout_test(&project.program_dir, &manifest)?;
 	output.auto = manifest
 		.auto
 		.iter()
 		.map(|kind| kind.config_name().to_owned())
 		.collect();
 	output.version_type = manifest.version_type;
-	if !manifest.auto.is_empty() {
-		output.build_script = Some(ensure_build_script(&project.program_dir)?);
-	}
 	Ok(output)
 }
 
@@ -826,19 +828,22 @@ fn change_envelope(
 /// published event gains a new version with nothing to convert. An instruction
 /// recorded without an envelope has a single snapshot: a draft is replaced,
 /// and a published one may only append optional accounts.
+#[allow(clippy::too_many_arguments)]
 fn record_unmigrated(
 	version_type: MigrationVersionType,
 	ledger: &PublicationLedger,
 	key: &str,
 	history: &mut ContractHistory,
 	source: CurrentContract,
+	current_defined: &BTreeMap<String, pina_abi::DefinedTypeSchema>,
+	recorded_defined: &BTreeMap<String, pina_abi::DefinedTypeSchema>,
 	output: &mut CreateMigrationsOutput,
 ) -> Result<(), MigrationError> {
 	let latest_version = history
 		.current_version()
 		.expect("decoded migration histories always contain a current version");
 	let latest = &history.versions[latest_version as usize];
-	if source.matches_wire(latest) {
+	if source.matches_wire_with_defined(latest, current_defined, recorded_defined) {
 		output.unchanged_contracts.push(key.to_owned());
 		return Ok(());
 	}
@@ -863,7 +868,9 @@ fn record_unmigrated(
 		output.advanced_versions.push(format!("{key}@{next}"));
 		return Ok(());
 	}
-	if !latest.schema.same_wire(&source.schema) {
+	if latest.schema.sha256_with_defined(recorded_defined)
+		!= source.schema.sha256_with_defined(current_defined)
+	{
 		return Err(MigrationError::PublishedPayloadChanged {
 			name: history.rust_name.clone(),
 			identity: key.to_owned(),
@@ -919,82 +926,6 @@ fn snapshot_released(
 			}))
 }
 
-/// Write the machine-checked ABI layout test.
-///
-/// The file is a deterministic function of the manifest, so an unchanged
-/// program regenerates identical bytes and [`check_project_migrations`] can
-/// compare content instead of tracking a hash.
-fn write_abi_layout_test(
-	program_dir: &Path,
-	manifest: &MigrationManifest,
-) -> Result<(), MigrationError> {
-	let path = program_dir.join(ABI_LAYOUT_TEST_PATH);
-	let generated = generate_abi_layout(manifest);
-	if abi_layout::read_existing(program_dir).map_err(|source| {
-		MigrationError::Read {
-			path: path.clone(),
-			source,
-		}
-	})? == Some(generated.clone())
-	{
-		return Ok(());
-	}
-	if let Some(parent) = path.parent() {
-		std::fs::create_dir_all(parent).map_err(|source| {
-			MigrationError::CreateDirectory {
-				path: parent.to_path_buf(),
-				source,
-			}
-		})?;
-	}
-	// `write_atomic` also enforces the safe-path check, matching how the
-	// manifest and publication ledger are written.
-	write_atomic(&path, generated.as_bytes())
-}
-
-/// Fail when the checked-in ABI layout test no longer matches the manifest.
-///
-/// A stale file means a schema change shipped without regenerating the guard,
-/// which is exactly the case that let a hand-maintained offset drift.
-fn verify_abi_layout_test(
-	program_dir: &Path,
-	manifest: &MigrationManifest,
-) -> Result<(), MigrationError> {
-	let path = program_dir.join(ABI_LAYOUT_TEST_PATH);
-	let expected = generate_abi_layout(manifest);
-	match abi_layout::read_existing(program_dir).map_err(|source| {
-		MigrationError::Read {
-			path: path.clone(),
-			source,
-		}
-	})? {
-		Some(existing) if layout_tests_agree(&existing, &expected) => Ok(()),
-		Some(_) => Err(MigrationError::AbiLayoutTestStale { path }),
-		None => Err(MigrationError::AbiLayoutTestMissing { path }),
-	}
-}
-
-/// Whether a checked-in ABI layout test carries the same content as generated
-/// output, ignoring incidental line wrapping.
-///
-/// `rustfmt` re-wraps the long `SCHEMA_SHA256` constants and collapses
-/// single-element `FIELDS` arrays, so a formatted guard file is never
-/// byte-identical to generator output. Comparing normalized whitespace keeps
-/// `pina migrations create` and `fix:format` from fighting: the guard still fails
-/// closed on any real change (a value, a constant name, a module), which is what
-/// it exists to catch.
-fn layout_tests_agree(existing: &str, generated: &str) -> bool {
-	fn normalized(source: &str) -> String {
-		source
-			.split_whitespace()
-			.collect::<Vec<_>>()
-			.join(" ")
-			.trim()
-			.to_owned()
-	}
-	normalized(existing) == normalized(generated)
-}
-
 /// Return the contracts this run envelopes for the first time on a program
 /// that already has published deployments.
 ///
@@ -1013,8 +944,7 @@ fn first_time_envelopes(
 	manifest: &MigrationManifest,
 	ledger: &PublicationLedger,
 ) -> Vec<String> {
-	let program_is_live = !ledger.receipts.is_empty() || ledger.pending.is_some();
-	if !program_is_live {
+	if !has_freezing_publication(ledger) {
 		return Vec::new();
 	}
 	let mut names = Vec::new();
@@ -1060,24 +990,6 @@ pub fn check_migrations(start: &Path) -> Result<Vec<MigrationStatus>, MigrationE
 	check_project_migrations(&project)
 }
 
-/// Verify the explicit `pina migrations check` gate, including the generated
-/// ABI layout test.
-///
-/// `check` is the CI entry point, so it requires the guard file. The plain
-/// `check_migrations` used by `build`, `status`, and publication stays
-/// unchanged: those run during ordinary work on an existing project, where
-/// demanding a regenerated guard would block them for an unrelated reason.
-pub fn check_migrations_with_abi_layout(
-	start: &Path,
-) -> Result<Vec<MigrationStatus>, MigrationError> {
-	let project = Project::discover(start)?;
-	let (statuses, manifest) = check_project_migrations_with_manifest(&project)?;
-	if let Some(manifest) = &manifest {
-		verify_abi_layout_test(&project.program_dir, manifest)?;
-	}
-	Ok(statuses)
-}
-
 pub(crate) fn check_project_migrations(
 	project: &Project,
 ) -> Result<Vec<MigrationStatus>, MigrationError> {
@@ -1120,9 +1032,6 @@ fn check_program_migrations_with_manifest(
 	let publication_path = program_dir.join(PUBLICATIONS_PATH);
 	let ledger = load_publication_ledger_for_manifest(&publication_path, &manifest)?;
 	validate_program_configuration(&current.program_id, &manifest)?;
-	if !manifest.auto.is_empty() {
-		verify_build_script(program_dir)?;
-	}
 	manifest
 		.validate()
 		.map_err(MigrationError::InvalidHistory)?;
@@ -1151,7 +1060,12 @@ fn check_program_migrations_with_manifest(
 		if history.envelope && !source.envelope {
 			return Err(envelope_removal(history));
 		}
-		if !source.matches_wire(latest) || history.envelope != source.envelope {
+		if !source.matches_wire_with_defined(
+			latest,
+			&current.defined_types,
+			&manifest.defined_types,
+		) || history.envelope != source.envelope
+		{
 			return Err(MigrationError::SchemaDrift {
 				kind: source.identity.kind.to_string(),
 				name: source.rust_name,
@@ -1170,9 +1084,9 @@ fn check_program_migrations_with_manifest(
 				pending
 					.versions
 					.get(&key)
-					.is_some_and(|published| published.pins(latest_version))
+					.is_some_and(|published| latest_version <= *published)
 			}),
-			schema_sha256: latest.schema_sha256(),
+			schema_sha256: latest.schema_sha256_with_defined(&manifest.defined_types),
 			// A snapshot without an envelope never consumes a version.
 			versions_remaining: if history.envelope {
 				manifest
@@ -1333,4 +1247,44 @@ pub struct JsonErrorEnvelope<'a> {
 	/// [`MigrationError::DisambiguationRequired`].
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub questions: Option<&'a [DisambiguationQuestion]>,
+}
+
+#[cfg(test)]
+mod freezing_publication_tests {
+	use std::collections::BTreeMap;
+
+	use pina_abi::PendingPublication;
+	use pina_abi::PublicationLedger;
+	use pina_abi::PublishedSchema;
+
+	use super::has_freezing_publication;
+
+	#[test]
+	fn has_freezing_publication_detects_frozen_pins_or_freezing_pending_independently() {
+		let empty = PublicationLedger::default();
+		assert!(!has_freezing_publication(&empty));
+
+		let mut frozen_only = PublicationLedger::default();
+		frozen_only.frozen.insert(
+			"account:1:01".to_owned(),
+			vec![PublishedSchema {
+				schema_sha256: "a".repeat(64),
+				process_sha256: None,
+				process_accounts: None,
+				transition_sha256: None,
+			}],
+		);
+		assert!(has_freezing_publication(&frozen_only));
+
+		let mut pending_only = PublicationLedger::default();
+		pending_only.pending = Some(PendingPublication {
+			cluster: "mainnet".to_owned(),
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "b".repeat(64),
+			freezes: true,
+			versions: BTreeMap::new(),
+			pins: BTreeMap::new(),
+		});
+		assert!(has_freezing_publication(&pending_only));
+	}
 }

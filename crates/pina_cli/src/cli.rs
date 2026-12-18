@@ -1718,6 +1718,16 @@ pub(crate) enum AbiCommands {
 		#[arg(long, value_name = "MAJOR.MINOR")]
 		version: Option<String>,
 	},
+	/// Print the computed byte layout, field offsets, sizes, and SHA-256
+	/// hashes for every contract recorded in `migrations/manifest.json`.
+	Layout {
+		/// Directory inside the project to discover. Defaults to the current directory.
+		#[arg(short, long, default_value = ".", hide_default_value = true)]
+		project: PathBuf,
+		/// Emit a machine-readable JSON document.
+		#[arg(long)]
+		json: bool,
+	},
 }
 
 /// ABI migration history operations.
@@ -1840,12 +1850,6 @@ pub(crate) enum MigrationCommands {
 		/// versions stay frozen because the deployment may still have gone live.
 		#[arg(long)]
 		abandon: bool,
-		/// Pin legacy receipts recorded without schema hashes to what
-		/// migrations/manifest.json records now. Run it only after confirming
-		/// with version control that the manifest still describes what those
-		/// receipts made live.
-		#[arg(long, conflicts_with = "abandon")]
-		pin_legacy: bool,
 		/// Emit a machine-readable result.
 		#[arg(long)]
 		json: bool,

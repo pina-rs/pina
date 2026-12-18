@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
 	"versionType": "u8",
 	"auto": [
@@ -45,8 +45,7 @@
 						]
 					},
 					"transition": {
-						"mode": "automatic",
-						"implementationSha256": "6bda773f65d18948730da72fd92083f2b309b0ba1ce35d714e952e5508a5fda0"
+						"mode": "automatic"
 					}
 				},
 				{
@@ -72,8 +71,7 @@
 						]
 					},
 					"transition": {
-						"mode": "automatic",
-						"implementationSha256": "605e6f9128c692c79b1bbe586ffdc0060306d12cb0cf3e484aca24131e4f4934"
+						"mode": "automatic"
 					}
 				}
 			]
@@ -264,8 +262,7 @@
 						]
 					},
 					"transition": {
-						"mode": "automatic",
-						"implementationSha256": "3826a92c03ddcda22d78ac51cce2d71fe21bffc5effc13dc6656f2864b466336"
+						"mode": "automatic"
 					}
 				}
 			]

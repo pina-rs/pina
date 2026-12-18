@@ -47,6 +47,84 @@
       ],
       "type": "object"
     },
+    "DefinedTypeSchema": {
+      "description": "A named user-defined `PinaPod` type recorded in `manifest.definedTypes`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Unit-only `#[derive(PinaPod)]` enum with explicit integer representation.",
+          "properties": {
+            "kind": {
+              "const": "enum",
+              "type": "string"
+            },
+            "repr": {
+              "$ref": "#/$defs/EnumRepr",
+              "description": "Backing little-endian integer width."
+            },
+            "variants": {
+              "description": "Exhaustive list of valid wire variants.",
+              "items": {
+                "$ref": "#/$defs/EnumVariantSchema"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "repr",
+            "variants"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EnumRepr": {
+      "description": "Backing unsigned integer width of a `#[derive(PinaPod)]` enum.",
+      "oneOf": [
+        {
+          "const": "u8",
+          "description": "`#[repr(u8)]` (1 byte).",
+          "type": "string"
+        },
+        {
+          "const": "u16",
+          "description": "`#[repr(u16)]` (2 bytes).",
+          "type": "string"
+        },
+        {
+          "const": "u32",
+          "description": "`#[repr(u32)]` (4 bytes).",
+          "type": "string"
+        },
+        {
+          "const": "u64",
+          "description": "`#[repr(u64)]` (8 bytes).",
+          "type": "string"
+        }
+      ]
+    },
+    "EnumVariantSchema": {
+      "additionalProperties": false,
+      "description": "One unit variant of a `#[derive(PinaPod)]` enum in the ABI manifest.",
+      "properties": {
+        "name": {
+          "description": "Rust variant name.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Explicit wire discriminant value.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
     "FieldSchema": {
       "additionalProperties": false,
       "description": "One named ABI field.",
@@ -226,10 +304,10 @@
     },
     "Transition": {
       "additionalProperties": false,
-      "description": "Description of an adjacent schema conversion.\n\nA transition sits on version `index` and describes the step from `index - 1`.\nAdjacency, the neighbouring schema and process hashes, and the account-list\nproof are all derived on load rather than stored as a second copy of the\nsame invariant.",
+      "description": "Description of an adjacent schema conversion.\n\nA transition sits on version `index` and describes the step from `index - 1`.\nAutomatic transitions are synthesized directly from the manifest at compile\ntime and carry no checked-in Rust file (`implementation_sha256` is omitted).\nManual transitions own a checked-in Rust file whose normalized content hash\nis pinned in `implementation_sha256`.",
       "properties": {
         "implementationSha256": {
-          "description": "Hash of generated or manual Rust once the version is published.",
+          "description": "SHA-256 of the manual Rust transition file. Always omitted for automatic\ntransitions because automatic transitions are synthesized at compile time.",
           "type": [
             "string",
             "null"
@@ -239,7 +317,7 @@
           "$ref": "#/$defs/TransitionMode"
         },
         "renames": {
-          "description": "Disambiguated field renames answered through `pina migrations create`.\nRenames record source intent so repeated runs stay stable and the\ngenerated transition moves bytes instead of dropping them.",
+          "description": "Disambiguated field renames answered through `pina migrations create`.\nRenames record source intent so repeated runs stay stable and the\nsynthesized transition moves bytes instead of dropping them.",
           "items": {
             "$ref": "#/$defs/RenameMapping"
           },
@@ -252,22 +330,22 @@
       "type": "object"
     },
     "TransitionMode": {
-      "description": "How a checked-in adjacent transition is implemented.",
+      "description": "How an adjacent transition is implemented.",
       "oneOf": [
         {
           "const": "automatic",
-          "description": "Pina proved and generated the complete conversion.",
+          "description": "Pina synthesizes the complete conversion at compile time with no checked-in Rust file.",
           "type": "string"
         },
         {
           "const": "manual",
-          "description": "The developer owns the generated typed transition function body.",
+          "description": "The developer owns the checked-in typed transition function body.",
           "type": "string"
         }
       ]
     }
   },
-  "$id": "https://pina-rs.github.io/pina/abi/schemas/0.21/manifest.schema.json",
+  "$id": "https://pina-rs.github.io/pina/abi/schemas/0.22/manifest.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Checked-in source of truth for every migration-aware data contract.",
@@ -288,6 +366,13 @@
       "propertyNames": {
         "pattern": "^(account|instruction|event):(1|2|4|8):([0-9a-f]{2})+$"
       },
+      "type": "object"
+    },
+    "definedTypes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/DefinedTypeSchema"
+      },
+      "description": "User-defined `PinaPod` types (such as unit enums) referenced by contract\nschemas.",
       "type": "object"
     },
     "programId": {

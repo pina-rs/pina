@@ -84,8 +84,8 @@ pub fn resolve_crate(src_dir: &Path, lib_path: &Path) -> Result<Vec<ResolvedFile
 			.map(|(resolved, prefix)| (prefix.as_str(), &resolved.file))
 			.collect::<Vec<_>>(),
 	);
-	for resolved in &mut files {
-		consts.normalize_file(&mut resolved.file);
+	for (resolved, prefix) in files.iter_mut().zip(&module_prefixes) {
+		consts.normalize_file_in_module(&mut resolved.file, prefix);
 	}
 
 	Ok(files)

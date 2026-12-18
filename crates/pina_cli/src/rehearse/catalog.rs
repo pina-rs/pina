@@ -104,6 +104,27 @@ impl ProgramCatalog {
 				}
 			})
 			.collect();
+		let defined_types: std::collections::BTreeMap<String, pina_abi::DefinedTypeSchema> = ir
+			.pinapod_enums
+			.iter()
+			.filter_map(|item| {
+				let repr = pina_abi::EnumRepr::from_bytes(item.repr_size)?;
+				let variants = item
+					.variants
+					.iter()
+					.map(|variant| {
+						pina_abi::EnumVariantSchema {
+							name: variant.name.clone(),
+							value: u64::from(variant.value),
+						}
+					})
+					.collect();
+				Some((
+					item.name.clone(),
+					pina_abi::DefinedTypeSchema::Enum { repr, variants },
+				))
+			})
+			.collect();
 		let accounts = ir
 			.accounts
 			.iter()
@@ -152,7 +173,12 @@ impl ProgramCatalog {
 							})
 							.collect(),
 					};
-					fields.extend(payload_slots(&schema, &account.fields, header));
+					fields.extend(payload_slots(
+						&schema,
+						&account.fields,
+						header,
+						&defined_types,
+					));
 				}
 
 				AccountLayout {
@@ -252,10 +278,11 @@ fn payload_slots(
 	schema: &DataSchema,
 	fields: &[crate::ir::FieldIr],
 	header: usize,
+	defined_types: &std::collections::BTreeMap<String, pina_abi::DefinedTypeSchema>,
 ) -> Vec<FieldSlot> {
 	let Ok(PhysicalLayout::Fixed {
 		fields: physical, ..
-	}) = schema.physical()
+	}) = schema.physical_with_defined(defined_types)
 	else {
 		return Vec::new();
 	};

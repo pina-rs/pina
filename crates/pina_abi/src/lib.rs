@@ -36,9 +36,22 @@ use sha2::Digest as _;
 use sha2::Sha256;
 
 mod consts;
-mod convert;
+mod plan;
+mod types;
 
 pub use consts::SchemaConsts;
+pub use consts::file_module_prefix;
+pub use plan::AutomaticMovePlan;
+pub use plan::CollapsedAutomaticPlan;
+pub use plan::MoveOp;
+pub use plan::collapse_automatic_chain;
+pub use plan::plan_automatic_transition;
+pub use types::DefinedTypeSchema;
+pub use types::EnumRepr;
+pub use types::EnumVariantSchema;
+pub use types::FixedPointKind;
+pub use types::WireType;
+pub use types::defined_type_key;
 
 /// Relative path of the checked-in migration database.
 pub const MANIFEST_PATH: &str = "migrations/manifest.json";
@@ -68,7 +81,7 @@ pub const ABI_VERSION_KEY: &str = "abiVersion";
 ///
 /// Versions at or above this one are normalized through [`ABI_STEPS`]; nothing
 /// below it has ever shipped.
-pub const ABI_OLDEST_SUPPORTED: &str = "0.20";
+pub const ABI_OLDEST_SUPPORTED: &str = "0.22";
 
 /// Wire format every schema in a supported ABI document is derived under.
 ///
@@ -727,17 +740,28 @@ pub struct DataSchema {
 	pub fields: Vec<FieldSchema>,
 }
 
+/// One canonicalized field entry inside [`SchemaHashPreimage`].
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CanonicalFieldPreimage<'a> {
+	name: &'a str,
+	rust_type: String,
+}
+
 /// The exact bytes a schema hash covers.
 ///
-/// The wire format is part of a schema's identity even though no document
-/// stores it: the same fields under a different format are a different schema.
-/// Field order and spelling match what earlier documents serialized, so every
-/// hash pinned before the format left the stored schema is unchanged.
+/// The hash canonicalizes every field type through [`wire_type`] so equivalent
+/// surface spellings (`PodU64` vs `u64`, `PodBool` vs `bool`, `Address` vs
+/// `Pubkey`) hash identically, includes any referenced [`DefinedTypeSchema`]
+/// definitions so enum discriminant changes alter the hash, and includes
+/// [`SCHEMA_CODEC`].
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SchemaHashPreimage<'a> {
 	layout: LayoutKind,
-	fields: &'a [FieldSchema],
+	fields: Vec<CanonicalFieldPreimage<'a>>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	defined_types: BTreeMap<&'a str, &'a DefinedTypeSchema>,
 	codec: &'static str,
 }
 
@@ -747,8 +771,7 @@ impl DataSchema {
 	/// equal after [`wire_type`].
 	///
 	/// Drift is decided with this rather than `==`, so respelling `PodU64` as
-	/// `u64` neither consumes a version nor fails a build. The recorded spelling
-	/// and the pinned hash of a published schema stay as they were.
+	/// `u64` neither consumes a version nor fails a build.
 	#[must_use]
 	pub fn same_wire(&self, other: &Self) -> bool {
 		self.layout == other.layout
@@ -758,18 +781,32 @@ impl DataSchema {
 			})
 	}
 
-	/// Construct a schema, deriving its physical descriptor.
+	/// Construct a schema without user-defined types, deriving its physical descriptor.
 	pub fn try_new(layout: LayoutKind, fields: Vec<FieldSchema>) -> Result<Self, String> {
+		Self::try_new_with_defined(layout, fields, &BTreeMap::new())
+	}
+
+	/// Construct a schema using `defined_types` to resolve named `PinaPod` enums.
+	pub fn try_new_with_defined(
+		layout: LayoutKind,
+		fields: Vec<FieldSchema>,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Result<Self, String> {
 		let schema = Self { layout, fields };
-		// Prove the grammar accepts the schema at construction time, so an
-		// unsupported field type fails where it was built rather than on the
-		// first reader that asks for a descriptor.
-		schema.physical()?;
+		schema.physical_with_defined(defined_types)?;
 		Ok(schema)
 	}
 
-	/// Verify that the schema is well formed under Pina's current closed grammar.
+	/// Verify that the schema is well formed under Pina's closed grammar.
 	pub fn validate(&self) -> Result<(), String> {
+		self.validate_with_defined(&BTreeMap::new())
+	}
+
+	/// Verify that the schema is well formed, resolving named types against `defined_types`.
+	pub fn validate_with_defined(
+		&self,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Result<(), String> {
 		let mut seen = BTreeSet::new();
 		for field in &self.fields {
 			if !seen.insert(field.name.as_str()) {
@@ -780,46 +817,100 @@ impl DataSchema {
 				));
 			}
 		}
-		self.physical().map(|_| ())
+		self.physical_with_defined(defined_types).map(|_| ())
 	}
 
-	/// Derive the complete payload-relative physical descriptor.
-	///
-	/// This is the single source of truth for every offset, size, and capacity
-	/// the generated program code and the ABI layout test read.
+	/// Derive the complete payload-relative physical descriptor without user-defined types.
 	pub fn physical(&self) -> Result<PhysicalLayout, String> {
-		physical_layout(self.layout, &self.fields)
+		self.physical_with_defined(&BTreeMap::new())
 	}
 
-	/// SHA-256 of the canonical schema under [`SCHEMA_CODEC`].
+	/// Derive the complete payload-relative physical descriptor using `defined_types`.
+	pub fn physical_with_defined(
+		&self,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Result<PhysicalLayout, String> {
+		physical_layout_with_defined(self.layout, &self.fields, defined_types)
+	}
+
+	/// SHA-256 of the canonical wire schema under [`SCHEMA_CODEC`].
 	#[must_use]
 	pub fn sha256(&self) -> String {
+		self.sha256_with_defined(&BTreeMap::new())
+	}
+
+	/// SHA-256 of the canonical wire schema under [`SCHEMA_CODEC`], including
+	/// every referenced [`DefinedTypeSchema`] from `defined_types`.
+	#[must_use]
+	pub fn sha256_with_defined(
+		&self,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> String {
+		let mut referenced_keys = BTreeSet::new();
+		let mut parsed_types = Vec::with_capacity(self.fields.len());
+		for field in &self.fields {
+			if let Ok(parsed) = WireType::parse(&field.rust_type) {
+				parsed_types.push(parsed);
+			}
+		}
+		for parsed in &parsed_types {
+			parsed.collect_defined_type_refs(&mut referenced_keys);
+		}
+		let mut used_defined = BTreeMap::new();
+		for key in referenced_keys {
+			if let Some((stored_key, definition)) = defined_types.get_key_value(key) {
+				used_defined.insert(stored_key.as_str(), definition);
+			}
+		}
+		let canonical_fields = self
+			.fields
+			.iter()
+			.map(|field| {
+				CanonicalFieldPreimage {
+					name: field.name.as_str(),
+					rust_type: wire_type(&field.rust_type),
+				}
+			})
+			.collect();
 		hash_json(&SchemaHashPreimage {
 			layout: self.layout,
-			fields: &self.fields,
+			fields: canonical_fields,
+			defined_types: used_defined,
 			codec: SCHEMA_CODEC,
 		})
 	}
 
 	/// Worst-case payload size, excluding discriminator and version.
-	///
-	/// Fixed schemas return their exact size; compact schemas return the
-	/// `maximum_size` the capacity grammar derives from the declared field
-	/// capacities, so a warning can quote an exact worst-case figure.
 	#[must_use]
 	pub fn maximum_payload_size(&self) -> Option<usize> {
-		match self.physical().ok()? {
+		self.maximum_payload_size_with_defined(&BTreeMap::new())
+	}
+
+	/// Worst-case payload size using `defined_types`, excluding discriminator and version.
+	#[must_use]
+	pub fn maximum_payload_size_with_defined(
+		&self,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Option<usize> {
+		match self.physical_with_defined(defined_types).ok()? {
 			PhysicalLayout::Fixed { size, .. } => usize::try_from(size).ok(),
 			PhysicalLayout::Compact { maximum_size, .. } => usize::try_from(maximum_size).ok(),
 		}
 	}
 
 	/// Exact payload size for a fixed schema, excluding discriminator and version.
-	///
-	/// Compact schemas return `None` because their active tail length is dynamic.
 	#[must_use]
 	pub fn fixed_payload_size(&self) -> Option<usize> {
-		match self.physical().ok()? {
+		self.fixed_payload_size_with_defined(&BTreeMap::new())
+	}
+
+	/// Exact payload size for a fixed schema using `defined_types`, excluding discriminator and version.
+	#[must_use]
+	pub fn fixed_payload_size_with_defined(
+		&self,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Option<usize> {
+		match self.physical_with_defined(defined_types).ok()? {
 			PhysicalLayout::Fixed { size, .. } => usize::try_from(size).ok(),
 			PhysicalLayout::Compact { .. } => None,
 		}
@@ -828,7 +919,18 @@ impl DataSchema {
 	/// Return fixed payload offsets in declaration order.
 	#[must_use]
 	pub fn fixed_field_offsets(&self) -> Option<BTreeMap<String, (usize, usize)>> {
-		let PhysicalLayout::Fixed { fields, .. } = self.physical().ok()? else {
+		self.fixed_field_offsets_with_defined(&BTreeMap::new())
+	}
+
+	/// Return fixed payload offsets in declaration order using `defined_types`.
+	#[must_use]
+	pub fn fixed_field_offsets_with_defined(
+		&self,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Option<BTreeMap<String, (usize, usize)>> {
+		let PhysicalLayout::Fixed { fields, .. } =
+			self.physical_with_defined(defined_types).ok()?
+		else {
 			return None;
 		};
 		fields
@@ -868,14 +970,57 @@ pub struct ProcessContract {
 	pub accounts: Vec<ProcessAccount>,
 }
 
+/// Wire-significant account slot projection hashed by [`ProcessContract::wire_sha256`].
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireProcessAccountPreimage<'a> {
+	name: &'a str,
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	writable: bool,
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	signer: bool,
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	optional: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireProcessPreimage<'a> {
+	accounts: Vec<WireProcessAccountPreimage<'a>>,
+}
+
 impl ProcessContract {
-	/// SHA-256 of the canonical JSON representation.
+	/// SHA-256 of the wire-significant attributes of the first `len` account
+	/// slots (`name`, `writable`, `signer`, `optional`), ignoring
+	/// client-generation hints (`default_value` and `pda`).
 	///
-	/// The hash identifies the recorded document, client hints included. It is
-	/// not a compatibility key: use [`Self::same_wire`] to compare processes.
+	/// Returns `None` when `len > self.accounts.len()`.
 	#[must_use]
-	pub fn sha256(&self) -> String {
-		hash_json(self)
+	pub fn wire_prefix_sha256(&self, len: usize) -> Option<String> {
+		let prefix = self.accounts.get(..len)?;
+		let accounts = prefix
+			.iter()
+			.map(|account| {
+				WireProcessAccountPreimage {
+					name: account.name.as_str(),
+					writable: account.writable,
+					signer: account.signer,
+					optional: account.optional,
+				}
+			})
+			.collect();
+		Some(hash_json(&WireProcessPreimage { accounts }))
+	}
+
+	/// SHA-256 of the wire-significant account slots (`name`, `writable`,
+	/// `signer`, `optional`), ignoring client-generation hints (`default_value`
+	/// and `pda`).
+	///
+	/// Two processes with [`Self::same_wire`] always share the same wire hash.
+	#[must_use]
+	pub fn wire_sha256(&self) -> String {
+		self.wire_prefix_sha256(self.accounts.len())
+			.expect("full account slice is always in bounds")
 	}
 
 	/// Whether `other` accepts exactly the same account lists: the same slots
@@ -948,10 +1093,6 @@ pub fn classify_process_transition(
 ///
 /// A field left at its default (read-only, not a signer, required, no known
 /// address, no PDA) is not written, so a slot records only what sets it apart.
-// These doc comments are emitted into the published JSON Schemas, which are
-// frozen per `abiVersion`, so the compatibility rule is documented on
-// `same_wire` instead: `default_value` and `pda` are client hints that are
-// recorded but never compared.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1021,14 +1162,14 @@ pub struct ProcessTransition {
 	pub destination_accounts: u32,
 }
 
-/// How a checked-in adjacent transition is implemented.
+/// How an adjacent transition is implemented.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum TransitionMode {
-	/// Pina proved and generated the complete conversion.
+	/// Pina synthesizes the complete conversion at compile time with no checked-in Rust file.
 	Automatic,
-	/// The developer owns the generated typed transition function body.
+	/// The developer owns the checked-in typed transition function body.
 	Manual,
 }
 
@@ -1047,9 +1188,10 @@ pub struct RenameMapping {
 /// Description of an adjacent schema conversion.
 ///
 /// A transition sits on version `index` and describes the step from `index - 1`.
-/// Adjacency, the neighbouring schema and process hashes, and the account-list
-/// proof are all derived on load rather than stored as a second copy of the
-/// same invariant.
+/// Automatic transitions are synthesized directly from the manifest at compile
+/// time and carry no checked-in Rust file (`implementation_sha256` is omitted).
+/// Manual transitions own a checked-in Rust file whose normalized content hash
+/// is pinned in `implementation_sha256`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1058,10 +1200,12 @@ pub struct Transition {
 	pub mode: TransitionMode,
 	/// Disambiguated field renames answered through `pina migrations create`.
 	/// Renames record source intent so repeated runs stay stable and the
-	/// generated transition moves bytes instead of dropping them.
+	/// synthesized transition moves bytes instead of dropping them.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub renames: Vec<RenameMapping>,
-	/// Hash of generated or manual Rust once the version is published.
+	/// SHA-256 of the manual Rust transition file. Always omitted for automatic
+	/// transitions because automatic transitions are synthesized at compile time.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub implementation_sha256: Option<String>,
 }
 
@@ -1089,16 +1233,26 @@ pub struct SchemaVersion {
 }
 
 impl SchemaVersion {
-	/// SHA-256 of this version's canonical schema representation.
+	/// SHA-256 of this version's canonical wire schema representation.
 	#[must_use]
 	pub fn schema_sha256(&self) -> String {
 		self.schema.sha256()
 	}
 
-	/// SHA-256 of this version's instruction process, when it has one.
+	/// SHA-256 of this version's canonical wire schema representation, including
+	/// any referenced [`DefinedTypeSchema`] definitions.
 	#[must_use]
-	pub fn process_sha256(&self) -> Option<String> {
-		self.process.as_ref().map(ProcessContract::sha256)
+	pub fn schema_sha256_with_defined(
+		&self,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> String {
+		self.schema.sha256_with_defined(defined_types)
+	}
+
+	/// SHA-256 of this version's wire-significant instruction process, when it has one.
+	#[must_use]
+	pub fn process_wire_sha256(&self) -> Option<String> {
+		self.process.as_ref().map(ProcessContract::wire_sha256)
 	}
 }
 
@@ -1210,8 +1364,19 @@ impl ContractHistory {
 		}
 	}
 
-	/// Validate ordering, hashes, and adjacent process compatibility proofs.
+	/// Validate ordering, hashes, transitions, and adjacent process proofs
+	/// without user-defined types.
 	pub fn validate(&self, version_type: MigrationVersionType) -> Result<(), String> {
+		self.validate_with_defined(version_type, &BTreeMap::new())
+	}
+
+	/// Validate ordering, hashes, transitions, and adjacent process proofs,
+	/// resolving user-defined types against `defined_types`.
+	pub fn validate_with_defined(
+		&self,
+		version_type: MigrationVersionType,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Result<(), String> {
 		if self.versions.is_empty() {
 			return Err(format!(
 				"contract `{}` has no versions",
@@ -1276,12 +1441,15 @@ impl ContractHistory {
 					self.identity.key()
 				));
 			}
-			version.schema.validate().map_err(|reason| {
-				format!(
-					"contract `{}` version {number} has an invalid data schema: {reason}",
-					self.identity.key()
-				)
-			})?;
+			version
+				.schema
+				.validate_with_defined(defined_types)
+				.map_err(|reason| {
+					format!(
+						"contract `{}` version {number} has an invalid data schema: {reason}",
+						self.identity.key()
+					)
+				})?;
 			match self.identity.kind {
 				ContractKind::Instruction => {
 					if self.envelope && version.schema.layout != LayoutKind::Fixed {
@@ -1389,6 +1557,50 @@ impl ContractHistory {
 							));
 						}
 					}
+					match transition.mode {
+						TransitionMode::Automatic => {
+							if transition.implementation_sha256.is_some() {
+								return Err(format!(
+									"contract `{}` version {number} automatic transition must not \
+									 record an implementationSha256; automatic transitions are \
+									 synthesized at compile time",
+									self.identity.key()
+								));
+							}
+							let dropped: BTreeSet<String> = previous
+								.schema
+								.fields
+								.iter()
+								.map(|field| field.name.clone())
+								.collect();
+							if plan_automatic_transition(
+								&previous.schema,
+								&version.schema,
+								&transition.renames,
+								&dropped,
+								defined_types,
+							)
+							.is_none()
+							{
+								return Err(format!(
+									"contract `{}` version {number} automatic transition cannot \
+									 be synthesized from its neighbouring schemas",
+									self.identity.key()
+								));
+							}
+						}
+						TransitionMode::Manual => {
+							if let Some(hash) = &transition.implementation_sha256
+								&& !is_sha256(hash)
+							{
+								return Err(format!(
+									"contract `{}` version {number} manual transition has an \
+									 invalid implementationSha256",
+									self.identity.key()
+								));
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1420,6 +1632,10 @@ pub struct MigrationManifest {
 	/// Kinds whose declarations are recorded without a per-item token.
 	#[serde(default, skip_serializing_if = "MigrationAuto::is_empty")]
 	pub auto: MigrationAuto,
+	/// User-defined `PinaPod` types (such as unit enums) referenced by contract
+	/// schemas.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pub defined_types: BTreeMap<String, DefinedTypeSchema>,
 	/// Every recorded history, keyed by its identity's [`ContractIdentity::key`].
 	#[serde(deserialize_with = "deserialize_contracts")]
 	#[cfg_attr(
@@ -1457,6 +1673,7 @@ impl MigrationManifest {
 			program_id,
 			version_type,
 			auto: MigrationAuto::none(),
+			defined_types: BTreeMap::new(),
 			contracts: BTreeMap::new(),
 		}
 	}
@@ -1467,8 +1684,11 @@ impl MigrationManifest {
 		self.validate_contracts()
 	}
 
-	/// Validate every contract independently of the document version.
+	/// Validate every defined type and contract independently of the document version.
 	pub fn validate_contracts(&self) -> Result<(), String> {
+		for (name, defined) in &self.defined_types {
+			defined.validate(name)?;
+		}
 		for (key, history) in &self.contracts {
 			if *key != history.identity.key() {
 				return Err(format!(
@@ -1476,7 +1696,7 @@ impl MigrationManifest {
 					history.identity.key()
 				));
 			}
-			history.validate(self.version_type)?;
+			history.validate_with_defined(self.version_type, &self.defined_types)?;
 		}
 		Ok(())
 	}
@@ -1563,12 +1783,7 @@ impl AbiStep {
 /// `abi_version_guards` tests require each step to advance the version and to
 /// continue from the previous one, so the walk can never reach a version it
 /// cannot traverse.
-pub const ABI_STEPS: &[AbiStep] = &[AbiStep {
-	from: "0.20",
-	to: "0.21",
-	manifest: convert::manifest_0_20_to_0_21,
-	publications: convert::publications_0_20_to_0_21,
-}];
+pub const ABI_STEPS: &[AbiStep] = &[];
 
 /// A step that validates the document and returns it unchanged.
 ///
@@ -1670,11 +1885,7 @@ fn document_abi_version(kind: &str, value: &serde_json::Value) -> Result<String,
 		.ok_or_else(|| format!("{kind} is missing a string `{ABI_VERSION_KEY}` field"))
 }
 
-/// Decode any supported historical Pina ABI document into the current model.
-///
-/// Pina's document format evolves with the crate's own release line. Readers
-/// normalize the document through every adjacent converter before validating
-/// invariants or generating program code.
+/// Decode any supported Pina ABI manifest document into the current model.
 pub fn decode_manifest(source: &[u8]) -> Result<MigrationManifest, String> {
 	let value: serde_json::Value = serde_json::from_slice(source)
 		.map_err(|error| format!("invalid migration manifest JSON: {error}"))?;
@@ -1698,97 +1909,6 @@ pub fn decode_publication_ledger(source: &[u8]) -> Result<PublicationLedger, Str
 	Ok(ledger)
 }
 
-/// Pin the published schemas a 0.20 publication ledger names without pins.
-///
-/// A 0.20 receipt could record a contract's highest published version with an
-/// empty history, which proves nothing about the schemas it made live. The
-/// 0.21 ledger cannot represent such an entry, so the converter refuses it
-/// until this fills in the pins of versions `0..=version` as `manifest`
-/// records them now. That is trust on first use: the caller confirms from
-/// version control that the manifest still describes what those receipts made
-/// live. A ledger that is not a 0.20 document has nothing to pin.
-///
-/// Returns the number of entries pinned.
-pub fn pin_legacy_publications(
-	ledger: &mut serde_json::Value,
-	manifest: &MigrationManifest,
-) -> Result<usize, String> {
-	if ledger
-		.get(ABI_VERSION_KEY)
-		.and_then(serde_json::Value::as_str)
-		!= Some("0.20")
-	{
-		return Ok(0);
-	}
-	let receipts = ledger
-		.get_mut("receipts")
-		.and_then(serde_json::Value::as_array_mut)
-		.map(|receipts| receipts.iter_mut().collect::<Vec<_>>())
-		.unwrap_or_default();
-	let mut pinned = 0;
-	for (position, receipt) in receipts.into_iter().enumerate() {
-		pinned += pin_legacy_record(&format!("receipt {position}"), receipt, manifest)?;
-	}
-	if let Some(pending) = ledger.get_mut("pending") {
-		pinned += pin_legacy_record("the pending publication", pending, manifest)?;
-	}
-	Ok(pinned)
-}
-
-fn pin_legacy_record(
-	label: &str,
-	record: &mut serde_json::Value,
-	manifest: &MigrationManifest,
-) -> Result<usize, String> {
-	let Some(versions) = record
-		.get_mut("versions")
-		.and_then(serde_json::Value::as_object_mut)
-	else {
-		return Ok(0);
-	};
-	let mut pinned = 0;
-	for (key, entry) in versions.iter_mut() {
-		if entry
-			.get("history")
-			.and_then(serde_json::Value::as_array)
-			.is_none_or(|history| !history.is_empty())
-		{
-			continue;
-		}
-		let published = entry
-			.get("version")
-			.and_then(serde_json::Value::as_u64)
-			.and_then(|version| u32::try_from(version).ok())
-			.ok_or_else(|| format!("{label} names `{key}` without a published version"))?;
-		let history = manifest
-			.contracts
-			.get(key)
-			.ok_or_else(|| format!("{label} names `{key}`, which the manifest does not record"))?;
-		let pins = (0..=published)
-			.map(|number| {
-				let version = history.version(number).ok_or_else(|| {
-					format!(
-						"{label} published `{key}` version {number}, which the manifest does not \
-						 record"
-					)
-				})?;
-				let mut pin = serde_json::json!({ "schemaSha256": version.schema_sha256() });
-				if let Some(transition) = version
-					.transition
-					.as_ref()
-					.and_then(|transition| transition.implementation_sha256.as_deref())
-				{
-					pin["transitionSha256"] = serde_json::Value::from(transition);
-				}
-				Ok::<_, String>(pin)
-			})
-			.collect::<Result<Vec<_>, _>>()?;
-		entry["history"] = serde_json::Value::Array(pins);
-		pinned += 1;
-	}
-	Ok(pinned)
-}
-
 /// Encode one validated current manifest as canonical JSON.
 pub fn encode_manifest(manifest: &MigrationManifest) -> Result<Vec<u8>, String> {
 	manifest.validate()?;
@@ -1803,59 +1923,138 @@ pub fn encode_publication_ledger(ledger: &PublicationLedger) -> Result<Vec<u8>, 
 		.map_err(|error| format!("could not encode publication ledger: {error}"))
 }
 
-/// One published schema pinned by a receipt.
+const fn freezes_default() -> bool {
+	true
+}
+
+#[allow(
+	clippy::trivially_copy_pass_by_ref,
+	reason = "serde's `skip_serializing_if` passes the field by reference"
+)]
+const fn is_freezing(freezes: &bool) -> bool {
+	*freezes
+}
+
+/// One published schema pinned in [`PublicationLedger::frozen`].
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct PublishedSchema {
-	/// Content hash of the published schema.
+	/// Content hash of the published canonical wire schema.
 	pub schema_sha256: String,
-	/// Hash of the adjacent transition implementation entering this schema.
+	/// Content hash of the published wire-significant instruction process prefix,
+	/// when the contract is an instruction.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub process_sha256: Option<String>,
+	/// Number of leading instruction process account slots covered by
+	/// `process_sha256`. Appending trailing optional accounts in place keeps the
+	/// published prefix valid while locking every published slot.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub process_accounts: Option<u32>,
+	/// Hash of the transition entering this schema: the manual transition Rust
+	/// implementation SHA-256 for manual transitions, or the canonical rename
+	/// map SHA-256 for automatic transitions with explicit renames. Omitted for
+	/// version zero, events, and rename-free automatic transitions.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub transition_sha256: Option<String>,
 }
 
-/// One contract's published state as frozen by a receipt.
-///
-/// Entry `n` pins version `n`, and the pins cover every version up to and
-/// including the highest one made live, so that version is the position of the
-/// last pin rather than a stored number. Serialized as the bare list of pins.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(transparent)]
-pub struct PublishedContract {
-	/// Schema and transition pins in version order.
-	pub history: Vec<PublishedSchema>,
-}
-
-impl PublishedContract {
-	/// Return the highest published version, the position of the last pin.
+impl PublishedSchema {
+	/// Build the immutable pin for one manifest [`SchemaVersion`].
 	///
-	/// A validated ledger never holds an empty history; an empty one reports
-	/// version zero.
+	/// Schema hashes fold in any referenced `defined_types`; instruction
+	/// process hashes cover only wire-significant account attributes;
+	/// `transition_sha256` pins manual Rust files or non-empty automatic
+	/// rename mappings without locking in synthesized codegen.
 	#[must_use]
-	pub fn version(&self) -> u32 {
-		u32::try_from(self.history.len().saturating_sub(1)).unwrap_or(u32::MAX)
+	pub fn from_version(
+		version: &SchemaVersion,
+		defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	) -> Self {
+		let transition_sha256 = version.transition.as_ref().and_then(|transition| {
+			match transition.mode {
+				TransitionMode::Manual => transition.implementation_sha256.clone(),
+				TransitionMode::Automatic => {
+					if transition.renames.is_empty() {
+						None
+					} else {
+						let mut canonical: Vec<(&str, &str)> = transition
+							.renames
+							.iter()
+							.map(|rename| (rename.from.as_str(), rename.to.as_str()))
+							.collect();
+						canonical.sort_unstable();
+						Some(hash_json(&canonical))
+					}
+				}
+			}
+		});
+		let (process_sha256, process_accounts) = match version.process.as_ref() {
+			Some(process) => {
+				(
+					Some(process.wire_sha256()),
+					Some(process.accounts.len() as u32),
+				)
+			}
+			None => (None, None),
+		};
+		Self {
+			schema_sha256: version.schema.sha256_with_defined(defined_types),
+			process_sha256,
+			process_accounts,
+			transition_sha256,
+		}
 	}
 
-	/// Return whether `version` is one of the pinned versions.
+	/// Whether a manifest [`ProcessContract`] satisfies this pin.
+	///
+	/// Every account slot present at publication time must remain identical on
+	/// the wire, and any slots appended afterwards must all be `optional`.
 	#[must_use]
-	pub fn pins(&self, version: u32) -> bool {
-		usize::try_from(version).is_ok_and(|version| version < self.history.len())
+	pub fn matches_process(&self, process: Option<&ProcessContract>) -> bool {
+		match (
+			self.process_sha256.as_deref(),
+			self.process_accounts,
+			process,
+		) {
+			(None, None, None) => true,
+			(Some(pinned_hash), Some(pinned_count), Some(process)) => {
+				let count = pinned_count as usize;
+				process.wire_prefix_sha256(count).as_deref() == Some(pinned_hash)
+					&& process.accounts[count..].iter().all(|slot| slot.optional)
+			}
+			_ => false,
+		}
 	}
 
-	/// Return the pinned history in version order.
+	/// Whether `self` is a compatible re-publication of an already frozen pin
+	/// `previous` (identical schema and transition, and either identical process
+	/// or a longer process prefix verified against the manifest).
 	#[must_use]
-	pub fn history(&self) -> &[PublishedSchema] {
-		&self.history
+	pub fn is_compatible_extension_of(&self, previous: &Self) -> bool {
+		if self.schema_sha256 != previous.schema_sha256
+			|| self.transition_sha256 != previous.transition_sha256
+		{
+			return false;
+		}
+		if self.process_sha256 == previous.process_sha256
+			&& self.process_accounts == previous.process_accounts
+		{
+			return true;
+		}
+		matches!(
+			(previous.process_accounts, self.process_accounts),
+			(Some(prev_count), Some(next_count)) if next_count > prev_count
+		)
 	}
 }
 
-/// One successful persistent deployment receipt.
+/// One deployment receipt recorded in `migrations/publications.json`.
 ///
-/// The program a receipt deployed is the manifest's `programId`: the ledger
-/// belongs to the manifest beside it and never names another program.
+/// Receipts reference contract version numbers rather than duplicating the
+/// complete schema hash history on every deployment. Full schema, process, and
+/// manual transition pins live once in [`PublicationLedger::frozen`].
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1865,42 +2064,52 @@ pub struct PublicationReceipt {
 	pub rpc_url: String,
 	/// SHA-256 of the deployed program executable.
 	pub executable_sha256: String,
-	/// The pinned schema history of every contract the deployment made live.
-	pub versions: BTreeMap<String, PublishedContract>,
+	/// Highest contract version shipped by this deployment.
+	pub versions: BTreeMap<String, u32>,
+	/// Whether this deployment permanently freezes the shipped versions.
+	/// Defaults to `true` (omitted when `true`); set to `false` for ephemeral
+	/// devnet/staging deployments that should not freeze history.
+	#[serde(default = "freezes_default", skip_serializing_if = "is_freezing")]
+	pub freezes: bool,
 	/// Marks a receipt created by reconciling an ambiguous deployment as
-	/// abandoned. The pinned versions stay frozen because the deployment may
-	/// still have gone live.
+	/// abandoned. Freezing receipts keep their versions frozen because the
+	/// deployment may still have gone live.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub abandoned: bool,
 }
 
-/// Recoverable record written before a persistent deployment starts.
+/// Recoverable record written before a deployment starts.
 ///
-/// A pending record means the named versions may already be live. Pina freezes
-/// them until the exact deployment is completed into a receipt.
+/// A freezing pending record means the named versions may already be live. Pina
+/// freezes them until the exact deployment is completed into a receipt and its
+/// `pins` are merged into [`PublicationLedger::frozen`].
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 pub struct PendingPublication {
 	/// Cluster label used to reconcile the in-flight deployment.
-	///
-	/// Not part of the immutable receipt: it exists only on this transient local
-	/// record so `pina deploy` can report and match the pending target.
 	pub cluster: String,
 	/// Credential-free RPC endpoint used by the deployment plan.
 	pub rpc_url: String,
 	/// SHA-256 of the program executable the deployment ships.
 	pub executable_sha256: String,
-	/// The pinned schema history the in-flight deployment may make live.
-	pub versions: BTreeMap<String, PublishedContract>,
+	/// Highest contract version the in-flight deployment may make live.
+	pub versions: BTreeMap<String, u32>,
+	/// Full version pins (`0..=version`) for every contract this in-flight
+	/// deployment freezes. Empty when `freezes` is `false`.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pub pins: BTreeMap<String, Vec<PublishedSchema>>,
+	/// Whether this deployment freezes history once live (defaults to `true`).
+	#[serde(default = "freezes_default", skip_serializing_if = "is_freezing")]
+	pub freezes: bool,
 }
 
-/// Local record of the versions that have been made persistent.
+/// Local record of the versions that have been deployed.
 ///
-/// Receipts are appended in deployment order. The file lives in version
-/// control, which is what keeps it append-only: a hash chain over the receipts
-/// could be recomputed by anyone able to edit them, so none is stored.
+/// Schema, process, and manual transition pins are stored once per contract in
+/// [`Self::frozen`] (indexed by version number `0..=highest_frozen`), keeping
+/// ledger size `O(versions)` instead of `O(deployments * versions)`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1908,6 +2117,9 @@ pub struct PendingPublication {
 pub struct PublicationLedger {
 	/// The ABI document version that wrote this ledger.
 	pub abi_version: String,
+	/// Deduplicated per-contract frozen pins in version order.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pub frozen: BTreeMap<String, Vec<PublishedSchema>>,
 	pub receipts: Vec<PublicationReceipt>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub pending: Option<PendingPublication>,
@@ -1917,6 +2129,7 @@ impl Default for PublicationLedger {
 	fn default() -> Self {
 		Self {
 			abi_version: ABI_VERSION.to_owned(),
+			frozen: BTreeMap::new(),
 			receipts: Vec::new(),
 			pending: None,
 		}
@@ -1924,66 +2137,196 @@ impl Default for PublicationLedger {
 }
 
 impl PublicationLedger {
-	/// Return whether a contract version has ever been published persistently.
+	/// Return whether a contract version has ever been published by a freezing receipt.
 	#[must_use]
 	pub fn ever_published(&self, contract: &str, version: u32) -> bool {
 		self.receipts.iter().any(|receipt| {
-			receipt
-				.versions
-				.get(contract)
-				.is_some_and(|published| published.pins(version))
+			receipt.freezes
+				&& receipt
+					.versions
+					.get(contract)
+					.is_some_and(|published| version <= *published)
 		})
 	}
 
-	/// Return whether a published or possibly-live deployment freezes a version.
+	/// Return whether a freezing receipt or freezing pending deployment freezes `version`.
 	#[must_use]
 	pub fn version_is_frozen(&self, contract: &str, version: u32) -> bool {
 		self.ever_published(contract, version)
 			|| self.pending.as_ref().is_some_and(|pending| {
-				pending
-					.versions
-					.get(contract)
-					.is_some_and(|candidate| candidate.pins(version))
+				pending.freezes
+					&& pending
+						.versions
+						.get(contract)
+						.is_some_and(|published| version <= *published)
 			})
 	}
 
-	/// Validate every receipt and the pending record.
-	///
-	/// Each record names a well-formed deployment and pins a complete history
-	/// for every contract it made live, and no record regresses a contract to
-	/// a lower version than an earlier record published.
+	/// Return the frozen pin for `(contract, version)`, checking both
+	/// completed freezing receipts (`frozen`) and an active freezing `pending`
+	/// record.
+	#[must_use]
+	pub fn frozen_pin(&self, contract: &str, version: u32) -> Option<&PublishedSchema> {
+		let index = usize::try_from(version).ok()?;
+		if let Some(pin) = self.frozen.get(contract).and_then(|pins| pins.get(index)) {
+			return Some(pin);
+		}
+		self.pending
+			.as_ref()
+			.filter(|pending| pending.freezes)
+			.and_then(|pending| pending.pins.get(contract))
+			.and_then(|pins| pins.get(index))
+	}
+
+	/// Return the highest frozen version for `contract` across freezing
+	/// receipts and any active freezing pending record.
+	#[must_use]
+	pub fn highest_frozen_version(&self, contract: &str) -> Option<u32> {
+		let committed = self
+			.frozen
+			.get(contract)
+			.and_then(|pins| pins.len().checked_sub(1))
+			.and_then(|idx| u32::try_from(idx).ok());
+		let pending = self
+			.pending
+			.as_ref()
+			.filter(|pending| pending.freezes)
+			.and_then(|pending| pending.versions.get(contract).copied());
+		match (committed, pending) {
+			(Some(a), Some(b)) => Some(a.max(b)),
+			(Some(a), None) => Some(a),
+			(None, Some(b)) => Some(b),
+			(None, None) => None,
+		}
+	}
+
+	/// Validate every frozen pin list, receipt, and pending record.
 	pub fn validate(&self) -> Result<(), String> {
 		validate_document_version("publication ledger", &self.abi_version)?;
-		let mut published_versions = BTreeMap::<String, u32>::new();
+		for (contract, pins) in &self.frozen {
+			validate_contract_key("frozen table", contract)?;
+			validate_published_pins("frozen table", contract, pins)?;
+		}
+		let mut max_frozen_by_receipts = BTreeMap::<String, u32>::new();
 		for (index, receipt) in self.receipts.iter().enumerate() {
-			validate_publication_record(
-				&format!("publication receipt {index}"),
+			let label = format!("publication receipt {index}");
+			validate_publication_envelope(
+				&label,
 				&receipt.rpc_url,
 				&receipt.executable_sha256,
 				&receipt.versions,
-				&mut published_versions,
 			)?;
+			if !receipt.freezes {
+				continue;
+			}
+			for (contract, &version) in &receipt.versions {
+				let Some(pins) = self.frozen.get(contract) else {
+					return Err(format!(
+						"{label} freezes `{contract}` version {version}, which is missing from \
+						 `frozen`"
+					));
+				};
+				let required_len = u64::from(version) + 1;
+				if (pins.len() as u64) < required_len {
+					return Err(format!(
+						"{label} freezes `{contract}` version {version}, but `frozen` only pins \
+						 {} version(s)",
+						pins.len()
+					));
+				}
+				if max_frozen_by_receipts
+					.get(contract)
+					.is_some_and(|previous| version < *previous)
+				{
+					return Err(format!(
+						"{label} regresses `{contract}` to version {version}"
+					));
+				}
+				max_frozen_by_receipts.insert(contract.clone(), version);
+			}
+		}
+		for (contract, pins) in &self.frozen {
+			let expected_len = max_frozen_by_receipts
+				.get(contract)
+				.map(|v| u64::from(*v) + 1);
+			if expected_len != Some(pins.len() as u64) {
+				return Err(format!(
+					"frozen pins for `{contract}` do not match the highest freezing receipt \
+					 version"
+				));
+			}
 		}
 		if let Some(pending) = &self.pending {
-			validate_publication_record(
+			validate_publication_envelope(
 				"pending publication",
 				&pending.rpc_url,
 				&pending.executable_sha256,
 				&pending.versions,
-				&mut published_versions,
 			)?;
+			if !pending.freezes {
+				if !pending.pins.is_empty() {
+					return Err("non-freezing pending publication must not carry `pins`".to_owned());
+				}
+				return Ok(());
+			}
+			for contract in pending.pins.keys() {
+				if !pending.versions.contains_key(contract) {
+					return Err(format!(
+						"pending publication pins `{contract}`, which is absent from `versions`"
+					));
+				}
+			}
+			for (contract, &version) in &pending.versions {
+				let Some(pins) = pending.pins.get(contract) else {
+					return Err(format!(
+						"pending publication freezes `{contract}` version {version} without `pins`"
+					));
+				};
+				validate_published_pins("pending publication", contract, pins)?;
+				let expected_len = u64::from(version) + 1;
+				if (pins.len() as u64) != expected_len {
+					return Err(format!(
+						"pending publication pins {} version(s) for `{contract}`, expected \
+						 {expected_len}",
+						pins.len()
+					));
+				}
+				if max_frozen_by_receipts
+					.get(contract)
+					.is_some_and(|previous| version < *previous)
+				{
+					return Err(format!(
+						"pending publication regresses `{contract}` to version {version}"
+					));
+				}
+				if let Some(existing) = self.frozen.get(contract)
+					&& !pins
+						.iter()
+						.zip(existing.iter())
+						.all(|(next, prev)| next.is_compatible_extension_of(prev))
+				{
+					return Err(format!(
+						"pending publication pins for `{contract}` contradict already frozen pins"
+					));
+				}
+			}
 		}
 		Ok(())
 	}
 }
 
-/// Validate one receipt or pending record, labelled `source` in errors.
-fn validate_publication_record(
+fn validate_contract_key(source: &str, contract: &str) -> Result<(), String> {
+	if contract.is_empty() || contract.chars().any(char::is_control) {
+		return Err(format!("{source} contains an invalid contract identity"));
+	}
+	Ok(())
+}
+
+fn validate_publication_envelope(
 	source: &str,
 	rpc_url: &str,
 	executable_sha256: &str,
-	versions: &BTreeMap<String, PublishedContract>,
-	published_versions: &mut BTreeMap<String, u32>,
+	versions: &BTreeMap<String, u32>,
 ) -> Result<(), String> {
 	if !is_sha256(executable_sha256) {
 		return Err(format!("{source} contains an invalid executable hash"));
@@ -1994,44 +2337,40 @@ fn validate_publication_record(
 	if versions.is_empty() {
 		return Err(format!("{source} names no contracts"));
 	}
-	for (contract, published) in versions {
-		if contract.is_empty() || contract.chars().any(char::is_control) {
-			return Err(format!("{source} contains an invalid contract identity"));
-		}
-		validate_published_history(source, contract, published)?;
-		let version = published.version();
-		if published_versions
-			.get(contract)
-			.is_some_and(|previous| version < *previous)
-		{
-			return Err(format!(
-				"{source} regresses `{contract}` to version {version}"
-			));
-		}
-		published_versions.insert(contract.clone(), version);
+	for contract in versions.keys() {
+		validate_contract_key(source, contract)?;
 	}
 	Ok(())
 }
 
-/// Validate one record's pinned schema history.
-///
-/// The history covers every version up to and including the published one, so
-/// it is never empty, and the first entry never has an entering transition.
-fn validate_published_history(
+fn validate_published_pins(
 	source: &str,
 	contract: &str,
-	published: &PublishedContract,
+	pins: &[PublishedSchema],
 ) -> Result<(), String> {
-	if published.history.is_empty() {
+	if pins.is_empty() {
 		return Err(format!(
-			"{source} pins no versions for `{contract}`; restore \
-			 migrations/publications.json from version control"
+			"{source} pins no versions for `{contract}`; restore migrations/publications.json \
+			 from version control"
 		));
 	}
-	for (index, pin) in published.history.iter().enumerate() {
+	for (index, pin) in pins.iter().enumerate() {
 		if !is_sha256(&pin.schema_sha256) {
 			return Err(format!(
 				"{source} pins an invalid schema hash for `{contract}` version {index}"
+			));
+		}
+		if pin.process_sha256.is_some() != pin.process_accounts.is_some() {
+			return Err(format!(
+				"{source} must specify both `processSha256` and `processAccounts` together for \
+				 `{contract}` version {index}"
+			));
+		}
+		if let Some(process) = &pin.process_sha256
+			&& !is_sha256(process)
+		{
+			return Err(format!(
+				"{source} pins an invalid process hash for `{contract}` version {index}"
 			));
 		}
 		if let Some(transition) = &pin.transition_sha256
@@ -2042,8 +2381,7 @@ fn validate_published_history(
 			));
 		}
 	}
-	if published
-		.history
+	if pins
 		.first()
 		.is_some_and(|pin| pin.transition_sha256.is_some())
 	{
@@ -2094,182 +2432,57 @@ pub fn canonical_type(ty: &syn::Type) -> String {
 	}
 }
 
-/// Maximum nested generic depth accepted by the fixed-layout type grammar.
-///
-/// Real schemas stay within a handful of levels; the bound keeps hostile type
-/// strings in a decoded manifest from driving unbounded recursion.
-const MAX_TYPE_NESTING_DEPTH: usize = 32;
-
 /// Canonical wire spelling of one closed-grammar type.
 ///
-/// Spellings that store the same bytes under the same reading collapse to one
-/// form: the `Pod*` integer and boolean wrappers to their native names,
-/// `Address` to `[u8; 32]`, `PodString<N>` to `String<N>`, and
-/// `PodVec<T, N>` to `Vec<T, N>`, recursively through arrays, options, and
-/// vectors. Anything else is returned trimmed and otherwise unchanged. Two
-/// types with the same wire spelling never need a transition between them.
+/// Semantically identical surface spellings (`PodU64` / `u64`, `PodBool` /
+/// `bool`, `Address` / `Pubkey`, `PodOption<T>` / `Option<T>`,
+/// `PodString<N[, P]>` / `String<N[, P]>`, `PodVec<T, N[, P]>` /
+/// `Vec<T, N[, P]>`) collapse to one canonical string via [`WireType`].
+/// `Address` stays distinct from `[u8; 32]` so swapping a public key with raw
+/// bytes triggers a wire change instead of silently breaking generated clients.
 #[must_use]
 pub fn wire_type(ty: &str) -> String {
-	wire_type_at_depth(ty, 0)
+	let trimmed = ty.trim();
+	WireType::parse(trimmed).map_or_else(
+		|_| trimmed.to_owned(),
+		|parsed| parsed.canonical_wire_string(),
+	)
 }
 
-fn wire_type_at_depth(ty: &str, depth: usize) -> String {
-	let ty = ty.trim();
-	if depth > MAX_TYPE_NESTING_DEPTH {
-		return ty.to_owned();
-	}
-	let native = match ty {
-		"PodBool" => Some("bool"),
-		"PodU16" => Some("u16"),
-		"PodI16" => Some("i16"),
-		"PodU32" => Some("u32"),
-		"PodI32" => Some("i32"),
-		"PodU64" => Some("u64"),
-		"PodI64" => Some("i64"),
-		"PodU128" => Some("u128"),
-		"PodI128" => Some("i128"),
-		"Address" => Some("[u8; 32]"),
-		_ => None,
-	};
-	if let Some(native) = native {
-		return native.to_owned();
-	}
-	if let Some((element, length)) = parse_array(ty) {
-		return format!("[{}; {length}]", wire_type_at_depth(element, depth + 1));
-	}
-	let Some((name, arguments)) = parse_generic(ty) else {
-		return ty.to_owned();
-	};
-	let nested = |argument: &str| wire_type_at_depth(argument, depth + 1);
-	match (name, arguments.as_slice()) {
-		("Option", [inner]) => format!("Option<{}>", nested(inner)),
-		// `String<N>` is `PodString<N>` with its default one-byte prefix.
-		("String" | "PodString", [capacity]) | ("PodString", [capacity, "1"]) => {
-			format!("String<{capacity}>")
-		}
-		// `Vec<T, N>` is `PodVec<T, N>` with its default two-byte prefix.
-		("Vec" | "PodVec", [element, capacity]) | ("PodVec", [element, capacity, "2"]) => {
-			format!("Vec<{}, {capacity}>", nested(element))
-		}
-		("PodVec", [element, capacity, prefix]) => {
-			format!("PodVec<{}, {capacity}, {prefix}>", nested(element))
-		}
-		_ => format!("{name}<{}>", arguments.join(", ")),
-	}
-}
-
-/// Exact storage size for Pina's closed fixed-layout type grammar.
+/// Exact storage size for Pina's closed fixed-layout type grammar without
+/// user-defined types.
 #[must_use]
 pub fn fixed_type_size(ty: &str) -> Option<usize> {
-	fixed_type_size_at_depth(ty, 0)
+	fixed_type_size_with_defined(ty, &BTreeMap::new())
 }
 
-fn fixed_type_size_at_depth(ty: &str, depth: usize) -> Option<usize> {
-	if depth > MAX_TYPE_NESTING_DEPTH {
-		return None;
-	}
-	match ty.trim() {
-		"u8" | "i8" | "bool" | "PodBool" => Some(1),
-		"u16" | "i16" | "PodU16" | "PodI16" => Some(2),
-		"u32" | "i32" | "PodU32" | "PodI32" | "f32" => Some(4),
-		"u64" | "i64" | "PodU64" | "PodI64" | "f64" => Some(8),
-		"u128" | "i128" | "PodU128" | "PodI128" => Some(16),
-		"Address" => Some(32),
-		other => {
-			if let Some((element, length)) = parse_array(other) {
-				// Element size composes: `[u8; N]` stays `N` because `u8`
-				// measures one byte, and typed arrays multiply their element
-				// size exactly like the compiler lays them out.
-				return fixed_type_size_at_depth(element, depth + 1)?.checked_mul(length);
-			}
-			let (name, arguments) = parse_generic(other)?;
-			match name {
-				"Option" => {
-					let [inner] = arguments.as_slice() else {
-						return None;
-					};
-					fixed_type_size_at_depth(inner, depth + 1)?.checked_add(1)
-				}
-				"String" => {
-					let [capacity] = arguments.as_slice() else {
-						return None;
-					};
-					let capacity = capacity.parse::<usize>().ok()?;
-					validate_compact_prefix(capacity, 1).ok()?;
-					capacity.checked_add(1)
-				}
-				"PodString" => {
-					let [capacity, rest @ ..] = arguments.as_slice() else {
-						return None;
-					};
-					let prefix = match rest {
-						[] => 1,
-						[value] => value.parse::<usize>().ok()?,
-						_ => return None,
-					};
-					let capacity = capacity.parse::<usize>().ok()?;
-					validate_compact_prefix(capacity, prefix).ok()?;
-					capacity.checked_add(prefix)
-				}
-				"Vec" | "PodVec" => {
-					let [element, capacity, rest @ ..] = arguments.as_slice() else {
-						return None;
-					};
-					let prefix = if name == "Vec" {
-						if !rest.is_empty() {
-							return None;
-						}
-						2
-					} else {
-						match rest {
-							[] => 2,
-							[value] => value.parse::<usize>().ok()?,
-							_ => return None,
-						}
-					};
-					let capacity = capacity.parse::<usize>().ok()?;
-					validate_compact_prefix(capacity, prefix).ok()?;
-					fixed_type_size_at_depth(element, depth + 1)?
-						.checked_mul(capacity)?
-						.checked_add(prefix)
-				}
-				name => {
-					match fixed_point_storage_size(name) {
-						// The single generic argument is the fractional-bits
-						// parameter; storage depends only on the backing width.
-						Some(size) if arguments.len() == 1 => Some(size),
-						_ => None,
-					}
-				}
-			}
-		}
-	}
+/// Exact storage size for Pina's closed fixed-layout type grammar, resolving
+/// named `PinaPod` types against `defined_types`.
+#[must_use]
+pub fn fixed_type_size_with_defined(
+	ty: &str,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> Option<usize> {
+	WireType::parse(ty).ok()?.fixed_size(defined_types)
 }
 
-/// Storage size of a `fixed` crate schema type by its backing integer width.
-fn fixed_point_storage_size(name: &str) -> Option<usize> {
-	match name {
-		"FixedI8" | "FixedU8" => Some(1),
-		"FixedI16" | "FixedU16" => Some(2),
-		"FixedI32" | "FixedU32" => Some(4),
-		"FixedI64" | "FixedU64" => Some(8),
-		"FixedI128" | "FixedU128" => Some(16),
-		_ => None,
-	}
-}
-
-fn physical_layout(layout: LayoutKind, fields: &[FieldSchema]) -> Result<PhysicalLayout, String> {
+fn physical_layout_with_defined(
+	layout: LayoutKind,
+	fields: &[FieldSchema],
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> Result<PhysicalLayout, String> {
 	match layout {
 		LayoutKind::Fixed => {
 			let mut offset = 0_usize;
 			let mut physical_fields = Vec::with_capacity(fields.len());
 			for field in fields {
-				let size = fixed_type_size(&field.rust_type).ok_or_else(|| {
-					format!(
-						"field `{}` uses unsupported fixed ABI type `{}`",
-						field.name, field.rust_type
-					)
-				})?;
+				let size = fixed_type_size_with_defined(&field.rust_type, defined_types)
+					.ok_or_else(|| {
+						format!(
+							"field `{}` uses unsupported fixed ABI type `{}`",
+							field.name, field.rust_type
+						)
+					})?;
 				physical_fields.push(FixedFieldLayout {
 					name: field.name.clone(),
 					offset: u64::try_from(offset)
@@ -2287,7 +2500,7 @@ fn physical_layout(layout: LayoutKind, fields: &[FieldSchema]) -> Result<Physica
 				fields: physical_fields,
 			})
 		}
-		LayoutKind::Compact => compact_physical_layout(fields),
+		LayoutKind::Compact => compact_physical_layout_with_defined(fields, defined_types),
 	}
 }
 
@@ -2300,7 +2513,10 @@ struct ParsedCompactTail {
 	element_size: usize,
 }
 
-fn compact_physical_layout(fields: &[FieldSchema]) -> Result<PhysicalLayout, String> {
+fn compact_physical_layout_with_defined(
+	fields: &[FieldSchema],
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> Result<PhysicalLayout, String> {
 	let mut header_size = 0_usize;
 	let mut maximum_tail_size = 0_usize;
 	let mut tail_alignment = 0_usize;
@@ -2310,19 +2526,20 @@ fn compact_physical_layout(fields: &[FieldSchema]) -> Result<PhysicalLayout, Str
 
 	for field in fields {
 		let header_offset = header_size;
-		let Some(tail) = parse_compact_tail(&field.rust_type)? else {
+		let Some(tail) = parse_compact_tail(&field.rust_type, defined_types)? else {
 			if seen_tail {
 				return Err(format!(
 					"compact inline field `{}` cannot follow a dynamic tail",
 					field.name
 				));
 			}
-			let size = fixed_type_size(&field.rust_type).ok_or_else(|| {
-				format!(
-					"field `{}` uses unsupported compact inline ABI type `{}`",
-					field.name, field.rust_type
-				)
-			})?;
+			let size =
+				fixed_type_size_with_defined(&field.rust_type, defined_types).ok_or_else(|| {
+					format!(
+						"field `{}` uses unsupported compact inline ABI type `{}`",
+						field.name, field.rust_type
+					)
+				})?;
 			header_size = header_size
 				.checked_add(size)
 				.ok_or_else(|| "compact header size overflowed".to_owned())?;
@@ -2338,7 +2555,6 @@ fn compact_physical_layout(fields: &[FieldSchema]) -> Result<PhysicalLayout, Str
 		};
 
 		seen_tail = true;
-		validate_compact_prefix(tail.capacity, tail.prefix_bytes)?;
 		let header_field_size = if tail.optional { 1 } else { tail.prefix_bytes };
 		header_size = header_size
 			.checked_add(header_field_size)
@@ -2405,23 +2621,20 @@ fn compact_physical_layout(fields: &[FieldSchema]) -> Result<PhysicalLayout, Str
 	})
 }
 
-fn parse_compact_tail(ty: &str) -> Result<Option<ParsedCompactTail>, String> {
-	let mut optional = false;
-	let mut tail_type = ty.trim();
-	if let Some(("Option", arguments)) = parse_generic(tail_type) {
-		let [inner] = arguments.as_slice() else {
-			return Err(format!("invalid compact option type `{ty}`"));
-		};
-		optional = true;
-		tail_type = inner;
-	}
-
-	let Some((name, arguments)) = parse_generic(tail_type) else {
-		return Ok(None);
+fn parse_compact_tail(
+	ty: &str,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> Result<Option<ParsedCompactTail>, String> {
+	let parsed = WireType::parse(ty)?;
+	let (optional, inner) = match parsed {
+		WireType::Option(inner) => (true, *inner),
+		other => (false, other),
 	};
-	match name {
-		"String" | "PodString" => {
-			let (capacity, prefix_bytes) = parse_compact_capacity(name, &arguments, 1)?;
+	match inner {
+		WireType::String {
+			capacity,
+			prefix_bytes,
+		} => {
 			Ok(Some(ParsedCompactTail {
 				kind: CompactTailKind::String,
 				optional,
@@ -2430,30 +2643,29 @@ fn parse_compact_tail(ty: &str) -> Result<Option<ParsedCompactTail>, String> {
 				element_size: 1,
 			}))
 		}
-		"Vec" | "PodVec" => {
-			let [element, capacity, rest @ ..] = arguments.as_slice() else {
-				return Err(format!("invalid compact vector type `{ty}`"));
-			};
-			let prefix_bytes = match (name, rest) {
-				("Vec" | "PodVec", []) => 2,
-				("PodVec", [prefix]) => parse_compact_prefix(prefix)?,
-				_ => return Err(format!("invalid compact vector type `{ty}`")),
-			};
-			let capacity = capacity
-				.parse::<usize>()
-				.map_err(|_| format!("invalid compact vector capacity in `{ty}`"))?;
-			if optional && is_compact_string_name(element) {
+		WireType::Vec {
+			element,
+			capacity,
+			prefix_bytes,
+		} => {
+			let is_string = matches!(*element, WireType::String { .. });
+			if optional && is_string {
 				return Err(format!(
 					"optional compact vectors cannot contain string elements in `{ty}`"
 				));
 			}
-			if !is_compact_string_name(element) && contains_dynamic_compact_name(element) {
+			if !is_string && element.contains_dynamic_compact() {
 				return Err(format!(
-					"compact vector element `{element}` contains a nested dynamic type"
+					"compact vector element `{}` contains a nested dynamic type",
+					element.canonical_wire_string()
 				));
 			}
-			let element_size = fixed_type_size(element)
-				.ok_or_else(|| format!("unsupported compact vector element `{element}`"))?;
+			let element_size = element.fixed_size(defined_types).ok_or_else(|| {
+				format!(
+					"unsupported compact vector element `{}`",
+					element.canonical_wire_string()
+				)
+			})?;
 			Ok(Some(ParsedCompactTail {
 				kind: CompactTailKind::Vector,
 				optional,
@@ -2462,86 +2674,11 @@ fn parse_compact_tail(ty: &str) -> Result<Option<ParsedCompactTail>, String> {
 				element_size,
 			}))
 		}
-		_ if optional && contains_dynamic_compact_name(tail_type) => {
+		other if optional && other.contains_dynamic_compact() => {
 			Err(format!("nested dynamic compact type `{ty}` is unsupported"))
 		}
-		_ if optional => Ok(None),
 		_ => Ok(None),
 	}
-}
-
-fn is_compact_string_name(ty: &str) -> bool {
-	parse_generic(ty.trim()).is_some_and(|(name, _)| matches!(name, "String" | "PodString"))
-}
-
-fn contains_dynamic_compact_name(ty: &str) -> bool {
-	contains_dynamic_compact_name_at_depth(ty, 0)
-}
-
-fn contains_dynamic_compact_name_at_depth(ty: &str, depth: usize) -> bool {
-	if depth > MAX_TYPE_NESTING_DEPTH {
-		return true;
-	}
-	let Some((name, arguments)) = parse_generic(ty.trim()) else {
-		return false;
-	};
-	if matches!(name, "String" | "PodString" | "Vec" | "PodVec") {
-		return true;
-	}
-
-	name == "Option"
-		&& arguments
-			.first()
-			.is_some_and(|inner| contains_dynamic_compact_name_at_depth(inner, depth + 1))
-}
-
-fn parse_compact_capacity(
-	name: &str,
-	arguments: &[&str],
-	default_prefix: usize,
-) -> Result<(usize, usize), String> {
-	let [capacity, rest @ ..] = arguments else {
-		return Err(format!("invalid compact {name} type"));
-	};
-	let capacity = capacity
-		.parse::<usize>()
-		.map_err(|_| format!("invalid compact {name} capacity"))?;
-	let prefix = match (name, rest) {
-		("String" | "PodString", []) => default_prefix,
-		("PodString", [prefix]) => parse_compact_prefix(prefix)?,
-		_ => return Err(format!("invalid compact {name} type")),
-	};
-	Ok((capacity, prefix))
-}
-
-fn parse_compact_prefix(value: &str) -> Result<usize, String> {
-	let prefix = value
-		.parse::<usize>()
-		.map_err(|_| format!("invalid compact prefix width `{value}`"))?;
-	if !matches!(prefix, 1 | 2 | 4 | 8) {
-		return Err(format!(
-			"compact prefix width must be 1, 2, 4, or 8 bytes, got {prefix}"
-		));
-	}
-	Ok(prefix)
-}
-
-fn validate_compact_prefix(capacity: usize, prefix_bytes: usize) -> Result<(), String> {
-	let capacity =
-		u64::try_from(capacity).map_err(|_| "compact capacity exceeds u64".to_owned())?;
-	let maximum = match prefix_bytes {
-		1 => u64::from(u8::MAX),
-		2 => u64::from(u16::MAX),
-		4 => u64::from(u32::MAX),
-		8 => u64::MAX,
-		_ => return Err(format!("invalid compact prefix width {prefix_bytes}")),
-	};
-	if capacity > maximum {
-		return Err(format!(
-			"compact capacity {capacity} exceeds a {prefix_bytes}-byte prefix"
-		));
-	}
-	Ok(())
 }
 
 const fn greatest_common_divisor(mut left: usize, mut right: usize) -> usize {
@@ -2553,12 +2690,19 @@ const fn greatest_common_divisor(mut left: usize, mut right: usize) -> usize {
 	left
 }
 
-/// Build the data-only schema seen by an attribute macro before envelope fields are injected.
-///
-/// Field types must already be normalized: a capacity is recorded as the number
-/// it evaluates to, so callers resolve named constants through
-/// [`SchemaConsts::normalize_item`] first.
+/// Build the data-only schema seen by an attribute macro before envelope fields
+/// are injected, without user-defined types.
 pub fn data_schema(item: &syn::ItemStruct, layout: LayoutKind) -> Result<DataSchema, String> {
+	data_schema_with_defined(item, layout, &BTreeMap::new())
+}
+
+/// Build the data-only schema seen by an attribute macro before envelope fields
+/// are injected, resolving user-defined `PinaPod` types against `defined_types`.
+pub fn data_schema_with_defined(
+	item: &syn::ItemStruct,
+	layout: LayoutKind,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> Result<DataSchema, String> {
 	let syn::Fields::Named(fields) = &item.fields else {
 		return Err(format!("{} must have named fields", item.ident));
 	};
@@ -2578,7 +2722,7 @@ pub fn data_schema(item: &syn::ItemStruct, layout: LayoutKind) -> Result<DataSch
 		})
 		.collect::<Result<Vec<_>, String>>()?;
 
-	DataSchema::try_new(layout, fields)
+	DataSchema::try_new_with_defined(layout, fields, defined_types)
 }
 
 fn canonical_generic_argument(argument: &syn::GenericArgument) -> String {
@@ -2598,42 +2742,6 @@ fn canonical_const(expression: &syn::Expr) -> String {
 		}) => value.base10_digits().to_owned(),
 		other => other.to_token_stream().to_string().replace(' ', ""),
 	}
-}
-
-fn parse_array(ty: &str) -> Option<(&str, usize)> {
-	let inner = ty.strip_prefix('[')?.strip_suffix(']')?;
-	// The separator is the last `;` at any nesting depth, so `[[u8; 4]; 2]`
-	// splits into the element `[u8; 4]` and the length `2`.
-	let (element, length) = inner.rsplit_once(';')?;
-	Some((element.trim(), length.trim().parse().ok()?))
-}
-
-fn parse_generic(ty: &str) -> Option<(&str, Vec<&str>)> {
-	let open = ty.find('<')?;
-	let close = ty.rfind('>')?;
-	if close + 1 != ty.len() {
-		return None;
-	}
-	let mut arguments = Vec::new();
-	let mut depth = 0_usize;
-	let mut start = open + 1;
-	for (relative, character) in ty[open + 1..close].char_indices() {
-		let index = open + 1 + relative;
-		match character {
-			'<' | '[' | '(' => depth = depth.checked_add(1)?,
-			'>' | ']' | ')' => depth = depth.checked_sub(1)?,
-			',' if depth == 0 => {
-				arguments.push(ty[start..index].trim());
-				start = index + 1;
-			}
-			_ => {}
-		}
-	}
-	arguments.push(ty[start..close].trim());
-	if arguments.iter().any(|argument| argument.is_empty()) {
-		return None;
-	}
-	Some((ty[..open].trim(), arguments))
 }
 
 fn hash_json(value: &impl Serialize) -> String {
@@ -2936,10 +3044,10 @@ mod tests {
 		let overflowing_capacity: syn::ItemStruct = syn::parse_quote! {
 			struct Invalid { value: String<256> }
 		};
-		let unsupported_key_alias: syn::ItemStruct = syn::parse_quote! {
-			struct Invalid { value: Pubkey }
+		let unsupported_primitive: syn::ItemStruct = syn::parse_quote! {
+			struct Invalid { value: usize }
 		};
-		for item in [invalid_prefix, overflowing_capacity, unsupported_key_alias] {
+		for item in [invalid_prefix, overflowing_capacity, unsupported_primitive] {
 			assert!(data_schema(&item, LayoutKind::Fixed).is_err());
 		}
 	}
@@ -2986,9 +3094,9 @@ mod tests {
 		hinted.accounts[0].default_value = Some("11111111111111111111111111111111".to_owned());
 		hinted.accounts[1].pda = Some("config".to_owned());
 
-		// The hints still reach the recorded document and its hash.
+		// Client hints change the recorded document equality, not its wire hash.
 		assert_ne!(hinted, original);
-		assert_ne!(hinted.sha256(), original.sha256());
+		assert_eq!(hinted.wire_sha256(), original.wire_sha256());
 		assert!(hinted.same_wire(&original));
 		for (source, destination) in [(&original, &hinted), (&hinted, &original)] {
 			let proof = classify_process_transition(source, destination).unwrap();
@@ -3011,6 +3119,7 @@ mod tests {
 			let mut changed = hinted.clone();
 			change(&mut changed.accounts[0]);
 			assert!(!changed.same_wire(&original));
+			assert_ne!(changed.wire_sha256(), original.wire_sha256());
 			assert!(classify_process_transition(&original, &changed).is_err());
 		}
 
@@ -3123,6 +3232,7 @@ mod tests {
 			program_id: "program".to_owned(),
 			version_type: MigrationVersionType::U8,
 			auto: MigrationAuto::none(),
+			defined_types: BTreeMap::new(),
 			contracts: BTreeMap::from([(
 				key,
 				ContractHistory {
@@ -3317,6 +3427,7 @@ mod tests {
 			program_id: "program".to_owned(),
 			version_type: MigrationVersionType::U8,
 			auto: MigrationAuto::none(),
+			defined_types: BTreeMap::new(),
 			contracts: BTreeMap::from([(
 				key,
 				ContractHistory {
@@ -3357,6 +3468,7 @@ mod tests {
 			program_id: "program".to_owned(),
 			version_type: MigrationVersionType::U8,
 			auto: MigrationAuto::none(),
+			defined_types: BTreeMap::new(),
 			contracts: BTreeMap::from([(
 				key,
 				ContractHistory {
@@ -3407,24 +3519,25 @@ mod tests {
 		assert_eq!(proof.destination_accounts, 2);
 	}
 
-	fn pins(count: usize) -> PublishedContract {
-		PublishedContract {
-			history: (0..count)
-				.map(|version| {
-					PublishedSchema {
-						schema_sha256: "c".repeat(64),
-						transition_sha256: (version > 0).then(|| "d".repeat(64)),
-					}
-				})
-				.collect(),
-		}
+	fn pins(count: usize) -> Vec<PublishedSchema> {
+		(0..count)
+			.map(|version| {
+				PublishedSchema {
+					schema_sha256: "c".repeat(64),
+					process_sha256: None,
+					process_accounts: None,
+					transition_sha256: (version > 0).then(|| "d".repeat(64)),
+				}
+			})
+			.collect()
 	}
 
-	fn receipt(executable: char, published: PublishedContract) -> PublicationReceipt {
+	fn receipt(executable: char, published_version: u32) -> PublicationReceipt {
 		PublicationReceipt {
 			rpc_url: "https://api.devnet.solana.com".to_owned(),
 			executable_sha256: executable.to_string().repeat(64),
-			versions: BTreeMap::from([("account:1:00".to_owned(), published)]),
+			freezes: true,
+			versions: BTreeMap::from([("account:1:00".to_owned(), published_version)]),
 			abandoned: false,
 		}
 	}
@@ -3441,17 +3554,19 @@ mod tests {
 			("PodI64", "i64"),
 			("PodU128", "u128"),
 			("PodI128", "i128"),
-			("Address", "[u8; 32]"),
+			("Address", "Address"),
+			("Pubkey", "Address"),
 			("[PodU64; 4]", "[u64; 4]"),
-			("[Address; 2]", "[[u8; 32]; 2]"),
+			("[Pubkey; 2]", "[Address; 2]"),
 			("Option<PodU32>", "Option<u32>"),
+			("PodOption<PodU32>", "Option<u32>"),
 			("PodString<32>", "String<32>"),
 			("PodString<32, 1>", "String<32>"),
-			("PodString<300, 2>", "PodString<300, 2>"),
+			("PodString<300, 2>", "String<300, 2>"),
 			("PodVec<PodU16, 8>", "Vec<u16, 8>"),
 			("PodVec<u8, 512, 2>", "Vec<u8, 512>"),
-			("PodVec<Address, 4, 1>", "PodVec<[u8; 32], 4, 1>"),
-			("I64F64<32>", "I64F64<32>"),
+			("PodVec<Pubkey, 4, 1>", "Vec<Address, 4, 1>"),
+			("FixedU64<U16>", "FixedU64<U16>"),
 			("f64", "f64"),
 			("Unknown", "Unknown"),
 		] {
@@ -3460,13 +3575,16 @@ mod tests {
 		// Different readings of the same width never collapse.
 		assert_ne!(wire_type("u64"), wire_type("i64"));
 		assert_ne!(wire_type("u32"), wire_type("f32"));
+		// `Address` remains distinct from raw `[u8; 32]` so client semantics cannot silently drift.
+		assert_ne!(wire_type("Address"), wire_type("[u8; 32]"));
 		// Hostile nesting stops at the depth bound instead of recursing on.
 		let deep = format!("{}u8{}", "Option<".repeat(40), ">".repeat(40));
 		assert_eq!(wire_type(&deep), deep);
 
 		let schema = |fields: &[(&str, &str)]| fixed_schema(fields);
 		let recorded = schema(&[("owner", "Address"), ("value", "u64")]);
-		assert!(recorded.same_wire(&schema(&[("owner", "[u8; 32]"), ("value", "PodU64")])));
+		assert!(recorded.same_wire(&schema(&[("owner", "Pubkey"), ("value", "PodU64")])));
+		assert!(!recorded.same_wire(&schema(&[("owner", "[u8; 32]"), ("value", "PodU64")])));
 		assert!(!recorded.same_wire(&schema(&[("owner", "Address"), ("value", "i64")])));
 		assert!(!recorded.same_wire(&schema(&[("owner", "Address"), ("amount", "u64")])));
 		assert!(!recorded.same_wire(&schema(&[("owner", "Address")])));
@@ -3477,80 +3595,53 @@ mod tests {
 		assert!(!recorded.same_wire(&compact));
 	}
 
-	/// An unpinned 0.20 entry is pinned from the manifest, after which the
-	/// ledger converts; anything the manifest cannot back fails closed.
 	#[test]
-	fn legacy_pins_come_from_the_manifest() {
-		let manifest = account_manifest(fixed_schema(&[("value", "u64")]));
-		let legacy = |versions: serde_json::Value| {
-			serde_json::json!({
-				"abiVersion": "0.20",
-				"receipts": [{
-					"sequence": 0,
-					"rpcUrl": "fixture",
-					"programId": "program",
-					"executableSha256": "a".repeat(64),
-					"manifestSha256": "b".repeat(64),
-					"versions": versions,
-					"previousReceiptSha256": null,
-				}],
-				"pending": {
-					"cluster": "devnet",
-					"rpcUrl": "fixture",
-					"programId": "program",
-					"executableSha256": "c".repeat(64),
-					"manifestSha256": "d".repeat(64),
-					"versions": { "account:1:ab": { "version": 0, "history": [] } },
-					"previousReceiptSha256": null,
-				},
-			})
-		};
-
-		let mut ledger = legacy(serde_json::json!({
-			"account:1:ab": { "version": 0, "history": [] },
-		}));
-		let pinned = pin_legacy_publications(&mut ledger, &manifest);
-		assert_eq!(pinned, Ok(2));
-		let decoded = decode_publication_ledger(&serde_json::to_vec(&ledger).unwrap());
-		let decoded = decoded.unwrap_or_else(|error| panic!("pinned ledger: {error}"));
-		let schema_sha256 = manifest.contracts["account:1:ab"].versions[0].schema_sha256();
-		assert_eq!(
-			decoded.receipts[0].versions["account:1:ab"].history[0].schema_sha256,
-			schema_sha256
-		);
-		// A pinned ledger, or any current one, has nothing left to pin.
-		assert_eq!(pin_legacy_publications(&mut ledger, &manifest), Ok(0));
-		let mut current = serde_json::to_value(&decoded).unwrap();
-		assert_eq!(pin_legacy_publications(&mut current, &manifest), Ok(0));
-
-		for (versions, expected) in [
-			(
-				serde_json::json!({ "account:1:cd": { "version": 0, "history": [] } }),
-				"which the manifest does not record",
-			),
-			(
-				serde_json::json!({ "account:1:ab": { "version": 1, "history": [] } }),
-				"`account:1:ab` version 1, which the manifest does not record",
-			),
-			(
-				serde_json::json!({ "account:1:ab": { "version": "one", "history": [] } }),
-				"without a published version",
-			),
-		] {
-			let mut ledger = legacy(versions);
-			let error = pin_legacy_publications(&mut ledger, &manifest).unwrap_err();
-			assert!(
-				error.contains(expected),
-				"expected `{expected}`, got: {error}"
-			);
-		}
-
-		// A record without a `versions` object is left for the reader to reject.
-		let mut shapeless = serde_json::json!({
-			"abiVersion": "0.20",
-			"receipts": [{ "sequence": 0 }],
+	fn publication_ledger_rejects_pre_0_22_ledgers_and_non_freezing_does_not_freeze() {
+		let old_ledger = serde_json::json!({
+			"abiVersion": "0.21",
+			"receipts": [],
 		});
-		assert_eq!(pin_legacy_publications(&mut shapeless, &manifest), Ok(0));
+		let error =
+			decode_publication_ledger(&serde_json::to_vec(&old_ledger).unwrap()).unwrap_err();
+		assert!(error.contains("predates"), "{error}");
+
+		// A non-freezing receipt (e.g. devnet/localnet) does not require `frozen`
+		// pins and does not freeze versions.
+		let mut devnet = receipt('a', 0);
+		devnet.freezes = false;
+		let ledger = PublicationLedger {
+			abi_version: ABI_VERSION.to_owned(),
+			frozen: BTreeMap::new(),
+			receipts: vec![devnet],
+			pending: Some(PendingPublication {
+				cluster: "localnet".to_owned(),
+				rpc_url: "http://127.0.0.1:8899".to_owned(),
+				executable_sha256: "b".repeat(64),
+				freezes: false,
+				versions: BTreeMap::from([("account:1:00".to_owned(), 1)]),
+				pins: BTreeMap::new(),
+			}),
+		};
+		assert_eq!(ledger.validate(), Ok(()));
+		assert!(!ledger.ever_published("account:1:00", 0));
+		assert!(!ledger.version_is_frozen("account:1:00", 0));
+		assert_eq!(ledger.frozen_pin("account:1:00", 0), None);
+		assert_eq!(ledger.highest_frozen_version("account:1:00"), None);
+
+		// A non-freezing pending publication must not carry `pins`.
+		let mut bad_pending = ledger;
+		bad_pending
+			.pending
+			.as_mut()
+			.unwrap()
+			.pins
+			.insert("account:1:00".to_owned(), pins(2));
+		assert!(
+			bad_pending
+				.validate()
+				.unwrap_err()
+				.contains("must not carry `pins`")
+		);
 	}
 
 	/// The `create` flags parse exactly the spellings the manifest displays.
@@ -3594,7 +3685,8 @@ mod tests {
 	fn publication_ledger_tracks_published_versions() {
 		let ledger = PublicationLedger {
 			abi_version: ABI_VERSION.to_owned(),
-			receipts: vec![receipt('a', pins(1)), receipt('b', pins(2))],
+			frozen: BTreeMap::from([("account:1:00".to_owned(), pins(2))]),
+			receipts: vec![receipt('a', 0), receipt('b', 1)],
 			pending: None,
 		};
 
@@ -3603,26 +3695,34 @@ mod tests {
 		assert!(ledger.ever_published("account:1:00", 1));
 		assert!(!ledger.ever_published("account:1:00", 2));
 		assert!(!ledger.ever_published("account:1:01", 0));
-		assert_eq!(ledger.receipts[1].versions["account:1:00"].version(), 1);
+		assert_eq!(ledger.receipts[1].versions["account:1:00"], 1);
+		assert_eq!(ledger.highest_frozen_version("account:1:00"), Some(1));
+		assert!(ledger.frozen_pin("account:1:00", 1).is_some());
+		assert!(ledger.frozen_pin("account:1:00", 2).is_none());
 
 		let mut pending = ledger.clone();
 		pending.pending = Some(PendingPublication {
-			cluster: "devnet".to_owned(),
-			rpc_url: "https://api.devnet.solana.com".to_owned(),
+			cluster: "mainnet-beta".to_owned(),
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
 			executable_sha256: "e".repeat(64),
-			versions: BTreeMap::from([("account:1:00".to_owned(), pins(3))]),
+			freezes: true,
+			versions: BTreeMap::from([("account:1:00".to_owned(), 2)]),
+			pins: BTreeMap::from([("account:1:00".to_owned(), pins(3))]),
 		});
 		assert_eq!(pending.validate(), Ok(()));
 		assert!(pending.version_is_frozen("account:1:00", 2));
 		assert!(!pending.version_is_frozen("account:1:00", 3));
 		assert!(!pending.ever_published("account:1:00", 2));
+		assert_eq!(pending.highest_frozen_version("account:1:00"), Some(2));
+		assert!(pending.frozen_pin("account:1:00", 2).is_some());
 	}
 
 	#[test]
 	fn publication_ledger_rejects_version_regression() {
 		let ledger = PublicationLedger {
 			abi_version: ABI_VERSION.to_owned(),
-			receipts: vec![receipt('a', pins(2)), receipt('b', pins(1))],
+			frozen: BTreeMap::from([("account:1:00".to_owned(), pins(2))]),
+			receipts: vec![receipt('a', 1), receipt('b', 0)],
 			pending: None,
 		};
 
@@ -3631,9 +3731,12 @@ mod tests {
 
 	#[test]
 	fn publication_records_must_be_well_formed() {
-		let expect = |receipt: PublicationReceipt, expected: &str| {
+		let expect = |frozen: BTreeMap<String, Vec<PublishedSchema>>,
+		              receipt: PublicationReceipt,
+		              expected: &str| {
 			let ledger = PublicationLedger {
 				abi_version: ABI_VERSION.to_owned(),
+				frozen,
 				receipts: vec![receipt],
 				pending: None,
 			};
@@ -3643,46 +3746,146 @@ mod tests {
 				"expected `{expected}`, got: {error}"
 			);
 		};
+		let one_frozen = || BTreeMap::from([("account:1:00".to_owned(), pins(1))]);
 
-		let mut bad_executable = receipt('a', pins(1));
+		let mut bad_executable = receipt('a', 0);
 		bad_executable.executable_sha256 = "not a hash".to_owned();
-		expect(bad_executable, "invalid executable hash");
+		expect(one_frozen(), bad_executable, "invalid executable hash");
 
-		let mut bad_rpc = receipt('a', pins(1));
+		let mut bad_rpc = receipt('a', 0);
 		bad_rpc.rpc_url = "https://rpc\n".to_owned();
-		expect(bad_rpc, "invalid RPC URL");
+		expect(one_frozen(), bad_rpc, "invalid RPC URL");
 
-		let mut empty = receipt('a', pins(1));
+		let mut empty = receipt('a', 0);
 		empty.versions.clear();
-		expect(empty, "names no contracts");
+		expect(BTreeMap::new(), empty, "names no contracts");
 
-		let mut bad_key = receipt('a', pins(1));
-		bad_key.versions = BTreeMap::from([(String::new(), pins(1))]);
-		expect(bad_key, "invalid contract identity");
+		let mut bad_key = receipt('a', 0);
+		bad_key.versions = BTreeMap::from([(String::new(), 0)]);
+		expect(BTreeMap::new(), bad_key, "invalid contract identity");
 
-		expect(receipt('a', pins(0)), "pins no versions for `account:1:00`");
+		expect(
+			BTreeMap::from([("account:1:00".to_owned(), pins(0))]),
+			receipt('a', 0),
+			"pins no versions for `account:1:00`",
+		);
+
+		expect(BTreeMap::new(), receipt('a', 0), "is missing from `frozen`");
+
+		expect(
+			one_frozen(),
+			receipt('a', 1),
+			"but `frozen` only pins 1 version(s)",
+		);
+
+		expect(
+			BTreeMap::from([("account:1:00".to_owned(), pins(2))]),
+			receipt('a', 0),
+			"do not match the highest freezing receipt version",
+		);
 
 		let mut bad_schema = pins(1);
-		bad_schema.history[0].schema_sha256 = "x".to_owned();
-		expect(receipt('a', bad_schema), "invalid schema hash");
+		bad_schema[0].schema_sha256 = "x".to_owned();
+		expect(
+			BTreeMap::from([("account:1:00".to_owned(), bad_schema)]),
+			receipt('a', 0),
+			"invalid schema hash",
+		);
+
+		let mut unpaired_process = pins(1);
+		unpaired_process[0].process_sha256 = Some("b".repeat(64));
+		expect(
+			BTreeMap::from([("account:1:00".to_owned(), unpaired_process)]),
+			receipt('a', 0),
+			"must specify both `processSha256` and `processAccounts`",
+		);
+
+		let mut bad_process = pins(1);
+		bad_process[0].process_sha256 = Some("x".to_owned());
+		bad_process[0].process_accounts = Some(1);
+		expect(
+			BTreeMap::from([("account:1:00".to_owned(), bad_process)]),
+			receipt('a', 0),
+			"invalid process hash",
+		);
+
+		let base_process = ProcessContract {
+			accounts: vec![ProcessAccount {
+				name: "authority".to_owned(),
+				writable: false,
+				signer: true,
+				optional: false,
+				default_value: None,
+				pda: None,
+			}],
+		};
+		let mut extended_process = base_process.clone();
+		extended_process.accounts.push(ProcessAccount {
+			name: "referrer".to_owned(),
+			writable: false,
+			signer: false,
+			optional: true,
+			default_value: None,
+			pda: None,
+		});
+		let mut bad_required = base_process.clone();
+		bad_required.accounts.push(ProcessAccount {
+			name: "extra".to_owned(),
+			writable: false,
+			signer: false,
+			optional: false,
+			default_value: None,
+			pda: None,
+		});
+		let base_pin = PublishedSchema {
+			schema_sha256: "c".repeat(64),
+			process_sha256: Some(base_process.wire_sha256()),
+			process_accounts: Some(1),
+			transition_sha256: None,
+		};
+		let extended_pin = PublishedSchema {
+			schema_sha256: "c".repeat(64),
+			process_sha256: Some(extended_process.wire_sha256()),
+			process_accounts: Some(2),
+			transition_sha256: None,
+		};
+		assert!(base_pin.matches_process(Some(&base_process)));
+		assert!(base_pin.matches_process(Some(&extended_process)));
+		assert!(!base_pin.matches_process(Some(&bad_required)));
+		assert!(!base_pin.matches_process(None));
+		assert!(extended_pin.is_compatible_extension_of(&base_pin));
+		assert!(!base_pin.is_compatible_extension_of(&extended_pin));
+		assert!(pins(1)[0].matches_process(None));
+		assert!(!pins(1)[0].matches_process(Some(&base_process)));
 
 		let mut bad_transition = pins(2);
-		bad_transition.history[1].transition_sha256 = Some("x".to_owned());
-		expect(receipt('a', bad_transition), "invalid transition hash");
+		bad_transition[1].transition_sha256 = Some("x".to_owned());
+		expect(
+			BTreeMap::from([("account:1:00".to_owned(), bad_transition)]),
+			receipt('a', 1),
+			"invalid transition hash",
+		);
 
 		let mut entering_zero = pins(1);
-		entering_zero.history[0].transition_sha256 = Some("d".repeat(64));
-		expect(receipt('a', entering_zero), "entering version zero");
+		entering_zero[0].transition_sha256 = Some("d".repeat(64));
+		expect(
+			BTreeMap::from([("account:1:00".to_owned(), entering_zero)]),
+			receipt('a', 0),
+			"entering version zero",
+		);
 
-		// The pending record is held to the same rules.
+		// Pending publication validation checks.
 		let ledger = PublicationLedger {
 			abi_version: ABI_VERSION.to_owned(),
+			frozen: BTreeMap::new(),
 			receipts: Vec::new(),
 			pending: Some(PendingPublication {
 				cluster: "devnet".to_owned(),
 				rpc_url: String::new(),
 				executable_sha256: "a".repeat(64),
-				versions: BTreeMap::from([("account:1:00".to_owned(), pins(1))]),
+				freezes: true,
+				versions: BTreeMap::from([("account:1:00".to_owned(), 0)]),
+				pins: BTreeMap::from([("account:1:00".to_owned(), pins(1))]),
 			}),
 		};
 		assert!(
@@ -3692,9 +3895,48 @@ mod tests {
 				.contains("pending publication contains an invalid RPC URL")
 		);
 
-		// An empty history reports version zero and pins nothing.
-		assert_eq!(pins(0).version(), 0);
-		assert!(!pins(0).pins(0));
+		// Pending freezing publication without matching pins or contradicting frozen pins fails.
+		let missing_pins = PublicationLedger {
+			abi_version: ABI_VERSION.to_owned(),
+			frozen: BTreeMap::new(),
+			receipts: Vec::new(),
+			pending: Some(PendingPublication {
+				cluster: "mainnet-beta".to_owned(),
+				rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+				executable_sha256: "a".repeat(64),
+				freezes: true,
+				versions: BTreeMap::from([("account:1:00".to_owned(), 0)]),
+				pins: BTreeMap::new(),
+			}),
+		};
+		assert!(
+			missing_pins
+				.validate()
+				.unwrap_err()
+				.contains("without `pins`")
+		);
+
+		let mut contradicting_pins = pins(2);
+		contradicting_pins[0].schema_sha256 = "f".repeat(64);
+		let contradicting = PublicationLedger {
+			abi_version: ABI_VERSION.to_owned(),
+			frozen: one_frozen(),
+			receipts: vec![receipt('a', 0)],
+			pending: Some(PendingPublication {
+				cluster: "mainnet-beta".to_owned(),
+				rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+				executable_sha256: "e".repeat(64),
+				freezes: true,
+				versions: BTreeMap::from([("account:1:00".to_owned(), 1)]),
+				pins: BTreeMap::from([("account:1:00".to_owned(), contradicting_pins)]),
+			}),
+		};
+		assert!(
+			contradicting
+				.validate()
+				.unwrap_err()
+				.contains("contradict already frozen pins")
+		);
 	}
 
 	#[test]
@@ -3810,6 +4052,8 @@ mod tests {
 		// Fixed-point values compose with the bounded collections.
 		assert_eq!(fixed_type_size("Option<FixedU64<U16>>"), Some(9));
 		assert_eq!(fixed_type_size("Vec<FixedU64<U16>, 4>"), Some(34));
+		assert_eq!(fixed_type_size("Vec<FixedU64<U16>, 4, 2>"), Some(34));
+		assert_eq!(fixed_type_size("Vec<FixedU64<U16>, 4, 1>"), Some(33));
 	}
 
 	#[test]
@@ -3817,7 +4061,8 @@ mod tests {
 		assert_eq!(fixed_type_size("FixedU64"), None);
 		assert_eq!(fixed_type_size("FixedU64<U16, U32>"), None);
 		assert_eq!(fixed_type_size("FixedU256<U16>"), None);
-		assert_eq!(fixed_type_size("Vec<FixedU64<U16>, 4, 2>"), None);
+		assert_eq!(fixed_type_size("Vec<FixedU64<U16>, 4, 3>"), None);
+		assert_eq!(fixed_type_size("Vec<FixedU64<U16>, 4, 2, 1>"), None);
 	}
 
 	#[cfg(feature = "schema")]
@@ -3937,7 +4182,8 @@ mod tests {
 
 		let ledger = PublicationLedger {
 			abi_version: ABI_VERSION.to_owned(),
-			receipts: vec![receipt('a', pins(2))],
+			frozen: BTreeMap::from([("account:1:00".to_owned(), pins(2))]),
+			receipts: vec![receipt('a', 1)],
 			pending: None,
 		};
 		let ledger_bytes = encode_publication_ledger(&ledger)
@@ -3948,19 +4194,16 @@ mod tests {
 			ledger
 		);
 
-		// A contract entry serializes as the bare list of its pins.
+		// Receipts record only contract -> highest version numbers while pins
+		// live once in the top-level `frozen` table.
 		let value = serde_json::from_slice::<serde_json::Value>(&ledger_bytes);
 		let value = value.unwrap_or_else(|error| panic!("ledger JSON: {error}"));
+		assert_eq!(value["receipts"][0]["versions"]["account:1:00"], 1);
 		assert_eq!(
-			value["receipts"][0]["versions"]["account:1:00"]
-				.as_array()
-				.map(Vec::len),
+			value["frozen"]["account:1:00"].as_array().map(Vec::len),
 			Some(2)
 		);
-		assert_eq!(
-			ledger.receipts[0].versions["account:1:00"].history().len(),
-			2
-		);
+		assert_eq!(ledger.frozen["account:1:00"].len(), 2);
 	}
 
 	/// An invalid document is refused at encode time, not written and then
@@ -4149,16 +4392,15 @@ mod tests {
 		assert_eq!(
 			history
 				.version(0)
-				.map(SchemaVersion::process_sha256)
-				.flatten(),
-			Some(original.sha256())
+				.and_then(SchemaVersion::process_wire_sha256),
+			Some(original.wire_sha256())
 		);
 		assert_eq!(
 			history
 				.version(1)
-				.and_then(SchemaVersion::process_sha256)
+				.and_then(SchemaVersion::process_wire_sha256)
 				.as_deref(),
-			Some(appended.sha256().as_str())
+			Some(appended.wire_sha256().as_str())
 		);
 
 		// Version zero has no entering transition, so no proof exists.
@@ -4358,6 +4600,7 @@ mod tests {
 			program_id: "program".to_owned(),
 			version_type: MigrationVersionType::U8,
 			auto: MigrationAuto::none(),
+			defined_types: BTreeMap::new(),
 			contracts: BTreeMap::from([(
 				ContractIdentity::try_new(ContractKind::Account, 1, 0xAB)
 					.unwrap()
@@ -4413,17 +4656,9 @@ mod tests {
 				manifest.abi_version
 			);
 
-			// A 0.20 ledger may name versions without pinning them; the
-			// documented repair pins those from the manifest before it decodes.
 			let ledger_path = directory.join("publications.json");
 			let bytes = std::fs::read(&ledger_path)
 				.unwrap_or_else(|error| panic!("{}: {error}", ledger_path.display()));
-			let ledger = serde_json::from_slice::<serde_json::Value>(&bytes);
-			let mut ledger =
-				ledger.unwrap_or_else(|error| panic!("{}: {error}", ledger_path.display()));
-			let pinned = pin_legacy_publications(&mut ledger, &manifest);
-			pinned.unwrap_or_else(|error| panic!("{}: {error}", ledger_path.display()));
-			let bytes = serde_json::to_vec(&ledger).unwrap();
 			decode_publication_ledger(&bytes)
 				.unwrap_or_else(|error| panic!("{}: {error}", ledger_path.display()));
 
@@ -4523,7 +4758,7 @@ mod tests {
 			!names.iter().any(|name| name == "states"),
 			"`states` is not a kind name and must not appear in the schema"
 		);
-		let unknown = r#"{"abiVersion":"0.20","programId":"p","versionType":"u8","auto":["states"],"contracts":{}}"#;
+		let unknown = r#"{"abiVersion":"0.22","programId":"p","versionType":"u8","auto":["states"],"contracts":{}}"#;
 		assert!(decode_manifest(unknown.as_bytes()).is_err());
 	}
 
@@ -4584,8 +4819,8 @@ mod tests {
 			.keys()
 			.cloned()
 			.collect::<Vec<_>>();
-		// `auto` is skipped when empty, so it is not required.
-		present.retain(|key| key != "auto");
+		// `auto` and `definedTypes` are skipped when empty, so they are optional.
+		present.retain(|key| key != "auto" && key != "definedTypes");
 		present.sort();
 
 		assert_eq!(required, present);
@@ -4670,23 +4905,78 @@ mod tests {
 			.unwrap_or_else(|error| panic!("distinct fields must validate: {error}"));
 	}
 
-	/// Dropping the stored codec must not move a single published pin.
-	///
-	/// These are the schema hashes `examples/migrations_program`'s ledger pinned
-	/// while every schema still stored `"codec": "pinaPodV2"`.
+	/// Schema hashing canonicalizes wire-equivalent surface spellings (`u64` /
+	/// `PodU64`, `Address` / `Pubkey`, `Option<T>` / `PodOption<T>`), keeps
+	/// `Address` distinct from `[u8; 32]`, and folds referenced `definedTypes`
+	/// definitions into the hash preimage.
 	#[test]
-	fn schema_hashes_keep_the_codec_in_their_preimage() {
-		let state_v0 = fixed_schema(&[("authority", "Address"), ("value", "u64")]);
-		assert_eq!(
-			state_v0.sha256(),
-			"fc50469544b1b137ad1418775cc54e96cb82c4033d5d2bd5d4b4be8b2c675d10"
-		);
-		let event_v0 = fixed_schema(&[("value", "u64")]);
-		assert_eq!(
-			event_v0.sha256(),
-			"f84fea2ce909521189b04f6ccc69f8bc191098770d9d7a08220ae6d3e34e43e6"
-		);
+	fn schema_hashes_canonicalize_wire_spellings_and_include_defined_types() {
+		let native = fixed_schema(&[
+			("authority", "Address"),
+			("value", "u64"),
+			("maybe", "Option<u32>"),
+		]);
+		let pod_spelled = fixed_schema(&[
+			("authority", "Pubkey"),
+			("value", "PodU64"),
+			("maybe", "PodOption<PodU32>"),
+		]);
+		let raw_bytes = fixed_schema(&[
+			("authority", "[u8; 32]"),
+			("value", "u64"),
+			("maybe", "Option<u32>"),
+		]);
+		assert_eq!(native.sha256(), pod_spelled.sha256());
+		assert_ne!(native.sha256(), raw_bytes.sha256());
 		assert_eq!(SCHEMA_CODEC, "pinaPodV2");
+
+		// Defined enum variants enter the hash preimage so editing an enum
+		// variant invalidates the schema pin.
+		let enum_schema = DataSchema {
+			layout: LayoutKind::Fixed,
+			fields: vec![FieldSchema {
+				name: "status".to_owned(),
+				rust_type: "OrderStatus".to_owned(),
+			}],
+		};
+		let mut defined_a = BTreeMap::new();
+		defined_a.insert(
+			"OrderStatus".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: EnumRepr::U8,
+				variants: vec![
+					EnumVariantSchema {
+						name: "Open".to_owned(),
+						value: 0,
+					},
+					EnumVariantSchema {
+						name: "Filled".to_owned(),
+						value: 1,
+					},
+				],
+			},
+		);
+		let mut defined_b = defined_a.clone();
+		defined_b.insert(
+			"OrderStatus".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: EnumRepr::U8,
+				variants: vec![
+					EnumVariantSchema {
+						name: "Open".to_owned(),
+						value: 0,
+					},
+					EnumVariantSchema {
+						name: "Closed".to_owned(),
+						value: 1,
+					},
+				],
+			},
+		);
+		assert_ne!(
+			enum_schema.sha256_with_defined(&defined_a),
+			enum_schema.sha256_with_defined(&defined_b)
+		);
 	}
 
 	fn transition(mode: TransitionMode) -> Transition {
@@ -4803,41 +5093,52 @@ mod tests {
 		);
 	}
 
-	/// The frozen 0.20 fixture must convert to exactly the 0.21 fixture.
-	///
-	/// This pins what the converter produces, not merely that the current model
-	/// accepts it: the 0.20 documents are decoded, re-encoded by the current
-	/// writer, and compared value for value with the checked-in 0.21 documents.
 	#[test]
-	fn the_0_20_fixtures_convert_to_the_0_21_fixtures() {
+	fn automatic_transitions_forbid_implementation_sha256_and_validate_move_plan() {
+		let v0 = fixed_schema(&[("value", "u64")]);
+		let v1 = fixed_schema(&[("value", "u64"), ("extra", "u16")]);
+		let mut with_hash = version(v1.clone(), None);
+		with_hash.transition = Some(Transition {
+			mode: TransitionMode::Automatic,
+			renames: Vec::new(),
+			implementation_sha256: Some("a".repeat(64)),
+		});
+		let err = history(
+			ContractKind::Account,
+			true,
+			vec![version(v0.clone(), None), with_hash],
+		)
+		.validate(MigrationVersionType::U8)
+		.unwrap_err();
+		assert!(
+			err.contains("must not record an implementationSha256"),
+			"{err}"
+		);
+
+		// Changing a field type cannot be expressed as Automatic.
+		let mut type_change = version(fixed_schema(&[("value", "u32")]), None);
+		type_change.transition = Some(transition(TransitionMode::Automatic));
+		let err = history(
+			ContractKind::Account,
+			true,
+			vec![version(v0, None), type_change],
+		)
+		.validate(MigrationVersionType::U8)
+		.unwrap_err();
+		assert!(
+			err.contains("cannot be synthesized from its neighbouring schemas"),
+			"{err}"
+		);
+	}
+
+	/// The frozen 0.22 fixture matches `current` and older ABI documents fail closed.
+	#[test]
+	fn the_0_22_fixtures_match_current_and_reject_predating_versions() {
 		let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
 		let read = |version: &str, file: &str| {
 			let path = root.join(version).join(file);
 			std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 		};
-		let value = |bytes: &[u8]| {
-			let value = serde_json::from_slice::<serde_json::Value>(bytes);
-			value.unwrap_or_else(|error| panic!("fixture JSON: {error}"))
-		};
-
-		let manifest = decode_manifest(&read("0.20", "manifest.json"));
-		let manifest = manifest.unwrap_or_else(|error| panic!("0.20 manifest: {error}"));
-		let manifest = encode_manifest(&manifest).unwrap();
-		assert_eq!(value(&manifest), value(&read("0.21", "manifest.json")));
-
-		// The frozen 0.20 ledger names its versions without pins, so it
-		// converts only after the documented repair pins them.
-		let raw = decode_publication_ledger(&read("0.20", "publications.json"));
-		assert!(raw.unwrap_err().contains("--pin-legacy"));
-		let mut ledger = value(&read("0.20", "publications.json"));
-		let manifest = decode_manifest(&read("0.20", "manifest.json"));
-		let manifest = manifest.unwrap_or_else(|error| panic!("0.20 manifest: {error}"));
-		let pinned = pin_legacy_publications(&mut ledger, &manifest);
-		assert_eq!(pinned.unwrap_or_else(|error| panic!("pin: {error}")), 5);
-		let ledger = decode_publication_ledger(&serde_json::to_vec(&ledger).unwrap());
-		let ledger = ledger.unwrap_or_else(|error| panic!("0.20 ledger: {error}"));
-		let ledger = encode_publication_ledger(&ledger).unwrap();
-		assert_eq!(value(&ledger), value(&read("0.21", "publications.json")));
 
 		for file in [
 			"manifest.json",
@@ -4846,10 +5147,18 @@ mod tests {
 			"publications.schema.json",
 		] {
 			assert_eq!(
-				read("0.21", file),
+				read("0.22", file),
 				read("current", file),
-				"current/{file} must match the 0.21 fixture"
+				"current/{file} must match the 0.22 fixture"
 			);
+		}
+
+		for old in ["0.20", "0.21"] {
+			let doc = format!(
+				r#"{{"abiVersion":"{old}","programId":"p","versionType":"u8","contracts":{{}}}}"#
+			);
+			let err = decode_manifest(doc.as_bytes()).unwrap_err();
+			assert!(err.contains("predates"), "{old}: {err}");
 		}
 	}
 
@@ -4862,5 +5171,360 @@ mod tests {
 		assert_eq!(sha256_normalized_source(lf), sha256_bytes(lf));
 		assert_eq!(sha256_normalized_source(crlf), sha256_bytes(lf));
 		assert_eq!(sha256_normalized_source(bare_cr), sha256_bytes(bare_cr));
+	}
+
+	#[test]
+	fn published_schema_from_version_pins_schema_process_and_transitions() {
+		let defined = BTreeMap::new();
+		let schema = fixed_schema(&[("value", "u64")]);
+		let proc_contract = process(vec![process_account("authority", true)]);
+
+		// Version zero: schema + process, no transition hash.
+		let v0 = version(schema.clone(), Some(proc_contract.clone()));
+		let pin_v0 = PublishedSchema::from_version(&v0, &defined);
+		assert_eq!(pin_v0.schema_sha256, schema.sha256());
+		assert_eq!(pin_v0.process_sha256, Some(proc_contract.wire_sha256()));
+		assert_eq!(pin_v0.transition_sha256, None);
+
+		// Rename-free automatic transition: omits transition hash.
+		let mut v_auto = version(schema.clone(), None);
+		v_auto.transition = Some(transition(TransitionMode::Automatic));
+		let pin_auto = PublishedSchema::from_version(&v_auto, &defined);
+		assert_eq!(pin_auto.process_sha256, None);
+		assert_eq!(pin_auto.transition_sha256, None);
+
+		// Automatic transition with explicit renames: pins canonical sorted renames.
+		let mut v_renamed_a = version(schema.clone(), None);
+		v_renamed_a.transition = Some(Transition {
+			mode: TransitionMode::Automatic,
+			renames: vec![
+				RenameMapping {
+					from: "b".to_owned(),
+					to: "y".to_owned(),
+				},
+				RenameMapping {
+					from: "a".to_owned(),
+					to: "x".to_owned(),
+				},
+			],
+			implementation_sha256: None,
+		});
+		let mut v_renamed_b = version(schema.clone(), None);
+		v_renamed_b.transition = Some(Transition {
+			mode: TransitionMode::Automatic,
+			renames: vec![
+				RenameMapping {
+					from: "a".to_owned(),
+					to: "x".to_owned(),
+				},
+				RenameMapping {
+					from: "b".to_owned(),
+					to: "y".to_owned(),
+				},
+			],
+			implementation_sha256: None,
+		});
+		let pin_renamed_a = PublishedSchema::from_version(&v_renamed_a, &defined);
+		let pin_renamed_b = PublishedSchema::from_version(&v_renamed_b, &defined);
+		assert!(pin_renamed_a.transition_sha256.is_some());
+		assert_eq!(
+			pin_renamed_a.transition_sha256,
+			pin_renamed_b.transition_sha256
+		);
+
+		// Manual transition: pins implementationSha256.
+		let mut v_manual = version(schema, None);
+		v_manual.transition = Some(Transition {
+			mode: TransitionMode::Manual,
+			renames: Vec::new(),
+			implementation_sha256: Some("f".repeat(64)),
+		});
+		let pin_manual = PublishedSchema::from_version(&v_manual, &defined);
+		assert_eq!(pin_manual.transition_sha256, Some("f".repeat(64)));
+	}
+
+	#[test]
+	fn abi_helpers_and_validation_edge_cases_are_enforced() {
+		let defined = BTreeMap::from([(
+			"Status".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: EnumRepr::U8,
+				variants: vec![EnumVariantSchema {
+					name: "Active".to_owned(),
+					value: 0,
+				}],
+			},
+		)]);
+
+		// DataSchema convenience helpers + unknown defined type / unparseable type in sha256.
+		let fixed = fixed_schema(&[("value", "u64"), ("flag", "bool")]);
+		assert_eq!(fixed.maximum_payload_size(), Some(9));
+		assert_eq!(fixed.fixed_payload_size(), Some(9));
+		let offsets = fixed.fixed_field_offsets().expect("fixed offsets");
+		assert_eq!(offsets.get("value"), Some(&(0, 8)));
+		assert_eq!(offsets.get("flag"), Some(&(8, 1)));
+
+		let v0_ver = version(fixed.clone(), None);
+		assert_eq!(v0_ver.schema_sha256_with_defined(&defined), fixed.sha256());
+
+		let unknown_ref = DataSchema {
+			layout: LayoutKind::Fixed,
+			fields: vec![
+				FieldSchema {
+					name: "bad".to_owned(),
+					rust_type: "usize".to_owned(),
+				},
+				FieldSchema {
+					name: "missing".to_owned(),
+					rust_type: "MissingType".to_owned(),
+				},
+			],
+		};
+		assert_eq!(unknown_ref.sha256_with_defined(&defined).len(), 64);
+
+		// Compact layouts reject unknown defined types in inline fields and Vec elements.
+		let bad_compact_inline = DataSchema {
+			layout: LayoutKind::Compact,
+			fields: vec![
+				FieldSchema {
+					name: "status".to_owned(),
+					rust_type: "MissingType".to_owned(),
+				},
+				FieldSchema {
+					name: "name".to_owned(),
+					rust_type: "String<8>".to_owned(),
+				},
+			],
+		};
+		assert!(bad_compact_inline.physical_with_defined(&defined).is_err());
+
+		let bad_compact_vec = DataSchema {
+			layout: LayoutKind::Compact,
+			fields: vec![FieldSchema {
+				name: "items".to_owned(),
+				rust_type: "Vec<MissingType, 4>".to_owned(),
+			}],
+		};
+		assert!(bad_compact_vec.physical_with_defined(&defined).is_err());
+
+		// ContractHistory validation: invalid schema, automatic rename + drop, and bad manual sha256.
+		let identity = ContractIdentity::from_key("account:1:01").unwrap();
+		let bad_schema_history = ContractHistory {
+			identity: identity.clone(),
+			rust_name: "State".to_owned(),
+			envelope: true,
+			versions: vec![version(
+				DataSchema {
+					layout: LayoutKind::Fixed,
+					fields: vec![FieldSchema {
+						name: "x".to_owned(),
+						rust_type: "usize".to_owned(),
+					}],
+				},
+				None,
+			)],
+		};
+		assert!(
+			bad_schema_history
+				.validate_with_defined(MigrationVersionType::U8, &defined)
+				.is_err()
+		);
+
+		let rename_and_drop_history = ContractHistory {
+			identity: identity.clone(),
+			rust_name: "State".to_owned(),
+			envelope: true,
+			versions: vec![
+				version(fixed_schema(&[("a", "u64"), ("dropped", "u8")]), None),
+				SchemaVersion {
+					schema: fixed_schema(&[("a_new", "u64")]),
+					process: None,
+					transition: Some(Transition {
+						mode: TransitionMode::Automatic,
+						renames: vec![RenameMapping {
+							from: "a".to_owned(),
+							to: "a_new".to_owned(),
+						}],
+						implementation_sha256: None,
+					}),
+				},
+			],
+		};
+		assert!(
+			rename_and_drop_history
+				.validate_with_defined(MigrationVersionType::U8, &defined)
+				.is_ok()
+		);
+
+		let bad_manual_sha_history = ContractHistory {
+			identity: identity.clone(),
+			rust_name: "State".to_owned(),
+			envelope: true,
+			versions: vec![
+				version(fixed.clone(), None),
+				SchemaVersion {
+					schema: fixed.clone(),
+					process: None,
+					transition: Some(Transition {
+						mode: TransitionMode::Manual,
+						renames: Vec::new(),
+						implementation_sha256: Some("not-a-sha".to_owned()),
+					}),
+				},
+			],
+		};
+		assert!(
+			bad_manual_sha_history
+				.validate_with_defined(MigrationVersionType::U8, &defined)
+				.is_err()
+		);
+
+		// MigrationManifest validates defined_types.
+		let mut manifest = MigrationManifest::new(
+			"11111111111111111111111111111111".to_owned(),
+			MigrationVersionType::U8,
+		);
+		manifest.defined_types = defined.clone();
+		assert!(manifest.validate().is_ok());
+
+		// PublicationLedger::frozen_version with pending-only contract + pending validation errors.
+		let key = identity.key();
+		let pin0 = PublishedSchema::from_version(&v0_ver, &defined);
+		let mut ledger = PublicationLedger::default();
+		ledger.pending = Some(PendingPublication {
+			cluster: "mainnet".to_owned(),
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "a".repeat(64),
+			freezes: true,
+			versions: BTreeMap::from([(key.clone(), 0)]),
+			pins: BTreeMap::from([(key.clone(), vec![pin0.clone()])]),
+		});
+		assert_eq!(ledger.highest_frozen_version(&key), Some(0));
+		assert!(ledger.validate().is_ok());
+
+		// Pending pin for contract absent from versions.
+		let mut extra_pin = ledger.clone();
+		extra_pin
+			.pending
+			.as_mut()
+			.unwrap()
+			.pins
+			.insert("account:1:02".to_owned(), vec![pin0.clone()]);
+		assert!(extra_pin.validate().is_err());
+
+		// Pending pin count mismatch.
+		let mut wrong_len = ledger.clone();
+		wrong_len
+			.pending
+			.as_mut()
+			.unwrap()
+			.versions
+			.insert(key.clone(), 1);
+		assert!(wrong_len.validate().is_err());
+
+		// Pending regresses below highest freezing receipt.
+		let mut regressed = PublicationLedger::default();
+		regressed
+			.frozen
+			.insert(key.clone(), vec![pin0.clone(), pin0.clone()]);
+		regressed.receipts.push(PublicationReceipt {
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "b".repeat(64),
+			freezes: true,
+			abandoned: false,
+			versions: BTreeMap::from([(key.clone(), 1)]),
+		});
+		regressed.pending = Some(PendingPublication {
+			cluster: "mainnet".to_owned(),
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "c".repeat(64),
+			freezes: true,
+			versions: BTreeMap::from([(key.clone(), 0)]),
+			pins: BTreeMap::from([(key.clone(), vec![pin0.clone()])]),
+		});
+		assert!(regressed.validate().is_err());
+
+		// 1. Non-freezing receipt and pending publication preserve `"freezes": false` across JSON round-trip.
+		let mut non_freezing = PublicationLedger::default();
+		non_freezing.receipts.push(PublicationReceipt {
+			rpc_url: "https://api.devnet.solana.com".to_owned(),
+			executable_sha256: "d".repeat(64),
+			freezes: false,
+			abandoned: false,
+			versions: BTreeMap::from([(key.clone(), 0)]),
+		});
+		let non_freezing_bytes =
+			encode_publication_ledger(&non_freezing).expect("encode non-freezing");
+		let non_freezing_json =
+			std::str::from_utf8(&non_freezing_bytes).expect("utf8 non-freezing");
+		assert!(non_freezing_json.contains("\"freezes\": false"));
+		let decoded_non_freezing =
+			decode_publication_ledger(&non_freezing_bytes).expect("decode non-freezing");
+		assert!(!decoded_non_freezing.receipts[0].freezes);
+
+		// 2. `is_compatible_extension_of` rejects same process account count with different process hash.
+		let mut proc_pin_a = pin0.clone();
+		proc_pin_a.process_sha256 = Some("a".repeat(64));
+		proc_pin_a.process_accounts = Some(2);
+		let mut proc_pin_b = proc_pin_a.clone();
+		proc_pin_b.process_sha256 = Some("b".repeat(64));
+		assert!(proc_pin_a.is_compatible_extension_of(&proc_pin_a));
+		assert!(!proc_pin_b.is_compatible_extension_of(&proc_pin_a));
+
+		// 3. Repeated freezing receipt and freezing pending publication at the exact same version are valid.
+		let mut same_ver = PublicationLedger::default();
+		same_ver.frozen.insert(key.clone(), vec![pin0.clone()]);
+		same_ver.receipts.push(PublicationReceipt {
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "a".repeat(64),
+			freezes: true,
+			abandoned: false,
+			versions: BTreeMap::from([(key.clone(), 0)]),
+		});
+		same_ver.receipts.push(PublicationReceipt {
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "b".repeat(64),
+			freezes: true,
+			abandoned: false,
+			versions: BTreeMap::from([(key.clone(), 0)]),
+		});
+		same_ver.pending = Some(PendingPublication {
+			cluster: "mainnet".to_owned(),
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "c".repeat(64),
+			freezes: true,
+			versions: BTreeMap::from([(key.clone(), 0)]),
+			pins: BTreeMap::from([(key, vec![pin0])]),
+		});
+		assert!(same_ver.validate().is_ok());
+
+		// 4. Compact schema allows fixed `PodOption<PodU64>` header field and rejects nested dynamic `Option<Option<String<8>>>` with exact error.
+		let compact_with_fixed_opt = DataSchema::try_new(
+			LayoutKind::Compact,
+			vec![
+				FieldSchema {
+					name: "opt_header".to_owned(),
+					rust_type: "PodOption<PodU64>".to_owned(),
+				},
+				FieldSchema {
+					name: "label".to_owned(),
+					rust_type: "String<8>".to_owned(),
+				},
+			],
+		);
+		assert!(compact_with_fixed_opt.is_ok());
+
+		let nested_dynamic_err = DataSchema::try_new(
+			LayoutKind::Compact,
+			vec![FieldSchema {
+				name: "bad".to_owned(),
+				rust_type: "Option<Option<String<8>>>".to_owned(),
+			}],
+		)
+		.expect_err("nested dynamic compact must fail");
+		assert!(
+			nested_dynamic_err.contains("nested dynamic compact"),
+			"unexpected error: {nested_dynamic_err}"
+		);
 	}
 }

@@ -1234,7 +1234,6 @@ pub mod entrypoint {
 
 			if (variant.copyCounterAssets) {
 				mkdirSync(join(pkgDir, "migrations"), { recursive: true });
-				copyFileSync(join(counterDir, "build.rs"), join(pkgDir, "build.rs"));
 				copyFileSync(
 					join(counterDir, "migrations/manifest.json"),
 					join(pkgDir, "migrations/manifest.json"),

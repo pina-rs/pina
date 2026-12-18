@@ -21,6 +21,18 @@ pub(crate) fn expand(
 	args: proc_macro2::TokenStream,
 	input: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
+	expand_with_resolver(args, input, crate::migration::instruction_expansion)
+}
+
+fn expand_with_resolver(
+	args: proc_macro2::TokenStream,
+	input: proc_macro2::TokenStream,
+	resolve_migration: impl FnOnce(
+		&ItemStruct,
+		pina_abi::LayoutKind,
+		Option<bool>,
+	) -> syn::Result<crate::migration::InstructionMigration>,
+) -> proc_macro2::TokenStream {
 	// Parse macro arguments
 	let nested_metas = match NestedMeta::parse_meta_list(args) {
 		Ok(value) => value,
@@ -70,9 +82,8 @@ pub(crate) fn expand(
 			Err(e) => return e.to_compile_error(),
 		};
 	let compact = compact.is_present();
-	let migration = match crate::migration::expansion(
+	let (migration, snapshot) = match resolve_migration(
 		&item_struct,
-		pina_abi::ContractKind::Instruction,
 		if compact {
 			pina_abi::LayoutKind::Compact
 		} else {
@@ -80,7 +91,9 @@ pub(crate) fn expand(
 		},
 		migrations.map(crate::args::MigrationsArg::is_enabled),
 	) {
-		Ok(value) => value,
+		Ok(crate::migration::InstructionMigration::None) => (None, None),
+		Ok(crate::migration::InstructionMigration::Snapshot(snapshot)) => (None, Some(snapshot)),
+		Ok(crate::migration::InstructionMigration::Envelope(migration)) => (Some(*migration), None),
 		Err(error) => return error.to_compile_error(),
 	};
 	let migration_bytes = migration
@@ -217,6 +230,9 @@ pub(crate) fn expand(
 	let migration_impl = migration.as_ref().map(|migration| {
 		migration.implementation(&crate_path, &struct_name, &discriminator, &variant)
 	});
+	let snapshot_impl = snapshot.as_ref().map(|snapshot| {
+		snapshot.implementation(&crate_path, &struct_name, &discriminator, &variant)
+	});
 	let instruction_migration_impl = match migration.as_ref() {
 		Some(migration) => {
 			match migration.instruction_implementation(&crate_path, &struct_name) {
@@ -239,6 +255,7 @@ pub(crate) fn expand(
 
 		#compact_instruction_impl
 		#migration_impl
+		#snapshot_impl
 		#instruction_migration_impl
 
 		#value_validation_impl
@@ -508,5 +525,69 @@ mod tests {
 		)
 		.to_string();
 		assert!(missing_tail.contains("compile_error"));
+	}
+
+	#[test]
+	fn instruction_expansion_supports_snapshot_and_envelope_migrations() {
+		let snapshot_tokens = super::expand_with_resolver(
+			quote!(discriminator = InstructionType::UpdateIx),
+			quote! {
+				struct UpdateIx {
+					value: u64,
+				}
+			},
+			|item, layout, _| {
+				let schema = pina_abi::data_schema(item, layout).expect("schema");
+				Ok(crate::migration::InstructionMigration::Snapshot(
+					crate::migration::SnapshotExpansion {
+						discriminator_bytes: 1,
+						discriminator_value: 0,
+						schema,
+						defined_types: std::collections::BTreeMap::new(),
+						manifest_prefix: String::new(),
+					},
+				))
+			},
+		)
+		.to_string();
+		assert!(snapshot_tokens.contains("ABI_VERSION"));
+		assert!(snapshot_tokens.contains("SCHEMA_SHA256"));
+
+		let envelope_tokens = super::expand_with_resolver(
+			quote!(discriminator = InstructionType::UpdateIx, migrations),
+			quote! {
+				struct UpdateIx {
+					value: u64,
+				}
+			},
+			|item, layout, _| {
+				let schema = pina_abi::data_schema(item, layout).expect("schema");
+				let history = pina_abi::ContractHistory {
+					identity: pina_abi::ContractIdentity::from_key("instruction:1:00")
+						.expect("valid key"),
+					rust_name: "UpdateIx".to_owned(),
+					envelope: true,
+					versions: vec![pina_abi::SchemaVersion {
+						schema,
+						process: None,
+						transition: None,
+					}],
+				};
+				Ok(crate::migration::InstructionMigration::Envelope(Box::new(
+					crate::migration::MigrationExpansion {
+						current_version: 0,
+						version_type: pina_abi::MigrationVersionType::U8,
+						discriminator_bytes: 1,
+						discriminator_value: 0,
+						history,
+						defined_types: std::collections::BTreeMap::new(),
+						manifest_prefix: String::new(),
+					},
+				)))
+			},
+		)
+		.to_string();
+		assert!(envelope_tokens.contains("migration_version"));
+		assert!(envelope_tokens.contains("HasMigrationVersion"));
 	}
 }

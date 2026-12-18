@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "4ibrEMW5F6hKnkW4jVedswYv6H6VtwPN6ar6dvXDN1nT",
 	"versionType": "u8",
 	"auto": [
@@ -156,7 +156,8 @@
 							},
 							{
 								"name": "escrow",
-								"writable": true
+								"writable": true,
+								"pda": "escrow"
 							},
 							{
 								"name": "vault",
@@ -203,7 +204,8 @@
 							},
 							{
 								"name": "escrow",
-								"writable": true
+								"writable": true,
+								"pda": "escrow"
 							},
 							{
 								"name": "vault",

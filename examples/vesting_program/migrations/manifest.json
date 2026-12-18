@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "FEa5fqN6NACrhWUZSBdGKybJKNxkdw8cdLvRvTARsFHh",
 	"versionType": "u8",
 	"auto": [
@@ -158,7 +158,8 @@
 							},
 							{
 								"name": "vesting_state",
-								"writable": true
+								"writable": true,
+								"pda": "vesting"
 							},
 							{
 								"name": "beneficiary_ata",
@@ -208,7 +209,8 @@
 							},
 							{
 								"name": "vesting_state",
-								"writable": true
+								"writable": true,
+								"pda": "vesting"
 							},
 							{
 								"name": "admin_ata",

@@ -1,15 +1,24 @@
 //! Shared migration-manifest integration for data-schema macros.
 
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use heck::ToSnakeCase as _;
+use pina_abi::AutomaticMovePlan;
 use pina_abi::ContractHistory;
 use pina_abi::ContractKind;
 use pina_abi::DataSchema;
+use pina_abi::DefinedTypeSchema;
 use pina_abi::LayoutKind;
 use pina_abi::MANIFEST_PATH;
 use pina_abi::MigrationManifest;
 use pina_abi::MigrationVersionType;
+use pina_abi::MoveOp;
 use pina_abi::PhysicalLayout;
 use pina_abi::TransitionMode;
 use quote::format_ident;
@@ -20,12 +29,252 @@ use syn::ItemStruct;
 pub(crate) struct MigrationExpansion {
 	pub(crate) current_version: u32,
 	pub(crate) version_type: MigrationVersionType,
-	discriminator_bytes: u8,
-	discriminator_value: u64,
-	history: ContractHistory,
+	pub(crate) discriminator_bytes: u8,
+	pub(crate) discriminator_value: u64,
+	pub(crate) history: ContractHistory,
+	pub(crate) defined_types: BTreeMap<String, DefinedTypeSchema>,
 	/// `../` segments locating the program directory from the crate that
 	/// expands this declaration.
-	manifest_prefix: String,
+	pub(crate) manifest_prefix: String,
+}
+
+/// Snapshot metadata for an unenveloped instruction recorded in the manifest.
+pub(crate) struct SnapshotExpansion {
+	pub(crate) discriminator_bytes: u8,
+	pub(crate) discriminator_value: u64,
+	pub(crate) schema: DataSchema,
+	pub(crate) defined_types: BTreeMap<String, DefinedTypeSchema>,
+	pub(crate) manifest_prefix: String,
+}
+
+/// Resolution result for an `#[instruction]` declaration.
+pub(crate) enum InstructionMigration {
+	None,
+	Snapshot(SnapshotExpansion),
+	Envelope(Box<MigrationExpansion>),
+}
+
+/// Emit a compile-time `include_bytes!` dependency on `migrations/manifest.json`
+/// so `rustc` tracks manifest edits without requiring a `build.rs` script.
+pub(crate) fn manifest_dependency_tokens(manifest_prefix: &str) -> proc_macro2::TokenStream {
+	let manifest_path =
+		proc_macro2::Literal::string(&format!("/{manifest_prefix}migrations/manifest.json"));
+	quote! {
+		const _: &[u8] = include_bytes!(concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			#manifest_path
+		));
+	}
+}
+
+/// Emit a compile-time manifest dependency when a checked-in
+/// `migrations/manifest.json` was discovered.
+pub(crate) fn manifest_dependency_tokens_for(
+	discovered: Option<(PathBuf, String)>,
+) -> proc_macro2::TokenStream {
+	discovered.map_or_else(
+		|| quote!(),
+		|(_dir, prefix)| manifest_dependency_tokens(&prefix),
+	)
+}
+
+/// Emit compile-time layout size assertions verifying the Rust struct matches
+/// its manifest physical descriptor.
+#[allow(
+	clippy::cast_possible_truncation,
+	reason = "validated schema sizes are well within host usize"
+)]
+fn layout_proof_tokens(
+	crate_path: &syn::Path,
+	struct_name: &syn::Ident,
+	schema: &DataSchema,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+	discriminator_bytes: u8,
+	version_bytes: usize,
+) -> proc_macro2::TokenStream {
+	let envelope = usize::from(discriminator_bytes).saturating_add(version_bytes);
+	match schema.physical_with_defined(defined_types) {
+		Ok(PhysicalLayout::Fixed { size, .. }) => {
+			let expected_size = envelope.saturating_add(size as usize);
+			quote! {
+				const _: () = {
+					::core::assert!(
+						::core::mem::size_of::<<#struct_name as #crate_path::PinaPodFixed>::Zc>()
+							== #expected_size
+					);
+				};
+			}
+		}
+		Ok(PhysicalLayout::Compact {
+			header_size,
+			maximum_size,
+			tail_alignment,
+			..
+		}) => {
+			let header_size = envelope.saturating_add(header_size as usize);
+			let maximum_size = envelope.saturating_add(maximum_size as usize);
+			let tail_alignment = tail_alignment as usize;
+			quote! {
+				const _: () = {
+					::core::assert!(<#struct_name as #crate_path::PinaPodCompact>::HEADER_SIZE == #header_size);
+					::core::assert!(<#struct_name as #crate_path::PinaPodCompact>::MIN_SIZE == #header_size);
+					::core::assert!(<#struct_name as #crate_path::PinaPodCompact>::MAX_SIZE == #maximum_size);
+					::core::assert!(<#struct_name as #crate_path::PinaPodCompact>::TAIL_ALIGNMENT == #tail_alignment);
+				};
+			}
+		}
+		Err(_) => quote!(),
+	}
+}
+
+/// Emit inline byte operations for one proven [`AutomaticMovePlan`].
+fn emit_move_plan_tokens(
+	plan: &AutomaticMovePlan,
+	header_size: usize,
+	buf: &syn::Ident,
+) -> proc_macro2::TokenStream {
+	if plan.ops.is_empty() {
+		return quote!();
+	}
+	if let [MoveOp::Zero { dst, len }] = plan.ops.as_slice() {
+		let abs_dst = header_size + *dst;
+		let abs_end = abs_dst + *len;
+		return match *len {
+			1 => {
+				quote! {
+					if let ::core::option::Option::Some(__pina_byte) = #buf.get_mut(#abs_dst) {
+						*__pina_byte = 0;
+					}
+				}
+			}
+			2 | 4 | 8 => {
+				let width = *len;
+				quote! {
+					if let ::core::option::Option::Some(__pina_slice) = #buf.get_mut(#abs_dst..#abs_end)
+						&& let ::core::result::Result::Ok(__pina_arr) =
+							<&mut [u8; #width] as ::core::convert::TryFrom<&mut [u8]>>::try_from(
+								__pina_slice,
+							)
+					{
+						*__pina_arr = [0_u8; #width];
+					}
+				}
+			}
+			_ => {
+				quote! {
+					if let ::core::option::Option::Some(__pina_slice) = #buf.get_mut(#abs_dst..#abs_end) {
+						__pina_slice.fill(0);
+					}
+				}
+			}
+		};
+	}
+	let working_size = plan.working_size();
+	let required_end = header_size + working_size;
+	let temp_decl = (plan.temp_bytes > 0).then(|| {
+		let temp_bytes = plan.temp_bytes;
+		quote!(let mut __pina_temp = [0_u8; #temp_bytes];)
+	});
+	let ops = plan.ops.iter().map(|op| {
+		match *op {
+			MoveOp::Copy { src, dst, len } => {
+				let end = src + len;
+				quote!(__pina_payload.copy_within(#src..#end, #dst);)
+			}
+			MoveOp::SaveToTemp {
+				src,
+				temp_offset,
+				len,
+			} => {
+				let src_end = src + len;
+				let temp_end = temp_offset + len;
+				quote!(
+					__pina_temp[#temp_offset..#temp_end]
+						.copy_from_slice(&__pina_payload[#src..#src_end]);
+				)
+			}
+			MoveOp::RestoreFromTemp {
+				temp_offset,
+				dst,
+				len,
+			} => {
+				let temp_end = temp_offset + len;
+				let dst_end = dst + len;
+				quote!(
+					__pina_payload[#dst..#dst_end]
+						.copy_from_slice(&__pina_temp[#temp_offset..#temp_end]);
+				)
+			}
+			MoveOp::Zero { dst, len: 1 } => {
+				quote!(__pina_payload[#dst] = 0;)
+			}
+			MoveOp::Zero { dst, len: 2 } => {
+				let next = dst + 1;
+				quote! {
+					__pina_payload[#dst] = 0;
+					__pina_payload[#next] = 0;
+				}
+			}
+			MoveOp::Zero { dst, len } => {
+				let end = dst + len;
+				quote!(__pina_payload[#dst..#end].fill(0);)
+			}
+		}
+	});
+	quote! {
+		if let ::core::option::Option::Some(__pina_slice) =
+			#buf.get_mut(#header_size..#required_end)
+			&& let ::core::result::Result::Ok(__pina_payload) =
+				<&mut [u8; #working_size] as ::core::convert::TryFrom<&mut [u8]>>::try_from(
+					__pina_slice,
+				)
+		{
+			#temp_decl
+			#(#ops)*
+		}
+	}
+}
+
+impl SnapshotExpansion {
+	pub(crate) fn implementation(
+		&self,
+		crate_path: &syn::Path,
+		struct_name: &syn::Ident,
+		discriminator: &syn::Path,
+		variant: &syn::Ident,
+	) -> proc_macro2::TokenStream {
+		let discriminator_bytes = self.discriminator_bytes;
+		let discriminator_value = self.discriminator_value;
+		let manifest_dep = manifest_dependency_tokens(&self.manifest_prefix);
+		let schema_sha256 = self.schema.sha256_with_defined(&self.defined_types);
+		let layout_proof = layout_proof_tokens(
+			crate_path,
+			struct_name,
+			&self.schema,
+			&self.defined_types,
+			self.discriminator_bytes,
+			0,
+		);
+
+		quote! {
+			#manifest_dep
+
+			const _: () = {
+				::core::assert!(#discriminator::BYTES == #discriminator_bytes as usize);
+				::core::assert!(#discriminator::#variant as u64 == #discriminator_value);
+			};
+
+			#layout_proof
+
+			impl #struct_name {
+				/// Current ABI schema version recorded in `migrations/manifest.json`.
+				pub const ABI_VERSION: u32 = 0;
+
+				/// Canonical `pinaPodV2` SHA-256 of this contract's current wire schema.
+				pub const SCHEMA_SHA256: &'static str = #schema_sha256;
+			}
+		}
+	}
 }
 
 impl MigrationExpansion {
@@ -54,8 +303,9 @@ impl MigrationExpansion {
 		let current = history.current().ok_or_else(|| {
 			syn::Error::new_spanned(item, "migration contract contains no current schema")
 		})?;
-		let source_schema = pina_abi::data_schema(item, layout)
-			.map_err(|error| syn::Error::new_spanned(item, error))?;
+		let source_schema =
+			pina_abi::data_schema_with_defined(item, layout, &manifest.defined_types)
+				.map_err(|error| syn::Error::new_spanned(item, error))?;
 		verify_source_schema(item, &source_schema, &current.schema)?;
 		if history.is_migrated() {
 			verify_transition_files(item, program_dir, history)?;
@@ -74,6 +324,7 @@ impl MigrationExpansion {
 			discriminator_bytes,
 			discriminator_value,
 			history: history.clone(),
+			defined_types: manifest.defined_types.clone(),
 			manifest_prefix: manifest_prefix.to_owned(),
 		})
 	}
@@ -114,21 +365,39 @@ impl MigrationExpansion {
 		let current = self.current_version;
 		let discriminator_bytes = self.discriminator_bytes;
 		let discriminator_value = self.discriminator_value;
-		let manifest_path = proc_macro2::Literal::string(&format!(
-			"/{}migrations/manifest.json",
-			self.manifest_prefix
-		));
+		let manifest_dep = manifest_dependency_tokens(&self.manifest_prefix);
+		let current_metadata = self.history.current().map(|version| {
+			let schema_sha256 = version.schema.sha256_with_defined(&self.defined_types);
+			let layout_proof = layout_proof_tokens(
+				crate_path,
+				struct_name,
+				&version.schema,
+				&self.defined_types,
+				self.discriminator_bytes,
+				self.version_bytes(),
+			);
+			quote! {
+				#layout_proof
+
+				impl #struct_name {
+					/// Current ABI schema version recorded in `migrations/manifest.json`.
+					pub const ABI_VERSION: u32 = #current;
+
+					/// Canonical `pinaPodV2` SHA-256 of this contract's current wire schema.
+					pub const SCHEMA_SHA256: &'static str = #schema_sha256;
+				}
+			}
+		});
 
 		quote! {
-			const _: &[u8] = include_bytes!(concat!(
-				env!("CARGO_MANIFEST_DIR"),
-				#manifest_path
-			));
+			#manifest_dep
 
 			const _: () = {
 				::core::assert!(#discriminator::BYTES == #discriminator_bytes as usize);
 				::core::assert!(#discriminator::#variant as u64 == #discriminator_value);
 			};
+
+			#current_metadata
 
 			impl #crate_path::HasMigrationVersion for #struct_name {
 				type Version = #version_type;
@@ -184,7 +453,7 @@ impl MigrationExpansion {
 			.map(|version| {
 				version
 					.schema
-					.fixed_payload_size()
+					.fixed_payload_size_with_defined(&self.defined_types)
 					.and_then(|size| header_size.checked_add(size))
 			})
 			.collect::<Option<Vec<_>>>()
@@ -199,22 +468,26 @@ impl MigrationExpansion {
 			"__pina_{}_instruction_migrations",
 			struct_name.to_string().to_snake_case(),
 		);
-		let transition_modules = versions.iter().enumerate().skip(1).map(|(to, version)| {
-			let transition = version
-				.transition
-				.as_ref()
-				.expect("validated instruction history has adjacent transitions");
-			let from = to - 1;
-			let name = format_ident!("v{}_to_v{}", from, to);
-			// `transition_path` keys on the on-chain version numbers, which are
-			// `u32`; the enumeration index is a `usize`.
-			let (from_u32, to_u32) = (from as u32, to as u32);
-			let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
-				.to_string_lossy()
-				.replace('\\', "/");
-			let include_path = format!("/{}{}", self.manifest_prefix, relative);
-			let aliases = (transition.mode == TransitionMode::Manual).then(|| {
-				manual_transition_type_aliases(
+		let transition_modules: Vec<_> = versions
+			.iter()
+			.enumerate()
+			.skip(1)
+			.filter_map(|(to, version)| {
+				let transition = version
+					.transition
+					.as_ref()
+					.expect("validated instruction history has adjacent transitions");
+				if transition.mode != TransitionMode::Manual {
+					return None;
+				}
+				let from = to - 1;
+				let name = format_ident!("v{}_to_v{}", from, to);
+				let (from_u32, to_u32) = (from as u32, to as u32);
+				let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
+					.to_string_lossy()
+					.replace('\\', "/");
+				let include_path = format!("/{}{}", self.manifest_prefix, relative);
+				let aliases = manual_transition_type_aliases(
 					crate_path,
 					struct_name,
 					from_u32,
@@ -222,13 +495,21 @@ impl MigrationExpansion {
 					current,
 					versions[from].schema.layout,
 					version.schema.layout,
-				)
-			});
+				);
 
+				Some(quote! {
+					pub(crate) mod #name {
+						#aliases
+						include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
+					}
+				})
+			})
+			.collect();
+		let transition_mod_block = (!transition_modules.is_empty()).then(|| {
 			quote! {
-				pub(crate) mod #name {
-					#aliases
-					include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
+				#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
+				mod #module_name {
+					#(#transition_modules)*
 				}
 			}
 		});
@@ -244,101 +525,130 @@ impl MigrationExpansion {
 					number as u32,
 					self.discriminator_bytes,
 					self.version_bytes(),
+					&self.defined_types,
 					&syn::Visibility::Inherited,
 				)
 			})
 			.collect::<syn::Result<Vec<_>>>()?;
-		let migration_arms = versions
-			.iter()
-			.enumerate()
-			.take(versions.len().saturating_sub(1))
-			.map(|(number, _version)| {
-				let number = number as u32;
-				let source_type = historical_struct_name(struct_name, number);
-				if current - number > u32::from(MAX_INLINE_STEPS) {
-					return quote! {
-						#number => Err(#crate_path::PinaProgramError::MigrationRequired.into()),
-					};
-				}
-				let calls = ((number + 1)..=current).map(|to| {
-					let destination_version = &versions[to as usize];
-					let transition = destination_version
-						.transition
-						.as_ref()
-						.expect("validated history has adjacent transition");
-					let transition_name = format_ident!("v{}_to_v{}", to - 1, to);
-					let step_source_size = sizes[(to - 1) as usize];
-					let destination_size = sizes[to as usize];
-					let step_source_type = historical_struct_name(struct_name, to - 1);
-					let step_destination_type = if to == current {
-						struct_name.clone()
-					} else {
-						historical_struct_name(struct_name, to)
-					};
-					let invoke = match transition.mode {
-						TransitionMode::Automatic => {
-							quote!(#module_name::#transition_name::migrate(workspace);)
-						}
-						TransitionMode::Manual => {
-							quote! {
-								let mut __pina_src = [0_u8; #step_source_size];
-								__pina_src.copy_from_slice(&workspace[..#step_source_size]);
-								let __pina_from = <#step_source_type as #crate_path::PinaPodFixed>::read_exact(&__pina_src)
-									.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
-								let __pina_disc = __pina_from.discriminator;
-								<#step_destination_type as #crate_path::PinaPodFixed>::initialize(
-									&mut workspace[..#destination_size],
-									|__pina_to| {
-										__pina_to.discriminator = __pina_disc;
-										if #module_name::#transition_name::migrate(__pina_from, __pina_to) {
-											::core::result::Result::Ok(())
-										} else {
-											::core::result::Result::Err(#crate_path::PinaPodError::InvalidValue)
-										}
-									},
-								)
+		let workspace_ident = format_ident!("workspace");
+		let mut migration_arms = Vec::with_capacity(versions.len().saturating_sub(1));
+		for number in 0..versions.len().saturating_sub(1) {
+			let number = number as u32;
+			let source_type = historical_struct_name(struct_name, number);
+			if current - number > u32::from(MAX_INLINE_STEPS) {
+				migration_arms.push(quote! {
+					#number => Err(#crate_path::PinaProgramError::MigrationRequired.into()),
+				});
+				continue;
+			}
+			let mut calls = Vec::new();
+			let mut cursor = number;
+			while cursor < current {
+				let next = cursor + 1;
+				let transition = versions[next as usize]
+					.transition
+					.as_ref()
+					.expect("validated history has adjacent transition");
+				let (invoke, landed_version) = match transition.mode {
+					TransitionMode::Automatic => {
+						let collapsed = pina_abi::collapse_automatic_chain(
+							versions,
+							cursor,
+							current,
+							&self.defined_types,
+						)
+						.ok_or_else(|| {
+							syn::Error::new_spanned(
+								struct_name,
+								format!(
+									"could not synthesize automatic instruction transition from \
+									 version {cursor}"
+								),
+							)
+						})?;
+						let step_start_size = sizes[cursor as usize];
+						let ops = if cursor == number
+							&& collapsed.plan.ops.iter().all(
+								|op| matches!(op, MoveOp::Zero { dst, .. } if header_size + *dst >= step_start_size),
+							) {
+							quote!()
+						} else {
+							emit_move_plan_tokens(&collapsed.plan, header_size, &workspace_ident)
+						};
+						(ops, collapsed.to_version)
+					}
+					TransitionMode::Manual => {
+						let transition_name = format_ident!("v{}_to_v{}", cursor, next);
+						let step_source_size = sizes[cursor as usize];
+						let destination_size = sizes[next as usize];
+						let step_source_type = historical_struct_name(struct_name, cursor);
+						let step_destination_type = if next == current {
+							struct_name.clone()
+						} else {
+							historical_struct_name(struct_name, next)
+						};
+						let body = quote! {
+							let mut __pina_src = [0_u8; #step_source_size];
+							__pina_src.copy_from_slice(&workspace[..#step_source_size]);
+							let __pina_from = <#step_source_type as #crate_path::PinaPodFixed>::read_exact(&__pina_src)
 								.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
-							}
-						}
-					};
-					let validate = if to == current {
-						quote! {
-							<#struct_name as #crate_path::PinaPodFixed>::validate_exact(
-								&workspace[..#destination_size],
+							let __pina_disc = __pina_from.discriminator;
+							<#step_destination_type as #crate_path::PinaPodFixed>::initialize(
+								&mut workspace[..#destination_size],
+								|__pina_to| {
+									__pina_to.discriminator = __pina_disc;
+									if #module_name::#transition_name::migrate(__pina_from, __pina_to) {
+										::core::result::Result::Ok(())
+									} else {
+										::core::result::Result::Err(#crate_path::PinaPodError::InvalidValue)
+									}
+								},
 							)
 							.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
-						}
-					} else {
-						let destination_type = historical_struct_name(struct_name, to);
-						quote! {
-							<#destination_type as #crate_path::PinaPodFixed>::validate_exact(
-								&workspace[..#destination_size],
-							)
-							.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
-						}
-					};
-					quote! {
-						#invoke
-						#validate
+						};
+						(body, next)
 					}
-				});
-				let source_size = sizes[number as usize];
-				let zero_tail = (source_size < working_size).then(|| {
+				};
+				let destination_size = sizes[landed_version as usize];
+				let validate = if landed_version == current {
 					quote! {
-						workspace[#source_size..#working_size].fill(0);
+						<#struct_name as #crate_path::PinaPodFixed>::validate_exact(
+							&workspace[..#destination_size],
+						)
+						.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
 					}
+				} else {
+					let destination_type = historical_struct_name(struct_name, landed_version);
+					quote! {
+						<#destination_type as #crate_path::PinaPodFixed>::validate_exact(
+							&workspace[..#destination_size],
+						)
+						.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
+					}
+				};
+				calls.push(quote! {
+					#invoke
+					#validate
 				});
+				cursor = landed_version;
+			}
+			let source_size = sizes[number as usize];
+			let zero_tail = (source_size < working_size).then(|| {
 				quote! {
-					#number => {
-						<#source_type as #crate_path::PinaPodFixed>::validate_exact(data)
-							.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
-						workspace[..#source_size].copy_from_slice(data);
-						#zero_tail
-						#(#calls)*
-						Ok(())
-					}
+					workspace[#source_size..#working_size].fill(0);
 				}
 			});
+			migration_arms.push(quote! {
+				#number => {
+					<#source_type as #crate_path::PinaPodFixed>::validate_exact(data)
+						.map_err(|_| #crate_path::ProgramError::InvalidInstructionData)?;
+					workspace[..#source_size].copy_from_slice(data);
+					#zero_tail
+					#(#calls)*
+					Ok(())
+				}
+			});
+		}
 		let max_inline = current.min(u32::from(MAX_INLINE_STEPS)) as u16;
 		let consumer_impl = quote! {
 			impl #struct_name {
@@ -377,10 +687,7 @@ impl MigrationExpansion {
 		};
 
 		Ok(quote! {
-			#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
-			mod #module_name {
-				#(#transition_modules)*
-			}
+			#transition_mod_block
 
 			#(#historical_structs)*
 
@@ -434,7 +741,7 @@ impl MigrationExpansion {
 
 	/// Generate an allocator-free in-place implementation for an account history.
 	/// Manual transitions use the same preflighted, infallible runtime boundary
-	/// as generated transitions.
+	/// as synthesized automatic transitions.
 	pub(crate) fn account_implementation(
 		&self,
 		crate_path: &syn::Path,
@@ -464,7 +771,11 @@ impl MigrationExpansion {
 		let current = self.current_version;
 		let current_size = versions
 			.last()
-			.and_then(|version| version.schema.fixed_payload_size())
+			.and_then(|version| {
+				version
+					.schema
+					.fixed_payload_size_with_defined(&self.defined_types)
+			})
 			.and_then(|size| header_size.checked_add(size))
 			.ok_or_else(|| {
 				syn::Error::new_spanned(struct_name, "current fixed migration size overflowed")
@@ -474,7 +785,7 @@ impl MigrationExpansion {
 			.map(|version| {
 				version
 					.schema
-					.fixed_payload_size()
+					.fixed_payload_size_with_defined(&self.defined_types)
 					.and_then(|size| header_size.checked_add(size))
 			})
 			.collect::<Option<Vec<_>>>()
@@ -485,38 +796,51 @@ impl MigrationExpansion {
 			"__pina_{}_account_migrations",
 			struct_name.to_string().to_snake_case(),
 		);
-		let transition_modules = versions.iter().enumerate().skip(1).map(|(to, version)| {
-			let transition = version
-				.transition
-				.as_ref()
-				.expect("automatic history has every adjacent transition");
-			let from = to - 1;
-			let name = format_ident!("v{}_to_v{}", from, to);
-			// `transition_path` keys on the on-chain version numbers, which are
-			// `u32`; the enumeration index is a `usize`.
-			let (from_u32, to_u32) = (from as u32, to as u32);
-			let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
-				.to_string_lossy()
-				.replace('\\', "/");
-			let include_path = format!("/{}{}", self.manifest_prefix, relative);
-			let typed = transition.mode == TransitionMode::Manual
-				&& sizes[from] <= pina_abi::MAX_MIGRATION_WORKSPACE;
-			let aliases = typed.then(|| {
-				manual_transition_type_aliases(
-					crate_path,
-					struct_name,
-					from_u32,
-					to_u32,
-					current,
-					versions[from].schema.layout,
-					version.schema.layout,
-				)
-			});
+		let transition_modules: Vec<_> = versions
+			.iter()
+			.enumerate()
+			.skip(1)
+			.filter_map(|(to, version)| {
+				let transition = version
+					.transition
+					.as_ref()
+					.expect("validated history has every adjacent transition");
+				if transition.mode != TransitionMode::Manual {
+					return None;
+				}
+				let from = to - 1;
+				let name = format_ident!("v{}_to_v{}", from, to);
+				let (from_u32, to_u32) = (from as u32, to as u32);
+				let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
+					.to_string_lossy()
+					.replace('\\', "/");
+				let include_path = format!("/{}{}", self.manifest_prefix, relative);
+				let typed = sizes[from] <= pina_abi::MAX_MIGRATION_WORKSPACE;
+				let aliases = typed.then(|| {
+					manual_transition_type_aliases(
+						crate_path,
+						struct_name,
+						from_u32,
+						to_u32,
+						current,
+						versions[from].schema.layout,
+						version.schema.layout,
+					)
+				});
 
+				Some(quote! {
+					pub(crate) mod #name {
+						#aliases
+						include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
+					}
+				})
+			})
+			.collect();
+		let transition_mod_block = (!transition_modules.is_empty()).then(|| {
 			quote! {
-				pub(crate) mod #name {
-					#aliases
-					include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
+				#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
+				mod #module_name {
+					#(#transition_modules)*
 				}
 			}
 		});
@@ -532,60 +856,150 @@ impl MigrationExpansion {
 					number as u32,
 					self.discriminator_bytes,
 					self.version_bytes(),
+					&self.defined_types,
 					visibility,
 				)
 			})
 			.collect::<syn::Result<Vec<_>>>()?;
-		let planner_arms = versions
-			.iter()
-			.enumerate()
-			.take(versions.len().saturating_sub(1))
-			.map(|(number, _version)| {
-				let number = number as u32;
-				let destination = number + 1;
-				let historical = historical_struct_name(struct_name, number);
-				let destination_size = sizes[destination as usize];
-				let transition_working_size = sizes[number as usize].max(destination_size);
-				quote! {
-					#number => {
+		let dest_ident = format_ident!("destination");
+		let mut planner_arms = Vec::with_capacity(versions.len().saturating_sub(1));
+		let mut apply_arms = Vec::with_capacity(versions.len().saturating_sub(1));
+		let use_u8_plan = u8::try_from(versions.len().saturating_mul(2)).is_ok();
+		let plan_ty = if use_u8_plan { quote!(u8) } else { quote!(u32) };
+		let plan_lit = |id: u32| -> proc_macro2::TokenStream {
+			if use_u8_plan {
+				let id_u8 = id as u8;
+				quote!(#id_u8)
+			} else {
+				quote!(#id)
+			}
+		};
+		let mut next_plan_id = 0_u32;
+		for number in 0..versions.len().saturating_sub(1) {
+			let number_u32 = number as u32;
+			let next = number_u32 + 1;
+			let historical = historical_struct_name(struct_name, number_u32);
+			let step_source_size = sizes[number];
+			let next_size = sizes[number + 1];
+			let next_working_size = step_source_size.max(next_size);
+			let transition = versions[number + 1]
+				.transition
+				.as_ref()
+				.expect("validated history has adjacent transition");
+
+			if transition.mode == TransitionMode::Automatic {
+				let single = pina_abi::collapse_automatic_chain(
+					versions,
+					number_u32,
+					next,
+					&self.defined_types,
+				)
+				.ok_or_else(|| {
+					syn::Error::new_spanned(
+						struct_name,
+						format!(
+							"could not synthesize automatic account transition v{number_u32} -> \
+							 v{next}"
+						),
+					)
+				})?;
+				let single_id = plan_lit(next_plan_id);
+				next_plan_id += 1;
+				let single_body = emit_move_plan_tokens(&single.plan, header_size, &dest_ident);
+				apply_arms.push(quote! {
+					#single_id => { #single_body }
+				});
+				let full = pina_abi::collapse_automatic_chain(
+					versions,
+					number_u32,
+					current,
+					&self.defined_types,
+				)
+				.unwrap_or(single);
+				if full.to_version > next {
+					let full_to = full.to_version;
+					let full_steps_u32 = full_to - number_u32;
+					#[allow(
+						clippy::cast_possible_truncation,
+						reason = "manifest version counts fit inside u16 step spans"
+					)]
+					let full_steps = full_steps_u32 as u16;
+					let full_dest_size = sizes[full_to as usize];
+					let full_working_size = step_source_size.max(full_dest_size);
+					let full_id = plan_lit(next_plan_id);
+					next_plan_id += 1;
+					let full_body = emit_move_plan_tokens(&full.plan, header_size, &dest_ident);
+					apply_arms.push(quote! {
+						#full_id => { #full_body }
+					});
+					planner_arms.push(quote! {
+						#number_u32 => {
+							<#historical as #crate_path::PinaPodFixed>::read_exact(data)
+								.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+							if u32::from(max_steps) >= #full_steps_u32 {
+								#crate_path::AccountMigrationPlan::try_with_working_size(
+									#number_u32,
+									#full_to,
+									#full_dest_size,
+									#full_working_size,
+									#full_steps,
+									#full_id,
+								)
+							} else {
+								#crate_path::AccountMigrationPlan::try_with_working_size(
+									#number_u32,
+									#next,
+									#next_size,
+									#next_working_size,
+									1_u16,
+									#single_id,
+								)
+							}
+						}
+					});
+				} else {
+					planner_arms.push(quote! {
+						#number_u32 => {
+							<#historical as #crate_path::PinaPodFixed>::read_exact(data)
+								.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+							#crate_path::AccountMigrationPlan::try_with_working_size(
+								#number_u32,
+								#next,
+								#next_size,
+								#next_working_size,
+								1_u16,
+								#single_id,
+							)
+						}
+					});
+				}
+			} else {
+				let manual_id = plan_lit(next_plan_id);
+				next_plan_id += 1;
+				planner_arms.push(quote! {
+					#number_u32 => {
 						<#historical as #crate_path::PinaPodFixed>::read_exact(data)
 							.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
 						#crate_path::AccountMigrationPlan::try_with_working_size(
-							#number,
-							#destination,
-							#destination_size,
-							#transition_working_size,
-							1,
-							#number,
+							#number_u32,
+							#next,
+							#next_size,
+							#next_working_size,
+							1_u16,
+							#manual_id,
 						)
 					}
-				}
-			});
-		let apply_arms = versions
-			.iter()
-			.enumerate()
-			.take(versions.len().saturating_sub(1))
-			.map(|(number, _version)| {
-				let number_u32 = number as u32;
-				let destination_version = &versions[number + 1];
-				let transition = destination_version
-					.transition
-					.as_ref()
-					.expect("validated history has adjacent transition");
-				let transition_name = format_ident!("v{}_to_v{}", number_u32, number_u32 + 1);
-				let step_source_size = sizes[number];
-				if transition.mode == TransitionMode::Manual
-					&& step_source_size <= pina_abi::MAX_MIGRATION_WORKSPACE
-				{
+				});
+				let transition_name = format_ident!("v{}_to_v{}", number_u32, next);
+				if step_source_size <= pina_abi::MAX_MIGRATION_WORKSPACE {
 					let step_source_type = historical_struct_name(struct_name, number_u32);
-					let step_dest_type = if number_u32 + 1 == current {
+					let step_dest_type = if next == current {
 						struct_name.clone()
 					} else {
-						historical_struct_name(struct_name, number_u32 + 1)
+						historical_struct_name(struct_name, next)
 					};
-					let step_dest_size = sizes[number + 1];
-					quote! {
-						#number_u32 => {
+					apply_arms.push(quote! {
+						#manual_id => {
 							let mut __pina_src = [0_u8; #step_source_size];
 							let Some(__pina_src_slice) = destination.get(..#step_source_size) else {
 								return;
@@ -595,7 +1009,7 @@ impl MigrationExpansion {
 								return;
 							};
 							let __pina_disc = __pina_from.discriminator;
-							let Some(__pina_dst) = destination.get_mut(..#step_dest_size) else {
+							let Some(__pina_dst) = destination.get_mut(..#next_size) else {
 								return;
 							};
 							let _ = <#step_dest_type as #crate_path::PinaPodFixed>::initialize(__pina_dst, |__pina_to| {
@@ -604,13 +1018,14 @@ impl MigrationExpansion {
 								::core::result::Result::Ok(())
 							});
 						}
-					}
+					});
 				} else {
-					quote! {
-						#number_u32 => #module_name::#transition_name::migrate(destination),
-					}
+					apply_arms.push(quote! {
+						#manual_id => #module_name::#transition_name::migrate(destination),
+					});
 				}
-			});
+			}
+		}
 		let historical_validation_arms = versions
 			.iter()
 			.enumerate()
@@ -657,21 +1072,28 @@ impl MigrationExpansion {
 		};
 
 		Ok(Some(quote! {
-			#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
-			mod #module_name {
-				#(#transition_modules)*
-			}
+			#transition_mod_block
 
 			#(#historical_structs)*
 
 			impl #crate_path::MigratableAccount for #struct_name {
-				type Plan = u32;
+				type Plan = #plan_ty;
 
 				const MAX_INLINE_STEPS: u16 = #max_inline;
 
 				fn plan_migration(
 					data: &[u8],
 				) -> Result<#crate_path::AccountMigrationPlan<Self::Plan>, #crate_path::ProgramError> {
+					Self::plan_migration_bounded(data, 1)
+				}
+
+				fn plan_migration_bounded(
+					data: &[u8],
+					max_steps: u16,
+				) -> Result<#crate_path::AccountMigrationPlan<Self::Plan>, #crate_path::ProgramError> {
+					if max_steps == 0 {
+						return Err(#crate_path::PinaProgramError::MigrationUnavailable.into());
+					}
 					if !<Self as #crate_path::HasDiscriminator>::matches_discriminator(data) {
 						return Err(#crate_path::ProgramError::InvalidAccountData);
 					}
@@ -684,6 +1106,7 @@ impl MigrationExpansion {
 				}
 
 				fn apply_migration(plan: Self::Plan, destination: &mut [u8]) {
+					let _ = &destination;
 					match plan {
 						#(#apply_arms)*
 						_ => {}
@@ -910,38 +1333,52 @@ impl MigrationExpansion {
 			"__pina_{}_account_migrations",
 			struct_name.to_string().to_snake_case(),
 		);
-		let transition_modules = versions.iter().enumerate().skip(1).map(|(to, version)| {
-			let transition = version
-				.transition
-				.as_ref()
-				.expect("validated account history has adjacent transitions");
-			let from = to - 1;
-			let name = format_ident!("v{}_to_v{}", from, to);
-			// `transition_path` keys on the on-chain version numbers, which are
-			// `u32`; the enumeration index is a `usize`.
-			let (from_u32, to_u32) = (from as u32, to as u32);
-			let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
-				.to_string_lossy()
-				.replace('\\', "/");
-			let include_path = format!("/{}{}", self.manifest_prefix, relative);
-			let typed = transition.mode == TransitionMode::Manual
-				&& uses_typed_manual(&versions[from].schema, header_size);
-			let aliases = typed.then(|| {
-				manual_transition_type_aliases(
-					crate_path,
-					struct_name,
-					from_u32,
-					to_u32,
-					current,
-					versions[from].schema.layout,
-					version.schema.layout,
-				)
-			});
+		let transition_modules: Vec<_> = versions
+			.iter()
+			.enumerate()
+			.skip(1)
+			.filter_map(|(to, version)| {
+				let transition = version
+					.transition
+					.as_ref()
+					.expect("validated account history has adjacent transitions");
+				if transition.mode != TransitionMode::Manual {
+					return None;
+				}
+				let from = to - 1;
+				let name = format_ident!("v{}_to_v{}", from, to);
+				let (from_u32, to_u32) = (from as u32, to as u32);
+				let relative = pina_abi::transition_path(&self.history.identity, from_u32, to_u32)
+					.to_string_lossy()
+					.replace('\\', "/");
+				let include_path = format!("/{}{}", self.manifest_prefix, relative);
+				let typed =
+					uses_typed_manual(&versions[from].schema, header_size, &self.defined_types);
+				let aliases = typed.then(|| {
+					manual_transition_type_aliases(
+						crate_path,
+						struct_name,
+						from_u32,
+						to_u32,
+						current,
+						versions[from].schema.layout,
+						version.schema.layout,
+					)
+				});
 
+				Some(quote! {
+					pub(crate) mod #name {
+						#aliases
+						include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
+					}
+				})
+			})
+			.collect();
+		let transition_mod_block = (!transition_modules.is_empty()).then(|| {
 			quote! {
-				pub(crate) mod #name {
-					#aliases
-					include!(concat!(env!("CARGO_MANIFEST_DIR"), #include_path));
+				#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
+				mod #module_name {
+					#(#transition_modules)*
 				}
 			}
 		});
@@ -957,11 +1394,13 @@ impl MigrationExpansion {
 					number as u32,
 					self.discriminator_bytes,
 					self.version_bytes(),
+					&self.defined_types,
 					visibility,
 				)
 			})
 			.collect::<syn::Result<Vec<_>>>()?;
 
+		let dest_buf_ident = format_ident!("destination");
 		let mut planner_arms = Vec::with_capacity(versions.len().saturating_sub(1));
 		let mut apply_arms = Vec::with_capacity(versions.len().saturating_sub(1));
 		for (index, source) in versions
@@ -983,18 +1422,18 @@ impl MigrationExpansion {
 				.unwrap_or_else(|| struct_name.clone());
 			let transition_name = format_ident!("v{from}_to_v{to}");
 			let typed_manual = transition.mode == TransitionMode::Manual
-				&& uses_typed_manual(&source.schema, header_size);
+				&& uses_typed_manual(&source.schema, header_size, &self.defined_types);
 
 			let source_fixed_size = source
 				.schema
-				.fixed_payload_size()
+				.fixed_payload_size_with_defined(&self.defined_types)
 				.and_then(|size| header_size.checked_add(size));
 			let dest_fixed_size = destination
 				.schema
-				.fixed_payload_size()
+				.fixed_payload_size_with_defined(&self.defined_types)
 				.and_then(|size| header_size.checked_add(size));
 			let source_max_size = checked_total_size(
-				source_max_size(&source.schema, header_size),
+				source_max_size(&source.schema, header_size, &self.defined_types),
 				struct_name,
 				"historical migration size overflowed",
 			)?;
@@ -1155,6 +1594,38 @@ impl MigrationExpansion {
 						)
 					}
 				}
+			} else if transition.mode == TransitionMode::Automatic {
+				let src_size = checked_total_size(
+					source_fixed_size,
+					struct_name,
+					"fixed source size overflowed",
+				)?;
+				let dst_size = checked_total_size(
+					dest_fixed_size,
+					struct_name,
+					"fixed destination size overflowed",
+				)?;
+				let work_size = src_size.max(dst_size);
+				let collapsed =
+					pina_abi::collapse_automatic_chain(versions, from, to, &self.defined_types)
+						.ok_or_else(|| {
+							syn::Error::new_spanned(
+								struct_name,
+								format!(
+									"could not synthesize automatic transition v{from} -> v{to}"
+								),
+							)
+						})?;
+				let body = emit_move_plan_tokens(&collapsed.plan, header_size, &dest_buf_ident);
+				(
+					quote! {
+						<#source_type as #crate_path::PinaPodFixed>::read_exact(data)
+							.map_err(|_| #crate_path::ProgramError::InvalidAccountData)?;
+						let target_size = #dst_size;
+						let working_size = #work_size;
+					},
+					body,
+				)
 			} else {
 				let validate_source = match source.schema.layout {
 					LayoutKind::Fixed => {
@@ -1336,10 +1807,7 @@ impl MigrationExpansion {
 		let max_inline = current.min(u32::from(MAX_INLINE_STEPS)) as u16;
 
 		Ok(quote! {
-			#[allow(dead_code, clippy::trivially_copy_pass_by_ref)]
-			mod #module_name {
-				#(#transition_modules)*
-			}
+			#transition_mod_block
 
 			#(#historical_structs)*
 
@@ -1364,7 +1832,7 @@ impl MigrationExpansion {
 
 				fn apply_migration(plan: Self::Plan, destination: &mut [u8]) {
 					let (step, source_len, target_size) = plan;
-					let _ = (source_len, target_size);
+					let _ = (&destination, source_len, target_size);
 					match step {
 						#(#apply_arms)*
 						_ => {}
@@ -1667,6 +2135,66 @@ pub(crate) fn resolve_opt_in(
 	}
 }
 
+struct CachedManifest {
+	len: u64,
+	modified: Option<SystemTime>,
+	manifest: Arc<MigrationManifest>,
+}
+
+enum ManifestLoadError {
+	Io(std::io::Error),
+	Decode(String),
+}
+
+/// Read, decode, and validate `path`, caching the parsed manifest by
+/// `(len, modified)` so repeated macro invocations within one compilation avoid
+/// re-parsing and re-validating `migrations/manifest.json`.
+fn load_cached_manifest(
+	path: &std::path::Path,
+) -> Result<Option<Arc<MigrationManifest>>, ManifestLoadError> {
+	static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedManifest>>> = OnceLock::new();
+	let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+	let metadata = match std::fs::metadata(path) {
+		Ok(meta) => meta,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+			cache
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.remove(path);
+			return Ok(None);
+		}
+		Err(error) => return Err(ManifestLoadError::Io(error)),
+	};
+	let len = metadata.len();
+	let modified = metadata.modified().ok();
+	{
+		let guard = cache
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if let Some(cached) = guard.get(path)
+			&& cached.len == len
+			&& cached.modified.is_some()
+			&& cached.modified == modified
+		{
+			return Ok(Some(Arc::clone(&cached.manifest)));
+		}
+	}
+	let source = std::fs::read(path).map_err(ManifestLoadError::Io)?;
+	let manifest = Arc::new(pina_abi::decode_manifest(&source).map_err(ManifestLoadError::Decode)?);
+	cache
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
+		.insert(
+			path.to_path_buf(),
+			CachedManifest {
+				len,
+				modified,
+				manifest: Arc::clone(&manifest),
+			},
+		);
+	Ok(Some(manifest))
+}
+
 /// Read and validate the checked-in manifest for a schema declaration.
 ///
 /// The manifest is read for every schema declaration because the recorded
@@ -1676,7 +2204,7 @@ pub(crate) fn resolve_opt_in(
 /// in diagnostics.
 pub(crate) fn read_manifest(
 	item: &ItemStruct,
-) -> syn::Result<(Option<MigrationManifest>, PathBuf, String)> {
+) -> syn::Result<(Option<Arc<MigrationManifest>>, PathBuf, String)> {
 	let Some((program_dir, prefix)) = discover_program_dir() else {
 		return Ok((
 			None,
@@ -1715,42 +2243,36 @@ pub(crate) fn discover_program_dir() -> Option<(PathBuf, String)> {
 fn read_manifest_at(
 	item: &ItemStruct,
 	program_dir: &std::path::Path,
-) -> syn::Result<Option<MigrationManifest>> {
+) -> syn::Result<Option<Arc<MigrationManifest>>> {
 	let path = program_dir.join(MANIFEST_PATH);
-	let source = match std::fs::read(&path) {
-		Ok(source) => source,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-		Err(error) => {
-			// This fires before the opt-in is resolved, so the message must
-			// not claim that the declaration opted into anything.
-			return Err(syn::Error::new_spanned(
-				item,
-				format!(
-					"`{}` cannot resolve its migration policy because {} could not be read \
-					 ({error}); repair the file, or delete it if the program should not opt into \
-					 migrations (`pina migrations create` regenerates it)",
-					item.ident,
-					path.display()
-				),
-			));
+	load_cached_manifest(&path).map_err(|error| {
+		match error {
+			ManifestLoadError::Io(error) => {
+				// This fires before the opt-in is resolved, so the message must
+				// not claim that the declaration opted into anything.
+				syn::Error::new_spanned(
+					item,
+					format!(
+						"`{}` cannot resolve its migration policy because {} could not be read \
+						 ({error}); repair the file, or delete it if the program should not opt \
+						 into migrations (`pina migrations create` regenerates it)",
+						item.ident,
+						path.display()
+					),
+				)
+			}
+			ManifestLoadError::Decode(error) => {
+				syn::Error::new_spanned(
+					item,
+					format!("invalid migration manifest {}: {error}", path.display()),
+				)
+			}
 		}
-	};
-	let manifest: MigrationManifest = pina_abi::decode_manifest(&source).map_err(|error| {
-		syn::Error::new_spanned(
-			item,
-			format!("invalid migration manifest {}: {error}", path.display()),
-		)
-	})?;
-	Ok(Some(manifest))
+	})
 }
 
-/// Resolve opt-in from the manifest policy and load the contract history.
-///
-/// Declarations covered by the manifest's auto policy resolve exactly like an
-/// explicit `migrations` token, so a new contract still fails the build with
-/// the `pina migrations create` remedy until it has a snapshot. An instruction
-/// recorded without an envelope is verified against its snapshot and expands
-/// with no migration code.
+/// Resolve opt-in from the manifest policy and load the contract history for
+/// account and event declarations.
 pub(crate) fn expansion(
 	item: &ItemStruct,
 	kind: ContractKind,
@@ -1763,10 +2285,67 @@ pub(crate) fn expansion(
 		kind,
 		layout,
 		declared,
-		manifest,
+		manifest.as_deref(),
 		&program_dir,
 		&manifest_prefix,
 	)
+}
+
+/// Resolve opt-in for an `#[instruction]` declaration, returning snapshot
+/// metadata when the instruction is recorded without an envelope so `rustc`
+/// tracks `migrations/manifest.json` and exposes `ABI_VERSION`/`SCHEMA_SHA256`.
+pub(crate) fn instruction_expansion(
+	item: &ItemStruct,
+	layout: LayoutKind,
+	declared: Option<bool>,
+) -> syn::Result<InstructionMigration> {
+	let (manifest, program_dir, manifest_prefix) = read_manifest(item)?;
+	resolve_instruction_expansion(
+		item,
+		layout,
+		declared,
+		manifest.as_deref(),
+		&program_dir,
+		&manifest_prefix,
+	)
+}
+
+/// [`instruction_expansion`] with the manifest already read, so every branch is
+/// testable without a program directory on disk.
+fn resolve_instruction_expansion(
+	item: &ItemStruct,
+	layout: LayoutKind,
+	declared: Option<bool>,
+	manifest: Option<&MigrationManifest>,
+	program_dir: &std::path::Path,
+	manifest_prefix: &str,
+) -> syn::Result<InstructionMigration> {
+	match resolve_opt_in(item, ContractKind::Instruction, declared, manifest)? {
+		Coverage::None => Ok(InstructionMigration::None),
+		Coverage::Snapshot => {
+			let manifest = manifest.expect("an auto policy comes from a checked-in manifest");
+			let snapshot = verify_snapshot(
+				item,
+				ContractKind::Instruction,
+				layout,
+				manifest,
+				manifest_prefix,
+			)?;
+			Ok(InstructionMigration::Snapshot(snapshot))
+		}
+		Coverage::Envelope => {
+			let manifest = require_manifest(item, manifest, program_dir)?;
+			MigrationExpansion::load(
+				item,
+				ContractKind::Instruction,
+				layout,
+				manifest,
+				program_dir,
+				manifest_prefix,
+			)
+			.map(|expansion| InstructionMigration::Envelope(Box::new(expansion)))
+		}
+	}
 }
 
 /// [`expansion`] with the manifest already read, so every branch is testable
@@ -1776,32 +2355,32 @@ fn resolve_expansion(
 	kind: ContractKind,
 	layout: LayoutKind,
 	declared: Option<bool>,
-	manifest: Option<MigrationManifest>,
+	manifest: Option<&MigrationManifest>,
 	program_dir: &std::path::Path,
 	manifest_prefix: &str,
 ) -> syn::Result<Option<MigrationExpansion>> {
-	match resolve_opt_in(item, kind, declared, manifest.as_ref())? {
+	match resolve_opt_in(item, kind, declared, manifest)? {
 		Coverage::None => Ok(None),
 		Coverage::Snapshot => {
 			// An auto policy is only ever read from a manifest, so one exists.
 			let manifest = manifest.expect("an auto policy comes from a checked-in manifest");
-			verify_snapshot(item, kind, layout, &manifest)?;
+			let _ = verify_snapshot(item, kind, layout, manifest, manifest_prefix)?;
 			Ok(None)
 		}
 		Coverage::Envelope => {
 			let manifest = require_manifest(item, manifest, program_dir)?;
-			MigrationExpansion::load(item, kind, layout, &manifest, program_dir, manifest_prefix)
+			MigrationExpansion::load(item, kind, layout, manifest, program_dir, manifest_prefix)
 				.map(Some)
 		}
 	}
 }
 
 /// Require a manifest for a declaration that opts into an envelope.
-fn require_manifest(
+fn require_manifest<'a>(
 	item: &ItemStruct,
-	manifest: Option<MigrationManifest>,
+	manifest: Option<&'a MigrationManifest>,
 	program_dir: &std::path::Path,
-) -> syn::Result<MigrationManifest> {
+) -> syn::Result<&'a MigrationManifest> {
 	manifest.ok_or_else(|| {
 		syn::Error::new_spanned(
 			item,
@@ -1824,7 +2403,8 @@ fn verify_snapshot(
 	kind: ContractKind,
 	layout: LayoutKind,
 	manifest: &MigrationManifest,
-) -> syn::Result<()> {
+	manifest_prefix: &str,
+) -> syn::Result<SnapshotExpansion> {
 	let history = manifest
 		.contract_for_source(kind, &item.ident.to_string())
 		.map_err(|error| syn::Error::new_spanned(item, error))?;
@@ -1842,9 +2422,20 @@ fn verify_snapshot(
 	let current = history
 		.current()
 		.expect("a validated migration history has a current version");
-	let source_schema = pina_abi::data_schema(item, layout)
+	let source_schema = pina_abi::data_schema_with_defined(item, layout, &manifest.defined_types)
 		.map_err(|error| syn::Error::new_spanned(item, error))?;
-	verify_source_schema(item, &source_schema, &current.schema)
+	verify_source_schema(item, &source_schema, &current.schema)?;
+	let discriminator_value = history
+		.identity
+		.discriminator_value()
+		.map_err(|error| syn::Error::new_spanned(item, error))?;
+	Ok(SnapshotExpansion {
+		discriminator_bytes: history.identity.discriminator_bytes,
+		discriminator_value,
+		schema: current.schema.clone(),
+		defined_types: manifest.defined_types.clone(),
+		manifest_prefix: manifest_prefix.to_owned(),
+	})
 }
 
 /// Derive the reserved-`Migrate` ladder from the checked-in manifest.
@@ -1873,29 +2464,27 @@ pub(crate) fn manifest_account_ladder(
 fn read_validated_manifest(
 	enum_name: &syn::Ident,
 	path: &std::path::Path,
-) -> syn::Result<Option<MigrationManifest>> {
-	let source = match std::fs::read(path) {
-		Ok(source) => source,
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-		Err(error) => {
-			return Err(syn::Error::new_spanned(
-				enum_name,
-				format!(
-					"the migration-aware discriminator cannot read {} ({error}); repair the file, \
-					 or delete it if the program should not opt into migrations",
-					path.display()
-				),
-			));
+) -> syn::Result<Option<Arc<MigrationManifest>>> {
+	load_cached_manifest(path).map_err(|error| {
+		match error {
+			ManifestLoadError::Io(error) => {
+				syn::Error::new_spanned(
+					enum_name,
+					format!(
+						"the migration-aware discriminator cannot read {} ({error}); repair the \
+						 file, or delete it if the program should not opt into migrations",
+						path.display()
+					),
+				)
+			}
+			ManifestLoadError::Decode(error) => {
+				syn::Error::new_spanned(
+					enum_name,
+					format!("invalid migration manifest {}: {error}", path.display()),
+				)
+			}
 		}
-	};
-	let manifest: MigrationManifest = pina_abi::decode_manifest(&source).map_err(|error| {
-		syn::Error::new_spanned(
-			enum_name,
-			format!("invalid migration manifest {}: {error}", path.display()),
-		)
-	})?;
-
-	Ok(Some(manifest))
+	})
 }
 
 /// Instruction contracts the manifest records with a version envelope.
@@ -1996,20 +2585,20 @@ fn verify_ladder(
 		));
 	};
 	let path = program_dir.join(MANIFEST_PATH);
-	let source = match std::fs::read(&path) {
-		Ok(source) => source,
+	let manifest = match load_cached_manifest(&path) {
+		Ok(Some(manifest)) => manifest,
 		// The diagnostics name the manifest by its fixed location, never by the
 		// resolved path: an absolute path embeds the cargo target directory,
 		// which differs between a normal build and a coverage build and would
 		// make the emitted message unstable across environments.
-		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+		Ok(None) => {
 			return Err(syn::Error::new_spanned(
 				enum_name,
 				"this program declares a migration ladder, but its `migrations/manifest.json` \
 				 does not exist; run `pina migrations create`",
 			));
 		}
-		Err(error) => {
+		Err(ManifestLoadError::Io(error)) => {
 			return Err(syn::Error::new_spanned(
 				enum_name,
 				format!(
@@ -2018,13 +2607,13 @@ fn verify_ladder(
 				),
 			));
 		}
+		Err(ManifestLoadError::Decode(error)) => {
+			return Err(syn::Error::new_spanned(
+				enum_name,
+				format!("invalid migration manifest `migrations/manifest.json`: {error}"),
+			));
+		}
 	};
-	let manifest: MigrationManifest = pina_abi::decode_manifest(&source).map_err(|error| {
-		syn::Error::new_spanned(
-			enum_name,
-			format!("invalid migration manifest `migrations/manifest.json`: {error}"),
-		)
-	})?;
 
 	require_ladder_contracts(&manifest, ladder)
 }
@@ -2060,6 +2649,11 @@ fn verify_transition_files(
 				format!("migration version {number} has no adjacent transition"),
 			)
 		})?;
+		// Automatic transitions are synthesized directly from the manifest at
+		// compile time and carry no checked-in Rust files on disk.
+		if transition.mode == TransitionMode::Automatic {
+			continue;
+		}
 		let path = program_dir.join(pina_abi::transition_path(
 			&history.identity,
 			number - 1,
@@ -2074,10 +2668,9 @@ fn verify_transition_files(
 				),
 			)
 		})?;
-		if transition.mode == TransitionMode::Manual
-			&& bytes
-				.windows("TODO(pina-manual-migration)".len())
-				.any(|window| window == b"TODO(pina-manual-migration)")
+		if bytes
+			.windows("TODO(pina-manual-migration)".len())
+			.any(|window| window == b"TODO(pina-manual-migration)")
 		{
 			return Err(syn::Error::new_spanned(
 				item,
@@ -2103,9 +2696,13 @@ fn verify_transition_files(
 	Ok(())
 }
 
-fn source_max_size(schema: &DataSchema, header_size: usize) -> Option<usize> {
+fn source_max_size(
+	schema: &DataSchema,
+	header_size: usize,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> Option<usize> {
 	schema
-		.maximum_payload_size()
+		.maximum_payload_size_with_defined(defined_types)
 		.and_then(|size| header_size.checked_add(size))
 }
 
@@ -2117,8 +2714,12 @@ fn checked_total_size(
 	size.ok_or_else(|| syn::Error::new_spanned(struct_name, message))
 }
 
-fn uses_typed_manual(schema: &DataSchema, header_size: usize) -> bool {
-	source_max_size(schema, header_size)
+fn uses_typed_manual(
+	schema: &DataSchema,
+	header_size: usize,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> bool {
+	source_max_size(schema, header_size, defined_types)
 		.is_some_and(|size| size <= pina_abi::MAX_MIGRATION_WORKSPACE)
 }
 
@@ -2172,6 +2773,10 @@ fn manual_transition_type_aliases(
 	}
 }
 
+#[allow(
+	clippy::too_many_arguments,
+	reason = "historical struct synthesis takes the validated contract metadata directly"
+)]
 fn historical_struct(
 	crate_path: &syn::Path,
 	struct_name: &syn::Ident,
@@ -2179,6 +2784,7 @@ fn historical_struct(
 	number: u32,
 	discriminator_bytes: u8,
 	version_bytes: usize,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
 	visibility: &syn::Visibility,
 ) -> syn::Result<proc_macro2::TokenStream> {
 	let name = historical_struct_name(struct_name, number);
@@ -2204,7 +2810,7 @@ fn historical_struct(
 		.collect::<syn::Result<Vec<_>>>()?;
 	let physical = version
 		.schema
-		.physical()
+		.physical_with_defined(defined_types)
 		.map_err(|error| syn::Error::new_spanned(struct_name, error))?;
 	let (attribute, envelope_attr, proof) = match (version.schema.layout, &physical) {
 		(LayoutKind::Fixed, PhysicalLayout::Fixed { size, .. }) => {
@@ -2601,7 +3207,7 @@ mod tests {
 		let manifest = manifest_with_transition(
 			&root,
 			&item,
-			TransitionMode::Automatic,
+			TransitionMode::Manual,
 			b"fn migrate() {}",
 			Some(b"fn migrate() { /* other */ }"),
 		);
@@ -3144,7 +3750,7 @@ mod tests {
 			ContractKind::Instruction,
 			LayoutKind::Fixed,
 			None,
-			Some(manifest),
+			Some(&manifest),
 			Path::new("program-root"),
 			"",
 		)
@@ -3166,6 +3772,7 @@ mod tests {
 			ContractKind::Instruction,
 			LayoutKind::Fixed,
 			&manifest,
+			"",
 		);
 		assert!(error.is_err(), "an unsupported source field must fail");
 	}
@@ -3198,7 +3805,7 @@ mod tests {
 			ContractKind::Instruction,
 			LayoutKind::Fixed,
 			None,
-			Some(manifest),
+			Some(&manifest),
 			Path::new("program-root"),
 			"",
 		)
@@ -3224,7 +3831,7 @@ mod tests {
 			ContractKind::Instruction,
 			LayoutKind::Fixed,
 			None,
-			Some(manifest),
+			Some(&manifest),
 			Path::new("program-root"),
 			"",
 		)
@@ -3262,7 +3869,7 @@ mod tests {
 			ContractKind::Instruction,
 			LayoutKind::Fixed,
 			Some(true),
-			Some(manifest),
+			Some(&manifest),
 			Path::new("program-root"),
 			"",
 		)
@@ -3312,6 +3919,7 @@ mod tests {
 				envelope: true,
 				versions,
 			},
+			defined_types: BTreeMap::new(),
 			manifest_prefix: String::new(),
 		}
 	}
@@ -3445,7 +4053,7 @@ mod tests {
 			ContractKind::Event,
 			LayoutKind::Fixed,
 			Some(true),
-			Some(manifest),
+			Some(&manifest),
 			Path::new("program-root-without-transitions"),
 			"",
 		);
@@ -3693,7 +4301,7 @@ mod tests {
 
 		// With a manifest, an auto-covered declaration expands against it.
 		let manifest = manifest_for(&item, ContractKind::Account, MigrationAuto::all());
-		let expansion = resolve(None, Some(manifest));
+		let expansion = resolve(None, Some(&manifest));
 		let expansion = expansion.unwrap_or_else(|error| panic!("auto manifest: {error}"));
 		assert!(expansion.is_some());
 	}
@@ -3886,7 +4494,7 @@ mod tests {
 			schema: v1_schema,
 			process: None,
 			transition: Some(pina_abi::Transition {
-				mode: TransitionMode::Automatic,
+				mode: TransitionMode::Manual,
 				renames: Vec::new(),
 				implementation_sha256: Some(pina_abi::sha256_bytes(lf_source.as_bytes())),
 			}),
@@ -3935,7 +4543,7 @@ mod tests {
 			transition: Some(pina_abi::Transition {
 				mode: TransitionMode::Automatic,
 				renames: Vec::new(),
-				implementation_sha256: Some(pina_abi::sha256_bytes(b"auto")),
+				implementation_sha256: None,
 			}),
 		}
 	}
@@ -3959,6 +4567,7 @@ mod tests {
 			discriminator_bytes: 1,
 			discriminator_value: 1,
 			history,
+			defined_types: BTreeMap::new(),
 			manifest_prefix: String::new(),
 		}
 	}
@@ -4091,7 +4700,7 @@ mod tests {
 
 		// 4. Variable-history account covering all 4 typed layout pairs
 		//    (Fixed->Fixed, Fixed->Compact, Compact->Compact, Compact->Fixed),
-		//    automatic raw step, oversized raw Fixed->Fixed, and historical compact `projected_bytes`.
+		//    synthesized automatic step, oversized raw Fixed->Fixed, and historical compact `projected_bytes`.
 		let mixed = make_expansion(
 			ContractKind::Account,
 			"State",
@@ -4131,7 +4740,12 @@ mod tests {
 		assert!(mixed_tokens.contains("typePlan=(u32,usize,usize)"));
 		assert!(mixed_tokens.contains("lettarget_size=1027usize;"));
 		assert!(mixed_tokens.contains("v4_to_v5::migrate(destination)"));
-		assert!(mixed_tokens.contains("v5_to_v6::migrate(destination)"));
+		assert!(
+			!mixed_tokens.contains("v5_to_v6"),
+			"automatic transition v5->v6 must be synthesized inline without a file module"
+		);
+		assert!(mixed_tokens.contains("destination.get_mut(1027usize)"));
+		assert!(mixed_tokens.contains("*__pina_byte=0;"));
 		assert!(!mixed_tokens.contains("v0_to_v1::migrate(destination)"));
 		assert!(!mixed_tokens.contains("v4_to_v5::target_size"));
 
@@ -4188,5 +4802,530 @@ mod tests {
 			Some(16)
 		);
 		assert!(checked_total_size(None, &name, "overflow").is_err());
+	}
+
+	#[test]
+	fn synthesized_automatic_transitions_collapse_chains_and_cover_move_ops() {
+		let squeeze = |tokens: proc_macro2::TokenStream| -> String {
+			tokens
+				.to_string()
+				.chars()
+				.filter(|ch| !ch.is_whitespace())
+				.collect()
+		};
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let vis: syn::Visibility = syn::parse_quote!(pub);
+		let name: syn::Ident = syn::parse_quote!(State);
+		let disc: syn::Path = syn::parse_quote!(Account);
+		let variant: syn::Ident = syn::parse_quote!(State);
+
+		// 1. Account with consecutive automatic appends (v0 -> v1 -> v2) collapses
+		//    into compact `u8` plan IDs with coalesced zero-fill and zero transition
+		//    modules on disk.
+		let auto_account = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("value", "u64")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("enabled", "bool")],
+				)),
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("enabled", "bool"), ("rev", "u8")],
+				)),
+			],
+		);
+		let acct_tokens = squeeze(
+			auto_account
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("auto account")
+				.expect("auto account tokens"),
+		);
+		assert!(!acct_tokens.contains("mod__pina_state_account_migrations"));
+		assert!(acct_tokens.contains("typePlan=u8;"));
+		assert!(acct_tokens.contains("fnplan_migration_bounded"));
+		assert!(acct_tokens.contains("0u8=>{"));
+		assert!(acct_tokens.contains("1u8=>{"));
+		assert!(acct_tokens.contains("2u8=>{"));
+		assert!(acct_tokens.contains("get_mut(10usize..12usize)"));
+		assert!(acct_tokens.contains("*__pina_arr=[0_u8;2usize];"));
+		assert!(acct_tokens.contains("ifu32::from(max_steps)>=2u32"));
+
+		// Single-hop automatic account never emits a `max_steps` branch.
+		let single_auto_account = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("value", "u64")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("flag", "u8")],
+				)),
+			],
+		);
+		let single_auto_tokens = squeeze(
+			single_auto_account
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("single auto account")
+				.expect("single auto tokens"),
+		);
+		assert!(!single_auto_tokens.contains("ifu32::from(max_steps)"));
+
+		// Mixed manual v0->v1 followed by collapsible automatic v1->v2->v3 verifies
+		// non-zero `full_to - number_u32 == 2` and monotonic plan ID increments after manual.
+		let mixed_account = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("raw", "u32")]),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(LayoutKind::Fixed, &[("value", "u64")])),
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("a", "u8")],
+				)),
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("a", "u8"), ("b", "u8")],
+				)),
+			],
+		);
+		let mixed_tokens = squeeze(
+			mixed_account
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("mixed account")
+				.expect("mixed tokens"),
+		);
+		assert!(mixed_tokens.contains("0u8=>{"));
+		assert!(mixed_tokens.contains("1u8=>{"));
+		assert!(mixed_tokens.contains("2u8=>{"));
+		assert!(mixed_tokens.contains("3u8=>{"));
+		assert!(mixed_tokens.contains("ifu32::from(max_steps)>=2u32"));
+
+		// Verify `MigrationExpansion::implementation` emits ABI_VERSION, SCHEMA_SHA256,
+		// and compile-time size assertion.
+		let impl_tokens = squeeze(auto_account.implementation(&crate_path, &name, &disc, &variant));
+		assert!(impl_tokens.contains("pubconstABI_VERSION:u32=2u32;"));
+		assert!(impl_tokens.contains("pubconstSCHEMA_SHA256:&'staticstr="));
+		assert!(impl_tokens.contains("size_of::<<Stateas::pina::PinaPodFixed>::Zc>()==12usize"));
+
+		// 1b. Cover non-power-of-two single zero (`len = 3`), multi-op `Zero` lengths
+		//     (`len = 2` and `len = 3`), multi-op `temp_bytes == 0` shift, and pure
+		//     tail-zero elision on instructions.
+		let wide_zero_account = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("a", "u32"), ("b", "u32")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("a", "u32"), ("b", "u32"), ("pad", "[u8; 3]")],
+				)),
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[
+						("b", "u32"),
+						("a", "u32"),
+						("x", "u16"),
+						("pad", "[u8; 3]"),
+						("y", "[u8; 3]"),
+					],
+				)),
+			],
+		);
+		let wide_tokens = squeeze(
+			wide_zero_account
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("wide zero account")
+				.expect("wide zero tokens"),
+		);
+		assert!(wide_tokens.contains("get_mut(10usize..13usize)"));
+		assert!(wide_tokens.contains("get_mut(2usize..18usize)"));
+		assert!(wide_tokens.contains("__pina_slice.fill(0);"));
+		assert!(wide_tokens.contains("__pina_payload[8usize]=0;__pina_payload[9usize]=0;"));
+		assert!(wide_tokens.contains("__pina_payload[13usize..16usize].fill(0);"));
+
+		let shift_no_temp = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("a", "u32"), ("b", "u32")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("pad", "u32"), ("a", "u32"), ("b", "u32")],
+				)),
+			],
+		);
+		let shift_tokens = squeeze(
+			shift_no_temp
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("shift account")
+				.expect("shift tokens"),
+		);
+		assert!(!shift_tokens.contains("__pina_temp"));
+		assert!(shift_tokens.contains("__pina_payload.copy_within(4usize..8usize,8usize);"));
+		assert!(shift_tokens.contains("__pina_payload.copy_within(0usize..4usize,4usize);"));
+
+		let tail_only_ix = make_expansion(
+			ContractKind::Instruction,
+			"TailIx",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("value", "u64")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("value", "u64"), ("extra", "u32")],
+				)),
+			],
+		);
+		let tail_ix_tokens = squeeze(
+			tail_only_ix
+				.instruction_implementation(&crate_path, &syn::parse_quote!(TailIx))
+				.expect("tail-only ix"),
+		);
+		assert!(
+			!tail_ix_tokens.contains("__pina_arr"),
+			"pure tail zero-fills in instructions are elided because workspace is zero-initialized"
+		);
+
+		// 1c. Cover `u32` plan ID fallback when `versions.len() * 2 > u8::MAX`.
+		let mut long_versions = vec![SchemaVersion {
+			schema: schema_of(LayoutKind::Fixed, &[("value", "u64")]),
+			process: None,
+			transition: None,
+		}];
+		for _ in 0..128 {
+			long_versions.push(automatic_version(schema_of(
+				LayoutKind::Fixed,
+				&[("value", "u64")],
+			)));
+		}
+		let long_account = make_expansion(ContractKind::Account, "State", long_versions);
+		let long_tokens = squeeze(
+			long_account
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("long account")
+				.expect("long account tokens"),
+		);
+		assert!(long_tokens.contains("typePlan=u32;"));
+
+		// 2. Instruction with consecutive automatic transitions (append + swap + no-op)
+		//    collapses into direct inline moves including temp scratch (`SaveToTemp` /
+		//    `RestoreFromTemp`) and `Copy`, with zero transition file modules.
+		let auto_ix = make_expansion(
+			ContractKind::Instruction,
+			"UpdateIx",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("a", "u32"), ("b", "u32")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("b", "u32"), ("a", "u32"), ("flag", "u8")],
+				)),
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("b", "u32"), ("a", "u32"), ("flag", "u8")],
+				)),
+			],
+		);
+		let ix_tokens = squeeze(
+			auto_ix
+				.instruction_implementation(&crate_path, &syn::parse_quote!(UpdateIx))
+				.expect("auto instruction"),
+		);
+		assert!(!ix_tokens.contains("mod__pina_update_ix_instruction_migrations"));
+		assert!(ix_tokens.contains("letmut__pina_temp=[0_u8;4usize];"));
+		assert!(ix_tokens.contains(
+			"__pina_temp[0usize..4usize].copy_from_slice(&__pina_payload[0usize..4usize]);"
+		));
+		assert!(ix_tokens.contains("__pina_payload.copy_within(4usize..8usize,0usize);"));
+		assert!(ix_tokens.contains(
+			"__pina_payload[4usize..8usize].copy_from_slice(&__pina_temp[0usize..4usize]);"
+		));
+		assert!(ix_tokens.contains("__pina_payload[8usize]=0;"));
+
+		// 3. `verify_transition_files` skips `TransitionMode::Automatic` without needing disk files.
+		let temp = TempDir::new().expect("tempdir");
+		let item = item_struct("State");
+		verify_transition_files(&item, temp.path(), &auto_account.history)
+			.expect("automatic transitions require no files on disk");
+
+		// 3b. Variable account manual transition module names use `from = to - 1` (`v0_to_v1`).
+		let var_manual = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Compact, &[("name", "String<4>")]),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(LayoutKind::Fixed, &[("value", "u64")])),
+			],
+		);
+		let var_manual_tokens = squeeze(
+			var_manual
+				.account_implementation(&crate_path, &name, &vis)
+				.expect("var manual")
+				.expect("var manual tokens"),
+		);
+		assert!(var_manual_tokens.contains("pub(crate)modv0_to_v1{"));
+
+		// 4. Impossible automatic transitions fail cleanly in instruction, fixed account, and variable account.
+		let bad_auto = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("value", "u64")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(LayoutKind::Fixed, &[("value", "u32")])),
+			],
+		);
+		assert!(
+			bad_auto
+				.account_implementation(&crate_path, &name, &vis)
+				.is_err()
+		);
+		assert!(
+			bad_auto
+				.instruction_implementation(&crate_path, &name)
+				.is_err()
+		);
+
+		let bad_var_auto = make_expansion(
+			ContractKind::Account,
+			"State",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Compact, &[("name", "String<4>")]),
+					process: None,
+					transition: None,
+				},
+				manual_version(schema_of(LayoutKind::Fixed, &[("value", "u64")])),
+				automatic_version(schema_of(LayoutKind::Fixed, &[("value", "u32")])),
+			],
+		);
+		assert!(
+			bad_var_auto
+				.account_implementation(&crate_path, &name, &vis)
+				.is_err()
+		);
+	}
+
+	#[test]
+	fn snapshot_expansion_layout_proofs_and_manifest_cache_work_end_to_end() {
+		let squeeze = |tokens: proc_macro2::TokenStream| -> String {
+			tokens
+				.to_string()
+				.chars()
+				.filter(|ch| !ch.is_whitespace())
+				.collect()
+		};
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let name: syn::Ident = syn::parse_quote!(UpdateIx);
+		let disc: syn::Path = syn::parse_quote!(Instruction);
+		let variant: syn::Ident = syn::parse_quote!(Update);
+
+		// 1. `expansion` surfaces an error when explicitly opted in with no manifest,
+		//    and `resolve_instruction_expansion` covers None, Snapshot, and Envelope.
+		let item = item_struct("UpdateIx");
+		assert!(expansion(&item, ContractKind::Account, LayoutKind::Fixed, Some(true)).is_err());
+		let none_res =
+			resolve_instruction_expansion(&item, LayoutKind::Fixed, None, None, Path::new("."), "")
+				.expect("none");
+		let extract_snapshot = |res: InstructionMigration| {
+			match res {
+				InstructionMigration::Snapshot(snap) => Some(snap),
+				InstructionMigration::None | InstructionMigration::Envelope(_) => None,
+			}
+		};
+		assert!(extract_snapshot(none_res).is_none());
+
+		let mut snap_manifest =
+			manifest_for(&item, ContractKind::Instruction, MigrationAuto::all());
+		for history in snap_manifest.contracts.values_mut() {
+			history.envelope = false;
+		}
+		let snap = extract_snapshot(
+			resolve_instruction_expansion(
+				&item,
+				LayoutKind::Fixed,
+				None,
+				Some(&snap_manifest),
+				Path::new("."),
+				"../",
+			)
+			.expect("snapshot"),
+		)
+		.expect("snapshot variant");
+		let snap_tokens = squeeze(snap.implementation(&crate_path, &name, &disc, &variant));
+		assert!(snap_tokens.contains("/../migrations/manifest.json"));
+		assert!(snap_tokens.contains("pubconstABI_VERSION:u32=0;"));
+		assert!(snap_tokens.contains("pubconstSCHEMA_SHA256:&'staticstr="));
+		assert!(snap_tokens.contains("size_of::<<UpdateIxas::pina::PinaPodFixed>::Zc>()==9usize"));
+
+		// Invalid discriminator hex inside a snapshot manifest surfaces a syn::Error.
+		let mut bad_disc_snap = snap_manifest.clone();
+		for history in bad_disc_snap.contracts.values_mut() {
+			history.identity.discriminator_hex = "zz".to_owned();
+		}
+		assert!(
+			resolve_instruction_expansion(
+				&item,
+				LayoutKind::Fixed,
+				None,
+				Some(&bad_disc_snap),
+				Path::new("."),
+				"",
+			)
+			.is_err()
+		);
+
+		let env_manifest = manifest_for(&item, ContractKind::Instruction, MigrationAuto::all());
+		let env_res = resolve_instruction_expansion(
+			&item,
+			LayoutKind::Fixed,
+			Some(true),
+			Some(&env_manifest),
+			Path::new("."),
+			"",
+		)
+		.expect("envelope");
+		assert!(extract_snapshot(env_res).is_none());
+
+		// Unsupported Rust ABI type on an enveloped struct surfaces a syn::Error.
+		let bad_item: ItemStruct = syn::parse_quote! {
+			struct UpdateIx {
+				bad: usize,
+			}
+		};
+		assert!(
+			MigrationExpansion::load(
+				&bad_item,
+				ContractKind::Instruction,
+				LayoutKind::Fixed,
+				&env_manifest,
+				Path::new("."),
+				"",
+			)
+			.is_err()
+		);
+
+		// Instruction versions older than `MAX_INLINE_STEPS` (8) reject with `MigrationRequired`:
+		// for `current = 10`, v0 (span 10) and v1 (span 9) reject while v2 (span 8) migrates inline.
+		let mut long_ix_versions = vec![SchemaVersion {
+			schema: schema_of(LayoutKind::Fixed, &[("value", "u64")]),
+			process: None,
+			transition: None,
+		}];
+		for _ in 0..10 {
+			long_ix_versions.push(automatic_version(schema_of(
+				LayoutKind::Fixed,
+				&[("value", "u64")],
+			)));
+		}
+		let long_ix = make_expansion(ContractKind::Instruction, "UpdateIx", long_ix_versions);
+		let long_ix_tokens = squeeze(
+			long_ix
+				.instruction_implementation(&crate_path, &name)
+				.expect("long ix"),
+		);
+		assert!(
+			long_ix_tokens
+				.contains("0u32=>Err(::pina::PinaProgramError::MigrationRequired.into())")
+		);
+		assert!(
+			long_ix_tokens
+				.contains("1u32=>Err(::pina::PinaProgramError::MigrationRequired.into())")
+		);
+		assert!(
+			!long_ix_tokens
+				.contains("2u32=>Err(::pina::PinaProgramError::MigrationRequired.into())")
+		);
+
+		// 2. `layout_proof_tokens` covers Fixed, Compact, and invalid schema Err.
+		let defined = BTreeMap::new();
+		let compact_proof = squeeze(layout_proof_tokens(
+			&crate_path,
+			&name,
+			&schema_of(LayoutKind::Compact, &[("label", "String<4>")]),
+			&defined,
+			1,
+			1,
+		));
+		assert!(compact_proof.contains("HEADER_SIZE==3usize"));
+		assert!(compact_proof.contains("MAX_SIZE==7usize"));
+		let invalid_schema = DataSchema {
+			layout: LayoutKind::Fixed,
+			fields: vec![pina_abi::FieldSchema {
+				name: "bad".to_owned(),
+				rust_type: "UnknownType".to_owned(),
+			}],
+		};
+		assert!(
+			layout_proof_tokens(&crate_path, &name, &invalid_schema, &defined, 1, 0).is_empty()
+		);
+
+		// 3. `manifest_dependency_tokens_for` covers None and Some.
+		assert!(manifest_dependency_tokens_for(None).is_empty());
+		let dep_tokens = squeeze(manifest_dependency_tokens_for(Some((
+			PathBuf::from("."),
+			"../".to_owned(),
+		))));
+		assert!(dep_tokens.contains("/../migrations/manifest.json"));
+
+		// 4. `load_cached_manifest` hits cache on repeated reads, evicts on delete, and surfaces non-NotFound I/O errors.
+		let cache_manifest = manifest_for(&item, ContractKind::Account, MigrationAuto::all());
+		let temp = TempDir::new().expect("tempdir");
+		let path = write_manifest(temp.path(), &encode(&cache_manifest));
+		let first = load_cached_manifest(&path)
+			.ok()
+			.flatten()
+			.expect("first load");
+		let second = load_cached_manifest(&path)
+			.ok()
+			.flatten()
+			.expect("cached load");
+		assert!(Arc::ptr_eq(&first, &second));
+		std::fs::remove_file(&path).expect("remove manifest");
+		assert!(load_cached_manifest(&path).ok().flatten().is_none());
+
+		// A path traversing a regular file produces a non-NotFound metadata error (`ENOTDIR`).
+		let blocker = temp.path().join("not_a_dir");
+		std::fs::write(&blocker, b"x").expect("write blocker");
+		assert!(matches!(
+			load_cached_manifest(&blocker.join("manifest.json")),
+			Err(ManifestLoadError::Io(_))
+		));
 	}
 }

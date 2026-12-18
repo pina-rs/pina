@@ -23,7 +23,7 @@ use pina_abi::MigrationVersionType;
 use pina_profile::ProgramProfile;
 use serde::Serialize;
 
-use super::inspect::pending_hops;
+use super::inspect::pending_hops_with_defined;
 use super::remedy::ACCOUNT_GROWTH_REMEDY;
 use super::remedy::LAMPORT_BUDGET_REMEDY;
 use super::transition::MAX_PERMITTED_DATA_INCREASE;
@@ -367,9 +367,12 @@ pub(crate) fn build_cost_preview_with_slots(
 		if history.identity.kind != ContractKind::Account {
 			continue;
 		}
-		preview
-			.contracts
-			.push(account_cost_preview(history, manifest.version_type, source));
+		preview.contracts.push(account_cost_preview(
+			history,
+			manifest.version_type,
+			&manifest.defined_types,
+			source,
+		));
 	}
 
 	let accounts_by_name = preview
@@ -459,6 +462,7 @@ const NO_TOUCHING_INSTRUCTION: &str =
 fn account_cost_preview(
 	history: &ContractHistory,
 	version_type: MigrationVersionType,
+	defined_types: &BTreeMap<String, pina_abi::DefinedTypeSchema>,
 	source: &ProfileSource,
 ) -> AccountCostPreview {
 	let header = usize::from(history.identity.discriminator_bytes) + version_type.bytes();
@@ -467,17 +471,22 @@ fn account_cost_preview(
 		u32::try_from(history.versions.len().saturating_sub(1)).unwrap_or(u32::MAX);
 	let payload_size = |version: Option<&pina_abi::SchemaVersion>| {
 		version
-			.and_then(|version| version.schema.maximum_payload_size())
+			.and_then(|version| {
+				version
+					.schema
+					.maximum_payload_size_with_defined(defined_types)
+			})
 			.map_or(header, |payload| header.saturating_add(payload))
 	};
 	let current_size_bytes = payload_size(history.current());
 	let day_one_size_bytes = payload_size(history.versions.first());
 	let day_one_growth_bytes = current_size_bytes.saturating_sub(day_one_size_bytes);
-	let hops = pending_hops(
+	let hops = pending_hops_with_defined(
 		history,
 		0,
 		usize::from(history.identity.discriminator_bytes),
 		version_type.bytes(),
+		defined_types,
 	);
 	let day_one_rent_deficit_lamports = hops
 		.iter()
@@ -503,11 +512,12 @@ fn account_cost_preview(
 				 `MigrationUnavailable`; the quoted ladder starts at v{worst_from}"
 			));
 		}
-		let hops = pending_hops(
+		let hops = pending_hops_with_defined(
 			history,
 			worst_from,
 			usize::from(history.identity.discriminator_bytes),
 			version_type.bytes(),
+			defined_types,
 		);
 		let rent_deficit_lamports = hops
 			.iter()

@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
 	"versionType": "u8",
 	"auto": [
@@ -55,7 +55,8 @@
 							},
 							{
 								"name": "sample",
-								"writable": true
+								"writable": true,
+								"pda": "sample"
 							},
 							{
 								"name": "system_program",
@@ -89,11 +90,13 @@
 							},
 							{
 								"name": "sample1",
-								"writable": true
+								"writable": true,
+								"pda": "sample"
 							},
 							{
 								"name": "sample2",
-								"writable": true
+								"writable": true,
+								"pda": "sample"
 							},
 							{
 								"name": "system_program",

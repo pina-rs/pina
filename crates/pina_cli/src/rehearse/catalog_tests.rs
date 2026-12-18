@@ -213,3 +213,27 @@ fn bounds_the_number_of_reported_ranges() {
 	assert_eq!(comparison.omitted_ranges, 32 - MAX_BYTE_RANGES);
 	assert_eq!(compare_raw(&[1, 2], &[1, 2]), DataComparison::default());
 }
+
+#[test]
+fn catalog_includes_pinapod_enum_defined_types_in_account_layout() {
+	let mut ir = program(vec![account(
+		"order",
+		1,
+		&[],
+		vec![field("status", "OrderStatus")],
+	)]);
+	ir.pinapod_enums.push(crate::ir::PinaPodEnumIr {
+		name: "OrderStatus".to_owned(),
+		repr_size: 2,
+		variants: vec![crate::ir::PinaPodEnumVariantIr {
+			name: "Open".to_owned(),
+			value: 0,
+		}],
+		docs: Vec::new(),
+	});
+	let catalog = ProgramCatalog::new(&ir, None);
+	assert_eq!(catalog.accounts.len(), 1);
+	assert_eq!(catalog.accounts[0].fields.len(), 2);
+	assert_eq!(catalog.accounts[0].fields[1].name, "status");
+	assert_eq!(catalog.accounts[0].fields[1].size, 2);
+}

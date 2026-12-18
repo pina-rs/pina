@@ -52,6 +52,19 @@ impl CurrentContract {
 				|(recorded, current)| recorded.same_wire(current),
 			)
 	}
+
+	/// Like [`Self::matches_wire`], also verifying that any referenced
+	/// `definedTypes` entries have identical wire definitions.
+	pub(super) fn matches_wire_with_defined(
+		&self,
+		version: &SchemaVersion,
+		current_defined: &BTreeMap<String, pina_abi::DefinedTypeSchema>,
+		recorded_defined: &BTreeMap<String, pina_abi::DefinedTypeSchema>,
+	) -> bool {
+		self.matches_wire(version)
+			&& version.schema.sha256_with_defined(recorded_defined)
+				== self.schema.sha256_with_defined(current_defined)
+	}
 }
 
 /// One source declaration that explicitly disabled migrations.
@@ -79,9 +92,39 @@ pub(super) fn next_migration_version(
 
 pub(super) struct CurrentProgram {
 	pub(super) program_id: String,
+	pub(super) defined_types: BTreeMap<String, pina_abi::DefinedTypeSchema>,
 	pub(super) contracts: Vec<CurrentContract>,
 	/// Declarations that set `migrations = false` explicitly.
 	pub(super) opt_outs: Vec<CurrentOptOut>,
+}
+
+fn collect_defined_types(
+	pinapod_enums: &[crate::ir::PinaPodEnumIr],
+) -> Result<BTreeMap<String, pina_abi::DefinedTypeSchema>, MigrationError> {
+	let mut defined = BTreeMap::new();
+	for item in pinapod_enums {
+		let repr = pina_abi::EnumRepr::from_bytes(item.repr_size).ok_or_else(|| {
+			MigrationError::InvalidHistory(format!(
+				"unsupported PinaPod enum repr width {} for `{}`",
+				item.repr_size, item.name
+			))
+		})?;
+		let variants = item
+			.variants
+			.iter()
+			.map(|variant| {
+				pina_abi::EnumVariantSchema {
+					name: variant.name.clone(),
+					value: u64::from(variant.value),
+				}
+			})
+			.collect();
+		defined.insert(
+			item.name.clone(),
+			pina_abi::DefinedTypeSchema::Enum { repr, variants },
+		);
+	}
+	Ok(defined)
 }
 
 pub(super) fn scan_current_contracts(
@@ -98,6 +141,7 @@ pub(super) fn scan_current_contracts_from_parsed(
 	files: &[parse::module_resolver::ResolvedFile],
 	auto: &MigrationAuto,
 ) -> Result<CurrentProgram, MigrationError> {
+	let defined_types = collect_defined_types(&ir.pinapod_enums)?;
 	let mut discriminators = Vec::new();
 	let mut events = Vec::new();
 	let mut opt_outs = Vec::new();
@@ -111,9 +155,10 @@ pub(super) fn scan_current_contracts_from_parsed(
 				|error| panic!("the program parser validated every discriminator enum: {error:?}"),
 			),
 		);
-		events.extend(parse::event_data::extract_migratable_events(
+		events.extend(parse::event_data::extract_migratable_events_with_defined(
 			&resolved.file,
 			auto.contains(ContractKind::Event),
+			&defined_types,
 		)?);
 		collect_opt_outs(&resolved.file, &mut opt_outs)?;
 	}
@@ -143,7 +188,8 @@ pub(super) fn scan_current_contracts_from_parsed(
 				}
 			})
 			.collect();
-		let schema = DataSchema::try_new(layout, fields).map_err(MigrationError::InvalidHistory)?;
+		let schema = DataSchema::try_new_with_defined(layout, fields, &defined_types)
+			.map_err(MigrationError::InvalidHistory)?;
 		insert_current(
 			&mut contracts,
 			CurrentContract {
@@ -186,7 +232,8 @@ pub(super) fn scan_current_contracts_from_parsed(
 		} else {
 			LayoutKind::Fixed
 		};
-		let schema = DataSchema::try_new(layout, fields).map_err(MigrationError::InvalidHistory)?;
+		let schema = DataSchema::try_new_with_defined(layout, fields, &defined_types)
+			.map_err(MigrationError::InvalidHistory)?;
 		insert_current(
 			&mut contracts,
 			CurrentContract {
@@ -227,8 +274,24 @@ pub(super) fn scan_current_contracts_from_parsed(
 		)?;
 	}
 
+	let mut referenced = std::collections::BTreeSet::new();
+	for wire in contracts
+		.values()
+		.flat_map(|contract| &contract.schema.fields)
+		.filter_map(|field| pina_abi::WireType::parse(&field.rust_type).ok())
+	{
+		let mut names = std::collections::BTreeSet::new();
+		wire.collect_defined_type_refs(&mut names);
+		referenced.extend(names.into_iter().map(str::to_owned));
+	}
+	let defined_types = defined_types
+		.into_iter()
+		.filter(|(name, _)| referenced.contains(name))
+		.collect();
+
 	Ok(CurrentProgram {
 		program_id: ir.public_key.clone(),
+		defined_types,
 		contracts: contracts.into_values().collect(),
 		opt_outs,
 	})
@@ -326,4 +389,44 @@ pub(super) fn validate_program_configuration(
 		});
 	}
 	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ir::PinaPodEnumIr;
+	use crate::ir::PinaPodEnumVariantIr;
+
+	#[test]
+	fn collect_defined_types_maps_valid_widths_and_rejects_unsupported_width() {
+		let valid = collect_defined_types(&[PinaPodEnumIr {
+			name: "Status".to_owned(),
+			repr_size: 2,
+			variants: vec![PinaPodEnumVariantIr {
+				name: "Active".to_owned(),
+				value: 1,
+			}],
+			docs: Vec::new(),
+		}])
+		.expect("valid u16 enum");
+		assert!(matches!(
+			valid.get("Status"),
+			Some(pina_abi::DefinedTypeSchema::Enum {
+				repr: pina_abi::EnumRepr::U16,
+				..
+			})
+		));
+
+		let err = collect_defined_types(&[PinaPodEnumIr {
+			name: "Broken".to_owned(),
+			repr_size: 3,
+			variants: Vec::new(),
+			docs: Vec::new(),
+		}])
+		.expect_err("3-byte repr must be rejected");
+		assert!(
+			err.to_string()
+				.contains("unsupported PinaPod enum repr width 3")
+		);
+	}
 }

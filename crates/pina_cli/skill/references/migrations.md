@@ -53,8 +53,7 @@ pina migrations create --auto true  # or --auto accounts,events,instructions | f
 ```
 
 - `--auto` accepts `true` (`all`), `false` (`none`), or a comma-separated list of `accounts`, `events`, and `instructions`. Running `create` without `--auto` preserves the recorded policy.
-- The policy and version width live exclusively in `migrations/manifest.json` (never in `pina.toml`).
-- Recording a policy scaffolds `build.rs` emitting `cargo:rerun-if-changed=migrations/manifest.json` (or prints the exact line to add to an existing `build.rs`). `pina migrations check` fails until that directive is present.
+- The policy and version width live exclusively in `migrations/manifest.json` (never in `pina.toml`). Pina's macros embed `include_bytes!(...migrations/manifest.json)` directly so Cargo tracks manifest changes without a `build.rs` script.
 - Stripping an envelope recorded in the manifest (via `migrations = false` or dropping a kind from `--auto`) fails with `EnvelopeRemoval`: removing a wire envelope is a breaking wire change.
 
 ### Snapshot-only instructions (`auto` without `migrations`)
@@ -68,20 +67,21 @@ An instruction covered by `auto` without `#[instruction(..., migrations)]` keeps
 ## The CLI loop
 
 ```sh
-pina migrations create    # snapshot source changes and generate adjacent transitions
+pina migrations create    # snapshot source changes and generate manual transitions
 pina migrations check     # non-mutating build/CI drift gate
 pina migrations status    # version, publication state, and static cost preview
 pina migrations sync      # create -> build -> generate for unambiguous changes
 pina migrations inspect <ADDRESS> [--url <RPC>] [--json]
 pina migrations reconcile [--abandon]
+pina abi layout [--json]  # print byte offsets, field ranges, and schema hashes
 ```
 
-- `create` writes `migrations/manifest.json`, `migrations/publications.json`, `migrations/transitions/<contract>/vN_to_vM.rs`, and `tests/abi_layout.rs` (compile-time layout/hash constants verified by `check`). It updates unpublished drafts in place and appends a new version once the current version appears in a publication receipt or pending deployment.
-- `check` verifies source schemas, `tests/abi_layout.rs`, transition hashes, unresolved `TODO(pina-manual-migration)` stubs, published immutability, and `build.rs`. Always run `pina migrations check` after migration edits: `cargo test` alone does not catch a stale `tests/abi_layout.rs`. Drift compares wire representations, so equivalent spellings (`PodU64` vs `u64`, `Address` vs `[u8; 32]`, `PodString<N>` vs `String<N>`, `PodVec<T, N>` vs `Vec<T, N>`) do not trigger spurious versions.
+- `create` writes `migrations/manifest.json`, `migrations/publications.json`, and `migrations/transitions/<contract>/vN_to_vM.rs` **only for manual transitions**. Automatic transitions (including field additions, removals, renames, swaps, and reorderings) are synthesized inline at compile time by `pina_macros` with zero generated `.rs` files. Pina's macros also emit `ABI_VERSION`, `SCHEMA_SHA256`, and compile-time layout size checks directly on every tracked struct.
+- `check` verifies source schemas (including referenced `#[derive(PinaPod)]` enums in `definedTypes`), manual transition hashes, unresolved `TODO(pina-manual-migration)` stubs, and published immutability in `publications.json`'s deduplicated `frozen` table. Drift compares wire representations via `pina_abi::WireType`, so equivalent spellings (`PodU64` vs `u64`, `Address` vs `Pubkey`, `PodString<N>` vs `String<N>`, `PodVec<T, N>` vs `Vec<T, N>`) do not trigger spurious versions, while `Address` remains distinct from `[u8; 32]`.
 - `status` runs all `check` gates, prints `versionsRemaining`, and appends a static cost preview (day-one growth, worst-case inline ladder rent and static CU estimates, and `max_lamports` / `MAX_INLINE_STEPS` guidance).
 - `inspect` reads an on-chain account over JSON-RPC, compares its stored version with the manifest, prints pending adjacent hops and approximate rent delta, and exits non-zero when stale or from the future.
 - `reconcile --abandon` converts an ambiguous pending deployment (when a deploy process started and failed before completion) into an abandoned receipt whose pinned versions stay frozen.
-- `pina abi schema --document manifest|publications` prints the Draft 2020-12 JSON Schema for the current `abiVersion`.
+- `pina abi schema --document manifest|publications` prints the Draft 2020-12 JSON Schema for the current `abiVersion`, and `pina abi layout` inspects every tracked contract version's physical byte ranges and `schemaSha256`.
 
 ### Disambiguating field changes
 
@@ -107,14 +107,14 @@ Only pass `--envelope-ack` when the wire-format envelope addition is deliberate.
 
 ## Manifest and publication ledger
 
-- `migrations/manifest.json` and `migrations/publications.json` carry a document-level `abiVersion` string independent of on-chain contract versions. A document whose `abiVersion` is newer than the running CLI fails closed.
-- Every publication receipt pins the `schemaSha256` (and `transitionSha256`) of every contract version it shipped, alongside `rpcUrl`, `executableSha256`, and `abandoned`. Never hand-edit or blank receipt pin lists; restore from version control if corrupted.
+- `migrations/manifest.json` and `migrations/publications.json` carry a document-level `abiVersion` string (`"0.22"`) independent of on-chain contract versions. A document whose `abiVersion` is newer than the running CLI fails closed.
+- `publications.json` stores immutable pins once per contract in its top-level `frozen` table (`schemaSha256`, instruction `processSha256` + `processAccounts`, and `transitionSha256` for manual transitions or renamed automatic hops), while each receipt records `rpcUrl`, `executableSha256`, `versions` (highest version number per contract), `freezes` (defaults to `true`; `false` for ephemeral deployments), and `abandoned`. Never hand-edit or blank `frozen` pin lists; restore from version control if corrupted.
 - Before any publication, `pina migrations create` rebinds the manifest to a new `declare_id!`. After publication, changing `declare_id!` fails with `ProgramIdentityChanged`.
 - Removing a contract from source fails with `ContractRemoved`. Before any deployment, deleting `migrations/` and re-running `create` with the same `--auto` and `--version-type` re-baselines cleanly; after publication, retire contracts with a successor discriminator instead.
 
-## Generated vs. manual transitions
+## Synthesized vs. manual transitions
 
-`create` generates automatic transitions for direction-safe fixed-layout changes (field copies, shifts, and zero-fill for added account fields). Added instruction arguments, type changes, field reorderings, compact layouts, ambiguous moves, and `--manual` answers generate a manual stub containing `TODO(pina-manual-migration)`.
+`pina_macros` synthesizes automatic fixed-layout transitions inline directly from `migrations/manifest.json` — covering field copies, shifts, zero-filled account additions, swaps, and field reorderings via a dependency-graph move planner, and collapsing consecutive automatic hops into a single step. Added instruction arguments, type changes, compact layouts, oversized swap cycles, and `--manual` answers generate a manual stub containing `TODO(pina-manual-migration)`.
 
 If a draft's destination layout changes after you finish a manual body, `create` moves the previous body to `vN_to_vM.rs.stale` and writes a fresh stub for the new offsets. Port your logic carefully to the new offsets and delete the `.stale` file — never copy the stale file back verbatim.
 

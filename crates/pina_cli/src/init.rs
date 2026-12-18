@@ -43,7 +43,6 @@ const SCAFFOLD_FILES: &[&str] = &[
 	"README.md",
 	".gitignore",
 	".cargo/config.toml",
-	"build.rs",
 	"src/lib.rs",
 	"src/entrypoint.rs",
 	"tests/integration.rs",
@@ -142,13 +141,12 @@ pub fn init_project_with_options(
 	write(2, &readme_template(package_name, options.sbpf_linker))?;
 	write(3, &gitignore_template())?;
 	write(4, &cargo_config_template(options.sbpf_linker))?;
-	write(5, &build_script_template())?;
-	write(6, &lib_template(package_name, &program_title))?;
-	write(7, &entrypoint_template())?;
-	write(8, &integration_test_template(package_name, &program_title))?;
-	write(9, &rust_toolchain_template())?;
-	write(10, &surfpool_cargo_toml_template(package_name))?;
-	write(11, &surfpool_test_template())?;
+	write(5, &lib_template(package_name, &program_title))?;
+	write(6, &entrypoint_template())?;
+	write(7, &integration_test_template(package_name, &program_title))?;
+	write(8, &rust_toolchain_template())?;
+	write(9, &surfpool_cargo_toml_template(package_name))?;
+	write(10, &surfpool_test_template())?;
 
 	Ok(())
 }
@@ -253,20 +251,6 @@ mode = "auto"
 scaffold = true
 "#
 	.to_owned()
-}
-
-/// Build script that keeps macro expansion fresh when the migration policy or
-/// manifest changes.
-///
-/// A proc macro does not re-expand when the manifest changes, so the recorded
-/// `auto` policy needs this directive to take effect on the next build. `pina
-/// migrations create` scaffolds the same file when it is missing, and the
-/// crate-level doc comment keeps the script warning-clean in projects that lint
-/// with `-D warnings`.
-fn build_script_template() -> String {
-	"//! Re-expand Pina macros when the migration manifest changes.\n\nfn main() \
-	 {\n\tprintln!(\"cargo:rerun-if-changed=migrations/manifest.json\");\n}\n"
-		.to_owned()
 }
 
 /// Rust keywords that cannot name a crate, so they cannot name a program whose
@@ -974,10 +958,9 @@ mod tests {
 		// program address, and the scaffold still carries the placeholder.
 		assert!(!dir.path.join("migrations").exists());
 
-		// The auto policy needs the rerun directive so a policy flip re-expands.
-		let build_script = fs::read_to_string(dir.path.join("build.rs"))
-			.unwrap_or_else(|err| panic!("expected build.rs to be readable: {err}"));
-		assert!(build_script.contains("cargo:rerun-if-changed=migrations/manifest.json"));
+		// Macros track `migrations/manifest.json` directly via `include_bytes!`,
+		// so `pina init` does not scaffold a `build.rs` script.
+		assert!(!dir.path.join("build.rs").exists());
 	}
 
 	#[test]
