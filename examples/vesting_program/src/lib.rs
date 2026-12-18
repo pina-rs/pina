@@ -315,6 +315,7 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 		let vault_before = self
 			.vault
 			.as_token_account_for_program(self.token_program.address())?
+			.allow_any_extensions()
 			.amount();
 		token::instructions::TransferChecked::new(
 			self.admin_ata,
@@ -334,6 +335,7 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 		let vault_after = self
 			.vault
 			.as_token_account_for_program(self.token_program.address())?
+			.allow_any_extensions()
 			.amount();
 		let received = vault_after
 			.checked_sub(vault_before)
@@ -453,6 +455,7 @@ impl<'a> ProcessAccountInfos<'a> for ClaimAccounts<'a> {
 				self.mint.address(),
 				self.token_program.address(),
 			)?
+			.allow_any_extensions()
 			.amount();
 		if vault_balance < amount {
 			return Err(VestingError::InsufficientVaultBalance.into());
@@ -575,6 +578,7 @@ impl<'a> ProcessAccountInfos<'a> for CancelAccounts<'a> {
 				self.mint.address(),
 				self.token_program.address(),
 			)?
+			.allow_any_extensions()
 			.amount();
 
 		let mut vesting_state = self.vesting_state.as_account_mut::<VestingState>(&ID)?;
@@ -616,7 +620,8 @@ impl<'a> ProcessAccountInfos<'a> for CancelAccounts<'a> {
 			let (is_beneficiary_owned, is_right_mint) = {
 				let destination = self
 					.beneficiary_ata
-					.as_token_account_for_program(self.token_program.address())?;
+					.as_token_account_for_program(self.token_program.address())?
+					.allow_any_extensions();
 				(
 					destination.owner() == &beneficiary,
 					destination.mint() == &mint,

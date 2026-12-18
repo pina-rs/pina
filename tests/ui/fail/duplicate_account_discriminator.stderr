@@ -1,0 +1,10 @@
+error[E0119]: conflicting implementations of trait `pina::__UniqueAccountSlot<pina::__DiscSlot<1, 1>>` for type `SharedKind`
+  --> tests/ui/fail/duplicate_account_discriminator.rs:13:1
+   |
+ 8 | #[account(discriminator = SharedKind::Slot)]
+   | ------------------------------------ first implementation here
+...
+13 | #[account(discriminator = SharedKind::Slot)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `SharedKind`
+   |
+   = note: this error originates in the attribute macro `account` (in Nightly builds, run with -Z macro-backtrace for more info)

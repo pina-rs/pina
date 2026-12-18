@@ -1774,7 +1774,9 @@ fn as_token_2022_mint_keeps_borrow_guard_alive_until_drop() {
 	let mut shadow = account_views[0];
 	let mint = account
 		.as_token_2022_mint()
-		.unwrap_or_else(|e| panic!("token-2022 mint load failed: {e:?}"));
+		.unwrap_or_else(|e| panic!("token-2022 mint load failed: {e:?}"))
+		.assert_no_extensions()
+		.unwrap_or_else(|e| panic!("token-2022 mint extension check failed: {e:?}"));
 	assert_eq!(mint.base.decimals(), 9);
 	assert_eq!(mint.base.supply(), 42);
 
@@ -1812,7 +1814,9 @@ fn as_token_2022_account_keeps_borrow_guard_alive_until_drop() {
 	let mut shadow = account_views[0];
 	let token_account = account
 		.as_token_2022_account()
-		.unwrap_or_else(|e| panic!("token-2022 account load failed: {e:?}"));
+		.unwrap_or_else(|e| panic!("token-2022 account load failed: {e:?}"))
+		.assert_no_extensions()
+		.unwrap_or_else(|e| panic!("token-2022 account extension check failed: {e:?}"));
 	assert_eq!(token_account.base.amount(), 123);
 	assert_eq!(token_account.base.mint(), &mint);
 	assert_eq!(token_account.base.owner(), &owner);
@@ -2045,7 +2049,9 @@ fn token_account_ref_reads_state_and_native_reserve_for_both_programs() {
 
 			let account = account_views[0]
 				.as_token_account_for_program(&program)
-				.unwrap_or_else(|error| panic!("token account load failed: {error:?}"));
+				.unwrap_or_else(|error| panic!("token account load failed: {error:?}"))
+				.assert_no_extensions()
+				.unwrap_or_else(|error| panic!("extension policy failed: {error:?}"));
 			let label = format!("{state:?} account owned by {program:?}");
 
 			assert_eq!(account.program_id(), &program, "{label}");
@@ -2118,7 +2124,9 @@ fn as_associated_token_account_accepts_token_2022_owner() {
 	let mut shadow = account_views[0];
 	let token_account = account
 		.as_associated_token_account(&wallet, &mint, &token_2022::ID)
-		.unwrap_or_else(|e| panic!("associated token account load failed: {e:?}"));
+		.unwrap_or_else(|e| panic!("associated token account load failed: {e:?}"))
+		.assert_ata_default_extensions()
+		.unwrap_or_else(|e| panic!("associated token account extension check failed: {e:?}"));
 	assert_eq!(token_account.amount(), 99);
 	assert_eq!(token_account.owner(), &wallet);
 
@@ -2243,7 +2251,9 @@ fn as_token_2022_account_accepts_extension_data() {
 	let account = account_views[0];
 	let token_account = account
 		.as_token_2022_account()
-		.unwrap_or_else(|e| panic!("token-2022 account load failed: {e:?}"));
+		.unwrap_or_else(|e| panic!("token-2022 account load failed: {e:?}"))
+		.assert_no_extensions()
+		.unwrap_or_else(|e| panic!("token-2022 account extension check failed: {e:?}"));
 	assert_eq!(token_account.base.amount(), 123);
 	assert_eq!(token_account.base.mint(), &mint);
 	assert_eq!(token_account.base.owner(), &owner);
@@ -2335,7 +2345,9 @@ fn as_associated_token_account_accepts_overlong_data() {
 	let account = account_views[0];
 	let token_account = account
 		.as_associated_token_account(&wallet, &mint, &token_2022::ID)
-		.unwrap_or_else(|e| panic!("associated token account load failed: {e:?}"));
+		.unwrap_or_else(|e| panic!("associated token account load failed: {e:?}"))
+		.assert_ata_default_extensions()
+		.unwrap_or_else(|e| panic!("associated token account extension check failed: {e:?}"));
 	assert_eq!(token_account.amount(), 99);
 	assert_eq!(token_account.owner(), &wallet);
 }

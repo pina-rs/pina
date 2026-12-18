@@ -657,14 +657,15 @@ fn generic_read_paths_reject_stale_version_envelopes() {
 /// its API (or emit `private_interfaces` warnings) through the read path.
 #[cfg(test)]
 mod versioned_visibility {
-	use super::MigrationAccount;
-
 	mod crate_visible {
 		use pina::*;
 
-		use super::*;
+		#[discriminator]
+		pub(crate) enum LocalAccount {
+			State = 1,
+		}
 
-		#[account(discriminator = MigrationAccount::State, migrations)]
+		#[account(discriminator = LocalAccount::State, migrations)]
 		pub(crate) struct State {
 			pub(crate) authority: Address,
 			pub(crate) value: u64,
@@ -675,7 +676,7 @@ mod versioned_visibility {
 		#[test]
 		fn reads_historical_and_current_bytes() {
 			let mut historical = [0_u8; 43];
-			historical[0] = MigrationAccount::State as u8;
+			historical[0] = LocalAccount::State as u8;
 			historical[1] = 1;
 			historical[42] = 1;
 
@@ -699,9 +700,12 @@ mod versioned_visibility {
 	mod module_private {
 		use pina::*;
 
-		use super::*;
+		#[discriminator]
+		enum LocalAccount {
+			State = 1,
+		}
 
-		#[account(discriminator = MigrationAccount::State, migrations)]
+		#[account(discriminator = LocalAccount::State, migrations)]
 		struct State {
 			authority: Address,
 			value: u64,
@@ -712,7 +716,7 @@ mod versioned_visibility {
 		#[test]
 		fn reads_historical_and_current_bytes() {
 			let mut historical = [0_u8; 42];
-			historical[0] = MigrationAccount::State as u8;
+			historical[0] = LocalAccount::State as u8;
 			historical[1] = 0;
 			historical[34..42].copy_from_slice(&42_u64.to_le_bytes());
 
@@ -725,7 +729,7 @@ mod versioned_visibility {
 			}
 
 			let mut current = [0_u8; 44];
-			current[0] = MigrationAccount::State as u8;
+			current[0] = LocalAccount::State as u8;
 			current[1] = 2;
 			current[42] = 1;
 			let versioned = State::try_from_bytes_versioned(&current)
@@ -741,9 +745,12 @@ mod versioned_visibility {
 	mod crate_visible_compact {
 		use pina::*;
 
-		use super::*;
+		#[discriminator]
+		pub(crate) enum LocalAccount {
+			CompactState = 3,
+		}
 
-		#[account(discriminator = MigrationAccount::CompactState, compact, migrations)]
+		#[account(discriminator = LocalAccount::CompactState, compact, migrations)]
 		pub(crate) struct CompactState {
 			pub(crate) name: String<4>,
 			pub(crate) tags: Vec<u16, 2>,
@@ -752,7 +759,7 @@ mod versioned_visibility {
 		#[test]
 		fn reads_compact_historical_and_current_bytes() {
 			let historical = [
-				MigrationAccount::CompactState as u8,
+				LocalAccount::CompactState as u8,
 				0,
 				3,
 				b'A',
@@ -771,7 +778,7 @@ mod versioned_visibility {
 			}
 
 			let current = [
-				MigrationAccount::CompactState as u8,
+				LocalAccount::CompactState as u8,
 				1,
 				3,
 				0,
@@ -792,7 +799,7 @@ mod versioned_visibility {
 
 			// A stale v0 compact account shorter than v1's MIN_SIZE (3 bytes < 5)
 			// must return MigrationRequired rather than InvalidAccountData.
-			let stale_short_compact = [MigrationAccount::CompactState as u8, 0, 0];
+			let stale_short_compact = [LocalAccount::CompactState as u8, 0, 0];
 			assert!(stale_short_compact.len() < CompactState::MIN_SIZE);
 			assert_eq!(
 				CompactState::try_from_bytes(&stale_short_compact).err(),
@@ -801,7 +808,7 @@ mod versioned_visibility {
 			// A stale resized fixed v0 State (42 bytes != v1's 46 bytes) must
 			// return MigrationRequired rather than InvalidAccountSize.
 			let mut stale_fixed = [0_u8; 42];
-			stale_fixed[0] = MigrationAccount::State as u8;
+			stale_fixed[0] = super::super::MigrationAccount::State as u8;
 			stale_fixed[1] = 0;
 			assert_eq!(
 				super::super::State::try_from_bytes(&stale_fixed).err(),

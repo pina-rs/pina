@@ -1,0 +1,5 @@
+error: `distinct = false` permits duplicate writable accounts and requires a field doc comment of at least 5 words explaining the invariant that makes duplicate addresses safe
+ --> tests/ui/fail/distinct_false_requires_doc_rationale.rs:7:6
+  |
+7 |     pub targets: WritableAccounts<'a>,
+  |         ^^^^^^^

@@ -578,6 +578,13 @@ impl pina::HasDiscriminator for ConfigState {
     type Type = AccountDisc;
     const VALUE: Self::Type = AccountDisc::ConfigState;
 }
+impl pina::ClosableAccount for ConfigState {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <AccountDisc as pina::IntoDiscriminator>::BYTES },
+        { (AccountDisc::ConfigState) as u64 },
+    >,
+> for AccountDisc {}
 impl pina::AccountValidation for ConfigStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -1053,6 +1060,13 @@ impl pina::HasDiscriminator for GameState {
     type Type = AccountDisc;
     const VALUE: Self::Type = AccountDisc::GameState;
 }
+impl pina::ClosableAccount for GameState {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <AccountDisc as pina::IntoDiscriminator>::BYTES },
+        { (AccountDisc::GameState) as u64 },
+    >,
+> for AccountDisc {}
 impl pina::AccountValidation for GameStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -1582,6 +1596,13 @@ impl pina::HasDiscriminator for DataAccount {
     type Type = AccountDisc;
     const VALUE: Self::Type = AccountDisc::DataAccount;
 }
+impl pina::ClosableAccount for DataAccount {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <AccountDisc as pina::IntoDiscriminator>::BYTES },
+        { (AccountDisc::DataAccount) as u64 },
+    >,
+> for AccountDisc {}
 impl pina::AccountValidation for DataAccountZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -2181,6 +2202,13 @@ impl pina::HasDiscriminator for BalanceAccount {
     type Type = AccountDisc;
     const VALUE: Self::Type = AccountDisc::BalanceAccount;
 }
+impl pina::ClosableAccount for BalanceAccount {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <AccountDisc as pina::IntoDiscriminator>::BYTES },
+        { (AccountDisc::BalanceAccount) as u64 },
+    >,
+> for AccountDisc {}
 impl pina::AccountValidation for BalanceAccountZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -2571,6 +2599,13 @@ impl pina::HasDiscriminator for MyStruct {
     type Type = AccountDisc;
     const VALUE: Self::Type = AccountDisc::Custom;
 }
+impl pina::ClosableAccount for MyStruct {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <AccountDisc as pina::IntoDiscriminator>::BYTES },
+        { (AccountDisc::Custom) as u64 },
+    >,
+> for AccountDisc {}
 impl pina::AccountValidation for MyStructZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -3445,6 +3480,13 @@ impl pina::HasDiscriminator for LargeState {
     type Type = AccountDisc;
     const VALUE: Self::Type = AccountDisc::LargeState;
 }
+impl pina::ClosableAccount for LargeState {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <AccountDisc as pina::IntoDiscriminator>::BYTES },
+        { (AccountDisc::LargeState) as u64 },
+    >,
+> for AccountDisc {}
 impl pina::AccountValidation for LargeStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where

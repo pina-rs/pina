@@ -57,6 +57,7 @@ pub(crate) fn expand(
 		variant,
 		compact,
 		migrations,
+		non_closable,
 		validate,
 	} = args;
 	let has_validation =
@@ -71,6 +72,7 @@ pub(crate) fn expand(
 			Err(e) => return e.to_compile_error(),
 		};
 	let compact = compact.is_present();
+	let non_closable = non_closable.is_present();
 	let migration = match crate::migration::expansion(
 		&item_struct,
 		pina_abi::ContractKind::Account,
@@ -206,6 +208,11 @@ pub(crate) fn expand(
 			Self::try_from_bytes(data).map(|_| ())
 		}
 	};
+	let closable_impl = if non_closable {
+		quote! { impl #crate_path::NonClosableAccount for #struct_name {} }
+	} else {
+		quote! { impl #crate_path::ClosableAccount for #struct_name {} }
+	};
 	let account_impl = if compact {
 		quote! {
 			impl #crate_path::PinaCompactAccount for #struct_name {
@@ -328,6 +335,15 @@ pub(crate) fn expand(
 
 			const VALUE: Self::Type = #discriminator::#variant;
 		}
+
+		#closable_impl
+
+		impl #crate_path::__UniqueAccountSlot<
+			#crate_path::__DiscSlot<
+				{ <#discriminator as #crate_path::IntoDiscriminator>::BYTES },
+				{ (#discriminator::#variant) as u64 },
+			>,
+		> for #discriminator {}
 
 		#migration_impl
 
@@ -957,6 +973,62 @@ mod validation_gating_tests {
 			.to_string();
 		assert!(v1_hook.contains("const HAS_HISTORICAL_MIGRATIONS : bool = true"));
 		assert!(v1_hook.contains("require_current_migration_envelope"));
+	}
+
+	#[test]
+	fn non_closable_and_unique_slot_traits_are_emitted() {
+		let closable = super::expand(
+			quote!(discriminator = AccountType::Vault),
+			quote! {
+				struct Vault {
+					amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(closable.contains(":: ClosableAccount"));
+		assert!(!closable.contains(":: NonClosableAccount"));
+		assert!(closable.contains("__UniqueAccountSlot"));
+		assert!(closable.contains("__DiscSlot"));
+
+		let non_closable_fixed = super::expand(
+			quote!(discriminator = AccountType::PqKey, non_closable),
+			quote! {
+				struct PqKey {
+					leaf: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(non_closable_fixed.contains(":: NonClosableAccount"));
+		assert!(!non_closable_fixed.contains(":: ClosableAccount"));
+
+		let non_closable_compact = super::expand(
+			quote!(
+				discriminator = AccountType::PqCompact,
+				compact,
+				non_closable
+			),
+			quote! {
+				struct PqCompact {
+					label: pina::String<8>,
+				}
+			},
+		)
+		.to_string();
+		assert!(non_closable_compact.contains(":: NonClosableAccount"));
+		assert!(!non_closable_compact.contains(":: ClosableAccount"));
+
+		let unknown_arg = super::expand(
+			quote!(discriminator = AccountType::Vault, bogus_flag),
+			quote! {
+				struct Vault {
+					amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(unknown_arg.contains("non_closable"));
 	}
 }
 

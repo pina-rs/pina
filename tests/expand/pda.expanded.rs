@@ -761,6 +761,13 @@ impl pina::HasDiscriminator for CounterState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::CounterState;
 }
+impl pina::ClosableAccount for CounterState {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <PdaDisc as pina::IntoDiscriminator>::BYTES },
+        { (PdaDisc::CounterState) as u64 },
+    >,
+> for PdaDisc {}
 impl pina::AccountValidation for CounterStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -1873,6 +1880,13 @@ impl pina::HasDiscriminator for AllSeedState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::AllSeedState;
 }
+impl pina::ClosableAccount for AllSeedState {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <PdaDisc as pina::IntoDiscriminator>::BYTES },
+        { (PdaDisc::AllSeedState) as u64 },
+    >,
+> for PdaDisc {}
 impl pina::AccountValidation for AllSeedStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -2718,6 +2732,13 @@ impl pina::HasDiscriminator for TodoState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::TodoState;
 }
+impl pina::ClosableAccount for TodoState {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <PdaDisc as pina::IntoDiscriminator>::BYTES },
+        { (PdaDisc::TodoState) as u64 },
+    >,
+> for PdaDisc {}
 impl pina::AccountValidation for TodoStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -4335,6 +4356,13 @@ impl pina::HasDiscriminator for CompactState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::Compact;
 }
+impl pina::ClosableAccount for CompactState {}
+impl pina::__UniqueAccountSlot<
+    pina::__DiscSlot<
+        { <PdaDisc as pina::IntoDiscriminator>::BYTES },
+        { (PdaDisc::Compact) as u64 },
+    >,
+> for PdaDisc {}
 impl pina::AccountValidation for CompactStateHeader {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where

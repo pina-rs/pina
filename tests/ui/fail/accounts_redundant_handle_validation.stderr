@@ -1,0 +1,5 @@
+error: `writable` validation on `state` is redundant because its mutable AccountView type already requires writability; remove `writable` and keep the mutable field type
+ --> tests/ui/fail/accounts_redundant_handle_validation.rs:6:6
+  |
+6 |     pub state: WritableAccount<'a>,
+  |         ^^^^^

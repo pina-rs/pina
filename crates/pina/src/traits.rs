@@ -7,8 +7,14 @@ use crate::PinaPodCompact;
 use crate::PinaPodFixed;
 use crate::PinaProgramError;
 use crate::ProgramError;
+use crate::ReadonlyAccount;
+use crate::ReadonlyAccounts;
 use crate::Ref;
 use crate::RefMut;
+use crate::SignerAccount;
+use crate::WritableAccount;
+use crate::WritableAccounts;
+use crate::WritableSignerAccount;
 use crate::impls::validate_writable;
 
 /// Clear one initialized fixed representation after application validation fails.
@@ -201,6 +207,38 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 		}
 	}
 }
+
+/// Marker trait for account schemas (fixed or compact) that may be safely
+/// closed and reclaimed for rent.
+///
+/// `#[account]` implements this trait automatically unless `non_closable` is
+/// specified. Typed closing helpers such as
+/// [`CloseAccountWithRecipient::close_account_typed`] and
+/// [`WritableAccount::close_account_typed`] require `T: ClosableAccount`, so
+/// marking stateful post-quantum or replay-protected accounts with
+/// `#[account(..., non_closable)]` turns accidental closure into a compile-time
+/// error.
+pub trait ClosableAccount: HasDiscriminator {}
+
+/// Marker trait for account schemas (fixed or compact) that must never be
+/// closed and recreated (for example, stateful Winternitz or XMSS leaf-counter
+/// accounts).
+///
+/// Emitted by `#[account(..., non_closable)]` instead of [`ClosableAccount`].
+pub trait NonClosableAccount: HasDiscriminator {}
+
+/// Compile-time marker encoding an account discriminator's byte width and
+/// numeric value for stable-Rust coherence uniqueness checking.
+#[doc(hidden)]
+pub struct __DiscSlot<const WIDTH: usize, const VALUE: u64>;
+
+/// Coherence-enforced uniqueness marker emitted by `#[account]`.
+///
+/// Two `#[account]` structs claiming the same discriminator variant on the same
+/// `#[discriminator]` enum emit conflicting implementations of this trait,
+/// causing a hard stable-Rust compile error (`E0119`) with zero runtime cost.
+#[doc(hidden)]
+pub trait __UniqueAccountSlot<Slot> {}
 
 #[inline(always)]
 fn validate_pina_account_header<T: PinaAccount>(data: &[u8]) -> ProgramResult {
@@ -1086,36 +1124,42 @@ pub trait AsTokenAccount {
 	fn as_token_mint(&self) -> Result<Ref<'_, crate::token::state::Mint>, ProgramError>;
 	/// Validate and interpret a mint using the selected canonical SPL Token
 	/// program.
+	///
+	/// Returns an [`crate::token::UncheckedTokenMintRef`] so callers must
+	/// explicitly declare their Token-2022 extension policy (for example
+	/// `.assert_no_extensions()?`, `.assert_extensions_allowed(&[...])?`, or
+	/// `.allow_any_extensions()`) before reading mint fields.
 	fn as_token_mint_for_program(
 		&self,
 		token_program: &Address,
-	) -> Result<crate::token::TokenMintRef<'_>, ProgramError>;
+	) -> Result<crate::token::UncheckedTokenMintRef<'_>, ProgramError>;
 	/// Validate and interpret an account owned by the original SPL Token program
 	/// as a token account.
 	fn as_token_account(&self) -> Result<Ref<'_, crate::token::state::TokenAccount>, ProgramError>;
 	/// Validate and interpret a token account using the selected canonical SPL
 	/// Token program.
+	///
+	/// Returns an [`crate::token::UncheckedTokenAccountRef`] so callers must
+	/// explicitly declare their Token-2022 extension policy before reading
+	/// account fields.
 	fn as_token_account_for_program(
 		&self,
 		token_program: &Address,
-	) -> Result<crate::token::TokenAccountRef<'_>, ProgramError>;
+	) -> Result<crate::token::UncheckedTokenAccountRef<'_>, ProgramError>;
 	/// Validate and interpret an account owned by Token-2022 as a mint.
+	///
+	/// Returns an [`crate::token::UncheckedToken2022MintRef`] so callers must
+	/// declare an extension policy before inspecting mint fields.
 	fn as_token_2022_mint(
 		&self,
-	) -> Result<
-		Ref<'_, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>>,
-		ProgramError,
-	>;
+	) -> Result<crate::token::UncheckedToken2022MintRef<'_>, ProgramError>;
 	/// Validate and interpret an account owned by Token-2022 as a token account.
+	///
+	/// Returns an [`crate::token::UncheckedToken2022AccountRef`] so callers must
+	/// declare an extension policy before inspecting token-account fields.
 	fn as_token_2022_account(
 		&self,
-	) -> Result<
-		Ref<
-			'_,
-			crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
-		>,
-		ProgramError,
-	>;
+	) -> Result<crate::token::UncheckedToken2022AccountRef<'_>, ProgramError>;
 	/// Validate and interpret an associated token account.
 	///
 	/// This verifies the selected canonical token program, derived ATA address,
@@ -1128,15 +1172,16 @@ pub trait AsTokenAccount {
 	/// also calls [`AccountInfoValidation::assert_associated_token_address`]
 	/// with the same wallet, mint, and token program pays the search twice.
 	///
-	/// This loader does not require the account to be initialized or unfrozen and
-	/// does not restrict delegates, close authority, or Token-2022 extensions.
-	/// Callers must enforce those protocol-specific policies separately.
+	/// Returns an [`crate::token::UncheckedTokenAccountRef`] so callers must
+	/// explicitly select an extension policy (such as
+	/// `.assert_ata_default_extensions()?`, `.assert_no_extensions()?`, or
+	/// `.allow_any_extensions()`) before reading fields.
 	fn as_associated_token_account(
 		&self,
 		wallet: &Address,
 		mint: &Address,
 		token_program: &Address,
-	) -> Result<crate::token::TokenAccountRef<'_>, ProgramError>;
+	) -> Result<crate::token::UncheckedTokenAccountRef<'_>, ProgramError>;
 }
 
 /// Direct lamport transfer between accounts.
@@ -1191,36 +1236,52 @@ pub trait LamportTransfer {
 /// # Examples
 ///
 /// ```ignore
-/// // Clear the raw account bytes, then close the account and return rent to
-/// // the authority in one step:
-/// escrow_account.close_account_zeroed(&program_id, authority_account)?;
-///
-/// // Or, when the close must stay a separate step, clear the whole data
-/// // buffer first. The temporary borrow ends with the statement, so the
-/// // close does not observe an active borrow:
-/// escrow_account.try_borrow_mut()?.fill(0);
+/// // Clear the raw account bytes, transfer rent to the recipient, and close
+/// // the account in one safe step:
 /// escrow_account.close_with_recipient(&program_id, authority_account)?;
+///
+/// // Or enforce that the schema is explicitly closable (not `non_closable`):
+/// escrow_account.close_account_typed::<EscrowState>(&program_id, authority_account)?;
 /// ```
 pub trait CloseAccountWithRecipient {
-	/// Close the account and transfer all remaining lamports to the recipient.
+	/// Zero the current account data bytes, transfer all remaining lamports to
+	/// `recipient`, and close the account.
 	///
-	/// This helper does not zero account data for you. Prefer
-	/// [`Self::close_account_zeroed`] when the account's old bytes must not
-	/// remain revivable within the same transaction, or clear them first with
-	/// `account.try_borrow_mut()?.fill(0);`.
+	/// Zeroing happens by default so stale account bytes cannot be revived
+	/// within the same transaction. It does not implicitly reallocate the
+	/// account, even when the `account-resize` feature is enabled.
 	fn close_with_recipient(
 		&mut self,
 		program_id: &Address,
 		recipient: &mut AccountView,
 	) -> ProgramResult;
 
-	/// Zero the current account data bytes, then close the account and transfer
-	/// all remaining lamports to the recipient.
-	///
-	/// This helper clears the existing data region in-place before calling
-	/// [`Self::close_with_recipient`]. It does not implicitly reallocate the
-	/// account, even when the `account-resize` feature is enabled.
+	/// Alias for [`Self::close_with_recipient`]: zeroes account data in-place,
+	/// transfers all remaining lamports to `recipient`, and closes the account.
 	fn close_account_zeroed(
+		&mut self,
+		program_id: &Address,
+		recipient: &mut AccountView,
+	) -> ProgramResult;
+
+	/// Explicit escape hatch that closes the account and transfers its lamports
+	/// **without** zeroing account data bytes first.
+	///
+	/// Prefer [`Self::close_with_recipient`] or [`Self::close_account_typed`].
+	/// Use this only when the caller has already invalidated the account bytes
+	/// or has audited same-transaction revival safety.
+	fn close_without_zeroing(
+		&mut self,
+		program_id: &Address,
+		recipient: &mut AccountView,
+	) -> ProgramResult;
+
+	/// Verify that this account holds closable schema `T`, zero its data bytes,
+	/// transfer all remaining lamports to `recipient`, and close the account.
+	///
+	/// Schemas marked `#[account(..., non_closable)]` do not implement
+	/// [`ClosableAccount`] and are rejected at compile time.
+	fn close_account_typed<T: ClosableAccount>(
 		&mut self,
 		program_id: &Address,
 		recipient: &mut AccountView,
@@ -1444,6 +1505,67 @@ impl<'a> AccountsCursor<'a> {
 		Ok(Some(account))
 	}
 
+	/// Parse the next account as a [`ReadonlyAccount`] capability handle.
+	#[inline(always)]
+	pub fn next_readonly(&mut self) -> Result<ReadonlyAccount<'a>, ProgramError> {
+		self.next().map(ReadonlyAccount::new)
+	}
+
+	/// Parse the next account as an optional [`ReadonlyAccount`] handle.
+	#[inline(always)]
+	pub fn next_readonly_opt(&mut self) -> Result<Option<ReadonlyAccount<'a>>, ProgramError> {
+		Ok(self.next_opt()?.map(ReadonlyAccount::new))
+	}
+
+	/// Parse the next account as a validated [`WritableAccount`] handle.
+	#[inline(always)]
+	pub fn next_writable(&mut self) -> Result<WritableAccount<'a>, ProgramError> {
+		self.next_mut().map(WritableAccount::__from_verified)
+	}
+
+	/// Parse the next account as an optional validated [`WritableAccount`].
+	#[inline(always)]
+	pub fn next_writable_opt(&mut self) -> Result<Option<WritableAccount<'a>>, ProgramError> {
+		Ok(self.next_mut_opt()?.map(WritableAccount::__from_verified))
+	}
+
+	/// Parse the next account as a validated [`SignerAccount`] handle.
+	#[inline(always)]
+	pub fn next_signer(&mut self) -> Result<SignerAccount<'a>, ProgramError> {
+		let account = self.next()?;
+		SignerAccount::try_new(account)
+	}
+
+	/// Parse the next account as an optional validated [`SignerAccount`].
+	#[inline(always)]
+	pub fn next_signer_opt(&mut self) -> Result<Option<SignerAccount<'a>>, ProgramError> {
+		let Some(account) = self.next_opt()? else {
+			return Ok(None);
+		};
+
+		SignerAccount::try_new(account).map(Some)
+	}
+
+	/// Parse the next account as a validated [`WritableSignerAccount`] handle.
+	#[inline(always)]
+	pub fn next_writable_signer(&mut self) -> Result<WritableSignerAccount<'a>, ProgramError> {
+		let account = self.next_mut()?;
+		WritableSignerAccount::__from_verified_writable(account)
+	}
+
+	/// Parse the next account as an optional validated
+	/// [`WritableSignerAccount`].
+	#[inline(always)]
+	pub fn next_writable_signer_opt(
+		&mut self,
+	) -> Result<Option<WritableSignerAccount<'a>>, ProgramError> {
+		let Some(account) = self.next_mut_opt()? else {
+			return Ok(None);
+		};
+
+		WritableSignerAccount::__from_verified_writable(account).map(Some)
+	}
+
 	/// Return the unparsed trailing accounts without advancing the cursor.
 	pub fn remaining(&self) -> &[AccountView] {
 		self.remaining
@@ -1458,25 +1580,37 @@ impl<'a> AccountsCursor<'a> {
 		&*core::mem::take(&mut self.remaining)
 	}
 
-	/// Consume and return the unparsed trailing accounts.
+	/// Consume and return the unparsed trailing accounts as a
+	/// [`ReadonlyAccounts`] capability handle.
+	#[inline(always)]
+	pub fn take_remaining_readonly(&mut self) -> ReadonlyAccounts<'a> {
+		ReadonlyAccounts::new(self.take_remaining())
+	}
+
+	/// Macro-only escape hatch used by `#[derive(Accounts)]` when a mutable
+	/// `#[pina(remaining, distinct = false)]` field carries a documented
+	/// aliasing invariant.
 	///
-	/// Every remaining account must be marked writable in the instruction;
-	/// otherwise a `ProgramError::InvalidAccountData` error is returned. This
-	/// makes the `&mut [AccountView]` field type the single source of truth
-	/// for writable account slices — no separate `assert_writable()` call is
-	/// required.
-	///
-	/// Duplicate addresses are preserved in this pass-through slice. The
-	/// `#[derive(Accounts)]` macro only uses this path when a mutable remaining
-	/// field explicitly sets `distinct = false`; direct callers must document and
-	/// enforce any invariant that makes aliases safe.
-	pub fn remaining_mut(&mut self) -> Result<&'a mut [AccountView], ProgramError> {
+	/// Direct callers must use [`Self::remaining_mut_distinct`] or
+	/// [`Self::remaining_writable_distinct`] so duplicate writable accounts are
+	/// rejected by default.
+	#[doc(hidden)]
+	pub fn __remaining_mut_unchecked(&mut self) -> Result<&'a mut [AccountView], ProgramError> {
 		let remaining = core::mem::take(&mut self.remaining);
 		for account in &*remaining {
 			validate_writable(*account)?;
 		}
 
 		Ok(remaining)
+	}
+
+	/// Macro-only escape hatch returning a [`WritableAccounts`] slice for a
+	/// documented `#[pina(remaining, distinct = false)]` field.
+	#[doc(hidden)]
+	#[inline(always)]
+	pub fn __remaining_writable_unchecked(&mut self) -> Result<WritableAccounts<'a>, ProgramError> {
+		self.__remaining_mut_unchecked()
+			.map(WritableAccounts::__from_verified)
 	}
 
 	/// Consume and return distinct writable trailing accounts.
@@ -1498,6 +1632,14 @@ impl<'a> AccountsCursor<'a> {
 		}
 
 		Ok(remaining)
+	}
+
+	/// Consume and return distinct validated writable trailing accounts as a
+	/// [`WritableAccounts`] capability handle.
+	#[inline(always)]
+	pub fn remaining_writable_distinct(&mut self) -> Result<WritableAccounts<'a>, ProgramError> {
+		self.remaining_mut_distinct()
+			.map(WritableAccounts::__from_verified)
 	}
 
 	/// Require that no unparsed accounts remain.

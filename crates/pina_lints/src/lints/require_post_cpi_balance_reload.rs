@@ -464,7 +464,7 @@ impl<'tcx> Analyzer<'_, 'tcx> {
 
 		match self.crate_name(definition).as_str() {
 			"core" => UNWRAPPING_METHODS.contains(&method),
-			"pina" => method.starts_with("assert_"),
+			"pina" => method.starts_with("assert_") || method == "allow_any_extensions",
 			_ => false,
 		}
 	}

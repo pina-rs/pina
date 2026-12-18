@@ -744,8 +744,8 @@ fn has_length(ty: &Type) -> bool {
 pub(crate) fn attribute_error(error: &DarlingError, macro_name: &str) -> TokenStream {
 	let reason = darling_reason(error);
 	let outer_arguments = if macro_name == "account" {
-		"`discriminator = path`, `variant = name`, `crate = path`, `compact`, and `validate(with = \
-		 function)`"
+		"`discriminator = path`, `variant = name`, `crate = path`, `compact`, `non_closable`, and \
+		 `validate(with = function)`"
 	} else {
 		"`discriminator = path`, `variant = name`, `crate = path`, and `validate(with = function)`"
 	};

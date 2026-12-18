@@ -752,7 +752,7 @@ fn build_instruction_accounts(
 			Ok(InstructionAccountIr {
 				name: field.name.clone(),
 				is_writable: field.is_mutable || properties.is_writable,
-				is_signer: properties.is_signer,
+				is_signer: field.is_signer || properties.is_signer,
 				is_optional: field.is_optional,
 				default_value: properties.default_value,
 				is_pda: slot_pda.is_pda,
@@ -1311,6 +1311,64 @@ pub struct RunAccounts<'a> {
 		assert_eq!(ir.instructions[0].accounts.len(), 2);
 		assert!(!ir.instructions[0].accounts[0].is_writable);
 		assert!(ir.instructions[0].accounts[1].is_writable);
+	}
+
+	#[test]
+	fn assemble_program_ir_infers_signer_and_writable_from_capability_handles() {
+		let source = r#"
+			declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+
+			#[discriminator]
+			pub enum HandleInstruction {
+				Execute = 0,
+			}
+
+			#[instruction(discriminator = HandleInstruction, variant = Execute)]
+			pub struct ExecuteInstruction {}
+
+			#[derive(Accounts, Debug)]
+			pub struct ExecuteAccounts<'a> {
+				pub payer: WritableSignerAccount<'a>,
+				pub authority: SignerAccount<'a>,
+				pub state: WritableAccount<'a>,
+				pub config: ReadonlyAccount<'a>,
+			}
+
+			impl<'a> ProcessAccountInfos<'a> for ExecuteAccounts<'a> {
+				fn process(self, data: &[u8]) -> ProgramResult {
+					let _ = ExecuteInstruction::try_from_bytes(data)?;
+					Ok(())
+				}
+			}
+
+			pub mod entrypoint {
+				use super::*;
+
+				pub fn process_instruction(
+					program_id: &Address,
+					accounts: &mut [AccountView],
+					data: &[u8],
+				) -> ProgramResult {
+					let instruction: HandleInstruction = parse_instruction(program_id, &ID, data)?;
+
+					match instruction {
+						HandleInstruction::Execute => {
+							ExecuteAccounts::try_from((program_id, accounts))?.process(data)
+						}
+					}
+				}
+			}
+		"#;
+		let file = syn::parse_file(source).unwrap_or_else(|e| panic!("parse failed: {e}"));
+		let ir = assemble_program_ir(&file, "handles").unwrap_or_else(|e| panic!("assemble: {e}"));
+
+		assert_eq!(ir.instructions.len(), 1);
+		let accounts = &ir.instructions[0].accounts;
+		assert_eq!(accounts.len(), 4);
+		assert!(accounts[0].is_signer && accounts[0].is_writable);
+		assert!(accounts[1].is_signer && !accounts[1].is_writable);
+		assert!(!accounts[2].is_signer && accounts[2].is_writable);
+		assert!(!accounts[3].is_signer && !accounts[3].is_writable);
 	}
 
 	#[test]

@@ -2,10 +2,14 @@
 
 pub use pinocchio_token::*;
 
+use crate::AccountInfoValidation;
 use crate::AccountView;
 use crate::Address;
 use crate::ProgramError;
+use crate::ProgramResult;
+use crate::ReadonlyAccount;
 use crate::Ref;
+use crate::Signer;
 
 fn validate_extensions_allowed<B>(
 	state: &crate::token_2022::state::StateWithExtensions<B>,
@@ -43,7 +47,553 @@ pub mod state {
 	pub type TokenAccount = Account;
 }
 
-/// A validated mint borrow for either supported SPL Token program.
+/// Default extension allowlist for Token-2022 associated token accounts
+/// (`ImmutableOwner`, which the Associated Token Account program initializes
+/// automatically on Token-2022 ATAs).
+pub const ATA_DEFAULT_EXTENSIONS: &[crate::token_2022::state::ExtensionType] =
+	&[crate::token_2022::state::ExtensionType::ImmutableOwner];
+
+/// A verified executable SPL Token or Token-2022 program handle.
+///
+/// Scoping token account loads and token CPIs to a [`TokenProgramHandle`]
+/// prevents mixing legacy SPL Token and Token-2022 across accounts and CPIs
+/// while allowing multi-token instructions (such as AMM swaps) to hold two
+/// independent verified token-program handles simultaneously.
+#[derive(Clone, Copy, Debug)]
+#[must_use = "token program handle should be used to load token accounts or invoke token CPIs"]
+pub enum TokenProgramHandle<'a> {
+	/// Verified executable account for the original SPL Token program.
+	Legacy(&'a AccountView),
+	/// Verified executable account for the Token-2022 program.
+	Token2022(&'a AccountView),
+}
+
+impl<'a> TokenProgramHandle<'a> {
+	/// Verify that `account` is executable, matches one of `allowed_programs`,
+	/// and is either canonical SPL Token or Token-2022.
+	///
+	/// # Errors
+	///
+	/// - Returns `ProgramError::InvalidAccountData` if `account` is not
+	///   executable.
+	/// - Returns `ProgramError::IncorrectProgramId` if `account`'s address is
+	///   not in `allowed_programs` or is not SPL Token / Token-2022.
+	#[inline]
+	pub fn verify(
+		account: &'a AccountView,
+		allowed_programs: &[Address],
+	) -> Result<Self, ProgramError> {
+		account.assert_executable()?;
+		let address = account.address();
+		if !allowed_programs.contains(address) {
+			return Err(ProgramError::IncorrectProgramId);
+		}
+		if address == &ID {
+			return Ok(Self::Legacy(account));
+		}
+		if address == &crate::token_2022::ID {
+			return Ok(Self::Token2022(account));
+		}
+
+		Err(ProgramError::IncorrectProgramId)
+	}
+
+	/// Verify that `account` is executable and matches either canonical SPL
+	/// Token or Token-2022.
+	#[inline]
+	pub fn verify_any(account: &'a AccountView) -> Result<Self, ProgramError> {
+		Self::verify(account, &[ID, crate::token_2022::ID])
+	}
+
+	/// Verify that `account` is executable and matches the original SPL Token
+	/// program.
+	#[inline]
+	pub fn verify_legacy(account: &'a AccountView) -> Result<Self, ProgramError> {
+		account.assert_program(&ID)?;
+
+		Ok(Self::Legacy(account))
+	}
+
+	/// Verify that `account` is executable and matches Token-2022.
+	#[inline]
+	pub fn verify_token_2022(account: &'a AccountView) -> Result<Self, ProgramError> {
+		account.assert_program(&crate::token_2022::ID)?;
+
+		Ok(Self::Token2022(account))
+	}
+
+	/// Verify a [`ReadonlyAccount`] handle against `allowed_programs`.
+	#[inline]
+	pub fn verify_readonly(
+		account: &ReadonlyAccount<'a>,
+		allowed_programs: &[Address],
+	) -> Result<Self, ProgramError> {
+		Self::verify(account.as_unchecked_account_view(), allowed_programs)
+	}
+
+	/// Return the canonical program ID represented by this handle.
+	#[inline(always)]
+	#[must_use]
+	pub const fn program_id(&self) -> &'static Address {
+		match self {
+			Self::Legacy(_) => &ID,
+			Self::Token2022(_) => &crate::token_2022::ID,
+		}
+	}
+
+	/// Return `true` when this handle targets Token-2022.
+	#[inline(always)]
+	#[must_use]
+	pub const fn is_token_2022(&self) -> bool {
+		matches!(self, Self::Token2022(_))
+	}
+
+	/// Borrow the underlying verified executable program account as a
+	/// [`ReadonlyAccount`].
+	#[inline(always)]
+	#[must_use]
+	pub const fn account(&self) -> ReadonlyAccount<'a> {
+		match self {
+			Self::Legacy(account) | Self::Token2022(account) => ReadonlyAccount::new(account),
+		}
+	}
+
+	/// Load and validate a mint owned by this token program.
+	///
+	/// Returns [`UncheckedTokenMintRef`] so the caller must explicitly declare
+	/// its Token-2022 extension policy before reading mint fields.
+	#[inline]
+	pub fn load_mint<'b>(
+		&self,
+		account: &'b AccountView,
+	) -> Result<UncheckedTokenMintRef<'b>, ProgramError> {
+		match self {
+			Self::Legacy(_) => {
+				state::Mint::from_account_view(account)
+					.map(TokenMintRef::Legacy)
+					.map(UncheckedTokenMintRef)
+			}
+			Self::Token2022(_) => crate::token_2022::state::StateWithExtensions::<
+				crate::token_2022::state::Mint,
+			>::from_account_view(account)
+			.map(TokenMintRef::Token2022)
+			.map(UncheckedTokenMintRef),
+		}
+	}
+
+	/// Load and validate a token account owned by this token program.
+	///
+	/// Returns [`UncheckedTokenAccountRef`] so the caller must explicitly
+	/// declare its Token-2022 extension policy before reading fields.
+	#[inline]
+	pub fn load_account<'b>(
+		&self,
+		account: &'b AccountView,
+	) -> Result<UncheckedTokenAccountRef<'b>, ProgramError> {
+		match self {
+			Self::Legacy(_) => {
+				state::TokenAccount::from_account_view(account)
+					.map(TokenAccountRef::Legacy)
+					.map(UncheckedTokenAccountRef)
+			}
+			Self::Token2022(_) => {
+				crate::token_2022::state::StateWithExtensions::<
+					crate::token_2022::state::TokenAccount,
+				>::from_account_view(account)
+				.map(TokenAccountRef::Token2022)
+				.map(UncheckedTokenAccountRef)
+			}
+		}
+	}
+
+	/// Load and validate an associated token account owned by this token
+	/// program.
+	#[inline]
+	pub fn load_associated_token_account<'b>(
+		&self,
+		account: &'b AccountView,
+		wallet: &Address,
+		mint: &Address,
+	) -> Result<UncheckedTokenAccountRef<'b>, ProgramError> {
+		let program_id = self.program_id();
+		account.assert_associated_token_address(wallet, mint, program_id)?;
+		let token_account = self.load_account(account)?;
+		if pinocchio::hint::unlikely(
+			token_account.inner_owner() != wallet || token_account.inner_mint() != mint,
+		) {
+			return Err(ProgramError::InvalidAccountData);
+		}
+
+		Ok(token_account)
+	}
+
+	/// Invoke `Transfer` against this verified token program.
+	#[inline]
+	pub fn transfer(
+		&self,
+		from: &AccountView,
+		to: &AccountView,
+		authority: &AccountView,
+		amount: u64,
+		signers: &[Signer<'_, '_>],
+	) -> ProgramResult {
+		instructions::Transfer::new(from, to, authority, amount)
+			.invoke_signed_with_program(signers, self.program_id())
+	}
+
+	/// Invoke `TransferChecked` against this verified token program.
+	#[inline]
+	#[allow(clippy::too_many_arguments)]
+	pub fn transfer_checked(
+		&self,
+		from: &AccountView,
+		mint: &AccountView,
+		to: &AccountView,
+		authority: &AccountView,
+		amount: u64,
+		decimals: u8,
+		signers: &[Signer<'_, '_>],
+	) -> ProgramResult {
+		instructions::TransferChecked::new(from, mint, to, authority, amount, decimals)
+			.invoke_signed_with_program(signers, self.program_id())
+	}
+
+	/// Invoke `MintTo` against this verified token program.
+	#[inline]
+	pub fn mint_to(
+		&self,
+		mint: &AccountView,
+		account: &AccountView,
+		mint_authority: &AccountView,
+		amount: u64,
+		signers: &[Signer<'_, '_>],
+	) -> ProgramResult {
+		instructions::MintTo::new(mint, account, mint_authority, amount)
+			.invoke_signed_with_program(signers, self.program_id())
+	}
+
+	/// Invoke `Burn` against this verified token program.
+	#[inline]
+	pub fn burn(
+		&self,
+		account: &AccountView,
+		mint: &AccountView,
+		authority: &AccountView,
+		amount: u64,
+		signers: &[Signer<'_, '_>],
+	) -> ProgramResult {
+		instructions::Burn::new(account, mint, authority, amount)
+			.invoke_signed_with_program(signers, self.program_id())
+	}
+
+	/// Invoke `CloseAccount` against this verified token program.
+	#[inline]
+	pub fn close_account(
+		&self,
+		account: &AccountView,
+		destination: &AccountView,
+		authority: &AccountView,
+		signers: &[Signer<'_, '_>],
+	) -> ProgramResult {
+		instructions::CloseAccount::new(account, destination, authority)
+			.invoke_signed_with_program(signers, self.program_id())
+	}
+}
+
+/// A Token-2022 mint borrow whose extension policy has not yet been declared.
+///
+/// Transition to a usable
+/// `Ref<'a, StateWithExtensions<crate::token_2022::state::Mint>>` by calling
+/// [`Self::assert_no_extensions`], [`Self::assert_extensions_allowed`], or
+/// [`Self::allow_any_extensions`].
+#[repr(transparent)]
+#[must_use = "declare a Token-2022 mint extension policy before reading mint fields"]
+pub struct UncheckedToken2022MintRef<'a>(
+	Ref<'a, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>>,
+);
+
+impl<'a> UncheckedToken2022MintRef<'a> {
+	/// Validate `account` as a Token-2022 mint without declaring an extension
+	/// policy yet.
+	#[inline]
+	pub fn from_account_view(account: &'a AccountView) -> Result<Self, ProgramError> {
+		crate::token_2022::state::StateWithExtensions::<
+			crate::token_2022::state::Mint,
+		>::from_account_view(account)
+		.map(Self)
+	}
+
+	/// Require every Token-2022 extension on this mint to appear in `allowed`.
+	#[inline]
+	pub fn assert_extensions_allowed(
+		self,
+		allowed: &[crate::token_2022::state::ExtensionType],
+	) -> Result<
+		Ref<'a, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>>,
+		ProgramError,
+	> {
+		validate_extensions_allowed(&self.0, allowed)?;
+
+		Ok(self.0)
+	}
+
+	/// Reject every Token-2022 extension on this mint.
+	#[inline]
+	pub fn assert_no_extensions(
+		self,
+	) -> Result<
+		Ref<'a, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>>,
+		ProgramError,
+	> {
+		self.assert_extensions_allowed(&[])
+	}
+
+	/// Explicitly opt in to reading this Token-2022 mint regardless of which
+	/// extensions are present.
+	#[inline(always)]
+	#[must_use]
+	pub fn allow_any_extensions(
+		self,
+	) -> Ref<'a, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>> {
+		self.0
+	}
+}
+
+/// A Token-2022 token-account borrow whose extension policy has not yet been
+/// declared.
+///
+/// Transition to a usable
+/// `Ref<'a, StateWithExtensions<crate::token_2022::state::TokenAccount>>` by
+/// calling [`Self::assert_no_extensions`],
+/// [`Self::assert_ata_default_extensions`],
+/// [`Self::assert_extensions_allowed`], or [`Self::allow_any_extensions`].
+#[repr(transparent)]
+#[must_use = "declare a Token-2022 account extension policy before reading fields"]
+pub struct UncheckedToken2022AccountRef<'a>(
+	Ref<'a, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>>,
+);
+
+impl<'a> UncheckedToken2022AccountRef<'a> {
+	/// Validate `account` as a Token-2022 token account without declaring an
+	/// extension policy yet.
+	#[inline]
+	pub fn from_account_view(account: &'a AccountView) -> Result<Self, ProgramError> {
+		crate::token_2022::state::StateWithExtensions::<
+			crate::token_2022::state::TokenAccount,
+		>::from_account_view(account)
+		.map(Self)
+	}
+
+	/// Require every Token-2022 extension on this token account to appear in
+	/// `allowed`.
+	#[inline]
+	pub fn assert_extensions_allowed(
+		self,
+		allowed: &[crate::token_2022::state::ExtensionType],
+	) -> Result<
+		Ref<
+			'a,
+			crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
+		>,
+		ProgramError,
+	> {
+		validate_extensions_allowed(&self.0, allowed)?;
+
+		Ok(self.0)
+	}
+
+	/// Reject every Token-2022 extension on this token account.
+	#[inline]
+	pub fn assert_no_extensions(
+		self,
+	) -> Result<
+		Ref<
+			'a,
+			crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
+		>,
+		ProgramError,
+	> {
+		self.assert_extensions_allowed(&[])
+	}
+
+	/// Accept only the default Token-2022 ATA extension set
+	/// ([`ATA_DEFAULT_EXTENSIONS`], i.e. `ImmutableOwner`).
+	#[inline]
+	pub fn assert_ata_default_extensions(
+		self,
+	) -> Result<
+		Ref<
+			'a,
+			crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
+		>,
+		ProgramError,
+	> {
+		self.assert_extensions_allowed(ATA_DEFAULT_EXTENSIONS)
+	}
+
+	/// Explicitly opt in to reading this Token-2022 token account regardless of
+	/// which extensions are present.
+	#[inline(always)]
+	#[must_use]
+	pub fn allow_any_extensions(
+		self,
+	) -> Ref<
+		'a,
+		crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
+	> {
+		self.0
+	}
+}
+
+/// A validated multi-program mint borrow whose Token-2022 extension policy has
+/// not yet been declared.
+///
+/// Mint fields (`supply`, `decimals`, `mint_authority`, `freeze_authority`) are
+/// intentionally unavailable on this type. Call [`Self::assert_no_extensions`],
+/// [`Self::assert_extensions_allowed`], or [`Self::allow_any_extensions`] to
+/// transition to a [`TokenMintRef`].
+#[repr(transparent)]
+#[must_use = "declare a Token-2022 extension policy before reading mint fields"]
+pub struct UncheckedTokenMintRef<'a>(TokenMintRef<'a>);
+
+impl<'a> UncheckedTokenMintRef<'a> {
+	/// Validate `account` using the selected canonical token program.
+	///
+	/// # Errors
+	///
+	/// Returns `IncorrectProgramId` for unsupported programs, or the validation
+	/// error returned by the selected upstream token crate.
+	#[inline]
+	pub fn from_account_view(
+		account: &'a AccountView,
+		token_program: &Address,
+	) -> Result<Self, ProgramError> {
+		TokenMintRef::from_account_view(account, token_program).map(Self)
+	}
+
+	/// Return the canonical program that validated this mint.
+	#[inline]
+	#[must_use]
+	pub const fn program_id(&self) -> &'static Address {
+		self.0.program_id()
+	}
+
+	/// Require every Token-2022 extension on this mint to appear in `allowed`.
+	///
+	/// Legacy SPL Token mints have no extensions and always satisfy the policy.
+	#[inline]
+	pub fn assert_extensions_allowed(
+		self,
+		allowed: &[crate::token_2022::state::ExtensionType],
+	) -> Result<TokenMintRef<'a>, ProgramError> {
+		if let TokenMintRef::Token2022(mint) = &self.0 {
+			validate_extensions_allowed(mint, allowed)?;
+		}
+
+		Ok(self.0)
+	}
+
+	/// Reject every Token-2022 mint extension.
+	#[inline]
+	pub fn assert_no_extensions(self) -> Result<TokenMintRef<'a>, ProgramError> {
+		self.assert_extensions_allowed(&[])
+	}
+
+	/// Explicitly opt in to inspecting this mint regardless of Token-2022
+	/// extensions.
+	#[inline(always)]
+	#[must_use]
+	pub fn allow_any_extensions(self) -> TokenMintRef<'a> {
+		self.0
+	}
+}
+
+/// A validated multi-program token-account borrow whose Token-2022 extension
+/// policy has not yet been declared.
+///
+/// Account fields (`amount`, `mint`, `owner`, `delegate`, etc.) are
+/// intentionally unavailable on this type. Call [`Self::assert_no_extensions`],
+/// [`Self::assert_ata_default_extensions`],
+/// [`Self::assert_extensions_allowed`], or [`Self::allow_any_extensions`] to
+/// transition to a [`TokenAccountRef`].
+#[repr(transparent)]
+#[must_use = "declare a Token-2022 extension policy before reading token-account fields"]
+pub struct UncheckedTokenAccountRef<'a>(TokenAccountRef<'a>);
+
+impl<'a> UncheckedTokenAccountRef<'a> {
+	/// Validate `account` using the selected canonical token program.
+	///
+	/// # Errors
+	///
+	/// Returns `IncorrectProgramId` for unsupported programs, or the validation
+	/// error returned by the selected upstream token crate.
+	#[inline]
+	pub fn from_account_view(
+		account: &'a AccountView,
+		token_program: &Address,
+	) -> Result<Self, ProgramError> {
+		TokenAccountRef::from_account_view(account, token_program).map(Self)
+	}
+
+	/// Return the canonical program that validated this token account.
+	#[inline]
+	#[must_use]
+	pub const fn program_id(&self) -> &'static Address {
+		self.0.program_id()
+	}
+
+	#[inline(always)]
+	pub(crate) fn inner_owner(&self) -> &Address {
+		self.0.owner()
+	}
+
+	#[inline(always)]
+	pub(crate) fn inner_mint(&self) -> &Address {
+		self.0.mint()
+	}
+
+	/// Require every Token-2022 extension on this token account to appear in
+	/// `allowed`.
+	///
+	/// Legacy SPL Token accounts have no extensions and always satisfy the
+	/// policy.
+	#[inline]
+	pub fn assert_extensions_allowed(
+		self,
+		allowed: &[crate::token_2022::state::ExtensionType],
+	) -> Result<TokenAccountRef<'a>, ProgramError> {
+		if let TokenAccountRef::Token2022(account) = &self.0 {
+			validate_extensions_allowed(account, allowed)?;
+		}
+
+		Ok(self.0)
+	}
+
+	/// Reject every Token-2022 token-account extension.
+	#[inline]
+	pub fn assert_no_extensions(self) -> Result<TokenAccountRef<'a>, ProgramError> {
+		self.assert_extensions_allowed(&[])
+	}
+
+	/// Accept only the default Token-2022 ATA extension set
+	/// ([`ATA_DEFAULT_EXTENSIONS`], i.e. `ImmutableOwner`).
+	#[inline]
+	pub fn assert_ata_default_extensions(self) -> Result<TokenAccountRef<'a>, ProgramError> {
+		self.assert_extensions_allowed(ATA_DEFAULT_EXTENSIONS)
+	}
+
+	/// Explicitly opt in to inspecting this token account regardless of
+	/// Token-2022 extensions (for example, when reading pre/post-CPI balances
+	/// after enforcing the mint's extension policy).
+	#[inline(always)]
+	#[must_use]
+	pub fn allow_any_extensions(self) -> TokenAccountRef<'a> {
+		self.0
+	}
+}
+
+/// A validated mint borrow for either supported SPL Token program whose
+/// extension policy has been explicitly declared via [`UncheckedTokenMintRef`].
 ///
 /// The variant preserves the concrete upstream type that performed validation,
 /// so Pina never needs to reinterpret Token-2022 storage as a legacy token
@@ -59,19 +609,8 @@ pub enum TokenMintRef<'a> {
 }
 
 impl<'a> TokenMintRef<'a> {
-	/// Validate `account` using the selected token program.
-	///
-	/// `token_program` must equal the canonical SPL Token or Token-2022 program
-	/// ID, and `account` must be owned by that same program. The resulting enum
-	/// variant therefore reflects validated program ownership rather than an
-	/// untrusted caller selection.
-	///
-	/// # Errors
-	///
-	/// Returns `IncorrectProgramId` for unsupported programs, or the validation
-	/// error returned by the selected upstream token crate.
 	#[inline]
-	pub fn from_account_view(
+	pub(crate) fn from_account_view(
 		account: &'a AccountView,
 		token_program: &Address,
 	) -> Result<Self, ProgramError> {
@@ -91,46 +630,11 @@ impl<'a> TokenMintRef<'a> {
 
 	/// Return the program that validated this mint.
 	#[inline]
-	pub const fn program_id(&self) -> &Address {
+	pub const fn program_id(&self) -> &'static Address {
 		match self {
 			Self::Legacy(_) => &ID,
 			Self::Token2022(_) => &crate::token_2022::ID,
 		}
-	}
-
-	/// Require every Token-2022 extension on this mint to appear in `allowed`.
-	///
-	/// Legacy SPL Token mints have no extensions and always satisfy the policy.
-	/// This check makes protocol support explicit instead of silently relying on
-	/// legacy base fields when Token-2022 changes transfer or authority semantics.
-	/// Returns the validated mint view so this assertion can be chained directly
-	/// after [`crate::AsTokenAccount::as_token_mint_for_program`].
-	///
-	/// # Errors
-	///
-	/// Returns [`ProgramError::InvalidAccountData`] when a Token-2022 extension is
-	/// not allow-listed, or propagates malformed extension-data errors.
-	#[inline]
-	pub fn assert_extensions_allowed(
-		self,
-		allowed: &[crate::token_2022::state::ExtensionType],
-	) -> Result<Self, ProgramError> {
-		if let Self::Token2022(mint) = &self {
-			validate_extensions_allowed(mint, allowed)?;
-		}
-
-		Ok(self)
-	}
-
-	/// Reject every Token-2022 mint extension.
-	///
-	/// # Errors
-	///
-	/// Returns [`ProgramError::InvalidAccountData`] when any extension is present,
-	/// or propagates malformed extension-data errors.
-	#[inline]
-	pub fn assert_no_extensions(self) -> Result<Self, ProgramError> {
-		self.assert_extensions_allowed(&[])
 	}
 
 	/// Borrow the legacy mint when this view belongs to SPL Token.
@@ -199,7 +703,9 @@ impl<'a> TokenMintRef<'a> {
 	}
 }
 
-/// A validated token-account borrow for either supported SPL Token program.
+/// A validated token-account borrow for either supported SPL Token program
+/// whose extension policy has been explicitly declared via
+/// [`UncheckedTokenAccountRef`].
 ///
 /// Common base-account fields are exposed directly. Match
 /// [`Self::Token2022`] when an extension must be inspected.
@@ -216,19 +722,8 @@ pub enum TokenAccountRef<'a> {
 }
 
 impl<'a> TokenAccountRef<'a> {
-	/// Validate `account` using the selected token program.
-	///
-	/// `token_program` must equal the canonical SPL Token or Token-2022 program
-	/// ID, and `account` must be owned by that same program. The resulting enum
-	/// variant therefore reflects validated program ownership rather than an
-	/// untrusted caller selection.
-	///
-	/// # Errors
-	///
-	/// Returns `IncorrectProgramId` for unsupported programs, or the validation
-	/// error returned by the selected upstream token crate.
 	#[inline]
-	pub fn from_account_view(
+	pub(crate) fn from_account_view(
 		account: &'a AccountView,
 		token_program: &Address,
 	) -> Result<Self, ProgramError> {
@@ -248,47 +743,11 @@ impl<'a> TokenAccountRef<'a> {
 
 	/// Return the program that validated this token account.
 	#[inline]
-	pub const fn program_id(&self) -> &Address {
+	pub const fn program_id(&self) -> &'static Address {
 		match self {
 			Self::Legacy(_) => &ID,
 			Self::Token2022(_) => &crate::token_2022::ID,
 		}
-	}
-
-	/// Require every Token-2022 extension on this token account to appear in
-	/// `allowed`.
-	///
-	/// Legacy SPL Token accounts have no extensions and always satisfy the
-	/// policy. Account policies should be paired with a mint policy because the
-	/// mint controls transfer-wide behavior such as fees and hooks.
-	/// Returns the validated token-account view so this assertion can be chained
-	/// directly after [`crate::AsTokenAccount::as_token_account_for_program`].
-	///
-	/// # Errors
-	///
-	/// Returns [`ProgramError::InvalidAccountData`] when a Token-2022 extension is
-	/// not allow-listed, or propagates malformed extension-data errors.
-	#[inline]
-	pub fn assert_extensions_allowed(
-		self,
-		allowed: &[crate::token_2022::state::ExtensionType],
-	) -> Result<Self, ProgramError> {
-		if let Self::Token2022(account) = &self {
-			validate_extensions_allowed(account, allowed)?;
-		}
-
-		Ok(self)
-	}
-
-	/// Reject every Token-2022 token-account extension.
-	///
-	/// # Errors
-	///
-	/// Returns [`ProgramError::InvalidAccountData`] when any extension is present,
-	/// or propagates malformed extension-data errors.
-	#[inline]
-	pub fn assert_no_extensions(self) -> Result<Self, ProgramError> {
-		self.assert_extensions_allowed(&[])
 	}
 
 	/// Borrow the legacy token account when this view belongs to SPL Token.

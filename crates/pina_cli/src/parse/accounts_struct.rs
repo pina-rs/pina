@@ -17,6 +17,9 @@ pub struct AccountsField {
 	pub name: String,
 	pub docs: Vec<String>,
 	pub is_mutable: bool,
+	/// Whether the field's Rust type itself requires a signature (e.g.
+	/// `SignerAccount<'a>` or `WritableSignerAccount<'a>`).
+	pub is_signer: bool,
 	/// Whether the field is wrapped in `Option<...>`, marking the account
 	/// slot as optional in generated clients.
 	pub is_optional: bool,
@@ -82,12 +85,13 @@ fn extract_account_fields(fields: &syn::Fields) -> Result<Vec<AccountsField>, sy
 				.as_ref()
 				.map_or_else(|| "unknown".to_owned(), ToString::to_string);
 			let docs = extract_docs(&field.attrs);
-			let is_mutable = type_is_mutable_account(&field.ty);
-			let (is_optional, inner_is_mutable) = type_is_optional_account(&field.ty)?
-				.map_or((false, None), |inner| (true, Some(inner)));
-			// An optional mutable account (`Option<&mut AccountView>`) still
-			// declares a writable slot for provided values.
-			let is_mutable = is_mutable || inner_is_mutable == Some(true);
+			let (is_optional, is_mutable, is_signer) =
+				if let Some((mutable, signer)) = type_is_optional_account(&field.ty)? {
+					(true, mutable, signer)
+				} else {
+					let (mutable, signer) = type_privileges(&field.ty);
+					(false, mutable, signer)
+				};
 			// Parse helper attributes here as well as during IR assembly so callers
 			// of this parser receive the same precise diagnostics.
 			let _ = super::validation::extract_attribute_properties(&field.attrs)?;
@@ -97,6 +101,7 @@ fn extract_account_fields(fields: &syn::Fields) -> Result<Vec<AccountsField>, sy
 				name,
 				docs,
 				is_mutable,
+				is_signer,
 				is_optional,
 				constraints,
 			})
@@ -104,17 +109,49 @@ fn extract_account_fields(fields: &syn::Fields) -> Result<Vec<AccountsField>, sy
 		.collect()
 }
 
-fn type_is_mutable_account(ty: &syn::Type) -> bool {
-	let syn::Type::Reference(reference) = ty else {
-		return false;
+fn last_type_ident(ty: &syn::Type) -> Option<&syn::Ident> {
+	let syn::Type::Path(type_path) = ty else {
+		return None;
 	};
 
-	reference.mutability.is_some()
+	type_path.path.segments.last().map(|segment| &segment.ident)
 }
 
-/// Detect `Option<&AccountView>` / `Option<&mut AccountView>` fields and
-/// report whether the wrapped reference is mutable.
-fn type_is_optional_account(ty: &syn::Type) -> Result<Option<bool>, syn::Error> {
+/// Classify a non-optional account type's `(is_mutable, is_signer)` flags.
+fn type_privileges(ty: &syn::Type) -> (bool, bool) {
+	if let syn::Type::Reference(reference) = ty {
+		return (reference.mutability.is_some(), false);
+	}
+
+	match last_type_ident(ty).map(ToString::to_string).as_deref() {
+		Some("WritableAccount" | "WritableAccounts") => (true, false),
+		Some("SignerAccount") => (false, true),
+		Some("WritableSignerAccount") => (true, true),
+		_ => (false, false),
+	}
+}
+
+/// Classify an inner `Option<...>` account type's `(is_mutable, is_signer)`.
+fn optional_inner_privileges(inner: &syn::Type) -> Option<(bool, bool)> {
+	if let syn::Type::Reference(reference) = inner {
+		if last_type_ident(&reference.elem).is_some_and(|ident| ident == "AccountView") {
+			return Some((reference.mutability.is_some(), false));
+		}
+		return None;
+	}
+
+	match last_type_ident(inner).map(ToString::to_string).as_deref() {
+		Some("ReadonlyAccount") => Some((false, false)),
+		Some("WritableAccount") => Some((true, false)),
+		Some("SignerAccount") => Some((false, true)),
+		Some("WritableSignerAccount") => Some((true, true)),
+		_ => None,
+	}
+}
+
+/// Detect `Option<&AccountView>`, `Option<&mut AccountView>`, and `Option`
+/// capability handle fields and report `(is_mutable, is_signer)`.
+fn type_is_optional_account(ty: &syn::Type) -> Result<Option<(bool, bool)>, syn::Error> {
 	let syn::Type::Path(type_path) = ty else {
 		return Ok(None);
 	};
@@ -133,33 +170,22 @@ fn type_is_optional_account(ty: &syn::Type) -> Result<Option<bool>, syn::Error> 
 		));
 	};
 
-	let [syn::GenericArgument::Type(syn::Type::Reference(reference))] =
-		arguments.args.iter().collect::<Vec<_>>().as_slice()
+	let [syn::GenericArgument::Type(inner)] = arguments.args.iter().collect::<Vec<_>>().as_slice()
 	else {
 		return Err(syn::Error::new_spanned(
 			ty,
-			"only `Option<&AccountView>` and `Option<&mut AccountView>` fields are supported",
+			"only `Option<&AccountView>`, `Option<&mut AccountView>`, and `Option` capability \
+			 handle fields are supported",
 		));
 	};
-	let syn::Type::Path(referenced_type) = &*reference.elem else {
-		return Err(syn::Error::new_spanned(
-			ty,
-			"only `Option<&AccountView>` and `Option<&mut AccountView>` fields are supported",
-		));
-	};
-	if referenced_type
-		.path
-		.segments
-		.last()
-		.is_none_or(|segment| segment.ident != "AccountView")
-	{
-		return Err(syn::Error::new_spanned(
-			ty,
-			"only `Option<&AccountView>` and `Option<&mut AccountView>` fields are supported",
-		));
-	}
 
-	Ok(Some(reference.mutability.is_some()))
+	optional_inner_privileges(inner).map(Some).ok_or_else(|| {
+		syn::Error::new_spanned(
+			ty,
+			"only `Option<&AccountView>`, `Option<&mut AccountView>`, and `Option` capability \
+			 handle fields are supported",
+		)
+	})
 }
 
 #[cfg(test)]
@@ -239,6 +265,7 @@ mod tests {
 	fn rejects_invalid_optional_account_fields() {
 		for ty in [
 			"Option",
+			"Option<'a>",
 			"Option<u64>",
 			"Option<&u64>",
 			"Option<&mut u64>",
@@ -319,5 +346,60 @@ mod tests {
 		assert!(message.contains("unknown account validation rule"));
 		assert!(message.contains("`signer`"));
 		assert!(message.contains("`distinct_from`"));
+	}
+
+	#[test]
+	fn extracts_capability_handles_optional_handles_and_remaining_handles() {
+		let source = r#"
+			#[derive(Accounts, Debug)]
+			pub struct HandleAccounts<'a> {
+				pub payer: WritableSignerAccount<'a>,
+				pub authority: pina::SignerAccount<'a>,
+				pub state: WritableAccount<'a>,
+				pub config: ReadonlyAccount<'a>,
+				pub opt_ws: Option<WritableSignerAccount<'a>>,
+				pub opt_s: Option<SignerAccount<'a>>,
+				pub opt_w: Option<WritableAccount<'a>>,
+				pub opt_r: Option<ReadonlyAccount<'a>>,
+				#[pina(remaining)]
+				pub extra: WritableAccounts<'a>,
+			}
+		"#;
+		let file = syn::parse_file(source).expect("valid Rust");
+		let structs = extract_accounts_structs(&file).expect("extract handle structs");
+		assert_eq!(structs.len(), 1);
+		let fields = &structs[0].fields;
+		assert_eq!(fields.len(), 9);
+
+		// payer: WritableSignerAccount
+		assert!(fields[0].is_mutable && fields[0].is_signer && !fields[0].is_optional);
+		// authority: SignerAccount
+		assert!(!fields[1].is_mutable && fields[1].is_signer && !fields[1].is_optional);
+		// state: WritableAccount
+		assert!(fields[2].is_mutable && !fields[2].is_signer && !fields[2].is_optional);
+		// config: ReadonlyAccount
+		assert!(!fields[3].is_mutable && !fields[3].is_signer && !fields[3].is_optional);
+		// opt_ws: Option<WritableSignerAccount>
+		assert!(fields[4].is_mutable && fields[4].is_signer && fields[4].is_optional);
+		// opt_s: Option<SignerAccount>
+		assert!(!fields[5].is_mutable && fields[5].is_signer && fields[5].is_optional);
+		// opt_w: Option<WritableAccount>
+		assert!(fields[6].is_mutable && !fields[6].is_signer && fields[6].is_optional);
+		// opt_r: Option<ReadonlyAccount>
+		assert!(!fields[7].is_mutable && !fields[7].is_signer && fields[7].is_optional);
+		// extra: WritableAccounts (remaining)
+		assert!(fields[8].is_mutable && !fields[8].is_signer && !fields[8].is_optional);
+
+		let ro_rem_source = r#"
+			#[derive(Accounts)]
+			pub struct ReadonlyRem<'a> {
+				#[pina(remaining)]
+				pub extra: ReadonlyAccounts<'a>,
+			}
+		"#;
+		let ro_file = syn::parse_file(ro_rem_source).expect("valid Rust");
+		let ro_structs = extract_accounts_structs(&ro_file).expect("extract ro remaining");
+		assert!(!ro_structs[0].fields[0].is_mutable);
+		assert!(!ro_structs[0].fields[0].is_signer);
 	}
 }

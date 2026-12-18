@@ -49,6 +49,7 @@ mod ed25519_sbf;
 mod entry;
 mod error;
 mod event;
+mod handles;
 mod impls;
 pub mod introspection;
 mod migration;
@@ -235,6 +236,9 @@ pub use crate::cpi::*;
 pub use crate::error::*;
 /// On-chain event emission to the transaction log.
 pub use crate::event::*;
+/// Zero-cost, `!Copy` account capability handles for compile-time privilege
+/// enforcement.
+pub use crate::handles::*;
 /// Version envelopes and generated account-migration runtime contracts.
 pub use crate::migration::*;
 /// PDA (Program Derived Address) derivation and verification functions.

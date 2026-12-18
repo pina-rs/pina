@@ -4,9 +4,7 @@ use darling::FromDeriveInput;
 use darling::ast::Style;
 use quote::quote;
 use syn::DeriveInput;
-#[cfg(feature = "validation")]
 use syn::Expr;
-#[cfg(feature = "validation")]
 use syn::Ident;
 use syn::Type;
 
@@ -143,7 +141,8 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 				.to_compile_error();
 			}
 
-			let is_mut = is_mut_reference(&field.ty);
+			let remaining_kind = classify_remaining_field(&field.ty);
+			let is_mut = remaining_kind.is_mutable();
 			if field.distinct.is_some() && !is_mut {
 				return syn::Error::new_spanned(
 					&field.ident,
@@ -151,11 +150,21 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 				)
 				.to_compile_error();
 			}
+			let is_distinct = is_mut && field.distinct.unwrap_or(true);
+			if is_mut && !is_distinct && !has_meaningful_distinct_explanation(&field.attrs) {
+				return syn::Error::new_spanned(
+					&field.ident,
+					"`distinct = false` permits duplicate writable accounts and requires a field \
+					 doc comment of at least 5 words explaining the invariant that makes duplicate \
+					 addresses safe",
+				)
+				.to_compile_error();
+			}
 
 			remaining_field = field
 				.ident
 				.as_ref()
-				.map(|ident| (ident, is_mut, is_mut && field.distinct.unwrap_or(true)));
+				.map(|ident| (ident, remaining_kind, is_distinct));
 			continue;
 		}
 
@@ -186,6 +195,24 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			AccountFieldKind::OptionalImmutable => {
 				quote! { let #ident = cursor.next_opt()?; }
 			}
+			AccountFieldKind::ReadonlyHandle => quote! { let #ident = cursor.next_readonly()?; },
+			AccountFieldKind::WritableHandle => quote! { let #ident = cursor.next_writable()?; },
+			AccountFieldKind::SignerHandle => quote! { let #ident = cursor.next_signer()?; },
+			AccountFieldKind::WritableSignerHandle => {
+				quote! { let #ident = cursor.next_writable_signer()?; }
+			}
+			AccountFieldKind::OptionalReadonlyHandle => {
+				quote! { let #ident = cursor.next_readonly_opt()?; }
+			}
+			AccountFieldKind::OptionalWritableHandle => {
+				quote! { let #ident = cursor.next_writable_opt()?; }
+			}
+			AccountFieldKind::OptionalSignerHandle => {
+				quote! { let #ident = cursor.next_signer_opt()?; }
+			}
+			AccountFieldKind::OptionalWritableSignerHandle => {
+				quote! { let #ident = cursor.next_writable_signer_opt()?; }
+			}
 			AccountFieldKind::Nested => {
 				let ty = &field.ty;
 				quote! { let #ident = <#ty as #crate_path::ParseAccounts>::__parse_accounts_inlined(cursor)?; }
@@ -196,10 +223,13 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 	let mut imm_run = 0_usize;
 	for (index, (field, kind)) in field_kinds.iter().enumerate() {
 		match kind {
-			AccountFieldKind::Immutable => {
+			AccountFieldKind::Immutable | AccountFieldKind::ReadonlyHandle => {
 				imm_run += 1;
 			}
-			AccountFieldKind::Mutable => {
+			AccountFieldKind::Mutable
+			| AccountFieldKind::WritableHandle
+			| AccountFieldKind::SignerHandle
+			| AccountFieldKind::WritableSignerHandle => {
 				let run_len = imm_run + 1;
 				let is_last = index + 1 == field_kinds.len();
 				if run_len >= 3 || (run_len == 2 && is_last) {
@@ -211,6 +241,10 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			}
 			AccountFieldKind::OptionalImmutable
 			| AccountFieldKind::OptionalMutable
+			| AccountFieldKind::OptionalReadonlyHandle
+			| AccountFieldKind::OptionalWritableHandle
+			| AccountFieldKind::OptionalSignerHandle
+			| AccountFieldKind::OptionalWritableSignerHandle
 			| AccountFieldKind::Nested => {
 				imm_run = 0;
 			}
@@ -224,41 +258,31 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 	// every later binding shift by one: the parser still runs each field's
 	// property validations, but against the wrong accounts. Trailing optionals
 	// and a trailing `remaining` slice are the supported shapes.
-	for (index, (field, kind)) in field_kinds.iter().enumerate() {
-		let optional = matches!(
-			kind,
-			AccountFieldKind::OptionalImmutable | AccountFieldKind::OptionalMutable
-		);
-		if !optional {
-			continue;
-		}
-		for (later_field, later_kind) in &field_kinds[index + 1..] {
-			if matches!(
-				later_kind,
-				AccountFieldKind::Immutable | AccountFieldKind::Mutable | AccountFieldKind::Nested
-			) {
-				return syn::Error::new_spanned(
+	let mut first_optional: Option<&Ident> = None;
+	for (field, kind) in &field_kinds {
+		if kind.is_optional() {
+			first_optional.get_or_insert_with(|| {
+				field
+					.ident
+					.as_ref()
+					.expect("internal error: `Accounts` field without an ident")
+			});
+		} else if let Some(opt_ident) = first_optional {
+			return syn::Error::new_spanned(
+				opt_ident,
+				format!(
+					"optional account `{}` cannot be followed by positional account `{}`: an \
+					 absent optional consumes its program-address filler slot, so dropping the \
+					 filler shifts every later binding by one slot and each validation runs \
+					 against the wrong account; move the optional fields to the end",
+					opt_ident,
 					field
 						.ident
 						.as_ref()
 						.expect("internal error: `Accounts` field without an ident"),
-					format!(
-						"optional account `{}` cannot be followed by positional account `{}`: an \
-						 absent optional consumes its program-address filler slot, so dropping \
-						 the filler shifts every later binding by one slot and each validation \
-						 runs against the wrong account; move the optional fields to the end",
-						field
-							.ident
-							.as_ref()
-							.expect("internal error: `Accounts` field without an ident"),
-						later_field
-							.ident
-							.as_ref()
-							.expect("internal error: `Accounts` field without an ident"),
-					),
-				)
-				.to_compile_error();
-			}
+				),
+			)
+			.to_compile_error();
 		}
 	}
 	#[cfg(feature = "validation")]
@@ -291,13 +315,24 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 	let validate_accounts = quote! {};
 
 	let finish_exact_const = remaining_field.is_none();
-	let remaining_binding = remaining_field.map(|(field, is_mut, is_distinct)| {
-		if is_mut && is_distinct {
-			quote! { let #field = cursor.remaining_mut_distinct()?; }
-		} else if is_mut {
-			quote! { let #field = cursor.remaining_mut()?; }
-		} else {
-			quote! { let #field = cursor.take_remaining(); }
+	let remaining_binding = remaining_field.map(|(field, kind, is_distinct)| {
+		match kind {
+			RemainingFieldKind::RawImmutable => quote! { let #field = cursor.take_remaining(); },
+			RemainingFieldKind::RawMutable if is_distinct => {
+				quote! { let #field = cursor.remaining_mut_distinct()?; }
+			}
+			RemainingFieldKind::RawMutable => {
+				quote! { let #field = cursor.__remaining_mut_unchecked()?; }
+			}
+			RemainingFieldKind::ReadonlyHandle => {
+				quote! { let #field = cursor.take_remaining_readonly(); }
+			}
+			RemainingFieldKind::WritableHandle if is_distinct => {
+				quote! { let #field = cursor.remaining_writable_distinct()?; }
+			}
+			RemainingFieldKind::WritableHandle => {
+				quote! { let #field = cursor.__remaining_writable_unchecked()?; }
+			}
 		}
 	});
 	let remaining_field_ident = remaining_field.map(|(field, ..)| quote!(#field,));
@@ -349,12 +384,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 		let minimum = {
 			let required = field_kinds
 				.iter()
-				.filter(|(_, kind)| {
-					matches!(
-						kind,
-						AccountFieldKind::Immutable | AccountFieldKind::Mutable
-					)
-				})
+				.filter(|(_, kind)| kind.is_required_positional())
 				.count();
 			let required = proc_macro2::Literal::usize_suffixed(required);
 			let nested_minimums = field_kinds
@@ -384,104 +414,78 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 					}
 				});
 
-				match kind {
-					AccountFieldKind::Immutable => {
-						quote! {
-							if offset >= 256 {
-								static_layout = false;
+				if *kind == AccountFieldKind::Nested {
+					let ty = &field.ty;
+					quote! {
+						{
+							let nested_layout = <#ty as #crate_path::ParseAccounts #ty_generics>::ALIAS_LAYOUT;
+							let nested_min = <#ty as #crate_path::ParseAccounts #ty_generics>::ACCOUNT_MINIMUM;
+							let nested_limit = <#ty as #crate_path::ParseAccounts #ty_generics>::ACCOUNT_LIMIT;
+							let nested_fixed = nested_min == nested_limit && nested_limit < 256;
+							if #crate_path::__mask256_any(nested_layout.unique_mask) {
+								any_unique = true;
 							}
-							#mark_unique
-							offset += 1;
-						}
-					}
-					AccountFieldKind::Mutable => {
-						quote! {
-							if offset >= 256 {
-								static_layout = false;
-							}
-							mut_mask = #crate_path::__mask256_with_bit(mut_mask, offset);
-							#mark_unique
-							offset += 1;
-						}
-					}
-					AccountFieldKind::OptionalImmutable => {
-						quote! {
-							if offset >= 256 {
-								static_layout = false;
-							}
-							optional_mask = #crate_path::__mask256_with_bit(optional_mask, offset);
-							#mark_unique
-							offset += 1;
-						}
-					}
-					AccountFieldKind::OptionalMutable => {
-						quote! {
-							if offset >= 256 {
-								static_layout = false;
-							}
-							mut_mask = #crate_path::__mask256_with_bit(mut_mask, offset);
-							optional_mask = #crate_path::__mask256_with_bit(optional_mask, offset);
-							#mark_unique
-							offset += 1;
-						}
-					}
-					AccountFieldKind::Nested => {
-						let ty = &field.ty;
-						quote! {
-							{
-								let nested_layout = <#ty as #crate_path::ParseAccounts #ty_generics>::ALIAS_LAYOUT;
-								let nested_min = <#ty as #crate_path::ParseAccounts #ty_generics>::ACCOUNT_MINIMUM;
-								let nested_limit = <#ty as #crate_path::ParseAccounts #ty_generics>::ACCOUNT_LIMIT;
-								let nested_fixed = nested_min == nested_limit && nested_limit < 256;
-								if #crate_path::__mask256_any(nested_layout.unique_mask) {
-									any_unique = true;
+							if static_layout && nested_layout.static_layout && (nested_fixed || #is_last) {
+								mut_mask = #crate_path::__mask256_or_shifted(
+									mut_mask,
+									nested_layout.mut_mask,
+									offset,
+								);
+								optional_mask = #crate_path::__mask256_or_shifted(
+									optional_mask,
+									nested_layout.optional_mask,
+									offset,
+								);
+								unique_mask = #crate_path::__mask256_or_shifted(
+									unique_mask,
+									nested_layout.unique_mask,
+									offset,
+								);
+								if nested_layout.remaining_mut_start != usize::MAX {
+									remaining_mut_start = offset + nested_layout.remaining_mut_start;
+									remaining_mut_distinct = nested_layout.remaining_mut_distinct;
 								}
-								if static_layout && nested_layout.static_layout && (nested_fixed || #is_last) {
-									mut_mask = #crate_path::__mask256_or_shifted(
-										mut_mask,
-										nested_layout.mut_mask,
-										offset,
-									);
-									optional_mask = #crate_path::__mask256_or_shifted(
-										optional_mask,
-										nested_layout.optional_mask,
-										offset,
-									);
-									unique_mask = #crate_path::__mask256_or_shifted(
-										unique_mask,
-										nested_layout.unique_mask,
-										offset,
-									);
-									if nested_layout.remaining_mut_start != usize::MAX {
-										remaining_mut_start = offset + nested_layout.remaining_mut_start;
-										remaining_mut_distinct = nested_layout.remaining_mut_distinct;
-									}
-									if nested_fixed {
-										offset += nested_limit;
-										if offset > 256 {
-											static_layout = false;
-										}
-									} else if nested_limit != <#ty as #crate_path::ParseAccounts #ty_generics>::UNBOUNDED {
-										if offset.saturating_add(nested_limit) > 256 {
-											static_layout = false;
-										}
-									} else if offset
-										.saturating_add(<#ty as #crate_path::ParseAccounts #ty_generics>::ACCOUNT_BOUND)
-										> 256
-									{
+								if nested_fixed {
+									offset += nested_limit;
+									if offset > 256 {
 										static_layout = false;
 									}
-								} else {
+								} else if nested_limit != <#ty as #crate_path::ParseAccounts #ty_generics>::UNBOUNDED {
+									if offset.saturating_add(nested_limit) > 256 {
+										static_layout = false;
+									}
+								} else if offset
+									.saturating_add(<#ty as #crate_path::ParseAccounts #ty_generics>::ACCOUNT_BOUND)
+									> 256
+								{
 									static_layout = false;
 								}
+							} else {
+								static_layout = false;
 							}
 						}
+					}
+				} else {
+					let mark_mut = kind.is_mutable().then(|| {
+						quote! { mut_mask = #crate_path::__mask256_with_bit(mut_mask, offset); }
+					});
+					let mark_opt = kind.is_optional().then(|| {
+						quote! { optional_mask = #crate_path::__mask256_with_bit(optional_mask, offset); }
+					});
+					quote! {
+						if offset >= 256 {
+							static_layout = false;
+						}
+						#mark_mut
+						#mark_opt
+						#mark_unique
+						offset += 1;
 					}
 				}
 			});
 
-		let remaining_alias_step = remaining_field.and_then(|(_, is_mut, is_distinct)| {
-			is_mut.then(|| {
+		let remaining_alias_step = remaining_field.and_then(|(_, kind, is_distinct)| {
+			kind.is_mutable().then(|| {
 				quote! {
 					if static_layout {
 						remaining_mut_start = offset;
@@ -852,16 +856,23 @@ fn validate_account_groups(
 		seen.record(group, field)?;
 	}
 
-	if seen.writable
-		&& matches!(
-			kind,
-			AccountFieldKind::Mutable | AccountFieldKind::OptionalMutable
-		) {
+	if seen.writable && kind.is_mutable() {
 		return Err(syn::Error::new_spanned(
 			field,
 			format!(
 				"`writable` validation on `{field}` is redundant because its mutable AccountView \
 				 type already requires writability; remove `writable` and keep the mutable field \
+				 type"
+			),
+		));
+	}
+
+	if seen.signer && kind.is_signer() {
+		return Err(syn::Error::new_spanned(
+			field,
+			format!(
+				"`signer` validation on `{field}` is redundant because its signer capability \
+				 handle already requires a signature; remove `signer` and keep the signer field \
 				 type"
 			),
 		));
@@ -1040,9 +1051,30 @@ fn for_account(
 				}
 			}
 		}
+		AccountFieldKind::ReadonlyHandle
+		| AccountFieldKind::WritableHandle
+		| AccountFieldKind::SignerHandle
+		| AccountFieldKind::WritableSignerHandle => {
+			quote! {
+				{
+					let __pina_account = self.#field.as_unchecked_account_view();
+					#check
+				}
+			}
+		}
 		AccountFieldKind::OptionalImmutable | AccountFieldKind::OptionalMutable => {
 			quote! {
 				if let Some(__pina_account) = self.#field.as_deref() {
+					#check
+				}
+			}
+		}
+		AccountFieldKind::OptionalReadonlyHandle
+		| AccountFieldKind::OptionalWritableHandle
+		| AccountFieldKind::OptionalSignerHandle
+		| AccountFieldKind::OptionalWritableSignerHandle => {
+			quote! {
+				if let Some(__pina_account) = self.#field.as_ref().map(|__pina_handle| __pina_handle.as_unchecked_account_view()) {
 					#check
 				}
 			}
@@ -1057,11 +1089,47 @@ fn optional_account(field: &Ident, kind: AccountFieldKind) -> proc_macro2::Token
 		AccountFieldKind::Immutable | AccountFieldKind::Mutable => {
 			quote!(Some(&*self.#field))
 		}
+		AccountFieldKind::ReadonlyHandle
+		| AccountFieldKind::WritableHandle
+		| AccountFieldKind::SignerHandle
+		| AccountFieldKind::WritableSignerHandle => {
+			quote!(Some(self.#field.as_unchecked_account_view()))
+		}
 		AccountFieldKind::OptionalImmutable | AccountFieldKind::OptionalMutable => {
 			quote!(self.#field.as_deref())
 		}
+		AccountFieldKind::OptionalReadonlyHandle
+		| AccountFieldKind::OptionalWritableHandle
+		| AccountFieldKind::OptionalSignerHandle
+		| AccountFieldKind::OptionalWritableSignerHandle => {
+			quote!(self.#field.as_ref().map(|__pina_handle| __pina_handle.as_unchecked_account_view()))
+		}
 		AccountFieldKind::Nested => quote!(None),
 	}
+}
+
+const MIN_DISTINCT_EXPLANATION_WORDS: usize = 5;
+
+fn has_meaningful_distinct_explanation(attrs: &[syn::Attribute]) -> bool {
+	let word_count = attrs
+		.iter()
+		.filter(|attr| attr.path().is_ident("doc"))
+		.filter_map(|attr| {
+			if let syn::Meta::NameValue(nv) = &attr.meta
+				&& let Expr::Lit(syn::ExprLit {
+					lit: syn::Lit::Str(s),
+					..
+				}) = &nv.value
+			{
+				Some(s.value())
+			} else {
+				None
+			}
+		})
+		.map(|doc| doc.split_whitespace().count())
+		.sum::<usize>();
+
+	word_count >= MIN_DISTINCT_EXPLANATION_WORDS
 }
 
 fn is_reference(ty: &Type) -> bool {
@@ -1072,16 +1140,45 @@ fn is_mut_reference(ty: &Type) -> bool {
 	matches!(ty, Type::Reference(reference) if reference.mutability.is_some())
 }
 
-fn is_account_view(ty: &Type) -> bool {
+fn last_type_ident(ty: &Type) -> Option<&Ident> {
 	let Type::Path(type_path) = ty else {
-		return false;
+		return None;
 	};
 
-	type_path
-		.path
-		.segments
-		.last()
-		.is_some_and(|segment| segment.ident == "AccountView")
+	type_path.path.segments.last().map(|segment| &segment.ident)
+}
+
+fn is_account_view(ty: &Type) -> bool {
+	last_type_ident(ty).is_some_and(|ident| ident == "AccountView")
+}
+
+/// How `#[derive(Accounts)]` parses a `#[pina(remaining)]` trailing field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemainingFieldKind {
+	RawImmutable,
+	RawMutable,
+	ReadonlyHandle,
+	WritableHandle,
+}
+
+impl RemainingFieldKind {
+	const fn is_mutable(self) -> bool {
+		matches!(self, Self::RawMutable | Self::WritableHandle)
+	}
+}
+
+fn classify_remaining_field(ty: &Type) -> RemainingFieldKind {
+	if is_mut_reference(ty) {
+		return RemainingFieldKind::RawMutable;
+	}
+	if last_type_ident(ty).is_some_and(|ident| ident == "WritableAccounts") {
+		return RemainingFieldKind::WritableHandle;
+	}
+	if last_type_ident(ty).is_some_and(|ident| ident == "ReadonlyAccounts") {
+		return RemainingFieldKind::ReadonlyHandle;
+	}
+
+	RemainingFieldKind::RawImmutable
 }
 
 /// How `#[derive(Accounts)]` parses a single named field.
@@ -1095,14 +1192,87 @@ enum AccountFieldKind {
 	OptionalImmutable,
 	/// `Option<&mut AccountView>` — optional writable slot.
 	OptionalMutable,
+	/// `ReadonlyAccount<'a>` — required read-only capability handle.
+	ReadonlyHandle,
+	/// `WritableAccount<'a>` — required writable capability handle.
+	WritableHandle,
+	/// `SignerAccount<'a>` — required signer capability handle.
+	SignerHandle,
+	/// `WritableSignerAccount<'a>` — required writable signer capability handle.
+	WritableSignerHandle,
+	/// `Option<ReadonlyAccount<'a>>` — optional read-only handle.
+	OptionalReadonlyHandle,
+	/// `Option<WritableAccount<'a>>` — optional writable handle.
+	OptionalWritableHandle,
+	/// `Option<SignerAccount<'a>>` — optional signer handle.
+	OptionalSignerHandle,
+	/// `Option<WritableSignerAccount<'a>>` — optional writable signer handle.
+	OptionalWritableSignerHandle,
 	/// Any other type — delegated to its own `ParseAccounts` impl.
 	Nested,
+}
+
+impl AccountFieldKind {
+	const fn is_mutable(self) -> bool {
+		matches!(
+			self,
+			Self::Mutable
+				| Self::OptionalMutable
+				| Self::WritableHandle
+				| Self::WritableSignerHandle
+				| Self::OptionalWritableHandle
+				| Self::OptionalWritableSignerHandle
+		)
+	}
+
+	const fn is_optional(self) -> bool {
+		matches!(
+			self,
+			Self::OptionalImmutable
+				| Self::OptionalMutable
+				| Self::OptionalReadonlyHandle
+				| Self::OptionalWritableHandle
+				| Self::OptionalSignerHandle
+				| Self::OptionalWritableSignerHandle
+		)
+	}
+
+	#[cfg(feature = "validation")]
+	const fn is_signer(self) -> bool {
+		matches!(
+			self,
+			Self::SignerHandle
+				| Self::WritableSignerHandle
+				| Self::OptionalSignerHandle
+				| Self::OptionalWritableSignerHandle
+		)
+	}
+
+	const fn is_required_positional(self) -> bool {
+		!self.is_optional() && !matches!(self, Self::Nested)
+	}
+}
+
+fn handle_field_kind(ty: &Type) -> Option<AccountFieldKind> {
+	let ident = last_type_ident(ty)?;
+	if ident == "ReadonlyAccount" {
+		Some(AccountFieldKind::ReadonlyHandle)
+	} else if ident == "WritableAccount" {
+		Some(AccountFieldKind::WritableHandle)
+	} else if ident == "SignerAccount" {
+		Some(AccountFieldKind::SignerHandle)
+	} else if ident == "WritableSignerAccount" {
+		Some(AccountFieldKind::WritableSignerHandle)
+	} else {
+		None
+	}
 }
 
 /// Classify an `Accounts` field type for code generation.
 ///
 /// Returns an error for `Option<T>` wrappers whose inner type is not an
-/// account reference, since those cannot be mapped onto fixed account slots.
+/// account reference or capability handle, since those cannot be mapped onto
+/// fixed account slots.
 fn account_field_kind(ty: &Type) -> Result<AccountFieldKind, syn::Error> {
 	if let Some(kind) = option_inner_kind(ty)? {
 		return Ok(kind);
@@ -1116,10 +1286,14 @@ fn account_field_kind(ty: &Type) -> Result<AccountFieldKind, syn::Error> {
 		return Ok(AccountFieldKind::Immutable);
 	}
 
+	if let Some(kind) = handle_field_kind(ty) {
+		return Ok(kind);
+	}
+
 	Ok(AccountFieldKind::Nested)
 }
 
-/// Detect `Option<...>` wrappers and classify their inner reference.
+/// Detect `Option<...>` wrappers and classify their inner account type.
 ///
 /// Returns `Ok(None)` when the type is not an `Option` at all and `Err`
 /// when the wrapped type cannot be used as a fixed account slot.
@@ -1160,11 +1334,29 @@ fn option_inner_kind(ty: &Type) -> Result<Option<AccountFieldKind>, syn::Error> 
 		Type::Reference(reference) if is_account_view(&reference.elem) => {
 			Ok(Some(AccountFieldKind::OptionalImmutable))
 		}
-		_ => {
-			Err(syn::Error::new_spanned(
-				ty,
-				"only `Option<&AccountView>` and `Option<&mut AccountView>` fields are supported",
-			))
+		other => {
+			match handle_field_kind(other) {
+				Some(AccountFieldKind::ReadonlyHandle) => {
+					Ok(Some(AccountFieldKind::OptionalReadonlyHandle))
+				}
+				Some(AccountFieldKind::WritableHandle) => {
+					Ok(Some(AccountFieldKind::OptionalWritableHandle))
+				}
+				Some(AccountFieldKind::SignerHandle) => {
+					Ok(Some(AccountFieldKind::OptionalSignerHandle))
+				}
+				Some(AccountFieldKind::WritableSignerHandle) => {
+					Ok(Some(AccountFieldKind::OptionalWritableSignerHandle))
+				}
+				_ => {
+					Err(syn::Error::new_spanned(
+						ty,
+						"only `Option<&AccountView>`, `Option<&mut AccountView>`, and `Option` capability \
+				 handle fields (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, \
+				 `WritableSignerAccount`) are supported",
+					))
+				}
+			}
 		}
 	}
 }
@@ -1435,5 +1627,220 @@ mod tests {
 			expanded.contains("cold_path"),
 			"expected cold_path in {expanded}"
 		);
+	}
+
+	#[test]
+	fn capability_handle_fields_and_distinct_rationale_expand_and_reject_invalid_cases() {
+		let expanded = expand(quote! {
+			#[derive(Accounts)]
+			struct AllHandles<'a> {
+				payer: WritableSignerAccount<'a>,
+				authority: SignerAccount<'a>,
+				state: WritableAccount<'a>,
+				config: ReadonlyAccount<'a>,
+				opt_ws: Option<WritableSignerAccount<'a>>,
+				opt_s: Option<SignerAccount<'a>>,
+				opt_w: Option<WritableAccount<'a>>,
+				opt_r: Option<ReadonlyAccount<'a>>,
+				#[pina(remaining)]
+				extra: ReadonlyAccounts<'a>,
+			}
+		})
+		.to_string();
+		assert!(expanded.contains("next_writable_signer"));
+		assert!(expanded.contains("next_signer"));
+		assert!(expanded.contains("next_writable"));
+		assert!(expanded.contains("next_readonly"));
+		assert!(expanded.contains("next_writable_signer_opt"));
+		assert!(expanded.contains("next_signer_opt"));
+		assert!(expanded.contains("next_writable_opt"));
+		assert!(expanded.contains("next_readonly_opt"));
+		assert!(expanded.contains("take_remaining_readonly"));
+
+		let distinct_writable = expand(quote! {
+			#[derive(Accounts)]
+			struct DistinctWritable<'a> {
+				#[pina(remaining)]
+				extra: WritableAccounts<'a>,
+			}
+		})
+		.to_string();
+		assert!(distinct_writable.contains("remaining_writable_distinct"));
+
+		let dup_writable_ok = expand(quote! {
+			#[derive(Accounts)]
+			struct DupWritableOk<'a> {
+				/// Duplicate writable entries intentionally aggregate repeated rewards.
+				#[pina(remaining, distinct = false)]
+				extra: WritableAccounts<'a>,
+			}
+		})
+		.to_string();
+		assert!(dup_writable_ok.contains("__remaining_writable_unchecked"));
+
+		let dup_missing_doc = expand(quote! {
+			#[derive(Accounts)]
+			struct DupMissingDoc<'a> {
+				#[pina(remaining, distinct = false)]
+				extra: &'a mut [AccountView],
+			}
+		})
+		.to_string();
+		assert!(dup_missing_doc.contains("at least 5 words"));
+
+		let dup_short_doc = expand(quote! {
+			#[derive(Accounts)]
+			struct DupShortDoc<'a> {
+				/// Only four short words.
+				#[pina(remaining, distinct = false)]
+				extra: WritableAccounts<'a>,
+			}
+		})
+		.to_string();
+		assert!(dup_short_doc.contains("at least 5 words"));
+
+		let dup_non_str_doc = expand(quote! {
+			#[derive(Accounts)]
+			struct DupNonStrDoc<'a> {
+				#[doc(hidden)]
+				#[pina(remaining, distinct = false)]
+				extra: &'a mut [AccountView],
+			}
+		})
+		.to_string();
+		assert!(dup_non_str_doc.contains("at least 5 words"));
+
+		let bad_opt = expand(quote! {
+			#[derive(Accounts)]
+			struct BadOpt<'a> {
+				weird: Option<u64>,
+			}
+		})
+		.to_string();
+		assert!(bad_opt.contains("ReadonlyAccount"));
+
+		let imm_remaining_distinct = expand(quote! {
+			#[derive(Accounts)]
+			struct BadImmRemaining<'a> {
+				#[pina(remaining, distinct)]
+				extra: ReadonlyAccounts<'a>,
+			}
+		})
+		.to_string();
+		assert!(imm_remaining_distinct.contains("only valid for mutable remaining"));
+
+		// Raw mutable remaining distinct vs documented distinct = false.
+		let raw_mut_distinct = expand(quote! {
+			#[derive(Accounts)]
+			struct RawMutDistinct<'a> {
+				#[pina(remaining)]
+				extra: &'a mut [AccountView],
+			}
+		})
+		.to_string();
+		assert!(raw_mut_distinct.contains("cursor . remaining_mut_distinct ()"));
+		assert!(!raw_mut_distinct.contains("cursor . __remaining_mut_unchecked ()"));
+
+		let raw_mut_dup = expand(quote! {
+			#[derive(Accounts)]
+			struct RawMutDup<'a> {
+				/// Duplicate raw accounts represent repeated distribution slots.
+				#[pina(remaining, distinct = false)]
+				extra: &'a mut [AccountView],
+			}
+		})
+		.to_string();
+		assert!(raw_mut_dup.contains("cursor . __remaining_mut_unchecked ()"));
+		assert!(!raw_mut_dup.contains("cursor . remaining_mut_distinct ()"));
+
+		// ACCOUNT_MINIMUM counts only required positional fields (not nested or optional).
+		let mixed_min = expand(quote! {
+			#[derive(Accounts)]
+			struct MixedMin<'a> {
+				a: ReadonlyAccount<'a>,
+				nested: InnerAccounts<'a>,
+				b: WritableAccount<'a>,
+				opt: Option<ReadonlyAccount<'a>>,
+			}
+		})
+		.to_string();
+		assert!(
+			mixed_min.contains("const ACCOUNT_MINIMUM : usize = 2usize . saturating_add"),
+			"expected ACCOUNT_MINIMUM = 2usize + nested: {mixed_min}"
+		);
+
+		// Optional followed by positional must fail.
+		let opt_before_pos = expand(quote! {
+			#[derive(Accounts)]
+			struct OptBeforePos<'a> {
+				opt: Option<ReadonlyAccount<'a>>,
+				later: WritableAccount<'a>,
+			}
+		})
+		.to_string();
+		assert!(opt_before_pos.contains("cannot be followed by positional"));
+	}
+
+	#[cfg(feature = "validation")]
+	#[test]
+	fn capability_handle_validation_rejects_redundant_rules_and_supports_distinct_from() {
+		let redundant_writable = expand(quote! {
+			#[derive(Accounts)]
+			struct RedundantWritable<'a> {
+				#[pina(validate(writable))]
+				state: WritableAccount<'a>,
+			}
+		})
+		.to_string();
+		assert!(redundant_writable.contains("redundant"));
+
+		let redundant_signer = expand(quote! {
+			#[derive(Accounts)]
+			struct RedundantSigner<'a> {
+				#[pina(validate(signer))]
+				authority: SignerAccount<'a>,
+			}
+		})
+		.to_string();
+		assert!(redundant_signer.contains("redundant"));
+
+		let redundant_opt_signer = expand(quote! {
+			#[derive(Accounts)]
+			struct RedundantOptSigner<'a> {
+				#[pina(validate(signer))]
+				authority: Option<WritableSignerAccount<'a>>,
+			}
+		})
+		.to_string();
+		assert!(redundant_opt_signer.contains("redundant"));
+
+		// Non-redundant writable/signer/owner validations on ReadonlyAccount & handles emit checks.
+		let valid_non_redundant = expand(quote! {
+			#[derive(Accounts)]
+			struct ValidNonRedundant<'a> {
+				#[pina(validate(signer, writable, owner = ID))]
+				ro: ReadonlyAccount<'a>,
+				#[pina(validate(owner = ID))]
+				opt_w: Option<WritableAccount<'a>>,
+			}
+		})
+		.to_string();
+		assert!(!valid_non_redundant.contains("redundant"));
+		assert!(valid_non_redundant.contains("assert_signer"));
+		assert!(valid_non_redundant.contains("assert_writable"));
+		assert!(valid_non_redundant.contains("assert_owner"));
+		assert!(valid_non_redundant.contains("as_unchecked_account_view"));
+
+		let distinct_handles = expand(quote! {
+			#[derive(Accounts)]
+			struct DistinctHandles<'a> {
+				authority: SignerAccount<'a>,
+				#[pina(validate(distinct_from = authority))]
+				delegate: Option<WritableAccount<'a>>,
+			}
+		})
+		.to_string();
+		assert!(distinct_handles.contains("as_unchecked_account_view"));
+		assert!(distinct_handles.contains("__is_same_account"));
 	}
 }

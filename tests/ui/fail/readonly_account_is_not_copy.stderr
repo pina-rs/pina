@@ -1,0 +1,9 @@
+error[E0382]: use of moved value: `ro`
+ --> tests/ui/fail/readonly_account_is_not_copy.rs:5:15
+  |
+3 | fn copy_readonly(ro: ReadonlyAccount<'_>) -> (ReadonlyAccount<'_>, ReadonlyAccount<'_>) {
+  |                  -- move occurs because `ro` has type `pina::ReadonlyAccount<'_>`, which does not implement the `Copy` trait
+4 |     let first = ro;
+  |                 -- value moved here
+5 |     let second = ro;
+  |                  ^^ value used here after move

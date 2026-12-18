@@ -66,6 +66,11 @@ pub(crate) struct AccountArgs {
 	/// opts out and fails when the manifest already records the contract.
 	#[darling(default)]
 	pub(crate) migrations: Option<MigrationsArg>,
+	/// Mark this account schema as non-closable (for example, stateful
+	/// post-quantum leaf-counter accounts), omitting `ClosableAccount` and
+	/// implementing `NonClosableAccount` instead.
+	#[darling(default)]
+	pub(crate) non_closable: Flag,
 	/// Validate the generated account view after structural decoding.
 	pub(crate) validate: Option<ValidationHook>,
 }
@@ -666,10 +671,11 @@ pub(crate) struct AccountsInput {
 }
 
 #[derive(Debug, FromField)]
-#[darling(attributes(pina))]
+#[darling(attributes(pina), forward_attrs(doc))]
 pub(crate) struct AccountsField {
 	pub(crate) ident: Option<Ident>,
 	pub(crate) ty: Type,
+	pub(crate) attrs: Vec<syn::Attribute>,
 	#[darling(default)]
 	pub(crate) remaining: Flag,
 	#[darling(default)]

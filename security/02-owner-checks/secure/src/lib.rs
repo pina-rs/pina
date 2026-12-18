@@ -36,7 +36,10 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 
 		// SECURE: The checked upstream account-view parser verifies Token-2022
 		// ownership and layout while it creates the guard-backed view.
-		let token = self.token_account.as_token_2022_account()?;
+		let token = self
+			.token_account
+			.as_token_2022_account()?
+			.allow_any_extensions();
 		let balance = token.base.amount();
 
 		let amount = args.amount.get();

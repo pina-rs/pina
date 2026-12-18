@@ -466,7 +466,7 @@ impl<'a> pina::ParseAccounts<'a> for DuplicateMutableRemainingAccounts<'a> {
         cursor: &mut pina::AccountsCursor<'a>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let authority = cursor.next()?;
-        let extra = cursor.remaining_mut()?;
+        let extra = cursor.__remaining_mut_unchecked()?;
         Ok(Self { authority, extra })
     }
     #[inline]

@@ -181,7 +181,10 @@ impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 							self.mint_a.address(),
 							&token_program,
 						)
-						.is_ok_and(|vault| vault.amount() == 0 && vault.delegate().is_none());
+						.is_ok_and(|vault| {
+							let vault = vault.allow_any_extensions();
+							vault.amount() == 0 && vault.delegate().is_none()
+						});
 				if !tolerated {
 					return Err(rejected);
 				}
@@ -233,6 +236,7 @@ impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 		let vault_before = self
 			.vault
 			.as_token_account_for_program(&token_program)?
+			.allow_any_extensions()
 			.amount();
 
 		// Transfer tokens to vault
@@ -249,6 +253,7 @@ impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 		let vault_after = self
 			.vault
 			.as_token_account_for_program(&token_program)?
+			.allow_any_extensions()
 			.amount();
 		let received = vault_after
 			.checked_sub(vault_before)
@@ -371,6 +376,7 @@ impl<'a> ProcessAccountInfos<'a> for TakeAccounts<'a> {
 				self.mint_a.address(),
 				&token_program,
 			)?
+			.allow_any_extensions()
 			.amount();
 		// The address check lives in the `CreateIdempotent` CPI below: the
 		// associated token program derives the same seeds and rejects a mismatch
@@ -511,7 +517,10 @@ impl<'a> ProcessAccountInfos<'a> for CancelAccounts<'a> {
 		// the canonical token program enforces its transfer and close rules.
 		// Vaults with withheld transfer fees first need the permissionless
 		// Token-2022 HarvestWithheldTokensToMint instruction before closing.
-		let mint_a = self.mint_a.as_token_mint_for_program(&token_program)?;
+		let mint_a = self
+			.mint_a
+			.as_token_mint_for_program(&token_program)?
+			.allow_any_extensions();
 		let decimals_a = mint_a.decimals();
 		drop(mint_a);
 
@@ -524,6 +533,7 @@ impl<'a> ProcessAccountInfos<'a> for CancelAccounts<'a> {
 				self.mint_a.address(),
 				&token_program,
 			)?
+			.allow_any_extensions()
 			.amount();
 		// The address check lives in the `CreateIdempotent` CPI below: the
 		// associated token program derives the same seeds and rejects a mismatch
