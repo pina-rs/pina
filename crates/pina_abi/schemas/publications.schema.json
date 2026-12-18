@@ -4,9 +4,23 @@
       "additionalProperties": false,
       "description": "Recoverable record written before a deployment starts.\n\nA freezing pending record means the named versions may already be live. Pina\nfreezes them until the exact deployment is completed into a receipt and its\n`pins` are merged into [`PublicationLedger::frozen`].",
       "properties": {
+        "bufferAddress": {
+          "description": "Optional staged program buffer address for multisig/Squads upgrades\nawaiting governance execution and `pina release finalize`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cluster": {
           "description": "Cluster label used to reconcile the in-flight deployment.",
           "type": "string"
+        },
+        "environment": {
+          "description": "Optional named environment from `pina.toml` (`[environments.<name>]`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "executableSha256": {
           "description": "SHA-256 of the program executable the deployment ships.",
@@ -55,6 +69,13 @@
         "abandoned": {
           "description": "Marks a receipt created by reconciling an ambiguous deployment as\nabandoned. Freezing receipts keep their versions frozen because the\ndeployment may still have gone live.",
           "type": "boolean"
+        },
+        "environment": {
+          "description": "Optional named environment from `pina.toml` (`[environments.<name>]`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "executableSha256": {
           "description": "SHA-256 of the deployed program executable.",

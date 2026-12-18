@@ -31,10 +31,13 @@ pub use cost::StaticCuEstimate;
 use diff::SourceIntent;
 use diff::resolve_field_changes;
 pub use ledger::PublicationAttempt;
+pub use ledger::PublicationOptions;
 pub use ledger::ReconcileOutput;
 pub use ledger::begin_publication;
 pub use ledger::begin_publication_attempt;
+pub use ledger::begin_publication_attempt_with_options;
 pub use ledger::discard_unsent_publication;
+pub use ledger::finalize_pending_publication;
 use ledger::load_manifest;
 use ledger::load_publication_ledger_for_manifest;
 pub use ledger::reconcile_publication;
@@ -1284,6 +1287,8 @@ mod freezing_publication_tests {
 			freezes: true,
 			versions: BTreeMap::new(),
 			pins: BTreeMap::new(),
+			buffer_address: None,
+			environment: None,
 		});
 		assert!(has_freezing_publication(&pending_only));
 	}

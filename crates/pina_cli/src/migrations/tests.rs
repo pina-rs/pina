@@ -1455,6 +1455,7 @@ fn reconcile_preserves_publications_committed_before_it_acquires_the_lock() {
 		versions: pending.versions.clone(),
 		freezes: true,
 		abandoned: false,
+		environment: None,
 	};
 	for (contract, pins) in &pending.pins {
 		ledger.frozen.insert(contract.clone(), pins.clone());
@@ -1486,6 +1487,7 @@ fn reconcile_preserves_publications_committed_before_it_acquires_the_lock() {
 				versions: latest.versions,
 				freezes: true,
 				abandoned: true,
+				environment: None,
 			},
 		]
 	);
@@ -5732,4 +5734,166 @@ fn scan_current_contracts_distinguishes_compact_and_fixed_instructions() {
 		.find(|contract| contract.rust_name == "PostMemoIx")
 		.expect("PostMemoIx should be scanned");
 	assert_eq!(compact_ix.schema.layout, LayoutKind::Compact);
+}
+
+#[test]
+fn publication_options_support_non_freezing_devnet_and_staged_buffer_finalization() {
+	let fixture = migration_fixture();
+	create_migrations(&fixture.root).expect("create baseline");
+	let digest: [u8; 32] =
+		Sha256::digest(std::fs::read(&fixture.artifact).expect("read fixture artifact")).into();
+	let hex_sha = hex_digest(digest);
+
+	// Finalizing with no pending publication is a no-op returning Ok(None).
+	assert_eq!(
+		finalize_pending_publication(&fixture.root, fixture.program_id, &hex_sha)
+			.expect("no pending is ok"),
+		None
+	);
+
+	// 1) Non-freezing devnet publication: records receipt with environment and freezes=false
+	// without populating `frozen`, so v0 remains editable in place!
+	let devnet_opts = PublicationOptions {
+		freezes: false,
+		buffer_address: None,
+		environment: Some("devnet".to_owned()),
+	};
+	let first = begin_publication_attempt_with_options(
+		&fixture.root,
+		"devnet",
+		"https://api.devnet.solana.com",
+		fixture.program_id,
+		&fixture.artifact,
+		digest,
+		&devnet_opts,
+	)
+	.expect("begin non-freezing attempt")
+	.expect("pending attempt");
+	assert!(first.fresh);
+	assert!(!first.pending.freezes);
+	assert!(first.pending.pins.is_empty());
+	assert_eq!(first.pending.environment.as_deref(), Some("devnet"));
+
+	// Retrying with identical options is idempotent (fresh = false).
+	let retry = begin_publication_attempt_with_options(
+		&fixture.root,
+		"devnet",
+		"https://api.devnet.solana.com",
+		fixture.program_id,
+		&fixture.artifact,
+		digest,
+		&devnet_opts,
+	)
+	.expect("retry identical non-freezing attempt")
+	.expect("resumed attempt");
+	assert!(!retry.fresh);
+
+	// Differing freezes, buffer_address, or environment rejects while pending.
+	for bad_opts in [
+		PublicationOptions {
+			freezes: true,
+			..devnet_opts.clone()
+		},
+		PublicationOptions {
+			buffer_address: Some("11111111111111111111111111111111".to_owned()),
+			..devnet_opts.clone()
+		},
+		PublicationOptions {
+			environment: Some("staging".to_owned()),
+			..devnet_opts.clone()
+		},
+	] {
+		assert!(matches!(
+			begin_publication_attempt_with_options(
+				&fixture.root,
+				"devnet",
+				"https://api.devnet.solana.com",
+				fixture.program_id,
+				&fixture.artifact,
+				digest,
+				&bad_opts,
+			),
+			Err(MigrationError::PublicationPending { .. })
+		));
+	}
+
+	let devnet_receipt = record_publication(
+		&fixture.root,
+		"devnet",
+		"https://api.devnet.solana.com",
+		fixture.program_id,
+		&fixture.artifact,
+		digest,
+	)
+	.expect("record devnet receipt")
+	.expect("receipt");
+	assert!(!devnet_receipt.freezes);
+	assert_eq!(devnet_receipt.environment.as_deref(), Some("devnet"));
+
+	// Because devnet did not freeze v0, updating State edits v0 in place instead of bumping to v1.
+	write_state_source(&fixture, "value: u16");
+	let refreshed = create_migrations(&fixture.root).expect("edit unfrozen v0 in place");
+	assert!(refreshed.advanced_versions.is_empty());
+
+	// 2) Freezing mainnet staged buffer publication -> finalize_pending_publication.
+	let buffer_addr = "11111111111111111111111111111111".to_owned();
+	let mainnet_opts = PublicationOptions {
+		freezes: true,
+		buffer_address: Some(buffer_addr.clone()),
+		environment: Some("mainnet".to_owned()),
+	};
+	let staged = begin_publication_attempt_with_options(
+		&fixture.root,
+		"mainnet",
+		"https://api.mainnet-beta.solana.com",
+		fixture.program_id,
+		&fixture.artifact,
+		digest,
+		&mainnet_opts,
+	)
+	.expect("stage freezing buffer")
+	.expect("staged pending");
+	assert!(staged.fresh);
+	assert!(staged.pending.freezes);
+	assert!(!staged.pending.pins.is_empty());
+	assert_eq!(
+		staged.pending.buffer_address.as_deref(),
+		Some(buffer_addr.as_str())
+	);
+	assert_eq!(staged.pending.environment.as_deref(), Some("mainnet"));
+
+	// Mismatched program ID fails closed and preserves pending record.
+	assert!(matches!(
+		finalize_pending_publication(&fixture.root, "11111111111111111111111111111111", &hex_sha,),
+		Err(MigrationError::PublicationProgramMismatch { .. })
+	));
+	// Mismatched executable hash fails closed and preserves pending record.
+	assert!(matches!(
+		finalize_pending_publication(&fixture.root, fixture.program_id, &"0".repeat(64)),
+		Err(MigrationError::MissingPendingPublication)
+	));
+
+	// Missing manifest fails closed while pending exists.
+	let manifest_path = fixture.root.join(MANIFEST_PATH);
+	let saved_manifest = std::fs::read(&manifest_path).expect("read manifest backup");
+	std::fs::remove_file(&manifest_path).expect("remove manifest temporarily");
+	assert!(matches!(
+		finalize_pending_publication(&fixture.root, fixture.program_id, &hex_sha),
+		Err(MigrationError::InvalidHistory(_))
+	));
+	std::fs::write(&manifest_path, saved_manifest).expect("restore manifest");
+
+	// Happy path promotes pending buffer into a frozen immutable receipt.
+	let finalized = finalize_pending_publication(&fixture.root, fixture.program_id, &hex_sha)
+		.expect("finalize matching buffer")
+		.expect("finalized receipt");
+	assert!(finalized.freezes);
+	assert!(!finalized.abandoned);
+	assert_eq!(finalized.environment.as_deref(), Some("mainnet"));
+	assert_eq!(finalized.executable_sha256, hex_sha);
+
+	let ledger = load_publication_ledger(&fixture.root.join(PUBLICATIONS_PATH)).expect("ledger");
+	assert!(ledger.pending.is_none());
+	assert!(ledger.frozen.contains_key("account:1:01"));
+	assert_eq!(ledger.receipts.len(), 2);
 }

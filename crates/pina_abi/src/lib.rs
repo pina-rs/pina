@@ -2076,6 +2076,9 @@ pub struct PublicationReceipt {
 	/// deployment may still have gone live.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub abandoned: bool,
+	/// Optional named environment from `pina.toml` (`[environments.<name>]`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub environment: Option<String>,
 }
 
 /// Recoverable record written before a deployment starts.
@@ -2103,6 +2106,13 @@ pub struct PendingPublication {
 	/// Whether this deployment freezes history once live (defaults to `true`).
 	#[serde(default = "freezes_default", skip_serializing_if = "is_freezing")]
 	pub freezes: bool,
+	/// Optional staged program buffer address for multisig/Squads upgrades
+	/// awaiting governance execution and `pina release finalize`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub buffer_address: Option<String>,
+	/// Optional named environment from `pina.toml` (`[environments.<name>]`).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub environment: Option<String>,
 }
 
 /// Local record of the versions that have been deployed.
@@ -2216,6 +2226,7 @@ impl PublicationLedger {
 				&receipt.executable_sha256,
 				&receipt.versions,
 			)?;
+			validate_optional_label(&label, "environment", receipt.environment.as_deref())?;
 			if !receipt.freezes {
 				continue;
 			}
@@ -2262,6 +2273,16 @@ impl PublicationLedger {
 				&pending.rpc_url,
 				&pending.executable_sha256,
 				&pending.versions,
+			)?;
+			validate_optional_label(
+				"pending publication",
+				"bufferAddress",
+				pending.buffer_address.as_deref(),
+			)?;
+			validate_optional_label(
+				"pending publication",
+				"environment",
+				pending.environment.as_deref(),
 			)?;
 			if !pending.freezes {
 				if !pending.pins.is_empty() {
@@ -2313,6 +2334,15 @@ impl PublicationLedger {
 		}
 		Ok(())
 	}
+}
+
+fn validate_optional_label(source: &str, field: &str, value: Option<&str>) -> Result<(), String> {
+	if let Some(text) = value
+		&& (text.is_empty() || text.chars().any(char::is_control))
+	{
+		return Err(format!("{source} contains an invalid `{field}` value"));
+	}
+	Ok(())
 }
 
 fn validate_contract_key(source: &str, contract: &str) -> Result<(), String> {
@@ -3552,6 +3582,7 @@ mod tests {
 			freezes: true,
 			versions: BTreeMap::from([("account:1:00".to_owned(), published_version)]),
 			abandoned: false,
+			environment: None,
 		}
 	}
 
@@ -3633,6 +3664,8 @@ mod tests {
 				freezes: false,
 				versions: BTreeMap::from([("account:1:00".to_owned(), 1)]),
 				pins: BTreeMap::new(),
+				buffer_address: None,
+				environment: Some("devnet".to_owned()),
 			}),
 		};
 		assert_eq!(ledger.validate(), Ok(()));
@@ -3721,6 +3754,8 @@ mod tests {
 			freezes: true,
 			versions: BTreeMap::from([("account:1:00".to_owned(), 2)]),
 			pins: BTreeMap::from([("account:1:00".to_owned(), pins(3))]),
+			buffer_address: Some("Buf1111111111111111111111111111111111111111".to_owned()),
+			environment: Some("mainnet".to_owned()),
 		});
 		assert_eq!(pending.validate(), Ok(()));
 		assert!(pending.version_is_frozen("account:1:00", 2));
@@ -3899,6 +3934,8 @@ mod tests {
 				freezes: true,
 				versions: BTreeMap::from([("account:1:00".to_owned(), 0)]),
 				pins: BTreeMap::from([("account:1:00".to_owned(), pins(1))]),
+				buffer_address: None,
+				environment: None,
 			}),
 		};
 		assert!(
@@ -3906,6 +3943,18 @@ mod tests {
 				.validate()
 				.unwrap_err()
 				.contains("pending publication contains an invalid RPC URL")
+		);
+
+		let mut bad_env_receipt = receipt('a', 0);
+		bad_env_receipt.environment = Some(String::new());
+		expect(one_frozen(), bad_env_receipt, "invalid `environment` value");
+
+		let mut ctrl_env_receipt = receipt('a', 0);
+		ctrl_env_receipt.environment = Some("main\nnet".to_owned());
+		expect(
+			one_frozen(),
+			ctrl_env_receipt,
+			"invalid `environment` value",
 		);
 
 		// Pending freezing publication without matching pins or contradicting frozen pins fails.
@@ -3920,6 +3969,8 @@ mod tests {
 				freezes: true,
 				versions: BTreeMap::from([("account:1:00".to_owned(), 0)]),
 				pins: BTreeMap::new(),
+				buffer_address: None,
+				environment: None,
 			}),
 		};
 		assert!(
@@ -3927,6 +3978,24 @@ mod tests {
 				.validate()
 				.unwrap_err()
 				.contains("without `pins`")
+		);
+
+		let mut bad_buffer = missing_pins.clone();
+		bad_buffer.pending.as_mut().unwrap().buffer_address = Some(String::new());
+		assert!(
+			bad_buffer
+				.validate()
+				.unwrap_err()
+				.contains("invalid `bufferAddress` value")
+		);
+
+		let mut bad_pending_env = missing_pins;
+		bad_pending_env.pending.as_mut().unwrap().environment = Some("bad\x00env".to_owned());
+		assert!(
+			bad_pending_env
+				.validate()
+				.unwrap_err()
+				.contains("invalid `environment` value")
 		);
 
 		let mut contradicting_pins = pins(2);
@@ -3942,6 +4011,8 @@ mod tests {
 				freezes: true,
 				versions: BTreeMap::from([("account:1:00".to_owned(), 1)]),
 				pins: BTreeMap::from([("account:1:00".to_owned(), contradicting_pins)]),
+				buffer_address: None,
+				environment: None,
 			}),
 		};
 		assert!(
@@ -5412,6 +5483,8 @@ mod tests {
 			freezes: true,
 			versions: BTreeMap::from([(key.clone(), 0)]),
 			pins: BTreeMap::from([(key.clone(), vec![pin0.clone()])]),
+			buffer_address: None,
+			environment: None,
 		});
 		assert_eq!(ledger.highest_frozen_version(&key), Some(0));
 		assert!(ledger.validate().is_ok());
@@ -5446,6 +5519,7 @@ mod tests {
 			executable_sha256: "b".repeat(64),
 			freezes: true,
 			abandoned: false,
+			environment: None,
 			versions: BTreeMap::from([(key.clone(), 1)]),
 		});
 		regressed.pending = Some(PendingPublication {
@@ -5455,6 +5529,8 @@ mod tests {
 			freezes: true,
 			versions: BTreeMap::from([(key.clone(), 0)]),
 			pins: BTreeMap::from([(key.clone(), vec![pin0.clone()])]),
+			buffer_address: None,
+			environment: None,
 		});
 		assert!(regressed.validate().is_err());
 
@@ -5465,6 +5541,7 @@ mod tests {
 			executable_sha256: "d".repeat(64),
 			freezes: false,
 			abandoned: false,
+			environment: Some("devnet".to_owned()),
 			versions: BTreeMap::from([(key.clone(), 0)]),
 		});
 		let non_freezing_bytes =
@@ -5472,9 +5549,14 @@ mod tests {
 		let non_freezing_json =
 			std::str::from_utf8(&non_freezing_bytes).expect("utf8 non-freezing");
 		assert!(non_freezing_json.contains("\"freezes\": false"));
+		assert!(non_freezing_json.contains("\"environment\": \"devnet\""));
 		let decoded_non_freezing =
 			decode_publication_ledger(&non_freezing_bytes).expect("decode non-freezing");
 		assert!(!decoded_non_freezing.receipts[0].freezes);
+		assert_eq!(
+			decoded_non_freezing.receipts[0].environment.as_deref(),
+			Some("devnet")
+		);
 
 		// 2. `is_compatible_extension_of` rejects same process account count with different process hash.
 		let mut proc_pin_a = pin0.clone();
@@ -5493,6 +5575,7 @@ mod tests {
 			executable_sha256: "a".repeat(64),
 			freezes: true,
 			abandoned: false,
+			environment: None,
 			versions: BTreeMap::from([(key.clone(), 0)]),
 		});
 		same_ver.receipts.push(PublicationReceipt {
@@ -5500,6 +5583,7 @@ mod tests {
 			executable_sha256: "b".repeat(64),
 			freezes: true,
 			abandoned: false,
+			environment: None,
 			versions: BTreeMap::from([(key.clone(), 0)]),
 		});
 		same_ver.pending = Some(PendingPublication {
@@ -5509,6 +5593,8 @@ mod tests {
 			freezes: true,
 			versions: BTreeMap::from([(key.clone(), 0)]),
 			pins: BTreeMap::from([(key, vec![pin0])]),
+			buffer_address: None,
+			environment: None,
 		});
 		assert!(same_ver.validate().is_ok());
 

@@ -222,6 +222,67 @@ pub struct UpgradeProposalPlan {
 	pub accounts: Vec<UpgradeProposalAccount>,
 }
 
+pub(crate) fn build_upgrade_proposal_plan(
+	program_id: &str,
+	buffer_address: &str,
+	spill_address: &str,
+	authority_address: &str,
+) -> Option<UpgradeProposalPlan> {
+	let program = program_id.parse::<solana_address::Address>().ok()?;
+	let loader = solana_address::Address::from_str_const(BPF_LOADER_UPGRADEABLE_ID);
+	let (program_data, _) =
+		solana_address::Address::find_program_address(&[program.as_ref()], &loader);
+
+	Some(UpgradeProposalPlan {
+		program_id: BPF_LOADER_UPGRADEABLE_ID,
+		instruction_data_base64: BPF_UPGRADE_INSTRUCTION_DATA_BASE64,
+		accounts: vec![
+			UpgradeProposalAccount {
+				role: "program_data",
+				address: program_data.to_string(),
+				writable: true,
+				signer: false,
+			},
+			UpgradeProposalAccount {
+				role: "program",
+				address: program_id.to_owned(),
+				writable: true,
+				signer: false,
+			},
+			UpgradeProposalAccount {
+				role: "buffer",
+				address: buffer_address.to_owned(),
+				writable: true,
+				signer: false,
+			},
+			UpgradeProposalAccount {
+				role: "spill",
+				address: spill_address.to_owned(),
+				writable: true,
+				signer: false,
+			},
+			UpgradeProposalAccount {
+				role: "rent",
+				address: RENT_SYSVAR_ID.to_owned(),
+				writable: false,
+				signer: false,
+			},
+			UpgradeProposalAccount {
+				role: "clock",
+				address: CLOCK_SYSVAR_ID.to_owned(),
+				writable: false,
+				signer: false,
+			},
+			UpgradeProposalAccount {
+				role: "authority",
+				address: authority_address.to_owned(),
+				writable: false,
+				signer: true,
+			},
+		],
+	})
+}
+
 /// Complete, immutable deployment plan.
 #[derive(Clone, Eq, PartialEq)]
 pub struct DeploymentPlan {
@@ -592,59 +653,12 @@ impl DeploymentPlan {
 			return None;
 		}
 
-		let program = self.program_id.parse::<solana_address::Address>().ok()?;
-		let loader = solana_address::Address::from_str_const(BPF_LOADER_UPGRADEABLE_ID);
-		let (program_data, _) =
-			solana_address::Address::find_program_address(&[program.as_ref()], &loader);
-
-		Some(UpgradeProposalPlan {
-			program_id: BPF_LOADER_UPGRADEABLE_ID,
-			instruction_data_base64: BPF_UPGRADE_INSTRUCTION_DATA_BASE64,
-			accounts: vec![
-				UpgradeProposalAccount {
-					role: "program_data",
-					address: program_data.to_string(),
-					writable: true,
-					signer: false,
-				},
-				UpgradeProposalAccount {
-					role: "program",
-					address: self.program_id.clone(),
-					writable: true,
-					signer: false,
-				},
-				UpgradeProposalAccount {
-					role: "buffer",
-					address: "<BUFFER_PUBKEY>".to_owned(),
-					writable: true,
-					signer: false,
-				},
-				UpgradeProposalAccount {
-					role: "spill",
-					address: self.payer_pubkey.clone(),
-					writable: true,
-					signer: false,
-				},
-				UpgradeProposalAccount {
-					role: "rent",
-					address: RENT_SYSVAR_ID.to_owned(),
-					writable: false,
-					signer: false,
-				},
-				UpgradeProposalAccount {
-					role: "clock",
-					address: CLOCK_SYSVAR_ID.to_owned(),
-					writable: false,
-					signer: false,
-				},
-				UpgradeProposalAccount {
-					role: "authority",
-					address: self.upgrade_authority_pubkey.clone(),
-					writable: false,
-					signer: true,
-				},
-			],
-		})
+		build_upgrade_proposal_plan(
+			&self.program_id,
+			"<BUFFER_PUBKEY>",
+			&self.payer_pubkey,
+			&self.upgrade_authority_pubkey,
+		)
 	}
 
 	/// Exact modeled commands derived from the validated plan state.
