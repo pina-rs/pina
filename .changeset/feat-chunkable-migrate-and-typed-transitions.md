@@ -4,6 +4,7 @@ pina_abi: breaking
 pina_cli: breaking
 pina_codama_renderer: breaking
 pina_macros: breaking
+pina_skill: patch
 ---
 
 # Self-describing chunkable Migrate and typed transitions
