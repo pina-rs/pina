@@ -1766,6 +1766,7 @@ pub(crate) fn precheck_direct_mut_64_shared(accounts: &mut [AccountView], mut_ma
 pub struct ResolvedDirectInput<'a> {
 	input: *mut u8,
 	accounts_ptr: core::ptr::NonNull<AccountView>,
+	instruction_data: *mut u8,
 	_marker: PhantomData<&'a mut [AccountView]>,
 }
 
@@ -1921,6 +1922,17 @@ impl<'a> ResolvedDirectInput<'a> {
 			dup_flags: 0,
 		})
 	}
+
+	/// Projects the resolved direct input back to its two raw SIMD-0449
+	/// entrypoint pointers for a cold `Migrate` fallback helper.
+	#[inline(always)]
+	pub fn into_migrate_input(self) -> DirectMigrateInput<'a> {
+		DirectMigrateInput {
+			input: self.input,
+			instruction_data: self.instruction_data,
+			_marker: PhantomData,
+		}
+	}
 }
 
 /// The loader's SIMD-0449 input state, before the routed instruction validates
@@ -1930,15 +1942,16 @@ impl<'a> ResolvedDirectInput<'a> {
 /// generated router consumes it by value so generated code never handles raw
 /// pointers and cannot construct aliasing mutable account slices.
 ///
-/// Storing `input` (`r1`) and `program_id_ptr` defers `accounts_len` loads and
-/// pointer-table alignment until after program-ID and discriminator routing,
-/// lets `SLOTS == 0` / `SLOTS == 1` routes bypass pointer-table math
-/// completely, and lets multi-route programs hoist pointer resolution once via
-/// [`Self::resolve`].
+/// Storing `input` (`r1`), `program_id_ptr`, and `instruction_data` (`r2`)
+/// defers `accounts_len` loads and pointer-table alignment until after
+/// program-ID and discriminator routing, lets `SLOTS == 0` / `SLOTS == 1`
+/// routes bypass pointer-table math completely, and lets multi-route programs
+/// hoist pointer resolution once via [`Self::resolve`].
 #[doc(hidden)]
 pub struct DirectEntrypointInput<'a> {
 	input: *mut u8,
 	program_id_ptr: *mut u8,
+	instruction_data: *mut u8,
 	_marker: PhantomData<&'a mut [AccountView]>,
 }
 
@@ -1955,8 +1968,20 @@ impl<'a> DirectEntrypointInput<'a> {
 			ResolvedDirectInput {
 				input: self.input,
 				accounts_ptr,
+				instruction_data: self.instruction_data,
 				_marker: PhantomData,
 			}
+		}
+	}
+
+	/// Projects the direct input to its two raw SIMD-0449 entrypoint pointers
+	/// for a cold `Migrate` fallback helper.
+	#[inline(always)]
+	pub fn into_migrate_input(self) -> DirectMigrateInput<'a> {
+		DirectMigrateInput {
+			input: self.input,
+			instruction_data: self.instruction_data,
+			_marker: PhantomData,
 		}
 	}
 
@@ -2101,6 +2126,68 @@ impl<'a> DirectEntrypointInput<'a> {
 	}
 }
 
+/// Compact two-register (`r1 = input`, `r2 = instruction_data`) handle for
+/// SIMD-0449 cold `Migrate` fallback helpers.
+///
+/// Recomputing `data.len()`, `program_id`, and `accounts_ptr` inside the cold
+/// fallback lets LLVM kill those registers before entering the hot
+/// discriminator switch, avoiding register spills in inlined route handlers.
+#[doc(hidden)]
+#[repr(C)]
+pub struct DirectMigrateInput<'a> {
+	input: *mut u8,
+	instruction_data: *mut u8,
+	_marker: PhantomData<&'a mut [AccountView]>,
+}
+
+impl<'a> DirectMigrateInput<'a> {
+	/// Reads the instruction data slice from the SIMD-0449 buffer header.
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	#[expect(
+		clippy::cast_ptr_alignment,
+		reason = "the loader 8-byte aligns its input region, including ix_data_len"
+	)]
+	pub fn data(&self) -> &'a [u8] {
+		// SAFETY: `DirectMigrateInput` is constructed exclusively from a
+		// validated `DirectEntrypointInput` or `ResolvedDirectInput` over a
+		// complete SIMD-0449 loader buffer.
+		unsafe {
+			let ix_data_len = *self.instruction_data.sub(size_of::<u64>()).cast::<u64>() as usize;
+			core::slice::from_raw_parts(self.instruction_data, ix_data_len)
+		}
+	}
+
+	/// Recovers `(program_id, accounts, data)` for the reserved `Migrate` route.
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	#[expect(
+		clippy::cast_ptr_alignment,
+		reason = "the loader 8-byte aligns its input region, including ix_data_len"
+	)]
+	pub fn into_parts<const MAX_ACCOUNTS: usize, const SHARED: bool>(
+		self,
+	) -> (&'a Address, &'a mut [AccountView], &'a [u8]) {
+		// SAFETY: `DirectMigrateInput` owns unique mutable access to the
+		// SIMD-0449 account slice for `'a`, and `instruction_data` retains full
+		// loader-buffer provenance from `__dispatch_entrypoint_direct`.
+		unsafe {
+			let ix_data_len = *self.instruction_data.sub(size_of::<u64>()).cast::<u64>() as usize;
+			let data = core::slice::from_raw_parts(self.instruction_data, ix_data_len);
+			let program_id_ptr = self.instruction_data.add(ix_data_len);
+			let program_id = &*program_id_ptr.cast::<Address>();
+			let accounts = DirectEntrypointInput {
+				input: self.input,
+				program_id_ptr,
+				instruction_data: self.instruction_data,
+				_marker: PhantomData,
+			}
+			.parse_leading::<MAX_ACCOUNTS, SHARED>();
+			(program_id, accounts, data)
+		}
+	}
+}
+
 /// Processes a Solana program entrypoint directly from the SIMD-0321 `r2`
 /// instruction-data pointer and the SIMD-0449 trailing account-pointer slice.
 ///
@@ -2192,6 +2279,7 @@ pub unsafe fn __dispatch_entrypoint_direct<R: DispatchReturn>(
 			DirectEntrypointInput {
 				input,
 				program_id_ptr,
+				instruction_data,
 				_marker: PhantomData,
 			},
 		)
@@ -3528,14 +3616,44 @@ mod tests {
 				accounts_ptr.add(i).write(b);
 				accounts_ptr.add(j).write(a);
 			}
-			let ix_len = *base.add(ix_offset).sub(size_of::<u64>()).cast::<u64>() as usize;
-			let program_id_ptr = base.add(ix_offset + ix_len);
+			let instruction_data = base.add(ix_offset);
+			let ix_len = *instruction_data.sub(size_of::<u64>()).cast::<u64>() as usize;
+			let program_id_ptr = instruction_data.add(ix_len);
 			DirectEntrypointInput {
 				input: base,
 				program_id_ptr,
+				instruction_data,
 				_marker: PhantomData,
 			}
 		}
+	}
+
+	#[test]
+	fn direct_migrate_input_recovers_parts_from_both_direct_and_resolved_inputs() {
+		let [first, second, third] = varied_accounts();
+		let layout = [first, second, third];
+		let ix_data = [0xff, 2];
+
+		// DirectEntrypointInput -> DirectMigrateInput
+		let (mut words, ix_offset, ptr_table_offset, _) = serialize_direct(&layout, &ix_data);
+		let migrate_input =
+			direct_input_from(&mut words, ix_offset, ptr_table_offset, None).into_migrate_input();
+		assert_eq!(migrate_input.data(), &ix_data);
+		let (program_id, accounts, data) = migrate_input.into_parts::<2, false>();
+		assert_eq!(*program_id, PROGRAM_ID);
+		assert_eq!(data, &ix_data);
+		assert_eq!(accounts.len(), 2);
+
+		// ResolvedDirectInput -> DirectMigrateInput
+		let (mut words, ix_offset, ptr_table_offset, _) = serialize_direct(&layout, &ix_data);
+		let migrate_input = direct_input_from(&mut words, ix_offset, ptr_table_offset, None)
+			.resolve()
+			.into_migrate_input();
+		assert_eq!(migrate_input.data(), &ix_data);
+		let (program_id, accounts, data) = migrate_input.into_parts::<4, true>();
+		assert_eq!(*program_id, PROGRAM_ID);
+		assert_eq!(data, &ix_data);
+		assert_eq!(accounts.len(), 3);
 	}
 
 	fn record_direct_dispatch(

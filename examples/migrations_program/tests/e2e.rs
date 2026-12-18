@@ -742,3 +742,199 @@ fn full_ladder_reaches_current_in_one_instruction() {
 	assert_eq!(account(&result, &state).lamports, required_lamports);
 	assert_eq!(account(&result, &payer).lamports, payer_lamports - transfer);
 }
+
+#[test]
+#[ignore = "requires the migrations_program SBF binary"]
+fn reserved_migrate_batches_arbitrary_order_and_advances_chunks_under_mollusk() {
+	use program::CompactState;
+	use program::ManualState;
+
+	let mollusk = create_mollusk();
+	let authority = Pubkey::new_unique();
+	let payer = Pubkey::new_unique();
+	let state_a = Pubkey::new_unique();
+	let state_b = Pubkey::new_unique();
+	let state_c = Pubkey::new_unique();
+	let manual_state = Pubkey::new_unique();
+	let compact_state = Pubkey::new_unique();
+
+	let state_rent = mollusk.sysvars.rent.minimum_balance(State::SIZE);
+	let accounts = vec![
+		(payer, system_account(1_000_000_000)),
+		keyed_account_for_system_program(),
+		(
+			compact_state,
+			stored_state(
+				historical_compact_state_v0(),
+				mollusk.sysvars.rent.minimum_balance(7),
+			),
+		),
+		(
+			state_b,
+			stored_state(historical_state_data(&authority, 22), state_rent),
+		),
+		(
+			manual_state,
+			stored_state(vec![2, 0, 42], mollusk.sysvars.rent.minimum_balance(6)),
+		),
+		(
+			state_a,
+			stored_state(historical_state_data(&authority, 11), state_rent),
+		),
+		(
+			state_c,
+			stored_state(historical_state_data(&authority, 33), state_rent),
+		),
+	];
+
+	// Chunk 1 (`max_steps = 1`): 7 accounts total (5 targets > old 6-slot legacy cap).
+	let metas = vec![
+		AccountMeta::new(payer, true),
+		AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+		AccountMeta::new(compact_state, false),
+		AccountMeta::new(state_b, false),
+		AccountMeta::new(manual_state, false),
+		AccountMeta::new(state_a, false),
+		AccountMeta::new(state_c, false),
+	];
+	let chunk1 = Instruction::new_with_bytes(
+		program_id(),
+		&[pina::MIGRATE_DISCRIMINATOR_U8, 1],
+		metas.clone(),
+	);
+	let res1 = mollusk.process_and_validate_instruction(&chunk1, &accounts, &[Check::success()]);
+	assert_eq!(account(&res1, &compact_state).data.len(), 9);
+	assert_eq!(account(&res1, &compact_state).data[1], 1);
+	for addr in [state_a, state_b, state_c] {
+		assert_eq!(account(&res1, &addr).data.len(), 43);
+		assert_eq!(account(&res1, &addr).data[1], 1);
+	}
+	assert_eq!(account(&res1, &manual_state).data, vec![2, 1, 42, 0]);
+
+	// Chunk 2 (`max_steps = 1`): remaining stale accounts reach current while
+	// already-current `CompactState` stays valid and untouched.
+	let chunk2 =
+		Instruction::new_with_bytes(program_id(), &[pina::MIGRATE_DISCRIMINATOR_U8, 1], metas);
+	let res2 = mollusk.process_and_validate_instruction(
+		&chunk2,
+		&res1.resulting_accounts,
+		&[Check::success()],
+	);
+	for (addr, value) in [(state_a, 11_u64), (state_b, 22_u64), (state_c, 33_u64)] {
+		let stored = account(&res2, &addr);
+		State::validate_current_migration(&stored.data)
+			.unwrap_or_else(|error| panic!("state validation failed: {error:?}"));
+		let parsed = State::try_from_bytes(&stored.data)
+			.unwrap_or_else(|error| panic!("state decode failed: {error:?}"));
+		assert_eq!(parsed.value.get(), value);
+	}
+	let manual = account(&res2, &manual_state);
+	ManualState::validate_current_migration(&manual.data)
+		.unwrap_or_else(|error| panic!("manual state validation failed: {error:?}"));
+	assert_eq!(&manual.data, &[2, 2, 2, b'4', b'2']);
+	let compact = account(&res2, &compact_state);
+	CompactState::validate_current_migration(&compact.data)
+		.unwrap_or_else(|error| panic!("compact state validation failed: {error:?}"));
+	assert_eq!(compact.data.len(), 9);
+}
+
+#[test]
+#[ignore = "requires the migrations_program SBF binary"]
+fn reserved_migrate_rejects_malformed_caps_and_adversarial_accounts() {
+	let mollusk = create_mollusk();
+	let authority = Pubkey::new_unique();
+	let payer = Pubkey::new_unique();
+	let state = Pubkey::new_unique();
+	let unknown = Pubkey::new_unique();
+
+	let state_acc = stored_state(
+		historical_state_data(&authority, 7),
+		mollusk.sysvars.rent.minimum_balance(HISTORICAL_STATE_SIZE),
+	);
+
+	// `max_steps = 0` and 3-byte payload both reject with `InvalidInstructionData`.
+	for bad_payload in [
+		vec![pina::MIGRATE_DISCRIMINATOR_U8, 0],
+		vec![pina::MIGRATE_DISCRIMINATOR_U8, 1, 2],
+	] {
+		let ix = Instruction::new_with_bytes(
+			program_id(),
+			&bad_payload,
+			vec![
+				AccountMeta::new(payer, true),
+				AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+				AccountMeta::new(state, false),
+			],
+		);
+		mollusk.process_and_validate_instruction(
+			&ix,
+			&[
+				(payer, system_account(1_000_000_000)),
+				keyed_account_for_system_program(),
+				(state, state_acc.clone()),
+			],
+			&[Check::err(ProgramError::InvalidInstructionData)],
+		);
+	}
+
+	// Unknown discriminator rejects with `InvalidDiscriminator`.
+	let unknown_ix = Instruction::new_with_bytes(
+		program_id(),
+		&[pina::MIGRATE_DISCRIMINATOR_U8],
+		vec![
+			AccountMeta::new(payer, true),
+			AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+			AccountMeta::new(unknown, false),
+		],
+	);
+	mollusk.process_and_validate_instruction(
+		&unknown_ix,
+		&[
+			(payer, system_account(1_000_000_000)),
+			keyed_account_for_system_program(),
+			(unknown, stored_state(vec![99, 0, 1, 2], 1_000_000)),
+		],
+		&[Check::err(PinaProgramError::InvalidDiscriminator.into())],
+	);
+
+	// Duplicate account rejects with `DuplicateMutableAccount`.
+	let dup_ix = Instruction::new_with_bytes(
+		program_id(),
+		&[pina::MIGRATE_DISCRIMINATOR_U8],
+		vec![
+			AccountMeta::new(payer, true),
+			AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+			AccountMeta::new(state, false),
+			AccountMeta::new(state, false),
+		],
+	);
+	mollusk.process_and_validate_instruction(
+		&dup_ix,
+		&[
+			(payer, system_account(1_000_000_000)),
+			keyed_account_for_system_program(),
+			(state, state_acc.clone()),
+		],
+		&[Check::err(PinaProgramError::DuplicateMutableAccount.into())],
+	);
+
+	// Read-only account rejects with `InvalidAccountData`.
+	let ro_ix = Instruction::new_with_bytes(
+		program_id(),
+		&[pina::MIGRATE_DISCRIMINATOR_U8],
+		vec![
+			AccountMeta::new(payer, true),
+			AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
+			AccountMeta::new_readonly(state, false),
+		],
+	);
+	mollusk.process_and_validate_instruction(
+		&ro_ix,
+		&[
+			(payer, system_account(1_000_000_000)),
+			keyed_account_for_system_program(),
+			(state, state_acc),
+		],
+		&[Check::err(ProgramError::InvalidAccountData)],
+	);
+}

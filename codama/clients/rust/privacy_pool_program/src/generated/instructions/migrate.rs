@@ -16,21 +16,14 @@ pub fn get_migrate_discriminator_bytes() -> Vec<u8> {
 	vec![255]
 }
 
-/// Accounts.
+/// Accounts and optional step cap for the self-describing, chunkable
+/// reserved `Migrate` instruction.
 #[derive(Clone, Debug)]
 pub struct Migrate {
 	pub payer: Option<solana_pubkey::Pubkey>,
 	pub system_program: Option<solana_pubkey::Pubkey>,
-	pub pool_config: Option<solana_pubkey::Pubkey>,
-	pub pool_vault: Option<solana_pubkey::Pubkey>,
-	pub merkle_tree: Option<solana_pubkey::Pubkey>,
-	pub nullifier_record: Option<solana_pubkey::Pubkey>,
-	pub custodian_registry: Option<solana_pubkey::Pubkey>,
-	pub requester_registry: Option<solana_pubkey::Pubkey>,
-	pub asset_vault: Option<solana_pubkey::Pubkey>,
-	pub disclosure_request: Option<solana_pubkey::Pubkey>,
-	pub disclosure_log: Option<solana_pubkey::Pubkey>,
-	pub verifying_key_account: Option<solana_pubkey::Pubkey>,
+	pub accounts: Vec<solana_pubkey::Pubkey>,
+	pub max_steps: Option<core::num::NonZeroU8>,
 }
 
 impl Migrate {
@@ -38,26 +31,18 @@ impl Migrate {
 		Self {
 			payer: None,
 			system_program: None,
-			pool_config: None,
-			pool_vault: None,
-			merkle_tree: None,
-			nullifier_record: None,
-			custodian_registry: None,
-			requester_registry: None,
-			asset_vault: None,
-			disclosure_request: None,
-			disclosure_log: None,
-			verifying_key_account: None,
+			accounts: Vec::new(),
+			max_steps: None,
 		}
 	}
 
-	/// Composes the reserved `Migrate` instruction.
+	/// Composes the self-describing, chunkable reserved `Migrate` instruction.
 	///
-	/// Omitted accounts become program-address placeholders, which the
-	/// program treats as absent: send only the accounts that are stale.
-	/// `system_program` defaults to the system program, the only account the
-	/// program accepts in that slot.
-	/// The payer must sign and be writable when any migration needs funding.
+	/// Pass any mix and count of stale program accounts in `self.accounts`
+	/// (in any order). An omitted `payer` becomes the program-address
+	/// placeholder (valid when no account grows). `system_program` defaults
+	/// to the system program. Set `max_steps` to cap how many adjacent
+	/// versions each account advances in this transaction.
 	pub fn instruction(&self) -> solana_instruction::Instruction {
 		self.instruction_with_remaining_accounts(&[])
 	}
@@ -66,7 +51,7 @@ impl Migrate {
 		&self,
 		remaining_accounts: &[solana_instruction::AccountMeta],
 	) -> solana_instruction::Instruction {
-		let mut accounts = Vec::with_capacity(12 + remaining_accounts.len());
+		let mut accounts = Vec::with_capacity(2 + self.accounts.len() + remaining_accounts.len());
 		if let Some(payer) = self.payer {
 			accounts.push(solana_instruction::AccountMeta::new(payer, true));
 		} else {
@@ -80,106 +65,18 @@ impl Migrate {
 				.unwrap_or(solana_pubkey::Pubkey::new_from_array([0; 32])),
 			false,
 		));
-		if let Some(pool_config) = self.pool_config {
-			accounts.push(solana_instruction::AccountMeta::new(pool_config, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(pool_vault) = self.pool_vault {
-			accounts.push(solana_instruction::AccountMeta::new(pool_vault, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(merkle_tree) = self.merkle_tree {
-			accounts.push(solana_instruction::AccountMeta::new(merkle_tree, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(nullifier_record) = self.nullifier_record {
-			accounts.push(solana_instruction::AccountMeta::new(
-				nullifier_record,
-				false,
-			));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(custodian_registry) = self.custodian_registry {
-			accounts.push(solana_instruction::AccountMeta::new(
-				custodian_registry,
-				false,
-			));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(requester_registry) = self.requester_registry {
-			accounts.push(solana_instruction::AccountMeta::new(
-				requester_registry,
-				false,
-			));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(asset_vault) = self.asset_vault {
-			accounts.push(solana_instruction::AccountMeta::new(asset_vault, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(disclosure_request) = self.disclosure_request {
-			accounts.push(solana_instruction::AccountMeta::new(
-				disclosure_request,
-				false,
-			));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(disclosure_log) = self.disclosure_log {
-			accounts.push(solana_instruction::AccountMeta::new(disclosure_log, false));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
-		}
-		if let Some(verifying_key_account) = self.verifying_key_account {
-			accounts.push(solana_instruction::AccountMeta::new(
-				verifying_key_account,
-				false,
-			));
-		} else {
-			accounts.push(solana_instruction::AccountMeta::new_readonly(
-				crate::PRIVACY_POOL_PROGRAM_ID,
-				false,
-			));
+		for account in &self.accounts {
+			accounts.push(solana_instruction::AccountMeta::new(*account, false));
 		}
 		accounts.extend_from_slice(remaining_accounts);
+		let mut data = get_migrate_discriminator_bytes();
+		if let Some(max_steps) = self.max_steps {
+			data.push(max_steps.get());
+		}
 		solana_instruction::Instruction {
 			program_id: crate::PRIVACY_POOL_PROGRAM_ID,
 			accounts,
-			data: get_migrate_discriminator_bytes(),
+			data,
 		}
 	}
 }

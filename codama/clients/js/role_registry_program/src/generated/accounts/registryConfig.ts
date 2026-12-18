@@ -231,7 +231,7 @@ export const REGISTRY_CONFIG_MIGRATION_VERSION = 0;
  * const account = await fetchEncodedAccount(rpc, address);
  * if (account.exists && registryConfigNeedsMigration(account.data)) {
  * 	// Migrate first, then retry the instruction that failed.
- * 	await send(getMigrateInstruction({ registryConfig: address, payer }));
+ * 	await send(getMigrateInstruction({ accounts: [address], payer }));
  * }
  * ```
  */

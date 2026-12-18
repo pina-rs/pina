@@ -46,6 +46,14 @@ pub const MANIFEST_PATH: &str = "migrations/manifest.json";
 /// Relative path of the append-only publication receipts.
 pub const PUBLICATIONS_PATH: &str = "migrations/publications.json";
 
+/// Largest caller-owned migration workspace generated on the SBF stack.
+///
+/// Matches `pina::MAX_MIGRATION_WORKSPACE`. Manual transitions whose source
+/// layout fits within this budget receive typed zero-copy views over a
+/// stack-copied source snapshot; larger accounts fall back to raw slice
+/// rewrites so they never exceed the 4 KiB SBF stack frame.
+pub const MAX_MIGRATION_WORKSPACE: usize = 1024;
+
 /// The ABI document version this build writes and understands.
 ///
 /// The value is a committed one-line file rather than a compile-time derivation

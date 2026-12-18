@@ -1005,19 +1005,13 @@ async function step4_type_change(context: StepContext): Promise<void> {
 			"// Narrows the u64 points value into u32, saturating at u32::MAX.\n",
 		)
 		.replace(
-			"pub(crate) fn migrate(data: &mut [u8]) {\n\tif data.len() < WORKING_SIZE {\n\t\treturn;\n\t}\n\tlet _ = data;\n}",
+			"pub(crate) fn migrate(from: &From, to: &mut To) {\n\tlet _ = (from, to);\n}",
 			[
-				"pub(crate) fn migrate(data: &mut [u8]) {",
-				"\tif data.len() < WORKING_SIZE {",
-				"\t\treturn;",
-				"\t}",
-				"\tlet wide = u64::from_le_bytes([",
-				"\t\tdata[34], data[35], data[36], data[37], data[38], data[39], data[40],",
-				"\t\tdata[41],",
-				"\t]);",
-				"\tlet narrowed = u32::try_from(wide).unwrap_or(u32::MAX);",
-				"\tdata[34..38].copy_from_slice(&narrowed.to_le_bytes());",
-				"\tdata[38..43].fill(0);",
+				"pub(crate) fn migrate(from: &From, to: &mut To) {",
+				"\tto.authority = from.authority;",
+				"\tlet narrowed = u32::try_from(from.points.get()).unwrap_or(u32::MAX);",
+				"\tto.points.set(narrowed);",
+				"\tto.active = from.active;",
 				"}",
 			].join("\n"),
 		);
@@ -1077,32 +1071,21 @@ async function step5_compact_growth(context: StepContext): Promise<void> {
 	const filled = readFileSync(transitionPath, "utf8")
 		.replace(
 			"// TODO(pina-manual-migration): the source shape is preflighted; this conversion must be total and fully initialize destination.\n",
-			"// Appends a zeroed tags tail after the title.\n",
+			"// Appends an empty tags tail after the preserved title.\n",
 		)
 		.replace(
-			"pub(crate) fn target_size(data: &[u8]) -> Option<usize> {\n\tlet _ = data;\n\tNone\n}",
+			"pub(crate) fn target_size(from: &From<'_>) -> Option<usize> {\n\tlet _ = from;\n\tNone\n}",
 			[
-				"pub(crate) fn target_size(data: &[u8]) -> Option<usize> {",
-				"\tif data.len() < 3 {",
-				"\t\treturn None;",
-				"\t}",
-				"\tlet title_len = usize::from(data[2]);",
-				"\tSome(3 + title_len + 2)",
+				"pub(crate) fn target_size(from: &From<'_>) -> Option<usize> {",
+				"\tTo::projected_bytes(from.title().len(), 0).ok()",
 				"}",
 			].join("\n"),
 		)
 		.replace(
-			"pub(crate) fn migrate(data: &mut [u8]) {\n\tlet _ = data;\n}",
+			"pub(crate) fn migrate(from: &From<'_>, to: &mut Writer<'_>) {\n\tlet _ = (from, to);\n}",
 			[
-				"pub(crate) fn migrate(data: &mut [u8]) {",
-				"\tif data.len() < 3 {",
-				"\t\treturn;",
-				"\t}",
-				"\tlet title_len = usize::from(data[2]);",
-				"\tif data.len() < 3 + title_len + 2 {",
-				"\t\treturn;",
-				"\t}",
-				"\tdata[3 + title_len..3 + title_len + 2].fill(0);",
+				"pub(crate) fn migrate(from: &From<'_>, to: &mut Writer<'_>) {",
+				"\tlet _ = to.write(ToPatch::new().title(from.title()).replace_tags(&[]));",
 				"}",
 			].join("\n"),
 		);
@@ -1174,13 +1157,11 @@ async function step6_instruction_payload(context: StepContext): Promise<void> {
 			"// Old clients sent no memo, so the converted request records zero.\n",
 		)
 		.replace(
-			"pub(crate) fn migrate(data: &mut [u8]) -> bool {\n\tlet _ = data;\n\tfalse\n}",
+			"pub(crate) fn migrate(from: &From, to: &mut To) -> bool {\n\tlet _ = (from, to);\n\tfalse\n}",
 			[
-				"pub(crate) fn migrate(data: &mut [u8]) -> bool {",
-				"\tif data.len() < WORKING_SIZE {",
-				"\t\treturn false;",
-				"\t}",
-				"\tdata[SOURCE_SIZE..DESTINATION_SIZE].fill(0);",
+				"pub(crate) fn migrate(from: &From, to: &mut To) -> bool {",
+				"\tto.score = from.score;",
+				"\tto.memo.set(0);",
 				"\ttrue",
 				"}",
 			].join("\n"),

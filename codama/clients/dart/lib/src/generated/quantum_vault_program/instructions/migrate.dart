@@ -14,50 +14,54 @@ const migrateDiscriminator = 255;
 
 Uint8List getMigrateDiscriminatorBytes() => Uint8List.fromList(const [255]);
 
-/// Creates the framework-owned `Migrate` instruction: it runs the program's
-/// on-demand account migrations on their own, so the payer authorizes exactly
-/// the migration cost and the business instruction that follows sees current
-/// data. The intended flow around any instruction that failed with a
-/// migration version mismatch is catch -> migrate -> retry.
+/// Creates the self-describing, chunkable framework `Migrate` instruction: it
+/// runs the program's on-demand account migrations on their own, so the payer
+/// authorizes exactly the migration cost and the business instruction that
+/// follows sees current data. The intended flow around any instruction that
+/// failed with a migration version mismatch is catch -> migrate -> retry.
 ///
-/// Every migratable account is optional: omitted slots become program-address
-/// placeholders and trailing omitted slots are truncated, so a client sends
-/// only the accounts it needs to migrate. The `payer` funds rent deficits and
-/// must sign; omit it when no migration needs funding. `systemProgram`
-/// defaults to the system program, the only account the program accepts in
-/// that slot.
+/// Pass any combination or count of migratable account addresses in [accounts]
+/// in any order; the program dispatches each account by discriminator under one
+/// shared lamport budget. Pass [maxSteps] (`1..=255`) to advance accounts in
+/// bounded chunks across multiple transactions. The [payer] funds rent deficits
+/// and must sign; omit it when no migration needs funding. [systemProgram]
+/// defaults to the system program, the only account the program accepts in slot
+/// 1.
 Instruction getMigrateInstruction({
   Address? programAddress,
   Address? payer,
   Address? systemProgram,
-  Address? vault,
+  List<Address> accounts = const [],
+  int? maxSteps,
 }) {
   final resolvedProgram = programAddress ?? quantumVaultProgramProgramAddress;
-  final metas = <AccountMeta>[
-    AccountMeta(
-      address: payer ?? resolvedProgram,
-      role: payer == null ? AccountRole.readonly : AccountRole.writableSigner,
-    ),
-    AccountMeta(
-      address:
-          systemProgram ?? const Address('11111111111111111111111111111111'),
-      role: AccountRole.readonly,
-    ),
-    AccountMeta(
-      address: vault ?? resolvedProgram,
-      role: vault == null ? AccountRole.readonly : AccountRole.writable,
-    ),
-  ];
-  final provided = <Address?>[vault];
-  var last = -1;
-  for (var index = 0; index < provided.length; index++) {
-    if (provided[index] != null) {
-      last = index;
+  final discriminator = getMigrateDiscriminatorBytes();
+  final Uint8List data;
+  if (maxSteps == null) {
+    data = discriminator;
+  } else {
+    if (maxSteps < 1 || maxSteps > 255) {
+      throw RangeError.range(maxSteps, 1, 255, 'maxSteps');
     }
+    data = Uint8List(discriminator.length + 1)
+      ..setAll(0, discriminator)
+      ..[discriminator.length] = maxSteps;
   }
   return Instruction(
     programAddress: resolvedProgram,
-    accounts: metas.sublist(0, 2 + last + 1),
-    data: getMigrateDiscriminatorBytes(),
+    accounts: <AccountMeta>[
+      AccountMeta(
+        address: payer ?? resolvedProgram,
+        role: payer == null ? AccountRole.readonly : AccountRole.writableSigner,
+      ),
+      AccountMeta(
+        address:
+            systemProgram ?? const Address('11111111111111111111111111111111'),
+        role: AccountRole.readonly,
+      ),
+      for (final account in accounts)
+        AccountMeta(address: account, role: AccountRole.writable),
+    ],
+    data: data,
   );
 }

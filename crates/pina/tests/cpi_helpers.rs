@@ -1588,3 +1588,69 @@ fn resizable_update_rejects_manual_validate_size_before_mutating_bytes() {
 	assert_eq!(view.encoded_len(), expected_view.encoded_len());
 	assert_eq!(view.storage_len(), expected_view.storage_len());
 }
+
+#[cfg(feature = "account-resize")]
+#[test]
+fn migrate_account_growth_reads_runtime_rent_sysvar() {
+	use pina::MigratableAccount as _;
+
+	struct GrowingHostAccount;
+
+	impl pina::HasDiscriminator for GrowingHostAccount {
+		type Type = u8;
+
+		const VALUE: Self::Type = 7;
+	}
+
+	impl pina::HasMigrationVersion for GrowingHostAccount {
+		type Version = u8;
+
+		const CURRENT_VERSION: Self::Version = 1;
+		const VERSION_OFFSET: usize = 1;
+	}
+
+	impl pina::MigratableAccount for GrowingHostAccount {
+		type Plan = u32;
+
+		const MAX_INLINE_STEPS: u16 = 8;
+
+		fn plan_migration(
+			data: &[u8],
+		) -> Result<pina::AccountMigrationPlan<Self::Plan>, ProgramError> {
+			pina::AccountMigrationPlan::try_new(0, 1, data.len() + 8, 1, 0)
+		}
+
+		fn apply_migration(_plan: Self::Plan, _destination: &mut [u8]) {}
+
+		fn validate_migration_destination(
+			_version: u32,
+			_destination: &[u8],
+		) -> Result<(), ProgramError> {
+			Ok(())
+		}
+	}
+
+	let owner = Address::new_from_array([9u8; 32]);
+	let mut stored = TestAccount::<8>::new(Address::new_from_array([1u8; 32]), false, true);
+	stored.data[0] = 7;
+	stored.data[1] = 0;
+	let mut account = stored.view();
+
+	let result = pina::MigrateAccount {
+		account: &mut account,
+		payer: None,
+		program_id: &owner,
+		max_lamports: Some(1_000_000),
+	}
+	.invoke::<GrowingHostAccount>();
+	// Host integration tests run against `pina` with `#[cfg(not(test))]`,
+	// exercising the production `Rent::get()` sysvar lookup.
+	assert_eq!(result, Err(ProgramError::UnsupportedSysvar));
+
+	let mut scratch = [0_u8; 8];
+	GrowingHostAccount::apply_migration(0, &mut scratch);
+	assert_eq!(
+		GrowingHostAccount::validate_migration_destination(1, &scratch),
+		Ok(())
+	);
+}

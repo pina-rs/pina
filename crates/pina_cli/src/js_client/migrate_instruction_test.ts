@@ -31,20 +31,18 @@ const writableSigner = 3 satisfies AccountRole;
 const funded = getMigrateInstruction({
 	payer,
 	systemProgram: system,
-	state,
-	manualState: MANUAL,
-	compactState: COMPACT,
+	accounts: [state, MANUAL, COMPACT],
 });
-const [payerMeta, systemMeta, stateMeta] = funded.accounts satisfies readonly [
-	& WritableSignerAccount<typeof PAYER_ADDRESS>
-	& AccountSignerMeta<typeof PAYER_ADDRESS>,
-	ReadonlyAccount<typeof SYSTEM_ADDRESS>,
-	WritableAccount<typeof STATE_ADDRESS>,
-	...readonly WritableAccount<string>[],
-];
+const [payerMeta, systemMeta, ...migratableMetas] = funded
+	.accounts satisfies readonly [
+		& WritableSignerAccount<typeof PAYER_ADDRESS>
+		& AccountSignerMeta<typeof PAYER_ADDRESS>,
+		ReadonlyAccount<typeof SYSTEM_ADDRESS>,
+		...readonly WritableAccount<string>[],
+	];
 assert.equal(payerMeta.signer, payer);
 assert.equal(systemMeta.address, system);
-assert.equal(stateMeta.address, state);
+assert.equal(migratableMetas[0]?.address, state);
 assert.equal(funded.programAddress, PROGRAM);
 assert.deepEqual(funded.data, Uint8Array.of(255));
 assert.deepEqual(funded.accounts.map(({ address, role }) => [address, role]), [
@@ -55,18 +53,30 @@ assert.deepEqual(funded.accounts.map(({ address, role }) => [address, role]), [
 	[COMPACT, writable],
 ]);
 
-const gapped = getMigrateInstruction({ manualState: MANUAL }, {
-	programAddress: payer.address,
-});
-assert.equal(gapped.programAddress, payer.address);
-assert.deepEqual(gapped.accounts.map(({ address, role }) => [address, role]), [
+// Arbitrary order and explicit chunk cap (`maxSteps`) produce no placeholder gaps.
+const chunked = getMigrateInstruction(
+	{ accounts: [COMPACT, MANUAL], maxSteps: 2 },
+	{ programAddress: payer.address },
+);
+assert.equal(chunked.programAddress, payer.address);
+assert.deepEqual(chunked.data, Uint8Array.of(255, 2));
+assert.deepEqual(chunked.accounts.map(({ address, role }) => [address, role]), [
 	[payer.address, readonly],
 	[system, readonly],
-	[payer.address, readonly],
+	[COMPACT, writable],
 	[MANUAL, writable],
 ]);
 
+// Invalid `maxSteps` values fail closed on the client before sending.
+for (const invalid of [0, 256, -1, 1.5, Number.NaN]) {
+	assert.throws(
+		() => getMigrateInstruction({ accounts: [state], maxSteps: invalid }),
+		RangeError,
+	);
+}
+
 const omitted = getMigrateInstruction({} satisfies MigrateInput);
+assert.deepEqual(omitted.data, Uint8Array.of(255));
 assert.deepEqual(omitted.accounts.map(({ address, role }) => [address, role]), [
 	[PROGRAM, readonly],
 	[system, readonly],

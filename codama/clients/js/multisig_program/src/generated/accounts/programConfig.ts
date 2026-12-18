@@ -229,7 +229,7 @@ export const PROGRAM_CONFIG_MIGRATION_VERSION = 0;
  * const account = await fetchEncodedAccount(rpc, address);
  * if (account.exists && programConfigNeedsMigration(account.data)) {
  * 	// Migrate first, then retry the instruction that failed.
- * 	await send(getMigrateInstruction({ programConfig: address, payer }));
+ * 	await send(getMigrateInstruction({ accounts: [address], payer }));
  * }
  * ```
  */

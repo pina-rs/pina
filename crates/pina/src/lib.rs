@@ -87,6 +87,8 @@ pub use entry::__result_to_u64;
 #[doc(hidden)]
 pub use entry::DirectEntrypointInput;
 #[doc(hidden)]
+pub use entry::DirectMigrateInput;
+#[doc(hidden)]
 pub use entry::EntrypointInput;
 #[doc(hidden)]
 pub use entry::ROUTE_BOUNDED;

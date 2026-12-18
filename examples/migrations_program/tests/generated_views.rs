@@ -810,3 +810,11 @@ mod versioned_visibility {
 		}
 	}
 }
+
+#[test]
+fn migrate_route_sets_unbounded_entrypoint_account_capacity() {
+	assert_eq!(
+		MigrationInstruction::ENTRYPOINT_ACCOUNT_CAPACITY,
+		pinocchio::MAX_TX_ACCOUNTS,
+	);
+}

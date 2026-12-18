@@ -14,6 +14,7 @@
 
 import {
 	type AccountMeta,
+	AccountRole,
 	type AccountSignerMeta,
 	type Address,
 	type Instruction,
@@ -42,8 +43,8 @@ export type MigrateInstruction<
 	TProgram extends string = typeof COMPACT_INSTRUCTIONS_PROGRAM_PROGRAM_ADDRESS,
 	TAccountPayer extends string | AccountMeta<string> = string,
 	TAccountSystemProgram extends string | AccountMeta<string> = string,
-	TAccountMessageBoard extends string | AccountMeta<string> = string,
-	TRemainingAccounts extends readonly AccountMeta<string>[] = [],
+	TRemainingAccounts extends readonly AccountMeta<string>[] =
+		readonly WritableAccount<string>[],
 > =
 	& Instruction<TProgram>
 	& InstructionWithData<ReadonlyUint8Array>
@@ -56,9 +57,6 @@ export type MigrateInstruction<
 			TAccountSystemProgram extends string
 				? ReadonlyAccount<TAccountSystemProgram>
 				: TAccountSystemProgram,
-			TAccountMessageBoard extends string
-				? WritableAccount<TAccountMessageBoard>
-				: TAccountMessageBoard,
 			...TRemainingAccounts,
 		]
 	>;
@@ -66,48 +64,45 @@ export type MigrateInstruction<
 export type MigrateInput<
 	TAccountPayer extends string = string,
 	TAccountSystemProgram extends string = string,
-	TAccountMessageBoard extends string = string,
 > = {
 	payer?: TransactionSigner<TAccountPayer>;
 	systemProgram?: Address<TAccountSystemProgram>;
-	messageBoard?: Address<TAccountMessageBoard>;
+	accounts?: readonly Address[];
+	maxSteps?: number;
 };
 
 /**
- * Composes the reserved `Migrate` instruction.
+ * Composes the self-describing, chunkable reserved `Migrate` instruction.
  *
- * Every migratable account is optional: omitted slots are filled with the
- * program-address placeholder and trailing omitted slots are dropped, so a
- * client sends only the accounts it needs to migrate. The `payer` funds rent
- * deficits and must be a writable signer; omit it when no migration needs
- * funding. `systemProgram` defaults to the system program, the only account
- * the program accepts in that slot. The program caps the whole
- * instruction's rent transfers at a program-chosen lamport budget.
+ * Pass any combination or count of migratable account addresses in `accounts`
+ * in any order; the program dispatches each account by discriminator under one
+ * shared lamport budget. Pass `maxSteps` (`1..=255`) to advance accounts in
+ * bounded chunks across multiple transactions. The `payer` funds rent deficits
+ * and must be a writable signer; omit it when no migration needs funding.
+ * `systemProgram` defaults to the system program, the only account the program
+ * accepts in slot 1.
  */
 export function getMigrateInstruction<
 	TAccountPayer extends string = string,
 	TAccountSystemProgram extends string = string,
-	TAccountMessageBoard extends string = string,
 	TProgramAddress extends Address =
 		typeof COMPACT_INSTRUCTIONS_PROGRAM_PROGRAM_ADDRESS,
 >(
 	input: MigrateInput<
 		TAccountPayer,
-		TAccountSystemProgram,
-		TAccountMessageBoard
+		TAccountSystemProgram
 	>,
 	config?: { programAddress?: TProgramAddress },
 ): MigrateInstruction<
 	TProgramAddress,
 	TAccountPayer,
-	TAccountSystemProgram,
-	TAccountMessageBoard
+	TAccountSystemProgram
 > {
 	// Program address.
 	const programAddress = config?.programAddress ??
 		COMPACT_INSTRUCTIONS_PROGRAM_PROGRAM_ADDRESS;
 
-	// Original accounts.
+	// Leading accounts.
 	const originalAccounts = {
 		payer: { value: input.payer ?? null, isWritable: true },
 		systemProgram: {
@@ -117,7 +112,6 @@ export function getMigrateInstruction<
 				>),
 			isWritable: false,
 		},
-		messageBoard: { value: input.messageBoard ?? null, isWritable: true },
 	};
 	const accounts = originalAccounts as Record<
 		keyof typeof originalAccounts,
@@ -125,29 +119,44 @@ export function getMigrateInstruction<
 	>;
 	const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
-	// Migratable slots after the last provided account may be truncated: the
-	// program treats a missing trailing slot exactly like the program-address
-	// placeholder. The payer and system program slots are always sent.
-	const provided: readonly unknown[] = [input.messageBoard];
-	let lastProvided = -1;
-	for (let index = 0; index < provided.length; index += 1) {
-		if (provided[index] != null) {
-			lastProvided = index;
+	const discriminator = getMigrateDiscriminatorBytes();
+	let data: ReadonlyUint8Array = discriminator;
+	if (input.maxSteps !== undefined) {
+		if (
+			!Number.isInteger(input.maxSteps) ||
+			input.maxSteps < 1 ||
+			input.maxSteps > 255
+		) {
+			throw new RangeError(
+				`Migrate maxSteps must be an integer between 1 and 255, received ${
+					String(input.maxSteps)
+				}`,
+			);
 		}
+		const bytes = new Uint8Array(discriminator.length + 1);
+		bytes.set(discriminator, 0);
+		bytes[discriminator.length] = input.maxSteps;
+		data = bytes;
 	}
+
+	const migratableMetas: WritableAccount<string>[] = (input.accounts ?? []).map(
+		(accountAddress) => ({
+			address: accountAddress,
+			role: AccountRole.WRITABLE,
+		}),
+	);
 
 	return Object.freeze({
 		accounts: [
 			getAccountMeta("payer", accounts.payer),
 			getAccountMeta("systemProgram", accounts.systemProgram),
-			getAccountMeta("messageBoard", accounts.messageBoard),
-		].slice(0, 2 + lastProvided + 1),
-		data: getMigrateDiscriminatorBytes(),
+			...migratableMetas,
+		],
+		data,
 		programAddress,
 	} as MigrateInstruction<
 		TProgramAddress,
 		TAccountPayer,
-		TAccountSystemProgram,
-		TAccountMessageBoard
+		TAccountSystemProgram
 	>);
 }

@@ -38,7 +38,7 @@ pub const MAX_MIGRATION_WORKSPACE: usize = 1024;
 ///
 /// ```rust,ignore
 /// if is_migrate_instruction(data) {
-///     return process_migrate(program_id, accounts);
+///     return process_migrate(program_id, accounts, data);
 /// }
 /// ```
 ///
@@ -64,8 +64,8 @@ pub const MIGRATE_DISCRIMINATOR_U32: u32 = u32::MAX;
 /// with [`is_migrate_instruction_u64`].
 pub const MIGRATE_DISCRIMINATOR_U64: u64 = u64::MAX;
 
-/// Whether `data` carries exactly the reserved `Migrate` discriminator for a
-/// one-byte instruction space.
+/// Whether `data` carries the reserved `Migrate` discriminator for a one-byte
+/// instruction space, with an optional trailing `max_steps: u8` cap.
 ///
 /// The comparison stays inline: a slice equality against an array compiles to
 /// a `memcmp` call on SBF, and this check runs ahead of every instruction a
@@ -73,16 +73,15 @@ pub const MIGRATE_DISCRIMINATOR_U64: u64 = u64::MAX;
 #[inline]
 #[must_use]
 pub fn is_migrate_instruction(data: &[u8]) -> bool {
-	data.len() == 1 && data[0] == MIGRATE_DISCRIMINATOR_U8
+	data.len() <= 2 && data.first().copied() == Some(MIGRATE_DISCRIMINATOR_U8)
 }
 
-/// Whether `data` carries exactly the reserved `Migrate` discriminator for a
-/// two-byte instruction space.
+/// Whether `data` carries the reserved `Migrate` discriminator for a two-byte
+/// instruction space, with an optional trailing `max_steps: u8` cap.
 ///
-/// The length guard makes the trigger width-exact: `[0xff, 0xff]` matches,
-/// while the one-byte `[0xff]` and any longer payload do not. Generated
-/// entrypoints select this helper when the instruction discriminator's
-/// primitive is `u16`.
+/// The length guard accepts `[0xff, 0xff]` and `[0xff, 0xff, max_steps]` while
+/// rejecting shorter or longer payloads. Generated entrypoints select this
+/// helper when the instruction discriminator's primitive is `u16`.
 ///
 /// Like [`is_migrate_instruction`], the comparison stays inline. Comparing the
 /// decoded little-endian value keeps it a load-and-compare rather than the
@@ -91,27 +90,51 @@ pub fn is_migrate_instruction(data: &[u8]) -> bool {
 #[inline]
 #[must_use]
 pub fn is_migrate_instruction_u16(data: &[u8]) -> bool {
-	data.len() == 2 && u16::from_le_bytes([data[0], data[1]]) == MIGRATE_DISCRIMINATOR_U16
+	data.len().wrapping_sub(2) <= 1
+		&& u16::from_le_bytes([data[0], data[1]]) == MIGRATE_DISCRIMINATOR_U16
 }
 
-/// Whether `data` carries exactly the reserved `Migrate` discriminator for a
-/// four-byte instruction space; see [`is_migrate_instruction_u16`].
+/// Whether `data` carries the reserved `Migrate` discriminator for a four-byte
+/// instruction space, with an optional trailing `max_steps: u8` cap; see
+/// [`is_migrate_instruction_u16`].
 #[inline]
 #[must_use]
 pub fn is_migrate_instruction_u32(data: &[u8]) -> bool {
-	data.len() == 4
+	data.len().wrapping_sub(4) <= 1
 		&& u32::from_le_bytes([data[0], data[1], data[2], data[3]]) == MIGRATE_DISCRIMINATOR_U32
 }
 
-/// Whether `data` carries exactly the reserved `Migrate` discriminator for an
-/// eight-byte instruction space; see [`is_migrate_instruction_u16`].
+/// Whether `data` carries the reserved `Migrate` discriminator for an
+/// eight-byte instruction space, with an optional trailing `max_steps: u8` cap;
+/// see [`is_migrate_instruction_u16`].
 #[inline]
 #[must_use]
 pub fn is_migrate_instruction_u64(data: &[u8]) -> bool {
-	data.len() == 8
+	data.len().wrapping_sub(8) <= 1
 		&& u64::from_le_bytes([
 			data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
 		]) == MIGRATE_DISCRIMINATOR_U64
+}
+
+/// Parse the optional trailing `max_steps: u8` cap from a reserved `Migrate`
+/// instruction payload.
+///
+/// A payload containing only the `disc_len`-byte discriminator returns
+/// `Ok(None)`, telling each account migration to advance up to its
+/// `MigratableAccount::MAX_INLINE_STEPS`. A payload with one trailing non-zero
+/// byte returns `Ok(Some(steps))`. A zero cap or unexpected payload length
+/// fails closed with `InvalidInstructionData`.
+#[inline]
+pub fn parse_migrate_max_steps(data: &[u8], disc_len: usize) -> Result<Option<u16>, ProgramError> {
+	let Some(tail) = data.get(disc_len..) else {
+		return Err(ProgramError::InvalidInstructionData);
+	};
+	match tail {
+		[] => Ok(None),
+		[0] => Err(ProgramError::InvalidInstructionData),
+		[steps] => Ok(Some(u16::from(*steps))),
+		_ => Err(ProgramError::InvalidInstructionData),
+	}
 }
 
 /// Integer encoding used by the program-wide migration version envelope.
@@ -653,6 +676,77 @@ pub enum AccountMigrationOutcome<V> {
 		/// Logical transitions represented by the generated plan.
 		steps: u16,
 	},
+
+	/// The account advanced through a bounded chunk of transitions and stopped
+	/// at a valid intermediate version below `current`.
+	///
+	/// Subsequent `Migrate` calls continue from `to` until the account reaches
+	/// `current`.
+	PartiallyMigrated {
+		/// Historical version read before mutation.
+		from: V,
+		/// Validated intermediate version committed on chain.
+		to: V,
+		/// Current version compiled into the program.
+		current: V,
+		/// Logical transitions executed in this chunk.
+		steps: u16,
+	},
+}
+
+/// Typed destination writer passed to compact manual account transitions.
+///
+/// Wraps the resized destination slice so a manual transition writes fields
+/// through the generated `*Patch` type while the framework preserves the
+/// account's discriminator bytes and verifies the exact planned length.
+#[cfg(feature = "compact")]
+pub struct CompactMigrationWriter<'a, T: crate::PinaPodCompact> {
+	destination: &'a mut [u8],
+	discriminator: &'a [u8],
+	_marker: core::marker::PhantomData<T>,
+}
+
+#[cfg(feature = "compact")]
+impl<'a, T: crate::PinaPodCompact> CompactMigrationWriter<'a, T> {
+	/// Create a writer targeting `destination` and preserving `discriminator`.
+	#[doc(hidden)]
+	#[inline]
+	#[must_use]
+	pub fn new(destination: &'a mut [u8], discriminator: &'a [u8]) -> Self {
+		Self {
+			destination,
+			discriminator,
+			_marker: core::marker::PhantomData,
+		}
+	}
+
+	/// Initialize the destination representation from a generated `PinaPod`
+	/// patch and restore the leading discriminator bytes.
+	///
+	/// Any trailing bytes past the active encoded length are zeroed so callers
+	/// that reserve spare capacity (for example `To::MAX_SIZE`) leave a clean
+	/// compact buffer.
+	///
+	/// # Errors
+	///
+	/// Propagates any [`crate::PinaPodError`] from `patch.initialize`, or
+	/// returns [`crate::PinaPodError::InvalidLength`] (zeroing the buffer) when
+	/// the encoded length exceeds the planned destination slice or is shorter
+	/// than the discriminator.
+	#[inline]
+	pub fn write<P: crate::PinaPodPatch<T>>(
+		&mut self,
+		patch: P,
+	) -> Result<usize, crate::PinaPodError> {
+		let encoded = patch.initialize(self.destination)?;
+		if encoded > self.destination.len() || self.discriminator.len() > encoded {
+			self.destination.fill(0);
+			return Err(crate::PinaPodError::InvalidLength);
+		}
+		self.destination[encoded..].fill(0);
+		self.destination[..self.discriminator.len()].copy_from_slice(self.discriminator);
+		Ok(encoded)
+	}
 }
 
 #[cfg(feature = "account-resize")]
@@ -706,6 +800,7 @@ mod executor {
 		account: &'account mut AccountView,
 		payer: Option<&'payer AccountView>,
 		signers: &'signers [Signer<'signers, 'signers>],
+		#[cfg(test)]
 		rent: Option<Rent>,
 		/// Caller-declared ceiling on the lamports this migration may transfer.
 		///
@@ -713,11 +808,8 @@ mod executor {
 		/// before entering the migration loop.
 		max_lamports: u64,
 		original_size: usize,
-		stored: u32,
 		transferred: u64,
 		from: u32,
-		current: u32,
-		completed_steps: u16,
 	}
 
 	/// Effects planned for one adjacent transition, validated but not yet
@@ -769,10 +861,13 @@ mod executor {
 		}
 
 		let funding = if working_size > current_size {
+			#[cfg(test)]
 			let rent = match ctx.rent {
 				Some(rent) => rent,
 				None => Rent::get()?,
 			};
+			#[cfg(not(test))]
+			let rent = Rent::get()?;
 			let target_minimum = rent.try_minimum_balance(working_size)?;
 			target_minimum.saturating_sub(ctx.account.lamports())
 		} else {
@@ -883,7 +978,7 @@ mod executor {
 				let mut data = finish_after_mutation(self.account.try_borrow_mut());
 				let version = finish_after_mutation(T::Version::try_from_u32(step.to));
 				finish_after_mutation(T::write_migration_version(version, &mut data));
-				if step.to == self.current {
+				if step.to == T::CURRENT_VERSION.into_u32() {
 					finish_after_mutation(T::validate_current_migration(&data));
 				} else {
 					finish_after_mutation(T::validate_migration_destination(step.to, &data));
@@ -891,8 +986,6 @@ mod executor {
 			}
 
 			self.from = step.to;
-			// The preflight caps total steps to `MAX_INLINE_STEPS: u16`.
-			self.completed_steps += 1;
 		}
 	}
 
@@ -942,21 +1035,6 @@ mod executor {
 		{
 			let mut planned = finish_after_mutation(plan_next_step::<T>(&mut self.ctx));
 			self.ctx.complete_step_after_effect::<T>(&mut planned);
-		}
-
-		/// Report the completed migration outcome.
-		///
-		/// The final `complete_step_after_effect` already committed
-		/// `T::CURRENT_VERSION` and ran `T::validate_current_migration`.
-		fn finish<T>(self) -> AccountMigrationOutcome<T::Version>
-		where
-			T: MigratableAccount,
-		{
-			AccountMigrationOutcome::Migrated {
-				from: finish_after_mutation(T::Version::try_from_u32(self.ctx.stored)),
-				to: T::CURRENT_VERSION,
-				steps: self.ctx.completed_steps,
-			}
 		}
 	}
 
@@ -1008,7 +1086,13 @@ mod executor {
 	}
 
 	impl MigrateAccount<'_, '_, '_> {
-		/// Migrate using transaction-level signatures.
+		/// Migrate all the way to `T::CURRENT_VERSION` using transaction-level
+		/// signatures.
+		///
+		/// Returns `MigrationUnavailable` when the account is more than
+		/// `T::MAX_INLINE_STEPS` versions behind `T::CURRENT_VERSION`; use
+		/// [`Self::invoke_chunked`] or the reserved `Migrate` instruction to
+		/// advance such accounts across multiple transactions.
 		pub fn invoke<T>(&mut self) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
 		where
 			T: MigratableAccount,
@@ -1016,7 +1100,8 @@ mod executor {
 			self.invoke_signed::<T>(&[])
 		}
 
-		/// Migrate with additional PDA signer seeds for the configured payer.
+		/// Migrate all the way to `T::CURRENT_VERSION` with additional PDA
+		/// signer seeds for the configured payer.
 		pub fn invoke_signed<T>(
 			&mut self,
 			signers: &[Signer<'_, '_>],
@@ -1024,7 +1109,44 @@ mod executor {
 		where
 			T: MigratableAccount,
 		{
-			self.invoke_signed_inner::<T>(signers, None)
+			self.invoke_signed_inner::<T>(
+				signers,
+				#[cfg(test)]
+				None,
+				None,
+			)
+		}
+
+		/// Advance at most `max_steps` adjacent transitions using
+		/// transaction-level signatures, committing a valid intermediate version
+		/// when the account remains behind `T::CURRENT_VERSION`.
+		pub fn invoke_chunked<T>(
+			&mut self,
+			max_steps: u16,
+		) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
+		where
+			T: MigratableAccount,
+		{
+			self.invoke_signed_chunked::<T>(&[], max_steps)
+		}
+
+		/// Advance at most `max_steps` adjacent transitions with PDA signer
+		/// seeds, committing a valid intermediate version when the account
+		/// remains behind `T::CURRENT_VERSION`.
+		pub fn invoke_signed_chunked<T>(
+			&mut self,
+			signers: &[Signer<'_, '_>],
+			max_steps: u16,
+		) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
+		where
+			T: MigratableAccount,
+		{
+			self.invoke_signed_inner::<T>(
+				signers,
+				#[cfg(test)]
+				None,
+				Some(max_steps),
+			)
 		}
 
 		#[cfg(test)]
@@ -1035,13 +1157,26 @@ mod executor {
 		where
 			T: MigratableAccount,
 		{
-			self.invoke_signed_inner::<T>(&[], Some(rent))
+			self.invoke_signed_inner::<T>(&[], Some(rent), None)
+		}
+
+		#[cfg(test)]
+		pub(super) fn invoke_chunked_with_rent<T>(
+			&mut self,
+			rent: Rent,
+			max_steps: u16,
+		) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
+		where
+			T: MigratableAccount,
+		{
+			self.invoke_signed_inner::<T>(&[], Some(rent), Some(max_steps))
 		}
 
 		fn invoke_signed_inner<T>(
 			&mut self,
 			signers: &[Signer<'_, '_>],
-			rent: Option<Rent>,
+			#[cfg(test)] rent: Option<Rent>,
+			chunk_max_steps: Option<u16>,
 		) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
 		where
 			T: MigratableAccount,
@@ -1069,11 +1204,68 @@ mod executor {
 			};
 
 			let current = T::CURRENT_VERSION;
-			let total_steps = current.into_u32().saturating_sub(stored.into_u32());
-			if total_steps > u32::from(T::MAX_INLINE_STEPS) {
-				return Err(PinaProgramError::MigrationUnavailable.into());
-			}
+			let stored_u32 = stored.into_u32();
+			let current_u32 = current.into_u32();
+			let target_version = match chunk_max_steps {
+				Some(0) => return Err(PinaProgramError::MigrationUnavailable.into()),
+				Some(max_steps) => {
+					stored_u32
+						.saturating_add(u32::from(max_steps))
+						.min(current_u32)
+				}
+				None => {
+					let steps = current_u32.saturating_sub(stored_u32);
+					if steps > u32::from(T::MAX_INLINE_STEPS) {
+						return Err(PinaProgramError::MigrationUnavailable.into());
+					}
+					current_u32
+				}
+			};
 
+			self.migrate_stale_account::<T>(
+				signers,
+				#[cfg(test)]
+				rent,
+				stored_u32,
+				target_version,
+			)?;
+
+			// Every step increments `from` by 1 from `stored_u32` to
+			// `target_version`, and preflight bounded the span to `u16`.
+			#[allow(
+				clippy::cast_possible_truncation,
+				reason = "target_version - stored_u32 is bounded by max_steps: u16 or MAX_INLINE_STEPS: u16"
+			)]
+			let completed_steps = (target_version - stored_u32) as u16;
+			if target_version == current_u32 {
+				Ok(AccountMigrationOutcome::Migrated {
+					from: stored,
+					to: current,
+					steps: completed_steps,
+				})
+			} else {
+				let to = finish_after_mutation(T::Version::try_from_u32(target_version));
+				Ok(AccountMigrationOutcome::PartiallyMigrated {
+					from: stored,
+					to,
+					current,
+					steps: completed_steps,
+				})
+			}
+		}
+
+		#[cold]
+		#[inline(never)]
+		fn migrate_stale_account<T>(
+			&mut self,
+			signers: &[Signer<'_, '_>],
+			#[cfg(test)] rent: Option<Rent>,
+			stored: u32,
+			target_version: u32,
+		) -> ProgramResult
+		where
+			T: MigratableAccount,
+		{
 			// Preflight the mutable borrow before funding. `Preflight` keeps
 			// every failure before the first effect catchable; once the first
 			// effect succeeds, `Mutating` aborts on any failure so a partial
@@ -1087,71 +1279,119 @@ mod executor {
 					account: self.account,
 					payer: self.payer,
 					signers,
+					#[cfg(test)]
 					rent,
 					max_lamports: self.max_lamports.unwrap_or(0),
 					original_size,
-					stored: stored.into_u32(),
 					transferred: 0,
-					from: stored.into_u32(),
-					current: current.into_u32(),
-					completed_steps: 0,
+					from: stored,
 				},
 			};
 
 			let mut mutating = ladder.first_step::<T>()?;
-			for _ in 1..total_steps {
+			for _ in mutating.ctx.from..target_version {
 				mutating.step::<T>();
 			}
 
-			Ok(mutating.finish::<T>())
+			Ok(())
 		}
 	}
 
-	/// Framework entry point for the reserved `Migrate` instruction.
+	/// One validated migratable account yielded by
+	/// [`MigrateContext::for_each_account`].
 	///
-	/// Account layout: slot 0 is the funding payer — a writable account, or the
-	/// executing program's address when this invocation needs no funding —
-	/// slot 1 is the system program the rent transfers invoke, and every later
-	/// slot is a program-owned migratable account. Each migratable slot is
-	/// used at most once. A program wires the reserved instruction by running
-	/// the declared accounts in order:
+	/// Shares the instruction-wide lamport budget and optional `max_steps` cap
+	/// across every account in the reserved `Migrate` invocation.
+	pub struct MigrateSlot<'a> {
+		account: &'a mut AccountView,
+		payer: Option<&'a AccountView>,
+		program_id: &'a Address,
+		remaining_lamports: &'a mut u64,
+		max_steps: Option<u16>,
+		#[cfg(test)]
+		rent: Option<Rent>,
+		migrated_any: &'a mut bool,
+	}
+
+	impl MigrateSlot<'_> {
+		/// Borrow this account's bytes immutably for discriminator matching and
+		/// release the borrow before returning.
+		#[inline]
+		pub fn with_data<R>(&self, inspect: impl FnOnce(&[u8]) -> R) -> Result<R, ProgramError> {
+			let data = self.account.try_borrow()?;
+			Ok(inspect(&data))
+		}
+
+		/// Migrate this account as `T`, advancing up to `max_steps` (or
+		/// `T::MAX_INLINE_STEPS` when no explicit cap was sent) and charging
+		/// the instruction-wide lamport budget.
+		pub fn migrate<T>(&mut self) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
+		where
+			T: MigratableAccount,
+		{
+			let payer_lamports_before = self.payer.map_or(0, AccountView::lamports);
+			let mut executor = MigrateAccount {
+				account: self.account,
+				payer: self.payer,
+				program_id: self.program_id,
+				max_lamports: Some(*self.remaining_lamports),
+			};
+			let step_limit = self.max_steps.unwrap_or(T::MAX_INLINE_STEPS);
+			let outcome = executor.invoke_signed_inner::<T>(
+				&[],
+				#[cfg(test)]
+				self.rent,
+				Some(step_limit),
+			)?;
+			let spent = self.payer.map_or(0, |payer| {
+				payer_lamports_before.saturating_sub(payer.lamports())
+			});
+			*self.remaining_lamports = self.remaining_lamports.saturating_sub(spent);
+			*self.migrated_any = true;
+			Ok(outcome)
+		}
+	}
+
+	/// Framework entry point for the self-describing, chunkable reserved
+	/// `Migrate` instruction.
 	///
-	/// ```rust,ignore
-	/// let mut migrate = MigrateContext::new(program_id, accounts, cap)?;
-	/// migrate.run_optional::<State>(2)?;
-	/// migrate.run_optional::<ManualState>(3)?;
-	/// Ok(())
-	/// ```
-	///
-	/// Slots that hold the program address (the placeholder generated clients
-	/// write for an omitted optional account) and slots past the end of the
-	/// slice are skipped by [`Self::run_optional`], so a client may send only
-	/// the accounts it needs to migrate.
+	/// Account layout:
+	/// - slot 0: funding payer — a writable signer, or the executing program's
+	///   address when this invocation needs no funding;
+	/// - slot 1: the system program (`11111111111111111111111111111111`);
+	/// - slots `2..`: zero or more writable, program-owned accounts in **any
+	///   order**, including multiple instances of the same account type. Any
+	///   slot holding `program_id` is skipped as an omitted placeholder.
 	///
 	/// `max_lamports` caps the rent transfers of the whole reserved
-	/// instruction: every slot this context migrates draws from the same
-	/// budget, so the payer can never be charged the cap once per account.
-	/// `None` permits no payer transfers, like `Some(0)`.
+	/// instruction: every account migrated through [`Self::for_each_account`]
+	/// draws from one shared budget, so the payer can never be charged the cap
+	/// once per account. `None` permits no payer transfers, like `Some(0)`.
 	#[must_use]
 	pub struct MigrateContext<'account> {
 		program_id: &'account Address,
-		accounts: &'account mut [AccountView],
-		max_lamports: u64,
-		migrated: u64,
-		spent_lamports: u64,
+		payer: Option<&'account AccountView>,
+		migratable: &'account mut [AccountView],
+		remaining_lamports: u64,
+		max_steps: Option<u16>,
+		migrated_any: bool,
+		#[cfg(test)]
 		rent: Option<Rent>,
 	}
 
 	impl<'account> MigrateContext<'account> {
-		/// Validate the reserved instruction's account layout.
+		/// Validate the reserved instruction's account layout up front before
+		/// any account is mutated.
 		///
 		/// # Errors
 		///
-		/// Returns `NotEnoughAccountKeys` when the payer or system program
-		/// slot is missing, `InvalidAccountData` when the system program slot
-		/// is not the system program, `InvalidAccountOwner` when a migratable
-		/// slot is not owned by the program, and `DuplicateMutableAccount`
-		/// when one account fills several slots.
+		/// Returns `NotEnoughAccountKeys` when the payer or system program slot
+		/// is missing, `InvalidAccountData` when slot 1 is not the system
+		/// program or a non-placeholder payer or migratable account is
+		/// read-only, `InvalidAccountOwner` when a migratable account is not
+		/// owned by `program_id`, and `DuplicateMutableAccount` when the payer
+		/// aliases a migratable account or the same migratable account appears
+		/// more than once.
 		pub fn new(
 			program_id: &'account Address,
 			accounts: &'account mut [AccountView],
@@ -1169,13 +1409,20 @@ mod executor {
 			// The program-address filler marks an absent payer. A present payer
 			// must be writable because it is the only account that can fund a
 			// rent deficit.
-			if payer.address() != program_id {
+			let payer = if payer.address() == program_id {
+				None
+			} else {
 				payer.assert_writable()?;
-			}
+				Some(&*payer)
+			};
 			for (position, account) in migratable.iter().enumerate() {
 				if account.address() == program_id {
 					continue;
 				}
+				if payer.is_some_and(|payer| payer.address() == account.address()) {
+					return Err(PinaProgramError::DuplicateMutableAccount.into());
+				}
+				crate::impls::validate_writable(*account)?;
 				crate::impls::validate_owner(*account, program_id)?;
 				// The same account may appear once: a second slot would let
 				// one invocation mutate shared bytes twice.
@@ -1190,12 +1437,23 @@ mod executor {
 
 			Ok(Self {
 				program_id,
-				accounts,
-				max_lamports: max_lamports.unwrap_or(0),
-				migrated: 0,
-				spent_lamports: 0,
+				payer,
+				migratable,
+				remaining_lamports: max_lamports.unwrap_or(0),
+				max_steps: None,
+				migrated_any: false,
+				#[cfg(test)]
 				rent: None,
 			})
+		}
+
+		/// Override the per-account step limit for chunked execution.
+		///
+		/// `None` uses each contract's `MigratableAccount::MAX_INLINE_STEPS`.
+		#[inline]
+		pub const fn with_max_steps(mut self, max_steps: Option<u16>) -> Self {
+			self.max_steps = max_steps;
+			self
 		}
 
 		/// Same layout validation with an injected rent sysvar for tests.
@@ -1212,107 +1470,39 @@ mod executor {
 			Ok(context)
 		}
 
-		/// Migrate one declared account slot.
+		/// Visit every non-placeholder migratable account (`accounts[2..]`) in
+		/// order, dispatching by discriminator through `dispatch`.
 		///
-		/// # Errors
-		///
-		/// Fails closed when the slot is the payer, past the end of the slice,
-		/// already migrated, not owned by the program, or does not carry the
-		/// requested contract's discriminator. Planning failures are catchable
-		/// before any effect; invariant failures after the first effect abort
-		/// the instruction.
-		pub fn run<T>(
+		/// Every visited account shares the instruction-wide lamport budget and
+		/// optional `max_steps` cap.
+		pub fn for_each_account(
 			&mut self,
-			index: usize,
-		) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
-		where
-			T: MigratableAccount,
-		{
-			let Some(slot) = index.checked_sub(2) else {
-				return Err(ProgramError::NotEnoughAccountKeys);
-			};
-			if slot >= u64::BITS as usize - 1 {
-				return Err(PinaProgramError::MigrationUnavailable.into());
-			}
-			let bit = 1_u64 << slot;
-			if self.migrated & bit != 0 {
-				return Err(PinaProgramError::DuplicateMutableAccount.into());
-			}
-
-			let (payer_slot, rest) = self
-				.accounts
-				.split_first_mut()
-				.ok_or(ProgramError::NotEnoughAccountKeys)?;
-			let (_, migratable) = rest
-				.split_first_mut()
-				.ok_or(ProgramError::NotEnoughAccountKeys)?;
-			let account = migratable
-				.get_mut(slot)
-				.ok_or(ProgramError::NotEnoughAccountKeys)?;
-			crate::impls::validate_owner(*account, self.program_id)?;
-			{
-				let data = account.try_borrow()?;
-				if !T::matches_discriminator(&data) {
-					return Err(ProgramError::InvalidAccountData);
+			mut dispatch: impl FnMut(&mut MigrateSlot<'_>) -> ProgramResult,
+		) -> ProgramResult {
+			for account in self.migratable.iter_mut() {
+				if account.address() == self.program_id {
+					continue;
 				}
+				let mut slot = MigrateSlot {
+					account,
+					payer: self.payer,
+					program_id: self.program_id,
+					remaining_lamports: &mut self.remaining_lamports,
+					max_steps: self.max_steps,
+					#[cfg(test)]
+					rent: self.rent,
+					migrated_any: &mut self.migrated_any,
+				};
+				dispatch(&mut slot)?;
 			}
 
-			let payer_is_placeholder = payer_slot.address() == self.program_id;
-			let payer_lamports_before = payer_slot.lamports();
-			let payer = if payer_is_placeholder {
-				None
-			} else {
-				Some(&*payer_slot)
-			};
-			let mut executor = MigrateAccount {
-				account,
-				payer,
-				program_id: self.program_id,
-				// Spend from the instruction-wide budget, not a per-account
-				// copy of the cap: the payer may fund several slots in one
-				// reserved invocation.
-				max_lamports: Some(self.max_lamports.saturating_sub(self.spent_lamports)),
-			};
-			let outcome = executor.invoke_signed_inner::<T>(&[], self.rent)?;
-			self.migrated |= bit;
-			let spent = payer_lamports_before.saturating_sub(payer_slot.lamports());
-			self.spent_lamports = self.spent_lamports.saturating_add(spent);
-
-			Ok(outcome)
+			Ok(())
 		}
 
-		/// Migrate one declared account slot, treating an omitted slot as
-		/// nothing to do.
-		///
-		/// A slot holding the program address, or an index past the end of the
-		/// slice, is reported as absent instead of failing.
-		///
-		/// # Errors
-		///
-		/// Inherits [`Self::run`]'s failures for a present slot.
-		pub fn run_optional<T>(
-			&mut self,
-			index: usize,
-		) -> Result<Option<AccountMigrationOutcome<T::Version>>, ProgramError>
-		where
-			T: MigratableAccount,
-		{
-			if self.slot_is_absent(index) {
-				return Ok(None);
-			}
-			self.run::<T>(index).map(Some)
-		}
-
-		/// Whether this context migrated at least one account.
+		/// Whether this context processed at least one migratable account.
 		#[must_use]
 		pub const fn migrated_any(&self) -> bool {
-			self.migrated != 0
-		}
-
-		fn slot_is_absent(&self, index: usize) -> bool {
-			self.accounts
-				.get(index)
-				.is_none_or(|account| account.address() == self.program_id)
+			self.migrated_any
 		}
 	}
 }
@@ -1321,6 +1511,8 @@ mod executor {
 pub use executor::MigrateAccount;
 #[cfg(feature = "account-resize")]
 pub use executor::MigrateContext;
+#[cfg(feature = "account-resize")]
+pub use executor::MigrateSlot;
 
 /// Capability marker for the reserved `Migrate` route.
 ///
@@ -1356,45 +1548,54 @@ mod tests {
 	use crate::MAX_PERMITTED_DATA_INCREASE;
 
 	#[test]
-	fn reserved_instruction_identification_matches_only_the_exact_one_byte_discriminator() {
+	fn reserved_instruction_identification_matches_one_byte_discriminator_with_optional_max_steps()
+	{
 		assert!(is_migrate_instruction(&[MIGRATE_DISCRIMINATOR_U8]));
-		assert!(!is_migrate_instruction(&[]));
-		assert!(!is_migrate_instruction(&[0x00]));
-		// A wider instruction space uses the wider constants, so the one-byte
-		// check must reject longer payloads instead of prefix-matching.
-		assert!(!is_migrate_instruction(&[
+		assert!(is_migrate_instruction(&[MIGRATE_DISCRIMINATOR_U8, 1]));
+		assert!(is_migrate_instruction(&[
 			MIGRATE_DISCRIMINATOR_U8,
 			MIGRATE_DISCRIMINATOR_U8
 		]));
+		assert!(!is_migrate_instruction(&[]));
+		assert!(!is_migrate_instruction(&[0x00]));
+		assert!(!is_migrate_instruction(&[0x00, 1]));
+		assert!(!is_migrate_instruction(&[MIGRATE_DISCRIMINATOR_U8, 1, 2]));
 	}
 
 	#[test]
-	fn reserved_instruction_identification_matches_each_declared_width_exactly() {
-		// Each width names its own trigger, and only that width. A bare prefix
-		// match would let the all-ones byte alone trigger every wider program,
-		// and a wrong-width guard would leave the reserved path unreachable.
+	fn reserved_instruction_identification_matches_each_declared_width_with_optional_max_steps() {
+		// Each width matches its bare all-ones discriminator and its discriminator
+		// plus a single trailing `max_steps: u8` byte.
 		assert!(is_migrate_instruction_u16(
 			&MIGRATE_DISCRIMINATOR_U16.to_le_bytes()
 		));
+		assert!(is_migrate_instruction_u16(&[0xff, 0xff, 4]));
 		assert!(is_migrate_instruction_u32(
 			&MIGRATE_DISCRIMINATOR_U32.to_le_bytes()
 		));
+		assert!(is_migrate_instruction_u32(&[0xff, 0xff, 0xff, 0xff, 4]));
 		assert!(is_migrate_instruction_u64(
 			&MIGRATE_DISCRIMINATOR_U64.to_le_bytes()
 		));
+		assert!(is_migrate_instruction_u64(&[
+			0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 4
+		]));
 
 		// Wrong lengths are rejected rather than prefix-matched.
 		assert!(!is_migrate_instruction_u16(&[]));
 		assert!(!is_migrate_instruction_u16(&[0xff]));
-		assert!(!is_migrate_instruction_u16(&[0xff, 0xff, 0xff]));
+		assert!(!is_migrate_instruction_u16(&[0xff, 0xff, 1, 2]));
 		assert!(!is_migrate_instruction_u32(&[0xff, 0xff]));
-		assert!(!is_migrate_instruction_u32(&[0xff; 5]));
+		assert!(!is_migrate_instruction_u32(&[0xff; 3]));
+		assert!(!is_migrate_instruction_u32(&[0xff; 6]));
 		assert!(!is_migrate_instruction_u64(&[0xff; 4]));
-		assert!(!is_migrate_instruction_u64(&[0xff; 9]));
+		assert!(!is_migrate_instruction_u64(&[0xff; 7]));
+		assert!(!is_migrate_instruction_u64(&[0xff; 10]));
 
 		// A same-length payload that is not all-ones is not the reserved value.
 		assert!(!is_migrate_instruction_u16(&[0xff, 0x00]));
 		assert!(!is_migrate_instruction_u16(&[0x00, 0xff]));
+		assert!(!is_migrate_instruction_u16(&[0xff, 0x00, 1]));
 		assert!(!is_migrate_instruction_u32(&[0xff, 0xff, 0xff, 0x00]));
 		assert!(!is_migrate_instruction_u64(&[
 			0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00
@@ -1406,16 +1607,34 @@ mod tests {
 		assert!(!is_migrate_instruction_u32(&[MIGRATE_DISCRIMINATOR_U8]));
 		assert!(!is_migrate_instruction_u64(&[MIGRATE_DISCRIMINATOR_U8]));
 
-		// And the wider trigger is not a one-byte instruction.
-		assert!(!is_migrate_instruction(
-			&MIGRATE_DISCRIMINATOR_U16.to_le_bytes()
-		));
+		// Wider 4- and 8-byte discriminators are never one-byte instructions.
 		assert!(!is_migrate_instruction(
 			&MIGRATE_DISCRIMINATOR_U32.to_le_bytes()
 		));
 		assert!(!is_migrate_instruction(
 			&MIGRATE_DISCRIMINATOR_U64.to_le_bytes()
 		));
+	}
+
+	#[test]
+	fn parse_migrate_max_steps_handles_default_valid_zero_and_malformed_payloads() {
+		assert_eq!(parse_migrate_max_steps(&[0xff], 1), Ok(None));
+		assert_eq!(parse_migrate_max_steps(&[0xff, 1], 1), Ok(Some(1)));
+		assert_eq!(parse_migrate_max_steps(&[0xff, 255], 1), Ok(Some(255)));
+		assert_eq!(parse_migrate_max_steps(&[0xff, 0xff], 2), Ok(None));
+		assert_eq!(parse_migrate_max_steps(&[0xff, 0xff, 3], 2), Ok(Some(3)));
+		assert_eq!(
+			parse_migrate_max_steps(&[0xff, 0], 1),
+			Err(ProgramError::InvalidInstructionData)
+		);
+		assert_eq!(
+			parse_migrate_max_steps(&[], 1),
+			Err(ProgramError::InvalidInstructionData)
+		);
+		assert_eq!(
+			parse_migrate_max_steps(&[0xff, 1, 2], 1),
+			Err(ProgramError::InvalidInstructionData)
+		);
 	}
 
 	#[test]
@@ -2231,7 +2450,7 @@ mod tests {
 
 	#[cfg(feature = "account-resize")]
 	#[test]
-	fn migrate_context_migrates_declared_slots_exactly_once() {
+	fn migrate_context_visits_non_placeholder_accounts_and_tracks_migrated_any() {
 		let program_id = Address::new_from_array([9; 32]);
 		let mut placeholder = TestAccount::<8>::new(program_id, program_id, 0, &[]);
 		let mut system = TestAccount::<8>::new(crate::system::ID, program_id, 0, &[]);
@@ -2245,46 +2464,29 @@ mod tests {
 		let mut context = MigrateContext::with_rent(&program_id, &mut views, Some(0), test_rent())
 			.unwrap_or_else(|error| panic!("valid layout: {error:?}"));
 
-		assert_eq!(
-			context.run::<GrowingAccount>(0).err(),
-			Some(ProgramError::NotEnoughAccountKeys)
-		);
-		assert_eq!(
-			context.run::<GrowingAccount>(1).err(),
-			Some(ProgramError::NotEnoughAccountKeys)
-		);
-		assert_eq!(
-			context.run::<GrowingAccount>(3).err(),
-			Some(ProgramError::NotEnoughAccountKeys)
-		);
-		// Slots are tracked in a u64 bitmask, so the declared layout caps at
-		// 63 migratable slots and a slot past that cap fails closed.
-		assert_eq!(
-			context.run::<GrowingAccount>(65).err(),
-			Some(PinaProgramError::MigrationUnavailable.into())
-		);
-
-		let outcome = context
-			.run::<GrowingAccount>(2)
+		let mut outcomes = std::vec::Vec::new();
+		context
+			.for_each_account(|slot| {
+				let disc = slot.with_data(|bytes| bytes[0])?;
+				assert_eq!(disc, 7);
+				outcomes.push(slot.migrate::<GrowingAccount>()?);
+				Ok(())
+			})
 			.unwrap_or_else(|error| panic!("migrate slot: {error:?}"));
 		assert_eq!(
-			outcome,
-			AccountMigrationOutcome::Migrated {
+			outcomes,
+			std::vec![AccountMigrationOutcome::Migrated {
 				from: 0,
 				to: 1,
 				steps: 1,
-			}
+			}]
 		);
 		assert!(context.migrated_any());
-		assert_eq!(
-			context.run::<GrowingAccount>(2).err(),
-			Some(PinaProgramError::DuplicateMutableAccount.into())
-		);
 	}
 
 	#[cfg(feature = "account-resize")]
 	#[test]
-	fn migrate_context_rejects_duplicate_account_slots() {
+	fn migrate_context_rejects_duplicate_readonly_and_payer_aliased_accounts() {
 		let program_id = Address::new_from_array([9; 32]);
 		let mut placeholder = TestAccount::<8>::new(program_id, program_id, 0, &[]);
 		let mut system = TestAccount::<8>::new(crate::system::ID, program_id, 0, &[]);
@@ -2296,6 +2498,37 @@ mod tests {
 		);
 		let duplicate = stored.view();
 		let mut views = [placeholder.view(), system.view(), stored.view(), duplicate];
+		assert_eq!(
+			MigrateContext::new(&program_id, &mut views, Some(0)).err(),
+			Some(PinaProgramError::DuplicateMutableAccount.into())
+		);
+
+		// A read-only migratable account must be rejected up front.
+		let mut placeholder = TestAccount::<8>::new(program_id, program_id, 0, &[]);
+		let mut system = TestAccount::<8>::new(crate::system::ID, program_id, 0, &[]);
+		let mut readonly = TestAccount::<8>::new(
+			Address::new_from_array([3; 32]),
+			program_id,
+			10_000,
+			&[7, 0, 42],
+		);
+		readonly.header.is_writable = 0;
+		let mut views = [placeholder.view(), system.view(), readonly.view()];
+		assert_eq!(
+			MigrateContext::new(&program_id, &mut views, Some(0)).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+
+		// A payer that aliases a migratable account must be rejected up front.
+		let mut payer = TestAccount::<8>::new(
+			Address::new_from_array([4; 32]),
+			program_id,
+			10_000,
+			&[7, 0, 42],
+		);
+		let mut system = TestAccount::<8>::new(crate::system::ID, program_id, 0, &[]);
+		let aliased = payer.view();
+		let mut views = [payer.view(), system.view(), aliased];
 		assert_eq!(
 			MigrateContext::new(&program_id, &mut views, Some(0)).err(),
 			Some(PinaProgramError::DuplicateMutableAccount.into())
@@ -2319,8 +2552,8 @@ mod tests {
 			.unwrap_or_else(|error| panic!("valid layout: {error:?}"));
 
 		assert_eq!(
-			context.run::<GrowingAccount>(2).err(),
-			Some(ProgramError::InvalidAccountData)
+			context.for_each_account(|slot| slot.migrate::<GrowingAccount>().map(|_| ())),
+			Err(ProgramError::InvalidAccountData)
 		);
 	}
 
@@ -2346,15 +2579,16 @@ mod tests {
 		let mut context = MigrateContext::with_rent(&program_id, &mut views, Some(0), test_rent())
 			.unwrap_or_else(|error| panic!("valid layout: {error:?}"));
 
-		assert_eq!(context.run_optional::<GrowingAccount>(2).ok(), Some(None));
-		assert_eq!(context.run_optional::<GrowingAccount>(9).ok(), Some(None));
-		assert!(
-			context
-				.run_optional::<GrowingAccount>(3)
-				.ok()
-				.flatten()
-				.is_some()
+		let mut visited = 0_usize;
+		assert_eq!(
+			context.for_each_account(|slot| {
+				visited += 1;
+				slot.migrate::<GrowingAccount>().map(|_| ())
+			}),
+			Ok(())
 		);
+		assert_eq!(visited, 1);
+		assert!(context.migrated_any());
 
 		// A growing step whose rent deficit exceeds the cap fails closed.
 		let mut payer =
@@ -2366,8 +2600,8 @@ mod tests {
 		let mut context = MigrateContext::with_rent(&program_id, &mut views, Some(0), test_rent())
 			.unwrap_or_else(|error| panic!("valid layout: {error:?}"));
 		assert_eq!(
-			context.run::<GrowingAccount>(2).err(),
-			Some(PinaProgramError::MigrationLamportBudgetExceeded.into())
+			context.for_each_account(|slot| slot.migrate::<GrowingAccount>().map(|_| ())),
+			Err(PinaProgramError::MigrationLamportBudgetExceeded.into())
 		);
 	}
 
@@ -2937,9 +3171,11 @@ mod tests {
 		let mut views = [payer.view(), system.view(), funded.view(), poor.view()];
 		let mut context = MigrateContext::with_rent(&owner, &mut views, None, test_rent()).unwrap();
 
-		assert!(context.run::<GrowingAccount>(2).is_ok());
 		assert_eq!(
-			context.run::<GrowingAccount>(3),
+			context.for_each_account(|slot| {
+				slot.migrate::<GrowingAccount>()?;
+				Ok(())
+			}),
 			Err(PinaProgramError::MigrationLamportBudgetExceeded.into())
 		);
 		assert_eq!(&*views[2].try_borrow().unwrap(), &[7, 1, 42, 99]);
@@ -3530,5 +3766,350 @@ mod tests {
 				.err(),
 			Some(PinaProgramError::InvalidAccountSize.into())
 		);
+	}
+
+	#[cfg(feature = "compact")]
+	#[test]
+	fn compact_migration_writer_restores_discriminator_and_rejects_mismatched_lengths() {
+		struct FakeCompact;
+
+		impl crate::PinaPod for FakeCompact {}
+
+		// SAFETY: test-only mock compact layout validating exact lengths in `MIN_SIZE..=MAX_SIZE`.
+		unsafe impl crate::PinaPodCompact for FakeCompact {
+			type Header = [u8; 3];
+
+			const HEADER_SIZE: usize = 3;
+			const MAX_SIZE: usize = 8;
+			const MIN_SIZE: usize = 3;
+			const TAIL_ALIGNMENT: usize = 1;
+
+			fn validate(_data: &[u8]) -> Result<(), crate::PinaPodError> {
+				Ok(())
+			}
+
+			fn validate_storage_len(len: usize) -> Result<(), crate::PinaPodError> {
+				if (Self::MIN_SIZE..=Self::MAX_SIZE).contains(&len) {
+					Ok(())
+				} else {
+					Err(crate::PinaPodError::InvalidLength)
+				}
+			}
+		}
+
+		struct FakePatch {
+			written_len: usize,
+			fill_byte: u8,
+		}
+
+		impl crate::PinaPodPatch<FakeCompact> for FakePatch {
+			fn updated_len(&self, _data: &[u8]) -> Result<usize, crate::PinaPodError> {
+				Ok(self.written_len)
+			}
+
+			fn update(&self, data: &mut [u8]) -> Result<usize, crate::PinaPodError> {
+				self.initialize(data)
+			}
+
+			fn initialize(&self, data: &mut [u8]) -> Result<usize, crate::PinaPodError> {
+				data.fill(self.fill_byte);
+				Ok(self.written_len)
+			}
+		}
+
+		let mut buf = [0_u8; 5];
+		let mut writer = CompactMigrationWriter::<FakeCompact>::new(&mut buf, &[0xAB, 0xCD]);
+		let written = writer
+			.write(FakePatch {
+				written_len: 5,
+				fill_byte: 0x55,
+			})
+			.expect("matching length succeeds");
+		assert_eq!(written, 5);
+		assert_eq!(buf, [0xAB, 0xCD, 0x55, 0x55, 0x55]);
+
+		// Discriminator filling the exact destination slice succeeds.
+		let mut exact_buf = [0_u8; 2];
+		let mut exact_writer =
+			CompactMigrationWriter::<FakeCompact>::new(&mut exact_buf, &[0xDE, 0xAD]);
+		assert_eq!(
+			exact_writer.write(FakePatch {
+				written_len: 2,
+				fill_byte: 0x11,
+			}),
+			Ok(2)
+		);
+		assert_eq!(exact_buf, [0xDE, 0xAD]);
+
+		// Shorter encoded length within planned spare capacity succeeds and leaves
+		// trailing bytes zeroed.
+		let mut buf = [0x99_u8; 5];
+		let mut writer = CompactMigrationWriter::<FakeCompact>::new(&mut buf, &[0xAB]);
+		assert_eq!(
+			writer.write(FakePatch {
+				written_len: 4,
+				fill_byte: 0x77,
+			}),
+			Ok(4)
+		);
+		assert_eq!(buf, [0xAB, 0x77, 0x77, 0x77, 0x00]);
+
+		// Encoded length exceeding destination slice fails closed and zeroes buffer.
+		let mut buf = [0x99_u8; 5];
+		let mut writer = CompactMigrationWriter::<FakeCompact>::new(&mut buf, &[0xAB]);
+		assert_eq!(
+			writer.write(FakePatch {
+				written_len: 6,
+				fill_byte: 0x77,
+			}),
+			Err(crate::PinaPodError::InvalidLength)
+		);
+		assert_eq!(buf, [0_u8; 5]);
+
+		// Discriminator longer than encoded slice fails closed and zeroes buffer.
+		let mut buf = [0x99_u8; 2];
+		let mut writer = CompactMigrationWriter::<FakeCompact>::new(&mut buf, &[1, 2, 3]);
+		assert_eq!(
+			writer.write(FakePatch {
+				written_len: 2,
+				fill_byte: 0x77,
+			}),
+			Err(crate::PinaPodError::InvalidLength)
+		);
+		assert_eq!(buf, [0_u8; 2]);
+		assert_eq!(
+			<FakeCompact as crate::PinaPodCompact>::validate(&buf),
+			Ok(())
+		);
+		assert_eq!(
+			<FakeCompact as crate::PinaPodCompact>::validate_storage_len(3),
+			Ok(())
+		);
+		assert_eq!(
+			<FakeCompact as crate::PinaPodCompact>::validate_storage_len(1),
+			Err(crate::PinaPodError::InvalidLength)
+		);
+		let sample_patch = FakePatch {
+			written_len: 3,
+			fill_byte: 0x33,
+		};
+		assert_eq!(
+			<FakePatch as crate::PinaPodPatch<FakeCompact>>::updated_len(&sample_patch, &buf),
+			Ok(3)
+		);
+		let mut update_buf = [0_u8; 3];
+		assert_eq!(
+			<FakePatch as crate::PinaPodPatch<FakeCompact>>::update(&sample_patch, &mut update_buf),
+			Ok(3)
+		);
+	}
+
+	#[cfg(feature = "account-resize")]
+	#[test]
+	fn chunked_migration_advances_ten_step_account_across_multiple_invocations() {
+		struct TenStepAccount;
+
+		impl HasDiscriminator for TenStepAccount {
+			type Type = u8;
+
+			const VALUE: Self::Type = 55;
+		}
+
+		impl HasMigrationVersion for TenStepAccount {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 10;
+		}
+
+		impl MigratableAccount for TenStepAccount {
+			type Plan = u32;
+
+			const MAX_INLINE_STEPS: u16 = 8;
+
+			fn plan_migration(
+				data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				if data.len() != 3 || data[0] != Self::VALUE {
+					return Err(ProgramError::InvalidAccountData);
+				}
+				let version = u32::from(data[1]);
+				if version >= 10 {
+					return Err(ProgramError::InvalidAccountData);
+				}
+				AccountMigrationPlan::try_new(version, version + 1, 3, 1, version)
+			}
+
+			fn apply_migration(plan: Self::Plan, destination: &mut [u8]) {
+				destination[2] = destination[2].wrapping_add(u8::try_from(plan + 1).unwrap_or(0));
+			}
+
+			fn validate_migration_destination(version: u32, data: &[u8]) -> ProgramResult {
+				if data.len() == 3 && data[0] == Self::VALUE && version <= 10 {
+					Ok(())
+				} else {
+					Err(ProgramError::InvalidAccountData)
+				}
+			}
+		}
+
+		assert_eq!(
+			TenStepAccount::plan_migration(&[55, 0]),
+			Err(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			TenStepAccount::plan_migration(&[55, 10, 0]),
+			Err(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			TenStepAccount::validate_migration_destination(11, &[55, 10, 0]),
+			Err(ProgramError::InvalidAccountData)
+		);
+
+		let owner = Address::new_from_array([9; 32]);
+
+		// Inline `invoke` still fails closed when total steps exceed `MAX_INLINE_STEPS`.
+		let mut stored =
+			TestAccount::<8>::new(Address::new_from_array([1; 32]), owner, 10_000, &[55, 0, 0]);
+		let mut account = stored.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut account,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_with_rent::<TenStepAccount>(test_rent()),
+			Err(PinaProgramError::MigrationUnavailable.into())
+		);
+		// Zero-step chunk cap fails closed before any mutation.
+		assert_eq!(
+			MigrateAccount {
+				account: &mut account,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_chunked_with_rent::<TenStepAccount>(test_rent(), 0),
+			Err(PinaProgramError::MigrationUnavailable.into())
+		);
+		assert_eq!(&*account.try_borrow().unwrap(), &[55, 0, 0]);
+
+		// Public `invoke_chunked` and `invoke_signed_chunked` work without syscalls on same-size steps.
+		assert_eq!(
+			MigrateAccount {
+				account: &mut account,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_chunked::<TenStepAccount>(3),
+			Ok(AccountMigrationOutcome::PartiallyMigrated {
+				from: 0,
+				to: 3,
+				current: 10,
+				steps: 3,
+			})
+		);
+		assert_eq!(&*account.try_borrow().unwrap(), &[55, 3, 6]);
+		assert_eq!(
+			MigrateAccount {
+				account: &mut account,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_signed_chunked::<TenStepAccount>(&[], 5),
+			Ok(AccountMigrationOutcome::PartiallyMigrated {
+				from: 3,
+				to: 8,
+				current: 10,
+				steps: 5,
+			})
+		);
+		assert_eq!(&*account.try_borrow().unwrap(), &[55, 8, 36]);
+		assert_eq!(
+			MigrateAccount {
+				account: &mut account,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_chunked::<TenStepAccount>(4),
+			Ok(AccountMigrationOutcome::Migrated {
+				from: 8,
+				to: 10,
+				steps: 2,
+			})
+		);
+		assert_eq!(&*account.try_borrow().unwrap(), &[55, 10, 55]);
+
+		// Through `MigrateContext`, default (`None`) caps at `MAX_INLINE_STEPS` (8),
+		// so v0 -> v8 -> v10 completes in two reserved `Migrate` calls, and explicit
+		// `with_max_steps(Some(4))` caps at 4 steps per account.
+		let mut placeholder = TestAccount::<0>::new(owner, owner, 0, &[]);
+		let mut system = TestAccount::<0>::new(crate::system::ID, owner, 0, &[]);
+		let mut acct_a =
+			TestAccount::<8>::new(Address::new_from_array([2; 32]), owner, 10_000, &[55, 0, 0]);
+		let mut acct_b =
+			TestAccount::<8>::new(Address::new_from_array([3; 32]), owner, 10_000, &[55, 0, 0]);
+		let mut views = [
+			placeholder.view(),
+			system.view(),
+			acct_a.view(),
+			acct_b.view(),
+		];
+
+		let mut outcomes = std::vec::Vec::new();
+		MigrateContext::with_rent(&owner, &mut views, Some(0), test_rent())
+			.unwrap()
+			.with_max_steps(Some(4))
+			.for_each_account(|slot| {
+				outcomes.push(slot.migrate::<TenStepAccount>()?);
+				Ok(())
+			})
+			.expect("chunk 1 (max_steps = 4)");
+		assert_eq!(
+			outcomes,
+			std::vec![
+				AccountMigrationOutcome::PartiallyMigrated {
+					from: 0,
+					to: 4,
+					current: 10,
+					steps: 4,
+				},
+				AccountMigrationOutcome::PartiallyMigrated {
+					from: 0,
+					to: 4,
+					current: 10,
+					steps: 4,
+				},
+			]
+		);
+
+		outcomes.clear();
+		MigrateContext::with_rent(&owner, &mut views, Some(0), test_rent())
+			.unwrap()
+			.for_each_account(|slot| {
+				outcomes.push(slot.migrate::<TenStepAccount>()?);
+				Ok(())
+			})
+			.expect("chunk 2 (default MAX_INLINE_STEPS = 8 finishes remaining 6 steps)");
+		assert_eq!(
+			outcomes,
+			std::vec![
+				AccountMigrationOutcome::Migrated {
+					from: 4,
+					to: 10,
+					steps: 6,
+				},
+				AccountMigrationOutcome::Migrated {
+					from: 4,
+					to: 10,
+					steps: 6,
+				},
+			]
+		);
+		assert_eq!(&*views[2].try_borrow().unwrap(), &[55, 10, 55]);
+		assert_eq!(&*views[3].try_borrow().unwrap(), &[55, 10, 55]);
 	}
 }
