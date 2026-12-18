@@ -40,7 +40,7 @@ Closing accounts safely:
 
 - `close_with_recipient(&ID, recipient)` (and `CloseAccount` / `CloseAccountZeroed` / `close_account_zeroed`) verifies that `ID` owns the account, zeroes the account data bytes in-place, transfers all remaining lamports to `recipient`, and closes the account handle.
 - Prefer `close_account_typed::<T>(&ID, recipient)` when closing a known Pina schema: it additionally checks the discriminator on-chain and enforces `T: ClosableAccount` at compile time, rejecting `#[account(..., non_closable)]` schemas before compilation succeeds.
-- Only raw `AccountView::close_without_zeroing(&ID, recipient)` skips zeroing (never exposed on `WritableAccount` / `WritableSignerAccount`). The `account-resize` feature only affects realloc helpers; it does not change close semantics.
+- Raw `AccountView::close_without_zeroing(&ID, recipient)` and the inherent `AccountView::close()` skip data zeroing. Neither is exposed on `WritableAccount` / `WritableSignerAccount`. `close_with_recipient` and `close_account_zeroed` zero the data first. The `account-resize` feature only affects realloc helpers; it does not change close semantics.
 
 <!-- {/pinaCloseAccountGuidance} -->
 

@@ -210,9 +210,42 @@ pub(crate) fn expand(
 	};
 	let closable_impl = if non_closable {
 		quote! { impl #crate_path::NonClosableAccount for #struct_name {} }
+	} else if compact {
+		quote! {
+			impl #crate_path::ClosableAccount for #struct_name {
+				#[inline(always)]
+				fn matches_closable_data(data: &[u8]) -> bool {
+					<Self as #crate_path::PinaCompactAccount>::validate_account_data(data).is_ok()
+				}
+			}
+		}
 	} else {
-		quote! { impl #crate_path::ClosableAccount for #struct_name {} }
+		quote! {
+			impl #crate_path::ClosableAccount for #struct_name {
+				#[inline(always)]
+				fn matches_closable_data(data: &[u8]) -> bool {
+					<Self as #crate_path::PinaAccount>::validate_account_data(data).is_ok()
+				}
+			}
+		}
 	};
+	let discriminator_slot_const = discriminator
+		.segments
+		.last()
+		.map(|segment| {
+			format_ident!(
+				"__PINA_ACCOUNT_DISCRIMINATOR_SLOT_{}_{}",
+				segment.ident,
+				variant
+			)
+		})
+		.map(|slot_ident| {
+			quote! {
+				#[doc(hidden)]
+				#[allow(dead_code, non_upper_case_globals)]
+				const #slot_ident: () = ();
+			}
+		});
 	let account_impl = if compact {
 		quote! {
 			impl #crate_path::PinaCompactAccount for #struct_name {
@@ -336,14 +369,15 @@ pub(crate) fn expand(
 			const VALUE: Self::Type = #discriminator::#variant;
 		}
 
+		impl #crate_path::__AccountDiscriminatorKey for #struct_name {
+			const DISCRIMINATOR_WIDTH: usize =
+				<#discriminator as #crate_path::IntoDiscriminator>::BYTES;
+			const DISCRIMINATOR_LE: [u8; 8] = ((#discriminator::#variant) as u64).to_le_bytes();
+		}
+
 		#closable_impl
 
-		impl #crate_path::__UniqueAccountSlot<
-			#crate_path::__DiscSlot<
-				{ <#discriminator as #crate_path::IntoDiscriminator>::BYTES },
-				{ (#discriminator::#variant) as u64 },
-			>,
-		> for #discriminator {}
+		#discriminator_slot_const
 
 		#migration_impl
 
@@ -987,9 +1021,26 @@ mod validation_gating_tests {
 		)
 		.to_string();
 		assert!(closable.contains(":: ClosableAccount"));
+		assert!(closable.contains("matches_closable_data"));
+		assert!(closable.contains("PinaAccount > :: validate_account_data"));
 		assert!(!closable.contains(":: NonClosableAccount"));
-		assert!(closable.contains("__UniqueAccountSlot"));
-		assert!(closable.contains("__DiscSlot"));
+		assert!(closable.contains("__PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountType_Vault"));
+		assert!(closable.contains("__AccountDiscriminatorKey"));
+
+		let closable_compact = super::expand(
+			quote!(discriminator = external::AccountType::VaultCompact, compact),
+			quote! {
+				struct VaultCompact {
+					label: pina::String<8>,
+				}
+			},
+		)
+		.to_string();
+		assert!(closable_compact.contains(":: ClosableAccount"));
+		assert!(closable_compact.contains("PinaCompactAccount > :: validate_account_data"));
+		assert!(
+			closable_compact.contains("__PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountType_VaultCompact")
+		);
 
 		let non_closable_fixed = super::expand(
 			quote!(discriminator = AccountType::PqKey, non_closable),

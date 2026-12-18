@@ -181,10 +181,8 @@ impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 							self.mint_a.address(),
 							&token_program,
 						)
-						.is_ok_and(|vault| {
-							let vault = vault.allow_any_extensions();
-							vault.amount() == 0 && vault.delegate().is_none()
-						});
+						.map(token::UncheckedTokenAccountRef::allow_any_extensions)
+						.is_ok_and(|vault| vault.amount() == 0 && vault.delegate().is_none());
 				if !tolerated {
 					return Err(rejected);
 				}

@@ -27,9 +27,6 @@ pub struct VaultExecuteArgs {
 	/// The `clock` account
 	#[arg(long)]
 	clock: String,
-	/// The message's account keys, in message order. Accounts the message marks writable must also be writable in this instruction
-	#[arg(long)]
-	message_accounts: String,
 }
 
 pub(crate) fn run(context: &CliContext, args: VaultExecuteArgs) -> Result<(), CliError> {
@@ -37,7 +34,6 @@ pub(crate) fn run(context: &CliContext, args: VaultExecuteArgs) -> Result<(), Cl
 	let proposal = CliContext::pubkey("--proposal", &args.proposal)?;
 	let member = context.payer_pubkey();
 	let clock = CliContext::pubkey("--clock", &args.clock)?;
-	let message_accounts = CliContext::pubkey("--message_accounts", &args.message_accounts)?;
 	let data = VaultExecuteInstructionData::new(|_data| {}).map_err(|_| {
 		CliError::InvalidData {
 			message: "instruction data rejected the provided arguments".to_string(),
@@ -49,7 +45,6 @@ pub(crate) fn run(context: &CliContext, args: VaultExecuteArgs) -> Result<(), Cl
 		proposal,
 		member,
 		clock,
-		message_accounts,
 	};
 
 	context.send(

@@ -21,10 +21,6 @@ export const vaultExecuteCommand = registerGlobals(new Command("vault_execute"))
 	.requiredOption("--multisig <multisig>", "The `multisig` account")
 	.requiredOption("--proposal <proposal>", "The `proposal` account")
 	.requiredOption("--clock <clock>", "The `clock` account")
-	.requiredOption(
-		"--message-accounts <messageAccounts>",
-		"The message's account keys, in message order. Accounts the message",
-	)
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
@@ -32,7 +28,6 @@ export const vaultExecuteCommand = registerGlobals(new Command("vault_execute"))
 			proposal: pubkey("--proposal", options.proposal),
 			member: context.payer,
 			clock: pubkey("--clock", options.clock),
-			messageAccounts: pubkey("--message-accounts", options.messageAccounts),
 		};
 		const instruction = getVaultExecuteInstruction(
 			...[input],

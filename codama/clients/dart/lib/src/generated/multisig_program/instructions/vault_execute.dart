@@ -89,7 +89,6 @@ Instruction getVaultExecuteInstruction({
   required Address proposal,
   required Address member,
   required Address clock,
-  required Address messageAccounts,
 }) {
   final instructionData = VaultExecuteInstructionData();
 
@@ -100,7 +99,6 @@ Instruction getVaultExecuteInstruction({
       AccountMeta(address: proposal, role: AccountRole.writable),
       AccountMeta(address: member, role: AccountRole.readonlySigner),
       AccountMeta(address: clock, role: AccountRole.readonly),
-      AccountMeta(address: messageAccounts, role: AccountRole.readonly),
     ],
     data: getVaultExecuteInstructionDataEncoder().encode(instructionData),
   );

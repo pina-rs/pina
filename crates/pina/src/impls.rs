@@ -593,230 +593,200 @@ fn validate_associated_token_address(
 	Err(ProgramError::InvalidSeeds)
 }
 
-mod sealed {
-	use super::*;
-
-	pub trait SealedAccountView {
-		fn account_view(&self) -> AccountView;
-	}
-
-	impl SealedAccountView for &AccountView {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			**self
-		}
-	}
-
-	impl SealedAccountView for &mut AccountView {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			**self
-		}
-	}
-
-	impl SealedAccountView for &ReadonlyAccount<'_> {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			*self.as_unchecked_account_view()
-		}
-	}
-
-	impl SealedAccountView for &WritableAccount<'_> {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			*self.as_unchecked_account_view()
-		}
-	}
-
-	impl SealedAccountView for &mut WritableAccount<'_> {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			*self.as_unchecked_account_view()
-		}
-	}
-
-	impl SealedAccountView for &SignerAccount<'_> {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			*self.as_unchecked_account_view()
-		}
-	}
-
-	impl SealedAccountView for &WritableSignerAccount<'_> {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			*self.as_unchecked_account_view()
-		}
-	}
-
-	impl SealedAccountView for &mut WritableSignerAccount<'_> {
-		#[inline(always)]
-		fn account_view(&self) -> AccountView {
-			*self.as_unchecked_account_view()
-		}
-	}
+macro_rules! account_view_of {
+	(raw, $this:ident) => {
+		*$this
+	};
+	(handle, $this:ident) => {
+		*$this.as_unchecked_account_view()
+	};
 }
 
-impl<V: sealed::SealedAccountView> AccountInfoValidation for V {
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_signer(self) -> Result<Self, ProgramError> {
-		validate_signer(self.account_view())?;
+macro_rules! impl_account_info_validation {
+	($mode:ident; $($lt:lifetime),+; $type:ty) => {
+		impl<$($lt),+> AccountInfoValidation for $type {
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_signer(self) -> Result<Self, ProgramError> {
+				validate_signer(account_view_of!($mode, self))?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_writable(self) -> Result<Self, ProgramError> {
-		validate_writable(self.account_view())?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_writable(self) -> Result<Self, ProgramError> {
+				validate_writable(account_view_of!($mode, self))?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_executable(self) -> Result<Self, ProgramError> {
-		validate_executable(self.account_view())?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_executable(self) -> Result<Self, ProgramError> {
+				validate_executable(account_view_of!($mode, self))?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_data_len(self, len: usize) -> Result<Self, ProgramError> {
-		validate_data_len(self.account_view(), len)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_data_len(self, len: usize) -> Result<Self, ProgramError> {
+				validate_data_len(account_view_of!($mode, self), len)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_empty(self) -> Result<Self, ProgramError> {
-		validate_empty(self.account_view())?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_empty(self) -> Result<Self, ProgramError> {
+				validate_empty(account_view_of!($mode, self))?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_not_empty(self) -> Result<Self, ProgramError> {
-		validate_not_empty(self.account_view())?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_not_empty(self) -> Result<Self, ProgramError> {
+				validate_not_empty(account_view_of!($mode, self))?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_type<T: PinaAccount>(self, program_id: &Address) -> Result<Self, ProgramError> {
-		validate_type::<T>(self.account_view(), program_id)?;
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_type<T: PinaAccount>(
+				self,
+				program_id: &Address,
+			) -> Result<Self, ProgramError> {
+				validate_type::<T>(account_view_of!($mode, self), program_id)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_program(self, program_id: &Address) -> Result<Self, ProgramError> {
-		validate_program(self.account_view(), program_id)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_program(self, program_id: &Address) -> Result<Self, ProgramError> {
+				validate_program(account_view_of!($mode, self), program_id)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_sysvar(self, sysvar_id: &Address) -> Result<Self, ProgramError> {
-		validate_sysvar(self.account_view(), sysvar_id)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_sysvar(self, sysvar_id: &Address) -> Result<Self, ProgramError> {
+				validate_sysvar(account_view_of!($mode, self), sysvar_id)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_address(self, address: &Address) -> Result<Self, ProgramError> {
-		validate_address(self.account_view(), address)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_address(self, address: &Address) -> Result<Self, ProgramError> {
+				validate_address(account_view_of!($mode, self), address)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_addresses(self, addresses: &[Address]) -> Result<Self, ProgramError> {
-		validate_addresses(self.account_view(), addresses)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_addresses(self, addresses: &[Address]) -> Result<Self, ProgramError> {
+				validate_addresses(account_view_of!($mode, self), addresses)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_owner(self, owner: &Address) -> Result<Self, ProgramError> {
-		validate_owner(self.account_view(), owner)?;
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_owner(self, owner: &Address) -> Result<Self, ProgramError> {
+				validate_owner(account_view_of!($mode, self), owner)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_owners(self, owners: &[Address]) -> Result<Self, ProgramError> {
-		validate_owners(self.account_view(), owners)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_owners(self, owners: &[Address]) -> Result<Self, ProgramError> {
+				validate_owners(account_view_of!($mode, self), owners)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_seeds(self, seeds: &[&[u8]], program_id: &Address) -> Result<Self, ProgramError> {
-		validate_seeds(self.account_view(), seeds, program_id)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_seeds(
+				self,
+				seeds: &[&[u8]],
+				program_id: &Address,
+			) -> Result<Self, ProgramError> {
+				validate_seeds(account_view_of!($mode, self), seeds, program_id)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_seeds_with_bump(
-		self,
-		seeds: &[&[u8]],
-		program_id: &Address,
-	) -> Result<Self, ProgramError> {
-		validate_seeds_with_bump(self.account_view(), seeds, program_id)?;
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_seeds_with_bump(
+				self,
+				seeds: &[&[u8]],
+				program_id: &Address,
+			) -> Result<Self, ProgramError> {
+				validate_seeds_with_bump(account_view_of!($mode, self), seeds, program_id)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
 
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_canonical_bump(
-		self,
-		seeds: &[&[u8]],
-		program_id: &Address,
-	) -> Result<u8, ProgramError> {
-		validate_canonical_bump(self.account_view(), seeds, program_id)
-	}
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_canonical_bump(
+				self,
+				seeds: &[&[u8]],
+				program_id: &Address,
+			) -> Result<u8, ProgramError> {
+				validate_canonical_bump(account_view_of!($mode, self), seeds, program_id)
+			}
 
-	#[cfg(feature = "token")]
-	#[inline(always)]
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_associated_token_address(
-		self,
-		wallet: &Address,
-		mint: &Address,
-		token_program: &Address,
-	) -> Result<Self, ProgramError> {
-		validate_associated_token_address(self.account_view(), wallet, mint, token_program)?;
+			#[cfg(feature = "token")]
+			#[inline(always)]
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_associated_token_address(
+				self,
+				wallet: &Address,
+				mint: &Address,
+				token_program: &Address,
+			) -> Result<Self, ProgramError> {
+				validate_associated_token_address(
+					account_view_of!($mode, self),
+					wallet,
+					mint,
+					token_program,
+				)?;
 
-		Ok(self)
-	}
+				Ok(self)
+			}
+		}
+
+		#[cfg(feature = "compact")]
+		impl<$($lt),+> CompactAccountInfoValidation for $type {
+			#[cfg_attr(feature = "verbose-logs", track_caller)]
+			fn assert_compact_type<T: PinaCompactAccount>(
+				self,
+				program_id: &Address,
+			) -> Result<Self, ProgramError> {
+				validate_compact_type::<T>(account_view_of!($mode, self), program_id)?;
+
+				Ok(self)
+			}
+		}
+	};
 }
 
-#[cfg(feature = "compact")]
-impl<V: sealed::SealedAccountView> CompactAccountInfoValidation for V {
-	#[cfg_attr(feature = "verbose-logs", track_caller)]
-	fn assert_compact_type<T: PinaCompactAccount>(
-		self,
-		program_id: &Address,
-	) -> Result<Self, ProgramError> {
-		validate_compact_type::<T>(self.account_view(), program_id)?;
-
-		Ok(self)
-	}
-}
+impl_account_info_validation!(raw; 'a; &'a AccountView);
+impl_account_info_validation!(raw; 'a; &'a mut AccountView);
+impl_account_info_validation!(handle; 'a, 'b; &'a ReadonlyAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a WritableAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a mut WritableAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a SignerAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a WritableSignerAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a mut WritableSignerAccount<'b>);
 
 impl AsAccount for AccountView {
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -1423,7 +1393,7 @@ impl CloseAccountWithRecipient for AccountView {
 
 		{
 			let mut data = self.try_borrow_mut()?;
-			if pinocchio::hint::unlikely(!T::matches_discriminator(&data)) {
+			if pinocchio::hint::unlikely(!T::matches_closable_data(&data)) {
 				return Err(ProgramError::InvalidAccountData);
 			}
 			data.fill(0);

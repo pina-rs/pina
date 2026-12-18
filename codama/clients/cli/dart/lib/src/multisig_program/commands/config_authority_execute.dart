@@ -21,11 +21,6 @@ final class ConfigAuthorityExecuteCommand extends Command<void> {
         'rent_collector',
         mandatory: true,
         help: "Refund destination for closed spending-limit accounts and member-tail",
-      )
-      ..addOption(
-        'spending_limit_accounts',
-        mandatory: true,
-        help: "Spending limit accounts referenced by add/remove spending-limit",
       );
   }
 
@@ -47,10 +42,6 @@ final class ConfigAuthorityExecuteCommand extends Command<void> {
       '--rent-collector',
       results['rent_collector']! as String,
     );
-    final spendingLimitAccounts = pubkey(
-      '--spending-limit-accounts',
-      results['spending_limit_accounts']! as String,
-    );
     final actionsLenValue = integer(
       '--actions-len',
       results['actions_len']! as String,
@@ -64,7 +55,6 @@ final class ConfigAuthorityExecuteCommand extends Command<void> {
       systemProgram: Address("11111111111111111111111111111111"),
       clock: clock,
       rentCollector: rentCollector,
-      spendingLimitAccounts: spendingLimitAccounts,
       actionsLen: actionsLenValue,
       actions: actionsValue,
     );

@@ -741,6 +741,7 @@ fn build_instruction_accounts(
 	accts_struct
 		.fields
 		.iter()
+		.filter(|field| !field.is_remaining)
 		.map(|field| {
 			let facts = field_facts
 				.and_then(|m| m.get(&field.name))
@@ -1893,5 +1894,28 @@ pub struct RunAccounts<'a> {
 			extract_package_name(manifest).as_deref(),
 			Some("example_program")
 		);
+	}
+
+	#[test]
+	fn build_instruction_accounts_omits_remaining_fields() {
+		let source = r#"
+			#[derive(Accounts)]
+			pub struct ExecuteAccounts<'a> {
+				pub authority: SignerAccount<'a>,
+				pub state: WritableAccount<'a>,
+				#[pina(remaining)]
+				pub remaining: ReadonlyAccounts<'a>,
+			}
+		"#;
+		let file = syn::parse_file(source).expect("valid Rust");
+		let structs = accounts_struct::extract_accounts_structs(&file).expect("accounts struct");
+		let pdas = PdaCatalog::new(&[], &[]);
+		let accounts =
+			build_instruction_accounts(&structs[0], None, &pdas).expect("instruction accounts");
+		let names: Vec<&str> = accounts
+			.iter()
+			.map(|account| account.name.as_str())
+			.collect();
+		assert_eq!(names, vec!["authority", "state"]);
 	}
 }

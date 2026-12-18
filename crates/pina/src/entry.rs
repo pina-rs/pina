@@ -57,6 +57,27 @@ impl<'a> RouteAccounts<'a> {
 	}
 }
 
+/// Sealed account slice returned by
+/// [`EntrypointInput::parse_exact_route_with_mut`] and
+/// [`DirectEntrypointInput::parse_exact_route_with_mut`].
+///
+/// The const generic `MUT_MASK` binds the exact bitmask of slots whose
+/// writability and mutual non-aliasing were verified by the loader walk into
+/// the Rust type system with zero runtime overhead.
+#[doc(hidden)]
+pub struct PrecheckedRouteAccounts<'a, const MUT_MASK: u64> {
+	accounts: &'a mut [AccountView],
+}
+
+impl<'a, const MUT_MASK: u64> PrecheckedRouteAccounts<'a, MUT_MASK> {
+	/// Return the underlying parsed account slice.
+	#[doc(hidden)]
+	#[inline(always)]
+	pub fn into_accounts(self) -> &'a mut [AccountView] {
+		self.accounts
+	}
+}
+
 /// The loader's input buffer, before any of its accounts is parsed.
 ///
 /// [`crate::dispatch_entrypoint!`]'s entrypoint creates the only one, and the
@@ -138,7 +159,7 @@ impl EntrypointInput {
 	>(
 		self,
 		slots: &mut [MaybeUninit<AccountView>; SLOTS],
-	) -> Result<RouteAccounts<'_>, u64> {
+	) -> Result<PrecheckedRouteAccounts<'_, MUT_MASK>, u64> {
 		const {
 			assert!(
 				SLOTS >= 64 || (MUT_MASK >> SLOTS) == 0,
@@ -149,12 +170,11 @@ impl EntrypointInput {
 		// the const assertion above guarantees every set bit in `MUT_MASK`
 		// indexes within `slots`.
 		unsafe {
-			let (accounts, dup_flags) =
+			let (accounts, _dup_flags) =
 				parse_exact_accounts_with_mut::<SLOTS, SHARED, MUT_MASK>(self.input, slots)?;
 
-			Ok(RouteAccounts {
+			Ok(PrecheckedRouteAccounts {
 				accounts: accounts.as_mut_slice(),
-				dup_flags,
 			})
 		}
 	}
@@ -1840,7 +1860,7 @@ impl<'a> ResolvedDirectInput<'a> {
 	>(
 		self,
 		_single: &'s mut MaybeUninit<AccountView>,
-	) -> Result<RouteAccounts<'s>, u64>
+	) -> Result<PrecheckedRouteAccounts<'s, MUT_MASK>, u64>
 	where
 		'a: 's,
 	{
@@ -1855,10 +1875,7 @@ impl<'a> ResolvedDirectInput<'a> {
 			if pinocchio::hint::unlikely(self.accounts_len() != 0) {
 				return Err(u64::from(PinaProgramError::TooManyAccountKeys as u32));
 			}
-			return Ok(RouteAccounts {
-				accounts: &mut [],
-				dup_flags: 0,
-			});
+			return Ok(PrecheckedRouteAccounts { accounts: &mut [] });
 		}
 
 		let accounts_ptr = self.accounts_ptr.as_ptr();
@@ -1875,10 +1892,7 @@ impl<'a> ResolvedDirectInput<'a> {
 			// verified `accounts_len == SLOTS`.
 			unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
 			let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
-			return Ok(RouteAccounts {
-				accounts,
-				dup_flags: 0,
-			});
+			return Ok(PrecheckedRouteAccounts { accounts });
 		}
 
 		if const { MUT_MASK.count_ones() >= 5 } {
@@ -1892,10 +1906,7 @@ impl<'a> ResolvedDirectInput<'a> {
 			// `validate_exact_direct_shared` verified `accounts_len == SLOTS`.
 			unsafe { core::hint::assert_unchecked(!accounts_ptr.is_null()) };
 			let accounts = unsafe { core::slice::from_raw_parts_mut(accounts_ptr, SLOTS) };
-			return Ok(RouteAccounts {
-				accounts,
-				dup_flags: 0,
-			});
+			return Ok(PrecheckedRouteAccounts { accounts });
 		}
 
 		let accounts_len = self.accounts_len();
@@ -1917,10 +1928,7 @@ impl<'a> ResolvedDirectInput<'a> {
 			return Err(status);
 		}
 
-		Ok(RouteAccounts {
-			accounts,
-			dup_flags: 0,
-		})
+		Ok(PrecheckedRouteAccounts { accounts })
 	}
 
 	/// Projects the resolved direct input back to its two raw SIMD-0449
@@ -2049,7 +2057,7 @@ impl<'a> DirectEntrypointInput<'a> {
 	>(
 		self,
 		single: &'s mut MaybeUninit<AccountView>,
-	) -> Result<RouteAccounts<'s>, u64>
+	) -> Result<PrecheckedRouteAccounts<'s, MUT_MASK>, u64>
 	where
 		'a: 's,
 	{
@@ -2066,10 +2074,7 @@ impl<'a> DirectEntrypointInput<'a> {
 			if pinocchio::hint::unlikely(accounts_len != 0) {
 				return Err(u64::from(PinaProgramError::TooManyAccountKeys as u32));
 			}
-			return Ok(RouteAccounts {
-				accounts: &mut [],
-				dup_flags: 0,
-			});
+			return Ok(PrecheckedRouteAccounts { accounts: &mut [] });
 		}
 
 		if const { SLOTS == 1 } {
@@ -2095,10 +2100,7 @@ impl<'a> DirectEntrypointInput<'a> {
 			single.write(view);
 			// SAFETY: `single` was initialized immediately above.
 			let accounts = unsafe { core::slice::from_raw_parts_mut(single.as_mut_ptr(), 1) };
-			return Ok(RouteAccounts {
-				accounts,
-				dup_flags: 0,
-			});
+			return Ok(PrecheckedRouteAccounts { accounts });
 		}
 
 		self.resolve()

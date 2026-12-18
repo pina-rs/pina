@@ -32,9 +32,6 @@ pub struct ConfigExecute {
 	/// none configured any writable account fills the slot and refunds fall
 	/// back to `rent_payer`, which also funds any growth.
 	pub rent_collector: solana_pubkey::Pubkey,
-	/// Spending limit accounts referenced by add/remove spending-limit
-	/// actions, in any order.
-	pub spending_limit_accounts: solana_pubkey::Pubkey,
 }
 
 impl ConfigExecute {
@@ -45,7 +42,6 @@ impl ConfigExecute {
 		rent_payer: solana_pubkey::Pubkey,
 		clock: solana_pubkey::Pubkey,
 		rent_collector: solana_pubkey::Pubkey,
-		spending_limit_accounts: solana_pubkey::Pubkey,
 	) -> Self {
 		Self {
 			multisig,
@@ -55,7 +51,6 @@ impl ConfigExecute {
 			system_program: solana_pubkey::pubkey!("11111111111111111111111111111111"),
 			clock,
 			rent_collector,
-			spending_limit_accounts,
 		}
 	}
 
@@ -72,7 +67,7 @@ impl ConfigExecute {
 		data: ConfigExecuteInstructionData,
 		remaining_accounts: &[solana_instruction::AccountMeta],
 	) -> solana_instruction::Instruction {
-		let mut accounts = Vec::with_capacity(8 + remaining_accounts.len());
+		let mut accounts = Vec::with_capacity(7 + remaining_accounts.len());
 		accounts.push(solana_instruction::AccountMeta::new(self.multisig, false));
 		accounts.push(solana_instruction::AccountMeta::new(self.proposal, false));
 		accounts.push(solana_instruction::AccountMeta::new_readonly(
@@ -89,10 +84,6 @@ impl ConfigExecute {
 		));
 		accounts.push(solana_instruction::AccountMeta::new(
 			self.rent_collector,
-			false,
-		));
-		accounts.push(solana_instruction::AccountMeta::new(
-			self.spending_limit_accounts,
 			false,
 		));
 		accounts.extend_from_slice(remaining_accounts);

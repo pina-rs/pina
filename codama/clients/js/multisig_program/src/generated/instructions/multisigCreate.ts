@@ -72,7 +72,6 @@ export type MultisigCreateInstruction<
 	TAccountSystemProgram extends string | AccountMeta<string> =
 		"11111111111111111111111111111111",
 	TAccountTreasury extends string | AccountMeta<string> = string,
-	TAccountMemberAccounts extends string | AccountMeta<string> = string,
 	TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > =
 	& Instruction<TProgram>
@@ -97,9 +96,6 @@ export type MultisigCreateInstruction<
 				: TAccountSystemProgram,
 			TAccountTreasury extends string ? WritableAccount<TAccountTreasury>
 				: TAccountTreasury,
-			TAccountMemberAccounts extends string
-				? ReadonlyAccount<TAccountMemberAccounts>
-				: TAccountMemberAccounts,
 			...TRemainingAccounts,
 		]
 	>;
@@ -191,8 +187,6 @@ export type MultisigCreateAsyncInput<
 	TAccountSystemProgram extends InstructionAccountInput =
 		InstructionAccountInput,
 	TAccountTreasury extends InstructionAccountInput = InstructionAccountInput,
-	TAccountMemberAccounts extends InstructionAccountInput =
-		InstructionAccountInput,
 > = {
 	programConfig?: TAccountProgramConfig;
 	createKey: TAccountCreateKey;
@@ -204,11 +198,6 @@ export type MultisigCreateAsyncInput<
 	 * address as a filler when the fee is zero.
 	 */
 	treasury?: TAccountTreasury;
-	/**
-	 * The founding members, sorted by address; `member_permissions` indexes
-	 * into this list positionally.
-	 */
-	memberAccounts: TAccountMemberAccounts;
 	bump: MultisigCreateInstructionDataArgs["bump"];
 	threshold: MultisigCreateInstructionDataArgs["threshold"];
 	timelock: MultisigCreateInstructionDataArgs["timelock"];
@@ -225,7 +214,6 @@ export async function getMultisigCreateInstructionAsync<
 	TAccountRentPayer extends InstructionSignerInput,
 	TAccountSystemProgram extends InstructionAccountInput,
 	TAccountTreasury extends InstructionAccountInput,
-	TAccountMemberAccounts extends InstructionAccountInput,
 	TProgramAddress extends Address = typeof MULTISIG_PROGRAM_PROGRAM_ADDRESS,
 >(
 	input: MultisigCreateAsyncInput<
@@ -234,8 +222,7 @@ export async function getMultisigCreateInstructionAsync<
 		TAccountMultisig,
 		TAccountRentPayer,
 		TAccountSystemProgram,
-		TAccountTreasury,
-		TAccountMemberAccounts
+		TAccountTreasury
 	>,
 	config?: {
 		programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -266,10 +253,6 @@ export async function getMultisigCreateInstructionAsync<
 		ResolvedInstructionAccountMeta<
 			TAccountTreasury,
 			InstructionAccountInputAddress<TAccountTreasury>
-		>,
-		ResolvedInstructionAccountMeta<
-			TAccountMemberAccounts,
-			InstructionAccountInputAddress<TAccountMemberAccounts>
 		>
 	>
 > {
@@ -314,11 +297,6 @@ export async function getMultisigCreateInstructionAsync<
 			value: input.treasury ?? null,
 			isSigner: false,
 			isWritable: true,
-		},
-		memberAccounts: {
-			value: input.memberAccounts ?? null,
-			isSigner: false,
-			isWritable: false,
 		},
 	};
 	const accounts = originalAccounts as Record<
@@ -358,7 +336,6 @@ export async function getMultisigCreateInstructionAsync<
 			getAccountMeta("rentPayer", accounts.rentPayer),
 			getAccountMeta("systemProgram", accounts.systemProgram),
 			getAccountMeta("treasury", accounts.treasury),
-			getAccountMeta("memberAccounts", accounts.memberAccounts),
 		],
 		data: getMultisigCreateInstructionDataEncoder().encode(
 			args as MultisigCreateInstructionDataArgs,
@@ -389,10 +366,6 @@ export async function getMultisigCreateInstructionAsync<
 		ResolvedInstructionAccountMeta<
 			TAccountTreasury,
 			InstructionAccountInputAddress<TAccountTreasury>
-		>,
-		ResolvedInstructionAccountMeta<
-			TAccountMemberAccounts,
-			InstructionAccountInputAddress<TAccountMemberAccounts>
 		>
 	>);
 }
@@ -406,8 +379,6 @@ export type MultisigCreateInput<
 	TAccountSystemProgram extends InstructionAccountInput =
 		InstructionAccountInput,
 	TAccountTreasury extends InstructionAccountInput = InstructionAccountInput,
-	TAccountMemberAccounts extends InstructionAccountInput =
-		InstructionAccountInput,
 > = {
 	programConfig: TAccountProgramConfig;
 	createKey: TAccountCreateKey;
@@ -419,11 +390,6 @@ export type MultisigCreateInput<
 	 * address as a filler when the fee is zero.
 	 */
 	treasury?: TAccountTreasury;
-	/**
-	 * The founding members, sorted by address; `member_permissions` indexes
-	 * into this list positionally.
-	 */
-	memberAccounts: TAccountMemberAccounts;
 	bump: MultisigCreateInstructionDataArgs["bump"];
 	threshold: MultisigCreateInstructionDataArgs["threshold"];
 	timelock: MultisigCreateInstructionDataArgs["timelock"];
@@ -440,7 +406,6 @@ export function getMultisigCreateInstruction<
 	TAccountRentPayer extends InstructionSignerInput,
 	TAccountSystemProgram extends InstructionAccountInput,
 	TAccountTreasury extends InstructionAccountInput,
-	TAccountMemberAccounts extends InstructionAccountInput,
 	TProgramAddress extends Address = typeof MULTISIG_PROGRAM_PROGRAM_ADDRESS,
 >(
 	input: MultisigCreateInput<
@@ -449,8 +414,7 @@ export function getMultisigCreateInstruction<
 		TAccountMultisig,
 		TAccountRentPayer,
 		TAccountSystemProgram,
-		TAccountTreasury,
-		TAccountMemberAccounts
+		TAccountTreasury
 	>,
 	config?: {
 		programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -480,10 +444,6 @@ export function getMultisigCreateInstruction<
 	ResolvedInstructionAccountMeta<
 		TAccountTreasury,
 		InstructionAccountInputAddress<TAccountTreasury>
-	>,
-	ResolvedInstructionAccountMeta<
-		TAccountMemberAccounts,
-		InstructionAccountInputAddress<TAccountMemberAccounts>
 	>
 > {
 	// Program address.
@@ -528,11 +488,6 @@ export function getMultisigCreateInstruction<
 			isSigner: false,
 			isWritable: true,
 		},
-		memberAccounts: {
-			value: input.memberAccounts ?? null,
-			isSigner: false,
-			isWritable: false,
-		},
 	};
 	const accounts = originalAccounts as Record<
 		keyof typeof originalAccounts,
@@ -558,7 +513,6 @@ export function getMultisigCreateInstruction<
 			getAccountMeta("rentPayer", accounts.rentPayer),
 			getAccountMeta("systemProgram", accounts.systemProgram),
 			getAccountMeta("treasury", accounts.treasury),
-			getAccountMeta("memberAccounts", accounts.memberAccounts),
 		],
 		data: getMultisigCreateInstructionDataEncoder().encode(
 			args as MultisigCreateInstructionDataArgs,
@@ -589,10 +543,6 @@ export function getMultisigCreateInstruction<
 		ResolvedInstructionAccountMeta<
 			TAccountTreasury,
 			InstructionAccountInputAddress<TAccountTreasury>
-		>,
-		ResolvedInstructionAccountMeta<
-			TAccountMemberAccounts,
-			InstructionAccountInputAddress<TAccountMemberAccounts>
 		>
 	>);
 }
@@ -613,11 +563,6 @@ export type ParsedMultisigCreateInstruction<
 		 * address as a filler when the fee is zero.
 		 */
 		treasury?: TAccountMetas[5] | undefined;
-		/**
-		 * The founding members, sorted by address; `member_permissions` indexes
-		 * into this list positionally.
-		 */
-		memberAccounts: TAccountMetas[6];
 	};
 	data: MultisigCreateInstructionData;
 };
@@ -631,12 +576,12 @@ export function parseMultisigCreateInstruction<
 		& InstructionWithAccounts<TAccountMetas>
 		& InstructionWithData<ReadonlyUint8Array>,
 ): ParsedMultisigCreateInstruction<TProgram, TAccountMetas> {
-	if (instruction.accounts.length < 7) {
+	if (instruction.accounts.length < 6) {
 		throw new SolanaError(
 			SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
 			{
 				actualAccountMetas: instruction.accounts.length,
-				expectedAccountMetas: 7,
+				expectedAccountMetas: 6,
 			},
 		);
 	}
@@ -661,7 +606,6 @@ export function parseMultisigCreateInstruction<
 			rentPayer: getNextAccount(),
 			systemProgram: getNextAccount(),
 			treasury: getNextOptionalAccount(),
-			memberAccounts: getNextAccount(),
 		},
 		data: getMultisigCreateInstructionDataDecoder().decode(instruction.data),
 	};

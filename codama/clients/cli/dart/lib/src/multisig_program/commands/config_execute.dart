@@ -20,11 +20,6 @@ final class ConfigExecuteCommand extends Command<void> {
         'rent_collector',
         mandatory: true,
         help: "Refund destination for closed spending-limit accounts. When the",
-      )
-      ..addOption(
-        'spending_limit_accounts',
-        mandatory: true,
-        help: "Spending limit accounts referenced by add/remove spending-limit",
       );
   }
 
@@ -47,10 +42,6 @@ final class ConfigExecuteCommand extends Command<void> {
       '--rent-collector',
       results['rent_collector']! as String,
     );
-    final spendingLimitAccounts = pubkey(
-      '--spending-limit-accounts',
-      results['spending_limit_accounts']! as String,
-    );
 
     final instruction = getConfigExecuteInstruction(
       programAddress: context.programAddress,
@@ -61,7 +52,6 @@ final class ConfigExecuteCommand extends Command<void> {
       systemProgram: Address("11111111111111111111111111111111"),
       clock: clock,
       rentCollector: rentCollector,
-      spendingLimitAccounts: spendingLimitAccounts,
     );
     await context.send([
       instruction,

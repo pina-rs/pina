@@ -1,0 +1,10 @@
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/passes_receiver_through.rs:64:2
+   |
+LL |     TransferChecked::new(source, mint, vault, owner, 10, 0).invoke_with_program(owner)?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+   = note: `#[deny(require_post_cpi_balance_reload)]` on by default
+
+error: aborting due to 1 previous error

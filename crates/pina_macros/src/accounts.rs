@@ -599,13 +599,14 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			}
 
 			#[inline(always)]
-			fn __try_from_prechecked_route(
+			fn __try_from_prechecked_route<const MUT_MASK: u64>(
 				program_id: &#crate_path::Address,
-				route: #crate_path::RouteAccounts<#lifetime>,
+				route: #crate_path::PrecheckedRouteAccounts<#lifetime, MUT_MASK>,
 			) -> ::core::result::Result<Self, #crate_path::ProgramError> {
 				let parsed = #crate_path::__parse_derived_route_prechecked::<
 					Self,
 					#finish_exact_const,
+					MUT_MASK,
 				>(program_id, route)?;
 				#validate_parsed
 
@@ -1148,6 +1149,33 @@ fn last_type_ident(ty: &Type) -> Option<&Ident> {
 	type_path.path.segments.last().map(|segment| &segment.ident)
 }
 
+/// Return the terminal identifier only when `ty` refers to an unqualified type
+/// or a `pina::` / `pina::handles::` path. Qualified user types such as
+/// `child::SignerAccount<'a>` return `None` so nested `ParseAccounts` groups
+/// with colliding names are not misclassified as built-in capability handles.
+fn pina_handle_ident(ty: &Type) -> Option<&Ident> {
+	let Type::Path(type_path) = ty else {
+		return None;
+	};
+	if type_path.qself.is_some() {
+		return None;
+	}
+
+	let segments: Vec<&Ident> = type_path
+		.path
+		.segments
+		.iter()
+		.map(|segment| &segment.ident)
+		.collect();
+
+	match segments.as_slice() {
+		[ident] => Some(*ident),
+		[root, ident] if *root == "pina" => Some(*ident),
+		[root, module, ident] if *root == "pina" && *module == "handles" => Some(*ident),
+		_ => None,
+	}
+}
+
 fn is_account_view(ty: &Type) -> bool {
 	last_type_ident(ty).is_some_and(|ident| ident == "AccountView")
 }
@@ -1171,10 +1199,10 @@ fn classify_remaining_field(ty: &Type) -> RemainingFieldKind {
 	if is_mut_reference(ty) {
 		return RemainingFieldKind::RawMutable;
 	}
-	if last_type_ident(ty).is_some_and(|ident| ident == "WritableAccounts") {
+	if pina_handle_ident(ty).is_some_and(|ident| ident == "WritableAccounts") {
 		return RemainingFieldKind::WritableHandle;
 	}
-	if last_type_ident(ty).is_some_and(|ident| ident == "ReadonlyAccounts") {
+	if pina_handle_ident(ty).is_some_and(|ident| ident == "ReadonlyAccounts") {
 		return RemainingFieldKind::ReadonlyHandle;
 	}
 
@@ -1254,7 +1282,7 @@ impl AccountFieldKind {
 }
 
 fn handle_field_kind(ty: &Type) -> Option<AccountFieldKind> {
-	let ident = last_type_ident(ty)?;
+	let ident = pina_handle_ident(ty)?;
 	if ident == "ReadonlyAccount" {
 		Some(AccountFieldKind::ReadonlyHandle)
 	} else if ident == "WritableAccount" {
@@ -1842,5 +1870,57 @@ mod tests {
 		.to_string();
 		assert!(distinct_handles.contains("as_unchecked_account_view"));
 		assert!(distinct_handles.contains("__is_same_account"));
+	}
+
+	#[test]
+	fn qualified_nested_groups_with_colliding_names_are_not_treated_as_handles() {
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(SignerAccount<'a>)).unwrap(),
+			AccountFieldKind::SignerHandle
+		);
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(pina::SignerAccount<'a>)).unwrap(),
+			AccountFieldKind::SignerHandle
+		);
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(pina::handles::WritableAccount<'a>)).unwrap(),
+			AccountFieldKind::WritableHandle
+		);
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(child::SignerAccount<'a>)).unwrap(),
+			AccountFieldKind::Nested
+		);
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(pina::other::SignerAccount<'a>)).unwrap(),
+			AccountFieldKind::Nested
+		);
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(other::handles::SignerAccount<'a>)).unwrap(),
+			AccountFieldKind::Nested
+		);
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(<T as Trait>::SignerAccount)).unwrap(),
+			AccountFieldKind::Nested
+		);
+		assert_eq!(
+			classify_remaining_field(&syn::parse_quote!(pina::handles::WritableAccounts<'a>)),
+			RemainingFieldKind::WritableHandle
+		);
+		assert_eq!(
+			classify_remaining_field(&syn::parse_quote!(child::WritableAccounts<'a>)),
+			RemainingFieldKind::RawImmutable
+		);
+
+		let expanded = expand(quote! {
+			#[derive(Accounts)]
+			struct Outer<'a> {
+				nested: child::SignerAccount<'a>,
+				real_signer: pina::SignerAccount<'a>,
+			}
+		})
+		.to_string();
+		assert!(expanded.contains("child :: SignerAccount"));
+		assert!(expanded.contains("ParseAccounts > :: __parse_accounts_inlined"));
+		assert!(expanded.contains("cursor . next_signer ()"));
 	}
 }

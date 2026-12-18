@@ -92,6 +92,8 @@ pub use entry::DirectMigrateInput;
 #[doc(hidden)]
 pub use entry::EntrypointInput;
 #[doc(hidden)]
+pub use entry::PrecheckedRouteAccounts;
+#[doc(hidden)]
 pub use entry::ROUTE_BOUNDED;
 #[doc(hidden)]
 pub use entry::ROUTE_EXACT;

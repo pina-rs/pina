@@ -292,7 +292,6 @@ fn readonly_writable_and_signer_handles_cover_all_core_methods() {
 	rw.set_lamports(1_250);
 	assert_eq!(rw.lamports(), 1_250);
 	assert_eq!(rw.as_unchecked_account_view().address(), &addr_rw);
-	assert_eq!(rw.as_unchecked_account_view_mut().address(), &addr_rw);
 	assert!(!rw.as_cpi_readonly().is_writable());
 	assert!(!rw.as_cpi_readonly().is_signer());
 	assert!(!rw.as_cpi_readonly_signer().is_writable());
@@ -308,15 +307,20 @@ fn readonly_writable_and_signer_handles_cover_all_core_methods() {
 		assert_eq!(rw.data_len(), 12);
 	}
 
-	// Empty writable check.
+	// Empty writable check + consuming into_unchecked_account_view_mut escape hatch.
 	let empty_rw = WritableAccount::try_new(&mut view_empty).expect("empty writable");
 	assert!(empty_rw.is_data_empty());
 	assert_eq!(
 		empty_rw.try_as_signer().err(),
 		Some(ProgramError::MissingRequiredSignature)
 	);
+	let empty_rw2 = WritableAccount::try_new(&mut view_empty).expect("empty writable 2");
+	assert_eq!(
+		empty_rw2.into_unchecked_account_view_mut().address(),
+		&addr_empty
+	);
 
-	// WritableSignerAccount + send_owned + close_with_recipient.
+	// WritableSignerAccount + send_owned + close_with_recipient + forwarded mutating methods.
 	let mut recip_ws = WritableSignerAccount::try_new(&mut view_recip).expect("writable signer");
 	assert!(recip_ws.is_signer());
 	assert_eq!(recip_ws.as_signer().address(), &addr_recip);
@@ -326,7 +330,36 @@ fn readonly_writable_and_signer_handles_cover_all_core_methods() {
 	assert_eq!(rw.lamports(), 1_000);
 	assert_eq!(recip_ws.lamports(), 1_250);
 
-	// DerefMut + into_writable + try_as_signer round-trip.
+	// Forwarded WritableSignerAccount mutating helpers + into_writable + try_as_signer round-trip.
+	let mut ws_acc =
+		TestAccount::<16>::new(Address::new_from_array([9u8; 32]), PROG_ID, true, true);
+	let mut ws_view = ws_acc.view();
+	let mut ws = WritableSignerAccount::try_new(&mut ws_view).expect("ws");
+	{
+		let mut bytes = ws.try_borrow_mut().expect("ws borrow_mut");
+		bytes[0] = 77;
+	}
+	assert_eq!(ws.try_borrow().expect("ws borrow")[0], 77);
+	ws.set_lamports(1_500);
+	assert_eq!(ws.lamports(), 1_500);
+	#[cfg(feature = "account-resize")]
+	{
+		ws.resize(8).expect("ws resize");
+		assert_eq!(ws.data_len(), 8);
+	}
+	ws.send_owned(&PROG_ID, 100, &mut recip_ws)
+		.expect("ws send_owned");
+	assert_eq!(ws.lamports(), 1_400);
+	assert_eq!(recip_ws.lamports(), 1_350);
+	ws.close_with_recipient(&PROG_ID, &mut recip_ws)
+		.expect("ws close_with_recipient");
+	assert_eq!(ws.lamports(), 0);
+	assert_eq!(recip_ws.lamports(), 2_750);
+	assert_eq!(
+		ws.into_unchecked_account_view_mut().address(),
+		&Address::new_from_array([9u8; 32])
+	);
+
 	let recip_w = recip_ws.into_writable();
 	let mut recip_ws_again = recip_w.try_as_signer().expect("re-upgrade writable signer");
 	recip_ws_again.set_lamports(1_300);
@@ -427,7 +460,6 @@ fn readonly_and_writable_account_slices_work_end_to_end() {
 	assert_eq!(w_slice.get(1).expect("get 1").address(), &addr2);
 	assert!(w_slice.get(2).is_none());
 	assert_eq!(w_slice.as_unchecked_slice().len(), 2);
-	assert_eq!(w_slice.as_unchecked_slice_mut().len(), 2);
 	let iter_addrs: Vec<Address> = w_slice.iter().map(|acc| *acc.address()).collect();
 	assert_eq!(iter_addrs, vec![addr1, addr2]);
 
@@ -439,6 +471,7 @@ fn readonly_and_writable_account_slices_work_end_to_end() {
 	}
 	assert_eq!(w_slice.get(0).expect("0").lamports(), 778);
 	assert_eq!(w_slice.get(1).expect("1").lamports(), 1_001);
+	assert_eq!(w_slice.into_unchecked_slice_mut().len(), 2);
 }
 
 #[cfg(feature = "derive")]
@@ -446,9 +479,13 @@ fn readonly_and_writable_account_slices_work_end_to_end() {
 fn typed_account_loads_and_close_account_typed_cover_fixed_and_compact() {
 	use schemas::*;
 
+	pina::assert_unique_account_discriminators!(ClosableState, PermanentPqState);
+
 	let addr_fixed = Address::new_from_array([31u8; 32]);
 	let addr_wrong = Address::new_from_array([32u8; 32]);
 	let addr_recip = Address::new_from_array([33u8; 32]);
+	let addr_trunc = Address::new_from_array([35u8; 32]);
+	let addr_ws_fixed = Address::new_from_array([36u8; 32]);
 
 	let mut fixed_bytes = vec![0u8; ClosableState::SIZE];
 	ClosableState::initialize(&mut fixed_bytes, |state| {
@@ -468,10 +505,16 @@ fn typed_account_loads_and_close_account_typed_cover_fixed_and_compact() {
 		TestAccount::<32>::new(addr_fixed, PROG_ID, false, true).with_bytes(&fixed_bytes);
 	let mut acc_wrong =
 		TestAccount::<32>::new(addr_wrong, PROG_ID, false, true).with_bytes(&wrong_bytes);
+	let mut acc_trunc =
+		TestAccount::<32>::new(addr_trunc, PROG_ID, false, true).with_bytes(&fixed_bytes[..3]);
+	let mut acc_ws_fixed =
+		TestAccount::<32>::new(addr_ws_fixed, PROG_ID, true, true).with_bytes(&fixed_bytes);
 	let mut acc_recip = TestAccount::<0>::new(addr_recip, PROG_ID, false, true);
 
 	let mut view_fixed = acc_fixed.view();
 	let mut view_wrong = acc_wrong.view();
+	let mut view_trunc = acc_trunc.view();
+	let mut view_ws_fixed = acc_ws_fixed.view();
 	let mut view_recip = acc_recip.view();
 
 	// ReadonlyAccount::as_account
@@ -494,6 +537,8 @@ fn typed_account_loads_and_close_account_typed_cover_fixed_and_compact() {
 	// WritableAccount::as_account + as_account_mut + close_account_typed
 	let mut rw_fixed = WritableAccount::try_new(&mut view_fixed).expect("rw fixed");
 	let mut rw_wrong = WritableAccount::try_new(&mut view_wrong).expect("rw wrong");
+	let mut rw_trunc = WritableAccount::try_new(&mut view_trunc).expect("rw trunc");
+	let mut ws_fixed = WritableSignerAccount::try_new(&mut view_ws_fixed).expect("ws fixed");
 	let mut rw_recip = WritableAccount::try_new(&mut view_recip).expect("rw recip");
 
 	assert_eq!(
@@ -519,14 +564,42 @@ fn typed_account_loads_and_close_account_typed_cover_fixed_and_compact() {
 		99
 	);
 
-	// Closing a PermanentPqState account as ClosableState fails discriminator check
-	// and leaves both data and lamports untouched.
+	// WritableSignerAccount::as_account_mut + close_account_typed.
+	{
+		let mut state = ws_fixed
+			.as_account_mut::<ClosableState>(&PROG_ID)
+			.expect("ws mut");
+		state.value = 123u64.into();
+	}
+	assert_eq!(
+		ws_fixed
+			.as_account::<ClosableState>(&PROG_ID)
+			.expect("ws read")
+			.value
+			.get(),
+		123
+	);
+	ws_fixed
+		.close_account_typed::<ClosableState>(&PROG_ID, &mut rw_recip)
+		.expect("ws typed close");
+	assert_eq!(ws_fixed.lamports(), 0);
+	assert_eq!(rw_recip.lamports(), 2_000);
+
+	// Closing a PermanentPqState account or a truncated account sharing the
+	// leading discriminator byte as ClosableState fails schema validation and
+	// leaves both data and lamports untouched.
 	assert_eq!(
 		rw_wrong.close_account_typed::<ClosableState>(&PROG_ID, &mut rw_recip),
 		Err(ProgramError::InvalidAccountData)
 	);
 	assert_eq!(rw_wrong.lamports(), 1_000);
 	assert_eq!(rw_wrong.data_len(), PermanentPqState::SIZE);
+	assert_eq!(
+		rw_trunc.close_account_typed::<ClosableState>(&PROG_ID, &mut rw_recip),
+		Err(ProgramError::InvalidAccountData)
+	);
+	assert_eq!(rw_trunc.lamports(), 1_000);
+	assert_eq!(rw_trunc.data_len(), 3);
 
 	// Valid typed close zeroes bytes and transfers lamports.
 	rw_fixed
@@ -534,7 +607,7 @@ fn typed_account_loads_and_close_account_typed_cover_fixed_and_compact() {
 		.expect("typed close fixed");
 	assert_eq!(rw_fixed.lamports(), 0);
 	assert_eq!(rw_fixed.data_len(), 0);
-	assert_eq!(rw_recip.lamports(), 2_000);
+	assert_eq!(rw_recip.lamports(), 3_000);
 	assert!(
 		acc_fixed.data[..ClosableState::SIZE]
 			.iter()
@@ -545,14 +618,24 @@ fn typed_account_loads_and_close_account_typed_cover_fixed_and_compact() {
 	{
 		use pina::CompactAccountInfoValidation;
 
+		pina::assert_unique_account_discriminators!(
+			ClosableState,
+			PermanentPqState,
+			CompactClosableState
+		);
+
 		let addr_compact = Address::new_from_array([34u8; 32]);
+		let addr_ws_compact = Address::new_from_array([37u8; 32]);
 		let mut compact_buf = vec![0u8; CompactClosableState::projected_bytes(5).expect("proj")];
 		let init_patch = CompactClosableStatePatch::new().label("hello");
 		CompactClosableState::initialize(&mut compact_buf, &init_patch).expect("init compact");
 
 		let mut acc_compact =
 			TestAccount::<64>::new(addr_compact, PROG_ID, false, true).with_bytes(&compact_buf);
+		let mut acc_ws_compact =
+			TestAccount::<64>::new(addr_ws_compact, PROG_ID, true, true).with_bytes(&compact_buf);
 		let mut view_compact = acc_compact.view();
+		let mut view_ws_compact = acc_ws_compact.view();
 
 		// CompactAccountInfoValidation + ReadonlyAccount::with_compact_account.
 		{
@@ -587,6 +670,14 @@ fn typed_account_loads_and_close_account_typed_cover_fixed_and_compact() {
 			})
 			.expect("after compact update");
 		assert_eq!(after_label, "world");
+
+		// WritableSignerAccount::update_compact_account.
+		let mut ws_compact =
+			WritableSignerAccount::try_new(&mut view_ws_compact).expect("ws compact");
+		let ws_len = ws_compact
+			.update_compact_account::<CompactClosableState>(&PROG_ID, &update_patch)
+			.expect("ws update_compact_account");
+		assert_eq!(ws_len, compact_buf.len());
 
 		// Unified ClosableAccount also works for compact accounts!
 		rw_compact
@@ -959,22 +1050,47 @@ mod token_handle_tests {
 		// TokenProgramHandle::load_mint (Legacy + Token2022) + UncheckedTokenMintRef policies.
 		let lm = h_legacy.load_mint(&leg_mint_v).expect("load legacy mint");
 		assert_eq!(lm.program_id(), &token::ID);
-		assert_eq!(
-			lm.assert_no_extensions().expect("legacy no ext").decimals(),
-			6
-		);
+		let lm_checked = lm.assert_no_extensions().expect("legacy no ext");
+		assert_eq!(lm_checked.program_id(), &token::ID);
+		assert!(lm_checked.legacy().is_some());
+		assert!(lm_checked.token_2022().is_none());
+		assert_eq!(lm_checked.mint_authority(), Some(&PROG_ID));
+		assert_eq!(lm_checked.supply(), 1_000_000);
+		assert_eq!(lm_checked.decimals(), 6);
+		assert!(lm_checked.is_initialized());
+		assert!(lm_checked.freeze_authority().is_none());
+		drop(lm_checked);
+
+		let mut uninit_freeze_mint_bytes = build_mint_bytes(4, 555);
+		uninit_freeze_mint_bytes[45] = 0; // is_initialized = false
+		uninit_freeze_mint_bytes[46] = 1; // freeze_authority = Some(wallet)
+		uninit_freeze_mint_bytes[50..82].copy_from_slice(wallet.as_ref());
+		let mut uninit_freeze_mint_acc = TestAccount::<256>::new(mint_addr, token::ID, false, true)
+			.with_bytes(&uninit_freeze_mint_bytes);
+		let uninit_freeze_mint_v = uninit_freeze_mint_acc.view();
+		let ufm = h_legacy
+			.load_mint(&uninit_freeze_mint_v)
+			.expect("load uninit mint")
+			.assert_no_extensions()
+			.expect("no ext");
+		assert!(!ufm.is_initialized());
+		assert_eq!(ufm.freeze_authority(), Some(&wallet));
+		drop(ufm);
 
 		let tm_clean = h_t22
 			.load_mint(&t22_mint_clean_v)
 			.expect("load t22 clean mint");
 		assert_eq!(tm_clean.program_id(), &token_2022::ID);
-		assert_eq!(
-			tm_clean
-				.assert_no_extensions()
-				.expect("t22 clean no ext")
-				.supply(),
-			2_000_000
-		);
+		let tm_checked = tm_clean.assert_no_extensions().expect("t22 clean no ext");
+		assert_eq!(tm_checked.program_id(), &token_2022::ID);
+		assert!(tm_checked.legacy().is_none());
+		assert!(tm_checked.token_2022().is_some());
+		assert_eq!(tm_checked.mint_authority(), Some(&PROG_ID));
+		assert_eq!(tm_checked.supply(), 2_000_000);
+		assert_eq!(tm_checked.decimals(), 9);
+		assert!(tm_checked.is_initialized());
+		assert!(tm_checked.freeze_authority().is_none());
+		drop(tm_checked);
 
 		assert_eq!(
 			h_t22
@@ -1002,6 +1118,14 @@ mod token_handle_tests {
 			2_000_000
 		);
 		assert_eq!(
+			UncheckedTokenMintRef::from_account_view(&t22_mint_clean_v, &token_2022::ID)
+				.expect("t22 mint via from_account_view")
+				.assert_no_extensions()
+				.expect("no ext")
+				.decimals(),
+			9
+		);
+		assert_eq!(
 			UncheckedTokenMintRef::from_account_view(&leg_mint_v, &PROG_ID).err(),
 			Some(ProgramError::IncorrectProgramId)
 		);
@@ -1011,12 +1135,72 @@ mod token_handle_tests {
 			.load_associated_token_account(&leg_ata_v, &wallet, &mint_addr)
 			.expect("legacy ata");
 		assert_eq!(la.program_id(), &token::ID);
-		assert_eq!(
-			la.assert_ata_default_extensions()
-				.expect("legacy ata ext")
-				.amount(),
-			500
-		);
+		let la_checked = la.assert_ata_default_extensions().expect("legacy ata ext");
+		assert_eq!(la_checked.program_id(), &token::ID);
+		assert!(la_checked.legacy().is_some());
+		assert!(la_checked.token_2022().is_none());
+		assert_eq!(la_checked.mint(), &mint_addr);
+		assert_eq!(la_checked.owner(), &wallet);
+		assert_eq!(la_checked.amount(), 500);
+		assert!(la_checked.delegate().is_none());
+		assert!(!la_checked.is_native());
+		assert!(la_checked.native_amount().is_none());
+		assert_eq!(la_checked.delegated_amount(), 0);
+		assert!(la_checked.close_authority().is_none());
+		assert!(!la_checked.is_initialized());
+		assert!(!la_checked.is_frozen());
+		drop(la_checked);
+
+		// Exercise rich TokenAccountRef fields (initialized, frozen, delegate, native, close_authority).
+		let mut rich_ta_bytes = build_token_account_bytes(&mint_addr, &wallet, 1_234);
+		rich_ta_bytes[72] = 1; // delegate = Some(PROG_ID)
+		rich_ta_bytes[76..108].copy_from_slice(PROG_ID.as_ref());
+		rich_ta_bytes[108] = 2; // state = Frozen (also initialized!)
+		rich_ta_bytes[109] = 1; // is_native = Some(2_039_280)
+		rich_ta_bytes[113..121].copy_from_slice(&2_039_280u64.to_le_bytes());
+		rich_ta_bytes[121..129].copy_from_slice(&77u64.to_le_bytes());
+		rich_ta_bytes[129] = 1; // close_authority = Some(wrong_wallet)
+		rich_ta_bytes[133..165].copy_from_slice(wrong_wallet.as_ref());
+		let mut rich_leg_acc = TestAccount::<256>::new(legacy_ata_addr, token::ID, false, true)
+			.with_bytes(&rich_ta_bytes);
+		let rich_leg_v = rich_leg_acc.view();
+		let rich_leg = h_legacy
+			.load_account(&rich_leg_v)
+			.expect("load rich legacy")
+			.assert_no_extensions()
+			.expect("no ext");
+		assert_eq!(rich_leg.delegate(), Some(&PROG_ID));
+		assert!(rich_leg.is_native());
+		assert_eq!(rich_leg.native_amount(), Some(2_039_280));
+		assert_eq!(rich_leg.delegated_amount(), 77);
+		assert_eq!(rich_leg.close_authority(), Some(&wrong_wallet));
+		assert!(rich_leg.is_initialized());
+		assert!(rich_leg.is_frozen());
+		drop(rich_leg);
+
+		let rich_t22_bytes =
+			with_t22_ext(rich_ta_bytes, token_2022::state::AccountType::Account, None);
+		let mut rich_t22_acc = TestAccount::<256>::new(t22_ata_addr, token_2022::ID, false, true)
+			.with_bytes(&rich_t22_bytes);
+		let rich_t22_v = rich_t22_acc.view();
+		let rich_t22 = h_t22
+			.load_account(&rich_t22_v)
+			.expect("load rich t22")
+			.assert_no_extensions()
+			.expect("no ext");
+		assert_eq!(rich_t22.program_id(), &token_2022::ID);
+		assert!(rich_t22.legacy().is_none());
+		assert!(rich_t22.token_2022().is_some());
+		assert_eq!(rich_t22.mint(), &mint_addr);
+		assert_eq!(rich_t22.owner(), &wallet);
+		assert_eq!(rich_t22.delegate(), Some(&PROG_ID));
+		assert!(rich_t22.is_native());
+		assert_eq!(rich_t22.native_amount(), Some(2_039_280));
+		assert_eq!(rich_t22.delegated_amount(), 77);
+		assert_eq!(rich_t22.close_authority(), Some(&wrong_wallet));
+		assert!(rich_t22.is_initialized());
+		assert!(rich_t22.is_frozen());
+		drop(rich_t22);
 
 		let ta_imm = h_t22
 			.load_associated_token_account(&t22_ata_imm_v, &wallet, &mint_addr)

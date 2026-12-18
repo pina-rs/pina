@@ -218,7 +218,11 @@ pub trait PinaAccount: HasDiscriminator + PinaPodFixed {
 /// marking stateful post-quantum or replay-protected accounts with
 /// `#[account(..., non_closable)]` turns accidental closure into a compile-time
 /// error.
-pub trait ClosableAccount: HasDiscriminator {}
+pub trait ClosableAccount: HasDiscriminator {
+	/// Verify that `data` matches both the discriminator and structural schema
+	/// of this closable account before zeroing and closing it.
+	fn matches_closable_data(data: &[u8]) -> bool;
+}
 
 /// Marker trait for account schemas (fixed or compact) that must never be
 /// closed and recreated (for example, stateful Winternitz or XMSS leaf-counter
@@ -227,18 +231,68 @@ pub trait ClosableAccount: HasDiscriminator {}
 /// Emitted by `#[account(..., non_closable)]` instead of [`ClosableAccount`].
 pub trait NonClosableAccount: HasDiscriminator {}
 
-/// Compile-time marker encoding an account discriminator's byte width and
-/// numeric value for stable-Rust coherence uniqueness checking.
+/// Discriminator byte-width and little-endian value metadata emitted on each
+/// local `#[account]` schema for compile-time prefix-free uniqueness checking.
 #[doc(hidden)]
-pub struct __DiscSlot<const WIDTH: usize, const VALUE: u64>;
+pub trait __AccountDiscriminatorKey: HasDiscriminator {
+	/// Byte width of this account's discriminator (`1`, `2`, `4`, or `8`).
+	const DISCRIMINATOR_WIDTH: usize;
+	/// Little-endian representation of this account's discriminator value.
+	const DISCRIMINATOR_LE: [u8; 8];
+}
 
-/// Coherence-enforced uniqueness marker emitted by `#[account]`.
-///
-/// Two `#[account]` structs claiming the same discriminator variant on the same
-/// `#[discriminator]` enum emit conflicting implementations of this trait,
-/// causing a hard stable-Rust compile error (`E0119`) with zero runtime cost.
+const fn __prefix_matches(a: &[u8], b: &[u8]) -> bool {
+	let ([ab, ar @ ..], [bb, br @ ..]) = (a, b) else {
+		return true;
+	};
+	*ab == *bb && __prefix_matches(ar, br)
+}
+
+const fn __key_overlaps_any(needle: &[u8], haystack: &[(usize, [u8; 8])]) -> bool {
+	let [(wj, dj), tail @ ..] = haystack else {
+		return false;
+	};
+	__prefix_matches(needle, dj.split_at(*wj).0) || __key_overlaps_any(needle, tail)
+}
+
+/// Returns `true` if any pair of `(width, le_bytes)` account discriminators
+/// is identical or shares a byte prefix (for example, a 1-byte discriminator
+/// `7` overlapping a 2-byte discriminator `0x0107`).
 #[doc(hidden)]
-pub trait __UniqueAccountSlot<Slot> {}
+#[must_use]
+pub const fn __has_overlapping_account_discriminators(keys: &[(usize, [u8; 8])]) -> bool {
+	let [(wi, di), rest @ ..] = keys else {
+		return false;
+	};
+	__key_overlaps_any(di.split_at(*wi).0, rest) || __has_overlapping_account_discriminators(rest)
+}
+
+/// Compile-time assertion that all listed `#[account]` schemas have unique,
+/// prefix-free discriminators — across modules, across separate
+/// `#[discriminator]` enums, and across external discriminator crates.
+///
+/// Use this at program root whenever a program defines accounts across multiple
+/// modules or multiple discriminator enums (for example, mixing 1-byte and
+/// 2-byte discriminators) so overlapping account identities fail at compile
+/// time with zero runtime cost.
+#[macro_export]
+macro_rules! assert_unique_account_discriminators {
+	($($account:ty),+ $(,)?) => {
+		const _: () = {
+			assert!(
+				!$crate::__has_overlapping_account_discriminators(&[
+					$(
+						(
+							<$account as $crate::__AccountDiscriminatorKey>::DISCRIMINATOR_WIDTH,
+							<$account as $crate::__AccountDiscriminatorKey>::DISCRIMINATOR_LE,
+						)
+					),+
+				]),
+				"account schemas must have unique, prefix-free discriminators",
+			);
+		};
+	};
+}
 
 #[inline(always)]
 fn validate_pina_account_header<T: PinaAccount>(data: &[u8]) -> ProgramResult {
@@ -2378,18 +2432,28 @@ where
 ///
 /// Exact account count, mutable-slot writability, and mutable-slot aliasing
 /// were already verified inside [`crate::entry::parse_exact_accounts_shared`],
-/// so the route constructs its typed struct directly with zero extra branches.
+/// so the route constructs its typed struct directly with zero extra branches
+/// whenever the const generic `MUT_MASK` on [`crate::PrecheckedRouteAccounts`]
+/// covers every required mutable slot in `T::ALIAS_LAYOUT`. Any mismatched
+/// mask resolves at compile time to fail-closed checked parsing.
 #[doc(hidden)]
 #[inline(always)]
-pub fn __parse_derived_route_prechecked<'a, T, const FINISH_EXACT: bool>(
+pub fn __parse_derived_route_prechecked<'a, T, const FINISH_EXACT: bool, const MUT_MASK: u64>(
 	program_id: &Address,
-	route: crate::RouteAccounts<'a>,
+	route: crate::PrecheckedRouteAccounts<'a, MUT_MASK>,
 ) -> Result<T, ProgramError>
 where
 	T: ParseAccounts<'a>,
 {
-	let (accounts, _dup_flags) = route.into_parts();
-	let mut cursor = AccountsCursor::from_prechecked(*program_id, accounts);
+	let accounts = route.into_accounts();
+	let mut cursor = if const {
+		T::ALIAS_LAYOUT.is_simple_mut_64()
+			&& (MUT_MASK & T::ALIAS_LAYOUT.mut_mask[0]) == T::ALIAS_LAYOUT.mut_mask[0]
+	} {
+		AccountsCursor::from_prechecked(*program_id, accounts)
+	} else {
+		AccountsCursor::new(*program_id, accounts)
+	};
 	let parsed = T::__parse_accounts_inlined(&mut cursor)?;
 	if FINISH_EXACT {
 		cursor.finish_exact()?;
@@ -2543,11 +2607,11 @@ pub trait TryFromAccountInfos<'a>: Sized {
 	/// shared exact walk already verified mutable-slot writability.
 	#[doc(hidden)]
 	#[inline(always)]
-	fn __try_from_prechecked_route(
+	fn __try_from_prechecked_route<const MUT_MASK: u64>(
 		program_id: &Address,
-		route: crate::RouteAccounts<'a>,
+		route: crate::PrecheckedRouteAccounts<'a, MUT_MASK>,
 	) -> Result<Self, ProgramError> {
-		Self::try_from_route(program_id, route)
+		Self::try_from_account_infos(program_id, route.into_accounts())
 	}
 }
 
@@ -3295,7 +3359,7 @@ mod tests {
 		)
 		.unwrap();
 		assert!(
-			__parse_derived_route_prechecked::<EmptyAccounts, true>(&Address::default(), route)
+			__parse_derived_route_prechecked::<EmptyAccounts, true, 0>(&Address::default(), route)
 				.is_ok()
 		);
 
@@ -3306,7 +3370,7 @@ mod tests {
 		)
 		.unwrap();
 		assert!(
-			__parse_derived_route_prechecked::<EmptyAccounts, false>(&Address::default(), route)
+			__parse_derived_route_prechecked::<EmptyAccounts, false, 0>(&Address::default(), route)
 				.is_ok()
 		);
 		assert!(run_static_alias_check::<EmptyAccounts, true>(&Address::default(), &[]).is_ok());
@@ -3332,5 +3396,140 @@ mod tests {
 			__account_header_error(false),
 			crate::PinaProgramError::InvalidDiscriminator.into()
 		);
+	}
+
+	struct StaticWritableAccount<'a> {
+		_writable: WritableAccount<'a>,
+	}
+
+	impl<'a> ParseAccounts<'a> for StaticWritableAccount<'a> {
+		const ACCOUNT_BOUND: usize = 1;
+		const ACCOUNT_LIMIT: usize = 1;
+		const ACCOUNT_MINIMUM: usize = 1;
+		const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
+			static_layout: true,
+			mut_mask: [1, 0, 0, 0],
+			optional_mask: [0; 4],
+			unique_mask: [0; 4],
+			remaining_mut_start: usize::MAX,
+			remaining_mut_distinct: true,
+		};
+
+		fn parse_accounts(cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+			Ok(Self {
+				_writable: cursor.next_writable()?,
+			})
+		}
+	}
+
+	fn serialize_single_account_input(writable: bool) -> std::vec::Vec<u64> {
+		let mut bytes = std::vec::Vec::new();
+		bytes.extend_from_slice(&1_u64.to_le_bytes());
+		let mut header = [0_u8; size_of::<crate::pinocchio::account::RuntimeAccount>()];
+		header[0] = crate::pinocchio::entrypoint::NON_DUP_MARKER;
+		header[2] = u8::from(writable);
+		header[8..40].fill(5);
+		bytes.extend_from_slice(&header);
+		let tail = (crate::pinocchio::account::MAX_PERMITTED_DATA_INCREASE + size_of::<u64>())
+			.next_multiple_of(size_of::<u64>());
+		bytes.resize(bytes.len() + tail, 0);
+		bytes.extend_from_slice(&0_u64.to_le_bytes());
+		bytes.extend_from_slice(&[0_u8; 32]);
+		bytes.resize(bytes.len().next_multiple_of(size_of::<u64>()), 0);
+		bytes
+			.as_chunks::<{ size_of::<u64>() }>()
+			.0
+			.iter()
+			.map(|word| u64::from_ne_bytes(*word))
+			.collect()
+	}
+
+	#[test]
+	fn prechecked_route_verifies_checked_mut_mask_and_falls_back_when_unchecked() {
+		let mut writable_input = serialize_single_account_input(true);
+		let mut slots = [core::mem::MaybeUninit::<AccountView>::uninit(); 1];
+		let route = crate::EntrypointInput::parse_exact_route_with_mut::<1, true, 1>(
+			crate::entry::EntrypointInput::from_raw_for_test(writable_input.as_mut_ptr().cast()),
+			&mut slots,
+		)
+		.unwrap();
+		assert!(
+			__parse_derived_route_prechecked::<StaticWritableAccount<'_>, true, 1>(
+				&Address::default(),
+				route
+			)
+			.is_ok()
+		);
+
+		let mut writable_input_non_exact = serialize_single_account_input(true);
+		let mut slots = [core::mem::MaybeUninit::<AccountView>::uninit(); 1];
+		let route = crate::EntrypointInput::parse_exact_route_with_mut::<1, true, 1>(
+			crate::entry::EntrypointInput::from_raw_for_test(
+				writable_input_non_exact.as_mut_ptr().cast(),
+			),
+			&mut slots,
+		)
+		.unwrap();
+		assert!(
+			__parse_derived_route_prechecked::<StaticWritableAccount<'_>, false, 1>(
+				&Address::default(),
+				route
+			)
+			.is_ok()
+		);
+
+		// A prechecked route built with `MUT_MASK = 0` over a read-only account
+		// MUST NOT bypass writability checks for a parser expecting bit 0 writable.
+		let mut readonly_input = serialize_single_account_input(false);
+		let mut slots = [core::mem::MaybeUninit::<AccountView>::uninit(); 1];
+		let route = crate::EntrypointInput::parse_exact_route_with_mut::<1, true, 0>(
+			crate::entry::EntrypointInput::from_raw_for_test(readonly_input.as_mut_ptr().cast()),
+			&mut slots,
+		)
+		.unwrap();
+		assert_eq!(
+			__parse_derived_route_prechecked::<StaticWritableAccount<'_>, true, 0>(
+				&Address::default(),
+				route
+			)
+			.err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+	}
+
+	#[test]
+	fn overlapping_account_discriminator_detection_covers_exact_and_prefix_collisions() {
+		assert!(!__has_overlapping_account_discriminators(&[]));
+		assert!(!__has_overlapping_account_discriminators(&[(
+			1,
+			1u64.to_le_bytes()
+		)]));
+		assert!(!__has_overlapping_account_discriminators(&[
+			(1, 1u64.to_le_bytes()),
+			(1, 2u64.to_le_bytes()),
+			(2, 0x0103u64.to_le_bytes()),
+			(2, 0x0203u64.to_le_bytes()),
+		]));
+		// Exact duplicate.
+		assert!(__has_overlapping_account_discriminators(&[
+			(1, 1u64.to_le_bytes()),
+			(1, 2u64.to_le_bytes()),
+			(1, 1u64.to_le_bytes()),
+		]));
+		// Prefix collision: 1-byte `7` overlaps 2-byte `0x0107` (LE `[0x07, 0x01]`).
+		assert!(__has_overlapping_account_discriminators(&[
+			(1, 7u64.to_le_bytes()),
+			(2, 0x0107u64.to_le_bytes()),
+		]));
+		// Reversed width order: 2-byte `0x0107` followed by 1-byte `7`.
+		assert!(__has_overlapping_account_discriminators(&[
+			(2, 0x0107u64.to_le_bytes()),
+			(1, 7u64.to_le_bytes()),
+		]));
+		// Distinct 2-byte discriminators sharing first byte but differing in second byte.
+		assert!(!__has_overlapping_account_discriminators(&[
+			(2, 0x0107u64.to_le_bytes()),
+			(2, 0x0207u64.to_le_bytes()),
+		]));
 	}
 }

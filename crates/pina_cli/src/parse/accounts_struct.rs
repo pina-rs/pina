@@ -12,6 +12,10 @@ pub struct AccountsStruct {
 }
 
 /// A single field inside an `#[derive(Accounts)]` struct.
+#[expect(
+	clippy::struct_excessive_bools,
+	reason = "account field flags map directly to independent IDL account metadata properties"
+)]
 #[derive(Debug, Clone)]
 pub struct AccountsField {
 	pub name: String,
@@ -23,6 +27,10 @@ pub struct AccountsField {
 	/// Whether the field is wrapped in `Option<...>`, marking the account
 	/// slot as optional in generated clients.
 	pub is_optional: bool,
+	/// Whether the field captures trailing `#[pina(remaining)]` accounts
+	/// (which accept zero or more accounts via `remaining_accounts` rather
+	/// than occupying a single required fixed account slot).
+	pub is_remaining: bool,
 	/// Canonical declarative account constraints used by the migration ABI.
 	pub constraints: Vec<String>,
 }
@@ -96,6 +104,8 @@ fn extract_account_fields(fields: &syn::Fields) -> Result<Vec<AccountsField>, sy
 			// of this parser receive the same precise diagnostics.
 			let _ = super::validation::extract_attribute_properties(&field.attrs)?;
 			let constraints = super::validation::canonical_account_constraints(&field.attrs)?;
+			let is_remaining =
+				constraints.iter().any(|c| c == "remaining") || is_remaining_type(&field.ty);
 
 			Ok(AccountsField {
 				name,
@@ -103,6 +113,7 @@ fn extract_account_fields(fields: &syn::Fields) -> Result<Vec<AccountsField>, sy
 				is_mutable,
 				is_signer,
 				is_optional,
+				is_remaining,
 				constraints,
 			})
 		})
@@ -117,13 +128,51 @@ fn last_type_ident(ty: &syn::Type) -> Option<&syn::Ident> {
 	type_path.path.segments.last().map(|segment| &segment.ident)
 }
 
+/// Return the terminal identifier only when `ty` refers to an unqualified type
+/// or a `pina::` / `pina::handles::` path. Qualified user types such as
+/// `child::SignerAccount<'a>` return `None` so nested `ParseAccounts` groups
+/// with colliding names are not misclassified as built-in capability handles.
+fn pina_handle_ident(ty: &syn::Type) -> Option<&syn::Ident> {
+	let syn::Type::Path(type_path) = ty else {
+		return None;
+	};
+	if type_path.qself.is_some() {
+		return None;
+	}
+	let segments: Vec<&syn::Ident> = type_path
+		.path
+		.segments
+		.iter()
+		.map(|segment| &segment.ident)
+		.collect();
+	match segments.as_slice() {
+		[ident] => Some(*ident),
+		[root, ident] if *root == "pina" => Some(*ident),
+		[root, module, ident] if *root == "pina" && *module == "handles" => Some(*ident),
+		_ => None,
+	}
+}
+
+/// Return `true` when `ty` is a remaining-accounts slice or handle type
+/// (`&[AccountView]`, `&mut [AccountView]`, `ReadonlyAccounts`, `WritableAccounts`).
+fn is_remaining_type(ty: &syn::Type) -> bool {
+	if let syn::Type::Reference(reference) = ty {
+		return matches!(reference.elem.as_ref(), syn::Type::Slice(_));
+	}
+
+	matches!(
+		pina_handle_ident(ty).map(ToString::to_string).as_deref(),
+		Some("ReadonlyAccounts" | "WritableAccounts")
+	)
+}
+
 /// Classify a non-optional account type's `(is_mutable, is_signer)` flags.
 fn type_privileges(ty: &syn::Type) -> (bool, bool) {
 	if let syn::Type::Reference(reference) = ty {
 		return (reference.mutability.is_some(), false);
 	}
 
-	match last_type_ident(ty).map(ToString::to_string).as_deref() {
+	match pina_handle_ident(ty).map(ToString::to_string).as_deref() {
 		Some("WritableAccount" | "WritableAccounts") => (true, false),
 		Some("SignerAccount") => (false, true),
 		Some("WritableSignerAccount") => (true, true),
@@ -140,7 +189,7 @@ fn optional_inner_privileges(inner: &syn::Type) -> Option<(bool, bool)> {
 		return None;
 	}
 
-	match last_type_ident(inner).map(ToString::to_string).as_deref() {
+	match pina_handle_ident(inner).map(ToString::to_string).as_deref() {
 		Some("ReadonlyAccount") => Some((false, false)),
 		Some("WritableAccount") => Some((true, false)),
 		Some("SignerAccount") => Some((false, true)),
@@ -388,18 +437,41 @@ mod tests {
 		// opt_r: Option<ReadonlyAccount>
 		assert!(!fields[7].is_mutable && !fields[7].is_signer && fields[7].is_optional);
 		// extra: WritableAccounts (remaining)
-		assert!(fields[8].is_mutable && !fields[8].is_signer && !fields[8].is_optional);
+		assert!(
+			fields[8].is_mutable
+				&& !fields[8].is_signer
+				&& !fields[8].is_optional
+				&& fields[8].is_remaining
+		);
+		assert!(!fields[0].is_remaining);
 
 		let ro_rem_source = r#"
 			#[derive(Accounts)]
 			pub struct ReadonlyRem<'a> {
-				#[pina(remaining)]
-				pub extra: ReadonlyAccounts<'a>,
+				pub handles_signer: pina::handles::SignerAccount<'a>,
+				pub extra: pina::handles::ReadonlyAccounts<'a>,
+				pub raw_slice: &'a [AccountView],
+				pub nested: child::SignerAccount<'a>,
+				pub qself_nested: <Foo as Bar>::WritableSignerAccount,
 			}
 		"#;
 		let ro_file = syn::parse_file(ro_rem_source).expect("valid Rust");
 		let ro_structs = extract_accounts_structs(&ro_file).expect("extract ro remaining");
-		assert!(!ro_structs[0].fields[0].is_mutable);
-		assert!(!ro_structs[0].fields[0].is_signer);
+		let ro_fields = &ro_structs[0].fields;
+		assert!(!ro_fields[0].is_mutable && ro_fields[0].is_signer && !ro_fields[0].is_remaining);
+		assert!(!ro_fields[1].is_mutable && !ro_fields[1].is_signer && ro_fields[1].is_remaining);
+		assert!(!ro_fields[2].is_mutable && !ro_fields[2].is_signer && ro_fields[2].is_remaining);
+		// Qualified nested group `child::SignerAccount` must NOT be classified as a built-in signer handle.
+		assert!(!ro_fields[3].is_mutable && !ro_fields[3].is_signer && !ro_fields[3].is_remaining);
+		assert!(!ro_fields[4].is_mutable && !ro_fields[4].is_signer && !ro_fields[4].is_remaining);
+		assert!(pina_handle_ident(&syn::parse_quote!((u8, u8))).is_none());
+		assert!(pina_handle_ident(&syn::parse_quote!(pina::other::SignerAccount<'a>)).is_none());
+		assert!(pina_handle_ident(&syn::parse_quote!(other::handles::SignerAccount<'a>)).is_none());
+		assert_eq!(
+			pina_handle_ident(&syn::parse_quote!(pina::handles::ReadonlyAccounts<'a>))
+				.map(ToString::to_string)
+				.as_deref(),
+			Some("ReadonlyAccounts")
+		);
 	}
 }

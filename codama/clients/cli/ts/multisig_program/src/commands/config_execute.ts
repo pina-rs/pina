@@ -27,10 +27,6 @@ export const configExecuteCommand = registerGlobals(
 		"--rent-collector <rentCollector>",
 		"Refund destination for closed spending-limit accounts. When the",
 	)
-	.requiredOption(
-		"--spending-limit-accounts <spendingLimitAccounts>",
-		"Spending limit accounts referenced by add/remove spending-limit",
-	)
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
@@ -40,10 +36,6 @@ export const configExecuteCommand = registerGlobals(
 			rentPayer: context.payer,
 			clock: pubkey("--clock", options.clock),
 			rentCollector: pubkey("--rent-collector", options.rentCollector),
-			spendingLimitAccounts: pubkey(
-				"--spending-limit-accounts",
-				options.spendingLimitAccounts,
-			),
 		};
 		const instruction = getConfigExecuteInstruction(
 			...[input],

@@ -53,20 +53,26 @@ pub mod state {
 pub const ATA_DEFAULT_EXTENSIONS: &[crate::token_2022::state::ExtensionType] =
 	&[crate::token_2022::state::ExtensionType::ImmutableOwner];
 
+#[derive(Clone, Copy, Debug)]
+enum TokenProgramHandleInner<'a> {
+	Legacy(&'a AccountView),
+	Token2022(&'a AccountView),
+}
+
 /// A verified executable SPL Token or Token-2022 program handle.
 ///
 /// Scoping token account loads and token CPIs to a [`TokenProgramHandle`]
 /// prevents mixing legacy SPL Token and Token-2022 across accounts and CPIs
 /// while allowing multi-token instructions (such as AMM swaps) to hold two
 /// independent verified token-program handles simultaneously.
+///
+/// The inner representation is private so handles can only be constructed via
+/// the verified constructors ([`Self::verify`], [`Self::verify_any`],
+/// [`Self::verify_legacy`], [`Self::verify_token_2022`],
+/// [`Self::verify_readonly`]).
 #[derive(Clone, Copy, Debug)]
 #[must_use = "token program handle should be used to load token accounts or invoke token CPIs"]
-pub enum TokenProgramHandle<'a> {
-	/// Verified executable account for the original SPL Token program.
-	Legacy(&'a AccountView),
-	/// Verified executable account for the Token-2022 program.
-	Token2022(&'a AccountView),
-}
+pub struct TokenProgramHandle<'a>(TokenProgramHandleInner<'a>);
 
 impl<'a> TokenProgramHandle<'a> {
 	/// Verify that `account` is executable, matches one of `allowed_programs`,
@@ -89,10 +95,10 @@ impl<'a> TokenProgramHandle<'a> {
 			return Err(ProgramError::IncorrectProgramId);
 		}
 		if address == &ID {
-			return Ok(Self::Legacy(account));
+			return Ok(Self(TokenProgramHandleInner::Legacy(account)));
 		}
 		if address == &crate::token_2022::ID {
-			return Ok(Self::Token2022(account));
+			return Ok(Self(TokenProgramHandleInner::Token2022(account)));
 		}
 
 		Err(ProgramError::IncorrectProgramId)
@@ -111,7 +117,7 @@ impl<'a> TokenProgramHandle<'a> {
 	pub fn verify_legacy(account: &'a AccountView) -> Result<Self, ProgramError> {
 		account.assert_program(&ID)?;
 
-		Ok(Self::Legacy(account))
+		Ok(Self(TokenProgramHandleInner::Legacy(account)))
 	}
 
 	/// Verify that `account` is executable and matches Token-2022.
@@ -119,7 +125,7 @@ impl<'a> TokenProgramHandle<'a> {
 	pub fn verify_token_2022(account: &'a AccountView) -> Result<Self, ProgramError> {
 		account.assert_program(&crate::token_2022::ID)?;
 
-		Ok(Self::Token2022(account))
+		Ok(Self(TokenProgramHandleInner::Token2022(account)))
 	}
 
 	/// Verify a [`ReadonlyAccount`] handle against `allowed_programs`.
@@ -135,9 +141,9 @@ impl<'a> TokenProgramHandle<'a> {
 	#[inline(always)]
 	#[must_use]
 	pub const fn program_id(&self) -> &'static Address {
-		match self {
-			Self::Legacy(_) => &ID,
-			Self::Token2022(_) => &crate::token_2022::ID,
+		match self.0 {
+			TokenProgramHandleInner::Legacy(_) => &ID,
+			TokenProgramHandleInner::Token2022(_) => &crate::token_2022::ID,
 		}
 	}
 
@@ -145,7 +151,7 @@ impl<'a> TokenProgramHandle<'a> {
 	#[inline(always)]
 	#[must_use]
 	pub const fn is_token_2022(&self) -> bool {
-		matches!(self, Self::Token2022(_))
+		matches!(self.0, TokenProgramHandleInner::Token2022(_))
 	}
 
 	/// Borrow the underlying verified executable program account as a
@@ -153,8 +159,9 @@ impl<'a> TokenProgramHandle<'a> {
 	#[inline(always)]
 	#[must_use]
 	pub const fn account(&self) -> ReadonlyAccount<'a> {
-		match self {
-			Self::Legacy(account) | Self::Token2022(account) => ReadonlyAccount::new(account),
+		match self.0 {
+			TokenProgramHandleInner::Legacy(account)
+			| TokenProgramHandleInner::Token2022(account) => ReadonlyAccount::new(account),
 		}
 	}
 
@@ -167,17 +174,19 @@ impl<'a> TokenProgramHandle<'a> {
 		&self,
 		account: &'b AccountView,
 	) -> Result<UncheckedTokenMintRef<'b>, ProgramError> {
-		match self {
-			Self::Legacy(_) => {
-				state::Mint::from_account_view(account)
-					.map(TokenMintRef::Legacy)
-					.map(UncheckedTokenMintRef)
+		match self.0 {
+			TokenProgramHandleInner::Legacy(_) => {
+				Ok(UncheckedTokenMintRef(TokenMintRefInner::Legacy(
+					state::Mint::from_account_view(account)?,
+				)))
 			}
-			Self::Token2022(_) => crate::token_2022::state::StateWithExtensions::<
-				crate::token_2022::state::Mint,
-			>::from_account_view(account)
-			.map(TokenMintRef::Token2022)
-			.map(UncheckedTokenMintRef),
+			TokenProgramHandleInner::Token2022(_) => {
+				Ok(UncheckedTokenMintRef(
+					TokenMintRefInner::Token2022(crate::token_2022::state::StateWithExtensions::<
+						crate::token_2022::state::Mint,
+					>::from_account_view(account)?),
+				))
+			}
 		}
 	}
 
@@ -190,18 +199,18 @@ impl<'a> TokenProgramHandle<'a> {
 		&self,
 		account: &'b AccountView,
 	) -> Result<UncheckedTokenAccountRef<'b>, ProgramError> {
-		match self {
-			Self::Legacy(_) => {
-				state::TokenAccount::from_account_view(account)
-					.map(TokenAccountRef::Legacy)
-					.map(UncheckedTokenAccountRef)
+		match self.0 {
+			TokenProgramHandleInner::Legacy(_) => {
+				Ok(UncheckedTokenAccountRef(TokenAccountRefInner::Legacy(
+					state::TokenAccount::from_account_view(account)?,
+				)))
 			}
-			Self::Token2022(_) => {
-				crate::token_2022::state::StateWithExtensions::<
-					crate::token_2022::state::TokenAccount,
-				>::from_account_view(account)
-				.map(TokenAccountRef::Token2022)
-				.map(UncheckedTokenAccountRef)
+			TokenProgramHandleInner::Token2022(_) => {
+				Ok(UncheckedTokenAccountRef(TokenAccountRefInner::Token2022(
+					crate::token_2022::state::StateWithExtensions::<
+						crate::token_2022::state::TokenAccount,
+					>::from_account_view(account)?,
+				)))
 			}
 		}
 	}
@@ -445,6 +454,23 @@ impl<'a> UncheckedToken2022AccountRef<'a> {
 	}
 }
 
+enum TokenMintRefInner<'a> {
+	Legacy(Ref<'a, state::Mint>),
+	Token2022(
+		Ref<'a, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>>,
+	),
+}
+
+enum TokenAccountRefInner<'a> {
+	Legacy(Ref<'a, state::TokenAccount>),
+	Token2022(
+		Ref<
+			'a,
+			crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
+		>,
+	),
+}
+
 /// A validated multi-program mint borrow whose Token-2022 extension policy has
 /// not yet been declared.
 ///
@@ -454,7 +480,7 @@ impl<'a> UncheckedToken2022AccountRef<'a> {
 /// transition to a [`TokenMintRef`].
 #[repr(transparent)]
 #[must_use = "declare a Token-2022 extension policy before reading mint fields"]
-pub struct UncheckedTokenMintRef<'a>(TokenMintRef<'a>);
+pub struct UncheckedTokenMintRef<'a>(TokenMintRefInner<'a>);
 
 impl<'a> UncheckedTokenMintRef<'a> {
 	/// Validate `account` using the selected canonical token program.
@@ -468,14 +494,29 @@ impl<'a> UncheckedTokenMintRef<'a> {
 		account: &'a AccountView,
 		token_program: &Address,
 	) -> Result<Self, ProgramError> {
-		TokenMintRef::from_account_view(account, token_program).map(Self)
+		if token_program == &ID {
+			return state::Mint::from_account_view(account)
+				.map(|mint| Self(TokenMintRefInner::Legacy(mint)));
+		}
+
+		if token_program == &crate::token_2022::ID {
+			return crate::token_2022::state::StateWithExtensions::<
+				crate::token_2022::state::Mint,
+			>::from_account_view(account)
+			.map(|mint| Self(TokenMintRefInner::Token2022(mint)));
+		}
+
+		Err(ProgramError::IncorrectProgramId)
 	}
 
 	/// Return the canonical program that validated this mint.
-	#[inline]
+	#[inline(always)]
 	#[must_use]
 	pub const fn program_id(&self) -> &'static Address {
-		self.0.program_id()
+		match &self.0 {
+			TokenMintRefInner::Legacy(_) => &ID,
+			TokenMintRefInner::Token2022(_) => &crate::token_2022::ID,
+		}
 	}
 
 	/// Require every Token-2022 extension on this mint to appear in `allowed`.
@@ -486,11 +527,11 @@ impl<'a> UncheckedTokenMintRef<'a> {
 		self,
 		allowed: &[crate::token_2022::state::ExtensionType],
 	) -> Result<TokenMintRef<'a>, ProgramError> {
-		if let TokenMintRef::Token2022(mint) = &self.0 {
+		if let TokenMintRefInner::Token2022(mint) = &self.0 {
 			validate_extensions_allowed(mint, allowed)?;
 		}
 
-		Ok(self.0)
+		Ok(TokenMintRef(self.0))
 	}
 
 	/// Reject every Token-2022 mint extension.
@@ -504,7 +545,7 @@ impl<'a> UncheckedTokenMintRef<'a> {
 	#[inline(always)]
 	#[must_use]
 	pub fn allow_any_extensions(self) -> TokenMintRef<'a> {
-		self.0
+		TokenMintRef(self.0)
 	}
 }
 
@@ -518,7 +559,7 @@ impl<'a> UncheckedTokenMintRef<'a> {
 /// transition to a [`TokenAccountRef`].
 #[repr(transparent)]
 #[must_use = "declare a Token-2022 extension policy before reading token-account fields"]
-pub struct UncheckedTokenAccountRef<'a>(TokenAccountRef<'a>);
+pub struct UncheckedTokenAccountRef<'a>(TokenAccountRefInner<'a>);
 
 impl<'a> UncheckedTokenAccountRef<'a> {
 	/// Validate `account` using the selected canonical token program.
@@ -532,24 +573,45 @@ impl<'a> UncheckedTokenAccountRef<'a> {
 		account: &'a AccountView,
 		token_program: &Address,
 	) -> Result<Self, ProgramError> {
-		TokenAccountRef::from_account_view(account, token_program).map(Self)
+		if token_program == &ID {
+			return state::TokenAccount::from_account_view(account)
+				.map(|acc| Self(TokenAccountRefInner::Legacy(acc)));
+		}
+
+		if token_program == &crate::token_2022::ID {
+			return crate::token_2022::state::StateWithExtensions::<
+				crate::token_2022::state::TokenAccount,
+			>::from_account_view(account)
+			.map(|acc| Self(TokenAccountRefInner::Token2022(acc)));
+		}
+
+		Err(ProgramError::IncorrectProgramId)
 	}
 
 	/// Return the canonical program that validated this token account.
-	#[inline]
+	#[inline(always)]
 	#[must_use]
 	pub const fn program_id(&self) -> &'static Address {
-		self.0.program_id()
+		match &self.0 {
+			TokenAccountRefInner::Legacy(_) => &ID,
+			TokenAccountRefInner::Token2022(_) => &crate::token_2022::ID,
+		}
 	}
 
-	#[inline(always)]
+	#[inline]
 	pub(crate) fn inner_owner(&self) -> &Address {
-		self.0.owner()
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.owner(),
+			TokenAccountRefInner::Token2022(account) => account.base.owner(),
+		}
 	}
 
-	#[inline(always)]
+	#[inline]
 	pub(crate) fn inner_mint(&self) -> &Address {
-		self.0.mint()
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.mint(),
+			TokenAccountRefInner::Token2022(account) => account.base.mint(),
+		}
 	}
 
 	/// Require every Token-2022 extension on this token account to appear in
@@ -562,11 +624,11 @@ impl<'a> UncheckedTokenAccountRef<'a> {
 		self,
 		allowed: &[crate::token_2022::state::ExtensionType],
 	) -> Result<TokenAccountRef<'a>, ProgramError> {
-		if let TokenAccountRef::Token2022(account) = &self.0 {
+		if let TokenAccountRefInner::Token2022(account) = &self.0 {
 			validate_extensions_allowed(account, allowed)?;
 		}
 
-		Ok(self.0)
+		Ok(TokenAccountRef(self.0))
 	}
 
 	/// Reject every Token-2022 token-account extension.
@@ -588,61 +650,37 @@ impl<'a> UncheckedTokenAccountRef<'a> {
 	#[inline(always)]
 	#[must_use]
 	pub fn allow_any_extensions(self) -> TokenAccountRef<'a> {
-		self.0
+		TokenAccountRef(self.0)
 	}
 }
 
 /// A validated mint borrow for either supported SPL Token program whose
 /// extension policy has been explicitly declared via [`UncheckedTokenMintRef`].
 ///
-/// The variant preserves the concrete upstream type that performed validation,
-/// so Pina never needs to reinterpret Token-2022 storage as a legacy token
-/// struct. Common mint fields remain available directly on this enum; callers
-/// that need extensions can match [`Self::Token2022`].
-pub enum TokenMintRef<'a> {
-	/// A mint owned and validated by the original SPL Token program.
-	Legacy(Ref<'a, state::Mint>),
-	/// A mint owned and validated by Token-2022, including its extension layout.
-	Token2022(
-		Ref<'a, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>>,
-	),
-}
+/// The inner representation is private so callers cannot construct a
+/// [`TokenMintRef`] directly without first passing through an explicit
+/// extension-policy transition on [`UncheckedTokenMintRef`]. Common mint fields
+/// are exposed directly; callers that need extensions can call
+/// [`Self::token_2022`] or [`Self::legacy`].
+#[repr(transparent)]
+pub struct TokenMintRef<'a>(TokenMintRefInner<'a>);
 
-impl<'a> TokenMintRef<'a> {
-	#[inline]
-	pub(crate) fn from_account_view(
-		account: &'a AccountView,
-		token_program: &Address,
-	) -> Result<Self, ProgramError> {
-		if token_program == &ID {
-			return state::Mint::from_account_view(account).map(Self::Legacy);
-		}
-
-		if token_program == &crate::token_2022::ID {
-			return crate::token_2022::state::StateWithExtensions::<
-				crate::token_2022::state::Mint,
-			>::from_account_view(account)
-			.map(Self::Token2022);
-		}
-
-		Err(ProgramError::IncorrectProgramId)
-	}
-
+impl TokenMintRef<'_> {
 	/// Return the program that validated this mint.
 	#[inline]
 	pub const fn program_id(&self) -> &'static Address {
-		match self {
-			Self::Legacy(_) => &ID,
-			Self::Token2022(_) => &crate::token_2022::ID,
+		match &self.0 {
+			TokenMintRefInner::Legacy(_) => &ID,
+			TokenMintRefInner::Token2022(_) => &crate::token_2022::ID,
 		}
 	}
 
 	/// Borrow the legacy mint when this view belongs to SPL Token.
 	#[inline]
 	pub fn legacy(&self) -> Option<&state::Mint> {
-		match self {
-			Self::Legacy(mint) => Some(mint),
-			Self::Token2022(_) => None,
+		match &self.0 {
+			TokenMintRefInner::Legacy(mint) => Some(mint),
+			TokenMintRefInner::Token2022(_) => None,
 		}
 	}
 
@@ -651,54 +689,54 @@ impl<'a> TokenMintRef<'a> {
 	pub fn token_2022(
 		&self,
 	) -> Option<&crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>> {
-		match self {
-			Self::Legacy(_) => None,
-			Self::Token2022(mint) => Some(mint),
+		match &self.0 {
+			TokenMintRefInner::Legacy(_) => None,
+			TokenMintRefInner::Token2022(mint) => Some(mint),
 		}
 	}
 
 	/// Return the optional mint authority.
 	#[inline]
 	pub fn mint_authority(&self) -> Option<&Address> {
-		match self {
-			Self::Legacy(mint) => mint.mint_authority(),
-			Self::Token2022(mint) => mint.base.mint_authority(),
+		match &self.0 {
+			TokenMintRefInner::Legacy(mint) => mint.mint_authority(),
+			TokenMintRefInner::Token2022(mint) => mint.base.mint_authority(),
 		}
 	}
 
 	/// Return the total token supply.
 	#[inline]
 	pub fn supply(&self) -> u64 {
-		match self {
-			Self::Legacy(mint) => mint.supply(),
-			Self::Token2022(mint) => mint.base.supply(),
+		match &self.0 {
+			TokenMintRefInner::Legacy(mint) => mint.supply(),
+			TokenMintRefInner::Token2022(mint) => mint.base.supply(),
 		}
 	}
 
 	/// Return the number of base-ten decimal places.
 	#[inline]
 	pub fn decimals(&self) -> u8 {
-		match self {
-			Self::Legacy(mint) => mint.decimals(),
-			Self::Token2022(mint) => mint.base.decimals(),
+		match &self.0 {
+			TokenMintRefInner::Legacy(mint) => mint.decimals(),
+			TokenMintRefInner::Token2022(mint) => mint.base.decimals(),
 		}
 	}
 
 	/// Return whether the mint is initialized.
 	#[inline]
 	pub fn is_initialized(&self) -> bool {
-		match self {
-			Self::Legacy(mint) => mint.is_initialized(),
-			Self::Token2022(mint) => mint.base.is_initialized(),
+		match &self.0 {
+			TokenMintRefInner::Legacy(mint) => mint.is_initialized(),
+			TokenMintRefInner::Token2022(mint) => mint.base.is_initialized(),
 		}
 	}
 
 	/// Return the optional freeze authority.
 	#[inline]
 	pub fn freeze_authority(&self) -> Option<&Address> {
-		match self {
-			Self::Legacy(mint) => mint.freeze_authority(),
-			Self::Token2022(mint) => mint.base.freeze_authority(),
+		match &self.0 {
+			TokenMintRefInner::Legacy(mint) => mint.freeze_authority(),
+			TokenMintRefInner::Token2022(mint) => mint.base.freeze_authority(),
 		}
 	}
 }
@@ -707,55 +745,30 @@ impl<'a> TokenMintRef<'a> {
 /// whose extension policy has been explicitly declared via
 /// [`UncheckedTokenAccountRef`].
 ///
-/// Common base-account fields are exposed directly. Match
-/// [`Self::Token2022`] when an extension must be inspected.
-pub enum TokenAccountRef<'a> {
-	/// An account owned and validated by the original SPL Token program.
-	Legacy(Ref<'a, state::TokenAccount>),
-	/// An account owned and validated by Token-2022, including extensions.
-	Token2022(
-		Ref<
-			'a,
-			crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
-		>,
-	),
-}
+/// The inner representation is private so callers cannot construct a
+/// [`TokenAccountRef`] directly without first passing through an explicit
+/// extension-policy transition on [`UncheckedTokenAccountRef`]. Common
+/// base-account fields are exposed directly; call [`Self::token_2022`] or
+/// [`Self::legacy`] when an extension must be inspected.
+#[repr(transparent)]
+pub struct TokenAccountRef<'a>(TokenAccountRefInner<'a>);
 
-impl<'a> TokenAccountRef<'a> {
-	#[inline]
-	pub(crate) fn from_account_view(
-		account: &'a AccountView,
-		token_program: &Address,
-	) -> Result<Self, ProgramError> {
-		if token_program == &ID {
-			return state::TokenAccount::from_account_view(account).map(Self::Legacy);
-		}
-
-		if token_program == &crate::token_2022::ID {
-			return crate::token_2022::state::StateWithExtensions::<
-				crate::token_2022::state::TokenAccount,
-			>::from_account_view(account)
-			.map(Self::Token2022);
-		}
-
-		Err(ProgramError::IncorrectProgramId)
-	}
-
+impl TokenAccountRef<'_> {
 	/// Return the program that validated this token account.
 	#[inline]
 	pub const fn program_id(&self) -> &'static Address {
-		match self {
-			Self::Legacy(_) => &ID,
-			Self::Token2022(_) => &crate::token_2022::ID,
+		match &self.0 {
+			TokenAccountRefInner::Legacy(_) => &ID,
+			TokenAccountRefInner::Token2022(_) => &crate::token_2022::ID,
 		}
 	}
 
 	/// Borrow the legacy token account when this view belongs to SPL Token.
 	#[inline]
 	pub fn legacy(&self) -> Option<&state::TokenAccount> {
-		match self {
-			Self::Legacy(account) => Some(account),
-			Self::Token2022(_) => None,
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => Some(account),
+			TokenAccountRefInner::Token2022(_) => None,
 		}
 	}
 
@@ -766,99 +779,99 @@ impl<'a> TokenAccountRef<'a> {
 	) -> Option<
 		&crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
 	> {
-		match self {
-			Self::Legacy(_) => None,
-			Self::Token2022(account) => Some(account),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(_) => None,
+			TokenAccountRefInner::Token2022(account) => Some(account),
 		}
 	}
 
 	/// Return the mint associated with this account.
 	#[inline]
 	pub fn mint(&self) -> &Address {
-		match self {
-			Self::Legacy(account) => account.mint(),
-			Self::Token2022(account) => account.base.mint(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.mint(),
+			TokenAccountRefInner::Token2022(account) => account.base.mint(),
 		}
 	}
 
 	/// Return the wallet that owns this token account.
 	#[inline]
 	pub fn owner(&self) -> &Address {
-		match self {
-			Self::Legacy(account) => account.owner(),
-			Self::Token2022(account) => account.base.owner(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.owner(),
+			TokenAccountRefInner::Token2022(account) => account.base.owner(),
 		}
 	}
 
 	/// Return the token balance.
 	#[inline]
 	pub fn amount(&self) -> u64 {
-		match self {
-			Self::Legacy(account) => account.amount(),
-			Self::Token2022(account) => account.base.amount(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.amount(),
+			TokenAccountRefInner::Token2022(account) => account.base.amount(),
 		}
 	}
 
 	/// Return the optional transfer delegate.
 	#[inline]
 	pub fn delegate(&self) -> Option<&Address> {
-		match self {
-			Self::Legacy(account) => account.delegate(),
-			Self::Token2022(account) => account.base.delegate(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.delegate(),
+			TokenAccountRefInner::Token2022(account) => account.base.delegate(),
 		}
 	}
 
 	/// Return whether this account wraps native SOL.
 	#[inline]
 	pub fn is_native(&self) -> bool {
-		match self {
-			Self::Legacy(account) => account.is_native(),
-			Self::Token2022(account) => account.base.is_native(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.is_native(),
+			TokenAccountRefInner::Token2022(account) => account.base.is_native(),
 		}
 	}
 
 	/// Return the rent reserve for a native account.
 	#[inline]
 	pub fn native_amount(&self) -> Option<u64> {
-		match self {
-			Self::Legacy(account) => account.native_amount(),
-			Self::Token2022(account) => account.base.native_amount(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.native_amount(),
+			TokenAccountRefInner::Token2022(account) => account.base.native_amount(),
 		}
 	}
 
 	/// Return the amount currently delegated.
 	#[inline]
 	pub fn delegated_amount(&self) -> u64 {
-		match self {
-			Self::Legacy(account) => account.delegated_amount(),
-			Self::Token2022(account) => account.base.delegated_amount(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.delegated_amount(),
+			TokenAccountRefInner::Token2022(account) => account.base.delegated_amount(),
 		}
 	}
 
 	/// Return the optional close authority.
 	#[inline]
 	pub fn close_authority(&self) -> Option<&Address> {
-		match self {
-			Self::Legacy(account) => account.close_authority(),
-			Self::Token2022(account) => account.base.close_authority(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.close_authority(),
+			TokenAccountRefInner::Token2022(account) => account.base.close_authority(),
 		}
 	}
 
 	/// Return whether the account is initialized.
 	#[inline]
 	pub fn is_initialized(&self) -> bool {
-		match self {
-			Self::Legacy(account) => account.is_initialized(),
-			Self::Token2022(account) => account.base.is_initialized(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.is_initialized(),
+			TokenAccountRefInner::Token2022(account) => account.base.is_initialized(),
 		}
 	}
 
 	/// Return whether the account is frozen.
 	#[inline]
 	pub fn is_frozen(&self) -> bool {
-		match self {
-			Self::Legacy(account) => account.is_frozen(),
-			Self::Token2022(account) => account.base.is_frozen(),
+		match &self.0 {
+			TokenAccountRefInner::Legacy(account) => account.is_frozen(),
+			TokenAccountRefInner::Token2022(account) => account.base.is_frozen(),
 		}
 	}
 }

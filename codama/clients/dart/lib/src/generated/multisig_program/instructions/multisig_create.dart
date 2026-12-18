@@ -146,7 +146,6 @@ Instruction getMultisigCreateInstruction({
   required Address rentPayer,
   required Address systemProgram,
   Address? treasury,
-  required Address memberAccounts,
   required int bump,
   required int threshold,
   required int timelock,
@@ -177,7 +176,6 @@ Instruction getMultisigCreateInstruction({
         AccountMeta(address: treasury, role: AccountRole.writable)
       else
         AccountMeta(address: programAddress, role: AccountRole.readonly),
-      AccountMeta(address: memberAccounts, role: AccountRole.readonly),
     ],
     data: getMultisigCreateInstructionDataEncoder().encode(instructionData),
   );

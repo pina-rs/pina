@@ -49,12 +49,6 @@ pub struct ConfigAuthorityExecute<'account> {
 	/// Required privileges: writable.
 	pub rent_collector: &'account AccountView,
 
-	/// CPI account `spendingLimitAccounts`.
-	/// Spending limit accounts referenced by add/remove spending-limit
-	/// actions, in any order.
-	/// Required privileges: writable.
-	pub spending_limit_accounts: &'account AccountView,
-
 	/// Instruction arguments encoded and sent as CPI data for `config_authority_execute`.
 	pub ix: ConfigAuthorityExecuteIx,
 }
@@ -99,14 +93,13 @@ impl<'account> ConfigAuthorityExecute<'account> {
 		program: &ProgramAccount<'_>,
 		signers: &[Signer<'_, '_>],
 	) -> ProgramResult {
-		let accounts: [CpiHandle<'_>; 7] = [
+		let accounts: [CpiHandle<'_>; 6] = [
 			CpiHandle::writable(self.multisig)?,
 			CpiHandle::readonly_signer(self.authority),
 			CpiHandle::writable_signer(self.rent_payer)?,
 			CpiHandle::readonly(self.system_program),
 			CpiHandle::readonly(self.clock),
 			CpiHandle::writable(self.rent_collector)?,
-			CpiHandle::writable(self.spending_limit_accounts)?,
 		];
 		let data = self.ix.to_bytes()?;
 		let context = CpiContext::new(*program, accounts);

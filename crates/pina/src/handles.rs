@@ -23,7 +23,6 @@
 //!   wrappers for `#[pina(remaining)]` trailing account slices.
 
 use core::ops::Deref;
-use core::ops::DerefMut;
 
 use pinocchio::AccountView;
 use pinocchio::Address;
@@ -209,10 +208,9 @@ impl<'a> WritableAccount<'a> {
 
 	/// Internal constructor used after `AccountsCursor` or route prechecks have
 	/// already proved writability.
-	#[doc(hidden)]
 	#[inline(always)]
 	#[must_use]
-	pub const fn __from_verified(account: &'a mut AccountView) -> Self {
+	pub(crate) const fn __from_verified(account: &'a mut AccountView) -> Self {
 		Self(account)
 	}
 
@@ -327,7 +325,13 @@ impl<'a> WritableAccount<'a> {
 		self.0.with_compact_account::<T, R>(program_id, use_account)
 	}
 
-	/// Atomically apply `patch` to a compact account after validating owner and data.
+	/// Apply `patch` to a compact account after validating owner and data.
+	///
+	/// Structural validation and patch failures leave the existing account
+	/// bytes unchanged. When the `validation` feature is enabled and
+	/// post-patch application validation fails, the patched bytes remain in
+	/// place until the instruction aborts, so callers must propagate returned
+	/// errors rather than catching and continuing.
 	#[cfg(feature = "compact")]
 	#[inline(always)]
 	pub fn update_compact_account<T>(
@@ -343,24 +347,26 @@ impl<'a> WritableAccount<'a> {
 
 	/// Debit `lamports` from this program-owned account and credit `recipient`.
 	#[inline(always)]
-	pub fn send_owned(
+	pub fn send_owned<R: WritableTarget>(
 		&mut self,
 		program_id: &Address,
 		lamports: u64,
-		recipient: &mut WritableAccount<'_>,
+		recipient: &mut R,
 	) -> ProgramResult {
-		self.0.send_owned(program_id, lamports, recipient.0)
+		self.0
+			.send_owned(program_id, lamports, recipient.writable_view_mut())
 	}
 
 	/// Zero this account's data bytes, transfer all lamports to `recipient`,
 	/// and close the account.
 	#[inline(always)]
-	pub fn close_with_recipient(
+	pub fn close_with_recipient<R: WritableTarget>(
 		&mut self,
 		program_id: &Address,
-		recipient: &mut WritableAccount<'_>,
+		recipient: &mut R,
 	) -> ProgramResult {
-		self.0.close_with_recipient(program_id, recipient.0)
+		self.0
+			.close_with_recipient(program_id, recipient.writable_view_mut())
 	}
 
 	/// Verify that this account holds closable schema `T`, zero its data bytes,
@@ -372,9 +378,10 @@ impl<'a> WritableAccount<'a> {
 	pub fn close_account_typed<T: ClosableAccount>(
 		&mut self,
 		program_id: &Address,
-		recipient: &mut WritableAccount<'_>,
+		recipient: &mut dyn WritableTarget,
 	) -> ProgramResult {
-		self.0.close_account_typed::<T>(program_id, recipient.0)
+		self.0
+			.close_account_typed::<T>(program_id, recipient.writable_view_mut())
 	}
 
 	/// Upgrade this handle to a [`WritableSignerAccount`] after checking
@@ -418,14 +425,52 @@ impl<'a> WritableAccount<'a> {
 		self.0
 	}
 
-	/// Explicit escape hatch exposing the underlying `&mut AccountView` for
-	/// Pina/Pinocchio builders that require `&mut AccountView`.
+	/// Consume this writable capability and return the underlying
+	/// `&mut AccountView` for third-party builders that require raw mutable
+	/// access.
+	///
+	/// Consuming the handle prevents replacing the inner `AccountView` with a
+	/// read-only view and continuing to use the handle as a verified
+	/// [`WritableAccount`].
 	#[inline(always)]
 	#[must_use]
-	pub const fn as_unchecked_account_view_mut(&mut self) -> &mut AccountView {
+	pub const fn into_unchecked_account_view_mut(self) -> &'a mut AccountView {
 		self.0
 	}
 }
+
+mod sealed_writable_target {
+	use crate::AccountView;
+
+	pub trait SealedWritableTarget {
+		fn writable_view_mut(&mut self) -> &mut AccountView;
+	}
+
+	impl SealedWritableTarget for super::WritableAccount<'_> {
+		#[inline(always)]
+		fn writable_view_mut(&mut self) -> &mut AccountView {
+			self.0
+		}
+	}
+
+	impl SealedWritableTarget for super::WritableSignerAccount<'_> {
+		#[inline(always)]
+		fn writable_view_mut(&mut self) -> &mut AccountView {
+			self.0.0
+		}
+	}
+}
+
+/// Sealed capability bound satisfied by [`WritableAccount`] and
+/// [`WritableSignerAccount`].
+///
+/// Allows lamport transfers and account closures to target either a plain
+/// writable account or a writable signer without exposing `DerefMut` on
+/// [`WritableSignerAccount`].
+pub trait WritableTarget: sealed_writable_target::SealedWritableTarget {}
+
+impl WritableTarget for WritableAccount<'_> {}
+impl WritableTarget for WritableSignerAccount<'_> {}
 
 /// A zero-cost, `!Copy` read-only signer handle over a Solana [`AccountView`].
 ///
@@ -464,8 +509,10 @@ impl<'a> Deref for SignerAccount<'a> {
 /// A zero-cost, `!Copy` writable signer handle over a Solana [`AccountView`].
 ///
 /// Construction enforces both [`AccountView::is_writable`] and
-/// [`AccountView::is_signer`]. All writable and read-only operations are
-/// inherited through [`Deref<Target = WritableAccount<'a>>`] and [`DerefMut`].
+/// [`AccountView::is_signer`]. Shared operations are inherited through
+/// [`Deref<Target = WritableAccount<'a>>`], while mutating operations are
+/// forwarded directly rather than via `DerefMut` so callers cannot overwrite
+/// the inner [`WritableAccount`] with a non-signer handle.
 #[repr(transparent)]
 #[derive(Debug)]
 pub struct WritableSignerAccount<'a>(WritableAccount<'a>);
@@ -482,9 +529,10 @@ impl<'a> WritableSignerAccount<'a> {
 
 	/// Internal constructor used after `AccountsCursor` or [`WritableAccount`]
 	/// has already proved writability.
-	#[doc(hidden)]
 	#[inline(always)]
-	pub fn __from_verified_writable(account: &'a mut AccountView) -> Result<Self, ProgramError> {
+	pub(crate) fn __from_verified_writable(
+		account: &'a mut AccountView,
+	) -> Result<Self, ProgramError> {
 		validate_signer(*account)?;
 
 		Ok(Self(WritableAccount(account)))
@@ -503,6 +551,94 @@ impl<'a> WritableSignerAccount<'a> {
 	pub const fn as_signer(&self) -> SignerAccount<'_> {
 		SignerAccount(ReadonlyAccount(self.0.0))
 	}
+
+	/// Mutably borrow the raw account data bytes.
+	#[inline(always)]
+	pub fn try_borrow_mut(&mut self) -> Result<RefMut<'_, [u8]>, ProgramError> {
+		self.0.try_borrow_mut()
+	}
+
+	/// Directly set the account's lamport balance.
+	#[inline(always)]
+	pub fn set_lamports(&mut self, lamports: u64) {
+		self.0.set_lamports(lamports);
+	}
+
+	/// Resize the account's data buffer to `new_len` bytes.
+	#[cfg(feature = "account-resize")]
+	#[inline(always)]
+	pub fn resize(&mut self, new_len: usize) -> ProgramResult {
+		self.0.resize(new_len)
+	}
+
+	/// Validate ownership and borrow a mutable typed zero-copy account view.
+	#[inline(always)]
+	pub fn as_account_mut<T>(
+		&mut self,
+		program_id: &Address,
+	) -> Result<RefMut<'_, T::Zc>, ProgramError>
+	where
+		T: PinaAccount,
+	{
+		self.0.as_account_mut::<T>(program_id)
+	}
+
+	/// Apply `patch` to a compact account after validating owner and data.
+	///
+	/// See [`WritableAccount::update_compact_account`] for rollback semantics.
+	#[cfg(feature = "compact")]
+	#[inline(always)]
+	pub fn update_compact_account<T>(
+		&mut self,
+		program_id: &Address,
+		patch: &T::Patch<'_>,
+	) -> Result<usize, ProgramError>
+	where
+		T: PinaCompactAccount,
+	{
+		self.0.update_compact_account::<T>(program_id, patch)
+	}
+
+	/// Debit `lamports` from this program-owned account and credit `recipient`.
+	#[inline(always)]
+	pub fn send_owned<R: WritableTarget>(
+		&mut self,
+		program_id: &Address,
+		lamports: u64,
+		recipient: &mut R,
+	) -> ProgramResult {
+		self.0.send_owned(program_id, lamports, recipient)
+	}
+
+	/// Zero this account's data bytes, transfer all lamports to `recipient`,
+	/// and close the account.
+	#[inline(always)]
+	pub fn close_with_recipient<R: WritableTarget>(
+		&mut self,
+		program_id: &Address,
+		recipient: &mut R,
+	) -> ProgramResult {
+		self.0.close_with_recipient(program_id, recipient)
+	}
+
+	/// Verify that this account holds closable schema `T`, zero its data bytes,
+	/// transfer all lamports to `recipient`, and close the account.
+	#[inline(always)]
+	pub fn close_account_typed<T: ClosableAccount>(
+		&mut self,
+		program_id: &Address,
+		recipient: &mut dyn WritableTarget,
+	) -> ProgramResult {
+		self.0.close_account_typed::<T>(program_id, recipient)
+	}
+
+	/// Consume this writable-signer capability and return the underlying
+	/// `&mut AccountView`.
+	#[inline(always)]
+	#[must_use]
+	pub const fn into_unchecked_account_view_mut(self) -> &'a mut AccountView {
+		self.0.into_unchecked_account_view_mut()
+	}
 }
 
 impl<'a> Deref for WritableSignerAccount<'a> {
@@ -511,13 +647,6 @@ impl<'a> Deref for WritableSignerAccount<'a> {
 	#[inline(always)]
 	fn deref(&self) -> &Self::Target {
 		&self.0
-	}
-}
-
-impl DerefMut for WritableSignerAccount<'_> {
-	#[inline(always)]
-	fn deref_mut(&mut self) -> &mut Self::Target {
-		&mut self.0
 	}
 }
 
@@ -594,10 +723,9 @@ impl<'a> WritableAccounts<'a> {
 
 	/// Internal constructor used after `AccountsCursor` has already verified
 	/// every account in the slice is writable.
-	#[doc(hidden)]
 	#[inline(always)]
 	#[must_use]
-	pub const fn __from_verified(accounts: &'a mut [AccountView]) -> Self {
+	pub(crate) const fn __from_verified(accounts: &'a mut [AccountView]) -> Self {
 		Self(accounts)
 	}
 
@@ -655,10 +783,14 @@ impl<'a> WritableAccounts<'a> {
 		self.0
 	}
 
-	/// Explicit escape hatch exposing the underlying `&mut [AccountView]`.
+	/// Consume this writable-slice capability and return the underlying
+	/// `&mut [AccountView]`.
+	///
+	/// Consuming the handle prevents overwriting slice elements with read-only
+	/// views while retaining the [`WritableAccounts`] invariant.
 	#[inline(always)]
 	#[must_use]
-	pub const fn as_unchecked_slice_mut(&mut self) -> &mut [AccountView] {
+	pub const fn into_unchecked_slice_mut(self) -> &'a mut [AccountView] {
 		self.0
 	}
 }
