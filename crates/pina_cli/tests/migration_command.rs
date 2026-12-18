@@ -675,7 +675,7 @@ fn status_reports_an_unreadable_artifact_reason() {
 }
 
 #[test]
-fn auto_policy_snapshots_listed_kinds_and_scaffolds_the_manifest_rerun() {
+fn auto_policy_snapshots_listed_kinds_without_scaffolding_build_script() {
 	let fixture = MigrationFixture::new(false);
 	fixture.write_source(AUTO_SOURCE);
 
@@ -695,18 +695,12 @@ fn auto_policy_snapshots_listed_kinds_and_scaffolds_the_manifest_rerun() {
 	assert_eq!(manifest["auto"], serde_json::json!(["accounts", "events"]));
 	assert!(manifest["contracts"].get("instruction:1:02").is_none());
 
-	// The scaffold is idempotent and the scaffolded directive is verified.
-	let directive = "cargo:rerun-if-changed=migrations/manifest.json";
-	let scaffold = fs::read_to_string(fixture.build_script())
-		.unwrap_or_else(|error| panic!("read scaffold: {error}"));
-	assert!(scaffold.contains(&format!("\"{directive}\"")), "{scaffold}");
+	// Proc macros track `migrations/manifest.json` via `include_bytes!`, so no
+	// `build.rs` script is scaffolded.
+	assert!(!fixture.build_script().exists());
 	// A run without `--auto` keeps the recorded policy.
 	run(&mut fixture.command("create"));
-	assert_eq!(
-		fs::read_to_string(fixture.build_script())
-			.unwrap_or_else(|error| panic!("read scaffold: {error}")),
-		scaffold,
-	);
+	assert!(!fixture.build_script().exists());
 	assert_eq!(
 		fixture.manifest()["auto"],
 		serde_json::json!(["accounts", "events"])
@@ -849,33 +843,21 @@ fn migrations_false_on_a_recorded_contract_fails_create_and_check() {
 }
 
 #[test]
-fn auto_policy_reports_an_undeclared_rerun_directive_instead_of_clobbering() {
+fn auto_policy_leaves_handwritten_build_script_untouched_and_passes_check() {
 	let fixture = MigrationFixture::new(false);
 	fixture.write_source(AUTO_SOURCE);
 	let handwritten = "fn main() {\n\tprintln!(\"cargo:rustc-cfg=handwritten\");\n}\n";
 	fs::write(fixture.build_script(), handwritten)
 		.unwrap_or_else(|error| panic!("write hand-written build script: {error}"));
 
-	let made = run(&mut fixture.create_with_auto("accounts"));
-	assert!(
-		made.contains("cargo:rerun-if-changed=migrations/manifest.json"),
-		"stdout: {made}"
-	);
+	run(&mut fixture.create_with_auto("accounts"));
 	assert_eq!(
 		fs::read_to_string(fixture.build_script())
 			.unwrap_or_else(|error| panic!("read build script: {error}")),
 		handwritten,
 		"a hand-written build script must never be clobbered",
 	);
-
-	let checked = run_failure(&mut fixture.command("check"));
-	assert!(
-		checked
-			.1
-			.contains("cargo:rerun-if-changed=migrations/manifest.json"),
-		"stderr: {}",
-		checked.1
-	);
+	run(&mut fixture.command("check"));
 }
 
 /// `pina abi schema` prints a schema a consumer can validate against, and it
@@ -954,93 +936,36 @@ fn abi_schema_prints_each_document_and_rejects_unknown_requests() {
 }
 
 #[test]
-fn reconcile_pins_legacy_receipts_only_on_request() {
+fn abi_layout_prints_text_and_json_for_project_manifest() {
 	let fixture = MigrationFixture::new(true);
+	let missing = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["abi", "layout", "--project"])
+		.arg(&fixture.root)
+		.output()
+		.unwrap_or_else(|error| panic!("run pina abi layout without manifest: {error}"));
+	assert!(!missing.status.success());
+
 	run(&mut fixture.command("create"));
-	fixture.publish(true);
 
-	let already = run(fixture.command("reconcile").arg("--pin-legacy"));
-	assert!(
-		already.contains("already pins its history"),
-		"stdout: {already}"
+	let text = run(Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["abi", "layout", "--project"])
+		.arg(&fixture.root));
+	assert!(text.contains(PROGRAM_ID), "stdout: {text}");
+	assert!(text.contains("10B fixed"), "stdout: {text}");
+	assert!(text.contains("2..10 (8B)  value: u64"), "stdout: {text}");
+
+	let json = run(Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args(["abi", "layout", "--json", "--project"])
+		.arg(&fixture.root));
+	let parsed: serde_json::Value =
+		serde_json::from_str(&json).unwrap_or_else(|error| panic!("parse layout JSON: {error}"));
+	assert_eq!(parsed["abiVersion"], pina_abi::ABI_VERSION);
+	assert_eq!(parsed["contracts"][0]["rustName"], "State");
+	assert_eq!(parsed["contracts"][0]["versions"][0]["fixedTotalBytes"], 10);
+	assert_eq!(
+		parsed["contracts"][0]["versions"][0]["fields"][0]["offset"],
+		2
 	);
-
-	// Rewrite the ledger as a 0.20 one that names its versions without pins.
-	let path = fixture.root.join("migrations/publications.json");
-	let current: serde_json::Value = serde_json::from_slice(
-		&fs::read(&path).unwrap_or_else(|error| panic!("read ledger: {error}")),
-	)
-	.unwrap_or_else(|error| panic!("parse ledger: {error}"));
-	let mut receipt = current["receipts"][0].clone();
-	let versions = receipt["versions"]
-		.as_object()
-		.unwrap_or_else(|| panic!("the receipt names its contracts"))
-		.iter()
-		.map(|(key, pins)| {
-			let version = pins.as_array().map_or(0, |pins| pins.len() - 1);
-			(
-				key.clone(),
-				serde_json::json!({ "version": version, "history": [] }),
-			)
-		})
-		.collect::<serde_json::Map<_, _>>();
-	receipt["versions"] = serde_json::Value::Object(versions);
-	receipt["sequence"] = serde_json::json!(0);
-	receipt["programId"] = serde_json::json!(PROGRAM_ID);
-	receipt["manifestSha256"] = serde_json::json!("0".repeat(64));
-	receipt["previousReceiptSha256"] = serde_json::Value::Null;
-	let legacy = serde_json::json!({ "abiVersion": "0.20", "receipts": [receipt] });
-	fs::write(&path, legacy.to_string()).unwrap_or_else(|error| panic!("write ledger: {error}"));
-
-	let (_, stderr) = run_failure(&mut fixture.command("check"));
-	assert!(stderr.contains("--pin-legacy"), "stderr: {stderr}");
-
-	let pinned = run(fixture.command("reconcile").arg("--pin-legacy"));
-	assert!(
-		pinned.contains("Pinned 1 published contract"),
-		"stdout: {pinned}"
-	);
-	run(&mut fixture.command("check"));
-	// The repair writes the current shape, which has nothing left to pin.
-	let repinned: serde_json::Value = serde_json::from_slice(
-		&fs::read(&path).unwrap_or_else(|error| panic!("reread ledger: {error}")),
-	)
-	.unwrap_or_else(|error| panic!("parse repaired ledger: {error}"));
-	assert_eq!(repinned, current);
-	let repeated = run(fixture
-		.command("reconcile")
-		.arg("--pin-legacy")
-		.arg("--json"));
-	let report: serde_json::Value =
-		serde_json::from_str(&repeated).unwrap_or_else(|error| panic!("parse pin JSON: {error}"));
-	assert_eq!(report["pinned"], 0);
-
-	let (_, conflict) = run_failure(
-		fixture
-			.command("reconcile")
-			.arg("--pin-legacy")
-			.arg("--abandon"),
-	);
-	assert!(
-		conflict.contains("cannot be used with"),
-		"stderr: {conflict}"
-	);
-
-	// A current ledger cannot hold an unpinned entry at all.
-	let mut blanked = current;
-	for pins in blanked["receipts"][0]["versions"]
-		.as_object_mut()
-		.unwrap_or_else(|| panic!("the receipt names its contracts"))
-		.values_mut()
-	{
-		*pins = serde_json::json!([]);
-	}
-	fs::write(&path, blanked.to_string()).unwrap_or_else(|error| panic!("write ledger: {error}"));
-	let (_, stderr) = run_failure(&mut fixture.command("check"));
-	assert!(stderr.contains("pins no versions"), "stderr: {stderr}");
-	// The repair has nothing to pin there, and says why instead of passing.
-	let (_, stderr) = run_failure(fixture.command("reconcile").arg("--pin-legacy"));
-	assert!(stderr.contains("pins no versions"), "stderr: {stderr}");
 }
 
 #[test]

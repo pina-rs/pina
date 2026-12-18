@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "3K2o269QaN1NVe9LKqr7HLqspB9AWwzhi9F5HEFzJSva",
 	"versionType": "u8",
 	"auto": [
@@ -232,8 +232,7 @@
 							},
 							{
 								"name": "staged_key",
-								"writable": true,
-								"pda": "staged_key"
+								"writable": true
 							},
 							{
 								"name": "system_program",
@@ -266,8 +265,7 @@
 						"accounts": [
 							{
 								"name": "staged_key",
-								"writable": true,
-								"pda": "staged_key"
+								"writable": true
 							}
 						]
 					}
@@ -300,8 +298,7 @@
 								"pda": "vault"
 							},
 							{
-								"name": "staged_key",
-								"pda": "staged_key"
+								"name": "staged_key"
 							}
 						]
 					}

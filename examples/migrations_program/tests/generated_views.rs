@@ -818,3 +818,60 @@ fn migrate_route_sets_unbounded_entrypoint_account_capacity() {
 		pinocchio::MAX_TX_ACCOUNTS,
 	);
 }
+
+#[test]
+fn generated_abi_constants_and_collapsed_automatic_jump_match_manifest() {
+	assert_eq!(State::ABI_VERSION, 2);
+	assert_eq!(
+		State::SCHEMA_SHA256,
+		"a4aaf89086b9d10d3874753007dae38c20ac7f50d6fe627420c42bdae963de05"
+	);
+	assert_eq!(ManualState::ABI_VERSION, 2);
+	assert_eq!(
+		ManualState::SCHEMA_SHA256,
+		"6fa44f9998506683074b28f7232ce4655331f49d1cd85249249fd797d256b1c1"
+	);
+	assert_eq!(CompactState::ABI_VERSION, 1);
+	assert_eq!(
+		CompactState::SCHEMA_SHA256,
+		"6df091cab98908e26f4536a026f72c888d01cff2dc1610b2b743dcff646e01ca"
+	);
+	assert_eq!(UpdateInstruction::ABI_VERSION, 1);
+	assert_eq!(
+		UpdateInstruction::SCHEMA_SHA256,
+		"b16746feb2ea35413fcc06f392d263dbbe11febcd227806b70d1885f95c86df6"
+	);
+
+	// Bounded planning collapses v0 -> v1 -> v2 into a single automatic jump when
+	// max_steps >= 2, and stops at v0 -> v1 when max_steps == 1.
+	let authority = Address::new_from_array([5; 32]);
+	let mut old = [0_u8; 42];
+	old[0] = MigrationAccount::State as u8;
+	old[1] = 0;
+	old[2..34].copy_from_slice(authority.as_ref());
+	old[34..42].copy_from_slice(&99_u64.to_le_bytes());
+
+	let single = State::plan_migration_bounded(&old, 1).expect("single-step bounded plan");
+	assert_eq!((single.from_version(), single.to_version()), (0, 1));
+	assert_eq!(single.target_size(), 43);
+
+	let collapsed = State::plan_migration_bounded(&old, 2).expect("collapsed two-hop plan");
+	assert_eq!((collapsed.from_version(), collapsed.to_version()), (0, 2));
+	assert_eq!(collapsed.target_size(), 44);
+	assert_eq!(collapsed.working_size(), 44);
+	let mut buf = [0xdd; 44];
+	buf[..old.len()].copy_from_slice(&old);
+	State::apply_migration(collapsed.into_payload(), &mut buf);
+	State::validate_migration_destination(2, &buf).expect("validate collapsed v2");
+	State::write_current_migration_version(&mut buf).expect("write v2 version");
+	let state = State::try_from_bytes(&buf).expect("decode collapsed v2");
+	assert_eq!(state.authority, authority);
+	assert_eq!(state.value.get(), 99);
+	assert!(!bool::from(state.enabled));
+	assert_eq!(state.revision, 0);
+
+	assert_eq!(
+		State::plan_migration_bounded(&old, 0),
+		Err(PinaProgramError::MigrationUnavailable.into())
+	);
+}

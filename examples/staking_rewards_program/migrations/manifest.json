@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "9MBwKBjzTLtLe8PkHVhi5CfGxKo8gCYbMEg5NMt1tcvr",
 	"versionType": "u8",
 	"auto": [
@@ -166,7 +166,8 @@
 								"signer": true
 							},
 							{
-								"name": "pool_state"
+								"name": "pool_state",
+								"pda": "pool"
 							},
 							{
 								"name": "position_state",
@@ -208,11 +209,13 @@
 							},
 							{
 								"name": "pool_state",
-								"writable": true
+								"writable": true,
+								"pda": "pool"
 							},
 							{
 								"name": "position_state",
-								"writable": true
+								"writable": true,
+								"pda": "position"
 							},
 							{
 								"name": "user_stake_ata",
@@ -263,11 +266,13 @@
 							},
 							{
 								"name": "pool_state",
-								"writable": true
+								"writable": true,
+								"pda": "pool"
 							},
 							{
 								"name": "position_state",
-								"writable": true
+								"writable": true,
+								"pda": "position"
 							},
 							{
 								"name": "user_stake_ata",
@@ -310,11 +315,13 @@
 							},
 							{
 								"name": "pool_state",
-								"writable": true
+								"writable": true,
+								"pda": "pool"
 							},
 							{
 								"name": "position_state",
-								"writable": true
+								"writable": true,
+								"pda": "position"
 							},
 							{
 								"name": "user_reward_ata",
@@ -362,7 +369,8 @@
 							},
 							{
 								"name": "pool_state",
-								"writable": true
+								"writable": true,
+								"pda": "pool"
 							},
 							{
 								"name": "reward_mint"

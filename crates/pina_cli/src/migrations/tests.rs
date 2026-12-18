@@ -5,20 +5,22 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use pina_abi::AutomaticMovePlan;
 use pina_abi::ContractHistory;
 use pina_abi::ContractIdentity;
 use pina_abi::ContractKind;
 use pina_abi::DataSchema;
+use pina_abi::DefinedTypeSchema;
 use pina_abi::FieldSchema;
 use pina_abi::LayoutKind;
 use pina_abi::MANIFEST_PATH;
 use pina_abi::MigrationManifest;
 use pina_abi::MigrationVersionType;
+use pina_abi::MoveOp;
 use pina_abi::PUBLICATIONS_PATH;
 use pina_abi::ProcessAccount;
 use pina_abi::ProcessContract;
 use pina_abi::PublicationLedger;
-use pina_abi::PublishedContract;
 use pina_abi::PublishedSchema;
 use pina_abi::SchemaVersion;
 use pina_abi::Transition;
@@ -39,6 +41,12 @@ use crate::ir::DefaultValueIr;
 use crate::ir::DiscriminatorIr;
 use crate::ir::InstructionIr;
 use crate::project::Project;
+
+/// Empty `definedTypes` map for schema helpers that do not reference custom
+/// `PinaPod` enums.
+fn no_defined() -> BTreeMap<String, DefinedTypeSchema> {
+	BTreeMap::new()
+}
 
 /// Build one recorded rename mapping.
 fn pin_rename(from: &str, to: &str) -> pina_abi::RenameMapping {
@@ -85,7 +93,7 @@ fn automatic_fixed_migration_allows_direction_safe_add_and_remove() {
 }
 
 #[test]
-fn automatic_fixed_migration_rejects_true_field_reordering() {
+fn automatic_fixed_migration_supports_field_reordering_via_scratch_planner() {
 	let old = schema(
 		LayoutKind::Fixed,
 		&[("authority", "Address"), ("count", "u64")],
@@ -97,8 +105,11 @@ fn automatic_fixed_migration_rejects_true_field_reordering() {
 
 	assert_eq!(
 		transition_mode(&old, &SourceIntent::default(), &reordered),
-		TransitionMode::Manual
+		TransitionMode::Automatic
 	);
+	let plan = automatic_move_plan(&old, &SourceIntent::default(), &reordered, &no_defined())
+		.expect("reordering fixed fields produces an automatic move plan");
+	assert!(plan.temp_bytes > 0);
 }
 
 #[test]
@@ -135,6 +146,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		transition: None,
 	};
 	let destination = schema(LayoutKind::Fixed, &[("amount", "u16")]);
+	let defined = no_defined();
 
 	let account_source = manual_transition_source(
 		&account,
@@ -144,6 +156,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		1,
 		&destination,
 		&[],
+		&defined,
 	)
 	.unwrap_or_else(|error| panic!("manual account transition: {error:?}"));
 	assert!(account_source.contains("fn migrate(from: &From, to: &mut To) {"));
@@ -158,6 +171,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		1,
 		&destination,
 		&[],
+		&defined,
 	)
 	.unwrap_or_else(|error| panic!("manual transition: {error:?}"));
 
@@ -173,6 +187,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		1,
 		&compact_destination,
 		&[],
+		&defined,
 	)
 	.unwrap_or_else(|error| panic!("fixed->compact manual transition: {error:?}"));
 	assert!(fixed_to_compact.contains("fn target_size(from: &From) -> Option<usize>"));
@@ -193,6 +208,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		1,
 		&destination,
 		&[],
+		&defined,
 	)
 	.unwrap_or_else(|error| panic!("oversized account transition: {error:?}"));
 	assert!(oversized_account.contains("pub(crate) const SOURCE_SIZE: usize = 1026;"));
@@ -214,6 +230,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		1,
 		&compact_destination,
 		&[],
+		&defined,
 	)
 	.unwrap_or_else(|error| panic!("oversized compact transition: {error:?}"));
 	assert!(oversized_compact_src.contains("fn target_size(data: &[u8]) -> Option<usize>"));
@@ -227,6 +244,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		1,
 		&compact_destination,
 		&[],
+		&defined,
 	)
 	.expect("oversized fixed->compact transition");
 	assert!(oversized_fixed_to_compact.contains("fn target_size(data: &[u8]) -> Option<usize>"));
@@ -240,6 +258,7 @@ fn manual_account_transition_is_total_after_schema_preflight() {
 		1,
 		&destination,
 		&[],
+		&defined,
 	)
 	.expect("oversized compact->fixed transition");
 	assert!(oversized_compact_to_fixed.contains("fn target_size(_: &[u8]) -> Option<usize>"));
@@ -268,6 +287,7 @@ fn compact_account_transition_uses_checked_runtime_sizing() {
 		1,
 		&destination,
 		&[],
+		&no_defined(),
 	)
 	.unwrap_or_else(|error| panic!("manual transition: {error:?}"));
 
@@ -349,6 +369,7 @@ fn transition_creation_propagates_process_and_directory_failures() {
 	};
 	let mut escalated = source_process;
 	escalated.accounts[0].writable = true;
+	let defined = no_defined();
 	assert!(matches!(
 		create_transition(
 			&project,
@@ -364,6 +385,7 @@ fn transition_creation_propagates_process_and_directory_failures() {
 				destination_process: Some(&escalated),
 				preserve_manual: false,
 				version_type: MigrationVersionType::U8,
+				defined_types: &defined,
 			},
 			&mut CreateMigrationsOutput::default(),
 		),
@@ -381,7 +403,9 @@ fn transition_creation_propagates_process_and_directory_failures() {
 		process: None,
 		transition: None,
 	};
-	let destination = schema(LayoutKind::Fixed, &[("value", "u64"), ("enabled", "bool")]);
+	// Use a manual transition (type change) since automatic transitions do not
+	// write `.rs` files or create `migrations/transitions/`.
+	let destination = schema(LayoutKind::Fixed, &[("value", "u32")]);
 	assert!(matches!(
 		create_transition(
 			&project,
@@ -397,6 +421,7 @@ fn transition_creation_propagates_process_and_directory_failures() {
 				destination_process: None,
 				preserve_manual: false,
 				version_type: MigrationVersionType::U8,
+				defined_types: &defined,
 			},
 			&mut CreateMigrationsOutput::default(),
 		),
@@ -410,7 +435,7 @@ fn migration_lifecycle_propagates_transition_failures_for_frozen_and_draft_versi
 	publish_current(&frozen);
 	std::fs::write(frozen.root.join("migrations/transitions"), b"blocked")
 		.unwrap_or_else(|error| panic!("block frozen transition directory: {error}"));
-	write_state_source(&frozen, "value: u64, enabled: bool");
+	write_state_source(&frozen, "value: u32");
 	assert!(matches!(
 		create_migrations(&frozen.root),
 		Err(MigrationError::CreateDirectory { .. })
@@ -418,7 +443,7 @@ fn migration_lifecycle_propagates_transition_failures_for_frozen_and_draft_versi
 
 	let draft = publication_fixture();
 	publish_current(&draft);
-	write_state_source(&draft, "value: u64, enabled: bool");
+	write_state_source(&draft, "value: u32");
 	create_migrations(&draft.root)
 		.unwrap_or_else(|error| panic!("create version-one draft: {error}"));
 	let transitions = draft.root.join("migrations/transitions");
@@ -426,7 +451,7 @@ fn migration_lifecycle_propagates_transition_failures_for_frozen_and_draft_versi
 		.unwrap_or_else(|error| panic!("remove generated transitions: {error}"));
 	std::fs::write(&transitions, b"blocked")
 		.unwrap_or_else(|error| panic!("block draft transition directory: {error}"));
-	write_state_source(&draft, "value: u64, enabled: bool, counter: u16");
+	write_state_source(&draft, "value: u32, counter: u16");
 	assert!(matches!(
 		create_migrations(&draft.root),
 		Err(MigrationError::CreateDirectory { .. })
@@ -435,6 +460,7 @@ fn migration_lifecycle_propagates_transition_failures_for_frozen_and_draft_versi
 
 #[test]
 fn direction_and_manual_sizing_cover_every_layout_shape() {
+	let defined = no_defined();
 	let mixed_source = schema(
 		LayoutKind::Fixed,
 		&[("removed", "u64"), ("first", "u8"), ("second", "u8")],
@@ -447,19 +473,35 @@ fn direction_and_manual_sizing_cover_every_layout_shape() {
 		dropped: BTreeSet::from(["removed".to_owned()]),
 		..SourceIntent::default()
 	};
-	// One field moves right while another moves left, so no single copy order
-	// is safe.
-	assert!(automatic_move_plan(&mixed_source, &mixed_intent, &mixed_destination).is_none());
+	// The ABI 0.22 dependency planner handles two-way movement safely.
+	let mixed_plan =
+		automatic_move_plan(&mixed_source, &mixed_intent, &mixed_destination, &defined)
+			.expect("two-way fixed movement produces an automatic move plan");
+	assert_eq!(mixed_plan.source_size, 10);
+	assert_eq!(mixed_plan.destination_size, 18);
 
 	let source_schema = schema(LayoutKind::Fixed, &[("value", "u64")]);
 	let destination = schema(LayoutKind::Fixed, &[("prefix", "u8"), ("value", "u64")]);
-	let plan = automatic_move_plan(&source_schema, &SourceIntent::default(), &destination)
-		.expect("inserting a leading field keeps every field moving right");
-	assert_eq!(plan.direction, MoveDirection::Backward);
-	let identity = ContractIdentity::try_new(ContractKind::Account, 1, 1).unwrap();
-	let generated = automatic_transition_source(&identity, MigrationVersionType::U8, 0, 1, &plan);
-	assert!(generated.contains("copy_within(2..10, 3)"));
+	let plan = automatic_move_plan(
+		&source_schema,
+		&SourceIntent::default(),
+		&destination,
+		&defined,
+	)
+	.expect("inserting a leading field keeps every field moving right");
+	assert_eq!(
+		plan.ops,
+		vec![
+			MoveOp::Copy {
+				src: 0,
+				dst: 1,
+				len: 8
+			},
+			MoveOp::Zero { dst: 0, len: 1 },
+		]
+	);
 
+	let identity = ContractIdentity::try_new(ContractKind::Account, 1, 1).unwrap();
 	let compact = schema(LayoutKind::Compact, &[("name", "String<4>")]);
 	let compact_source = SchemaVersion {
 		schema: compact,
@@ -474,6 +516,7 @@ fn direction_and_manual_sizing_cover_every_layout_shape() {
 		1,
 		&destination,
 		&[],
+		&defined,
 	)
 	.unwrap_or_else(|error| panic!("manual transition: {error:?}"));
 
@@ -731,21 +774,14 @@ fn discovery_snapshots_accounts_instructions_events_and_processes() {
 		.unwrap_or_else(|error| panic!("snapshot complete fixture: {error}"));
 	assert_eq!(output.created_contracts.len(), 5);
 	assert_eq!(output.auto, ["accounts", "instructions", "events"]);
-	assert!(matches!(
-		output.build_script,
-		Some(BuildScriptStatus::Created { .. })
-	));
+	assert!(!fixture.root.join("build.rs").exists());
 	let manifest = load_manifest(&fixture.root.join(MANIFEST_PATH))
 		.unwrap_or_else(|error| panic!("read recorded manifest: {error}"))
 		.expect("auto run writes a manifest");
 	assert_eq!(manifest.auto, MigrationAuto::all());
-	// A second run verifies the scaffold instead of rewriting it.
 	let unchanged = create_migrations(&fixture.root)
 		.unwrap_or_else(|error| panic!("refresh auto fixture: {error}"));
-	assert!(matches!(
-		unchanged.build_script,
-		Some(BuildScriptStatus::Verified { .. })
-	));
+	assert_eq!(unchanged.unchanged_contracts.len(), 5);
 	check_migrations(&fixture.root).unwrap_or_else(|error| panic!("check auto fixture: {error}"));
 }
 
@@ -1107,13 +1143,7 @@ fn publication_records_exact_artifact_and_freezes_current_versions() {
 	)
 	.unwrap_or_else(|error| panic!("begin publication: {error}"))
 	.expect("migration-aware fixture has a pending publication");
-	assert_eq!(
-		pending
-			.versions
-			.get("account:1:01")
-			.map(PublishedContract::version),
-		Some(0)
-	);
+	assert_eq!(pending.versions.get("account:1:01").copied(), Some(0));
 	let repeated = begin_publication(
 		&fixture.root,
 		"devnet",
@@ -1193,13 +1223,7 @@ fn publication_records_exact_artifact_and_freezes_current_versions() {
 	.expect("migration-aware fixture has a receipt");
 
 	assert_eq!(receipt.executable_sha256, hex_digest(digest));
-	assert_eq!(
-		receipt
-			.versions
-			.get("account:1:01")
-			.map(PublishedContract::version),
-		Some(0)
-	);
+	assert_eq!(receipt.versions.get("account:1:01").copied(), Some(0));
 	let ledger = load_publication_ledger(&fixture.root.join(PUBLICATIONS_PATH))
 		.unwrap_or_else(|error| panic!("reload publication: {error}"));
 	assert!(ledger.pending.is_none());
@@ -1345,7 +1369,7 @@ fn missing_ledger_with_advanced_versions_fails_closed() {
 	let transition = Transition {
 		mode: TransitionMode::Automatic,
 		renames: Vec::new(),
-		implementation_sha256: Some("e".repeat(64)),
+		implementation_sha256: None,
 	};
 	advanced.contracts.insert(
 		identity.key(),
@@ -1429,8 +1453,12 @@ fn reconcile_preserves_publications_committed_before_it_acquires_the_lock() {
 		rpc_url: pending.rpc_url.clone(),
 		executable_sha256: pending.executable_sha256.clone(),
 		versions: pending.versions.clone(),
+		freezes: true,
 		abandoned: false,
 	};
+	for (contract, pins) in &pending.pins {
+		ledger.frozen.insert(contract.clone(), pins.clone());
+	}
 	ledger.receipts.push(committed.clone());
 	pending.cluster = "testnet".to_owned();
 	pending.rpc_url = "https://api.testnet.solana.com".to_owned();
@@ -1456,6 +1484,7 @@ fn reconcile_preserves_publications_committed_before_it_acquires_the_lock() {
 				rpc_url: latest.rpc_url,
 				executable_sha256: latest.executable_sha256,
 				versions: latest.versions,
+				freezes: true,
 				abandoned: true,
 			},
 		]
@@ -1548,53 +1577,6 @@ fn reconcile_reports_and_abandons_pending_deployments() {
 	assert!(empty.no_pending);
 }
 
-/// `--pin-legacy` needs a manifest to pin against, leaves a missing ledger
-/// alone, and refuses a ledger it cannot read or back from the manifest.
-#[test]
-fn legacy_pinning_fails_closed_without_a_backing_manifest() {
-	let fixture = publication_fixture();
-	let path = fixture.root.join(PUBLICATIONS_PATH);
-
-	std::fs::remove_file(&path).unwrap_or_else(|error| panic!("remove ledger: {error}"));
-	assert_eq!(
-		pin_legacy_publications(&fixture.root).unwrap_or_else(|error| panic!("{error:?}")),
-		0
-	);
-
-	std::fs::write(&path, b"not json").unwrap_or_else(|error| panic!("write ledger: {error}"));
-	assert!(matches!(
-		pin_legacy_publications(&fixture.root),
-		Err(MigrationError::InvalidDocument { .. })
-	));
-
-	let unbacked = serde_json::json!({
-		"abiVersion": "0.20",
-		"receipts": [{
-			"sequence": 0,
-			"rpcUrl": "fixture",
-			"programId": fixture.program_id,
-			"executableSha256": "a".repeat(64),
-			"manifestSha256": "b".repeat(64),
-			"versions": { "account:1:ff": { "version": 0, "history": [] } },
-			"previousReceiptSha256": null,
-		}],
-	});
-	std::fs::write(&path, unbacked.to_string())
-		.unwrap_or_else(|error| panic!("write ledger: {error}"));
-	let rejection = pin_legacy_publications(&fixture.root).expect_err("nothing backs the pin");
-	assert!(
-		format!("{rejection}").contains("does not record"),
-		"{rejection}"
-	);
-
-	std::fs::remove_file(fixture.root.join(MANIFEST_PATH))
-		.unwrap_or_else(|error| panic!("remove manifest: {error}"));
-	assert!(matches!(
-		pin_legacy_publications(&fixture.root),
-		Err(MigrationError::InvalidHistory(_))
-	));
-}
-
 #[test]
 fn receipts_pin_published_schema_hashes() {
 	let fixture = publication_fixture();
@@ -1604,7 +1586,7 @@ fn receipts_pin_published_schema_hashes() {
 
 	// Rewrite the published version zero with a different schema and
 	// recompute every internal hash, so contract validation alone accepts
-	// the document. Only the receipt's pinned history can detect it.
+	// the document. Only the ledger's frozen pin table can detect it.
 	let tampered_schema = schema(LayoutKind::Fixed, &[("value", "u32")]);
 	let mut tampered =
 		MigrationManifest::new(fixture.program_id.to_owned(), MigrationVersionType::U8);
@@ -1626,22 +1608,17 @@ fn receipts_pin_published_schema_hashes() {
 		.validate()
 		.unwrap_or_else(|error| panic!("coherent tamper must pass manifest validation: {error}"));
 
-	// A receipt without pins cannot tell a rewrite from the shipped schema,
-	// so an empty history is refused outright.
+	// A ledger without frozen pins for a freezing receipt fails validation.
 	let mut unpinned = ledger.clone();
-	for receipt in &mut unpinned.receipts {
-		for published in receipt.versions.values_mut() {
-			published.history.clear();
-		}
-	}
+	unpinned.frozen.clear();
 	let rejection = validate_ledger_for_manifest(&unpinned, &tampered)
 		.expect_err("unpinned receipts must not accept rewritten published schemas");
 	assert!(
-		format!("{rejection:?}").contains("pins no versions"),
+		format!("{rejection:?}").contains("missing from `frozen`"),
 		"unexpected rejection: {rejection:?}"
 	);
 
-	// The pinned receipt records the schema that actually shipped and
+	// The frozen table records the schema that actually shipped and
 	// rejects the coherent rewrite.
 	let rejection = validate_ledger_for_manifest(&ledger, &tampered)
 		.expect_err("pinned receipts must reject rewritten published schemas");
@@ -1677,16 +1654,16 @@ fn ledger_binding_rejects_wrong_unknown_and_future_contracts() {
 		.expect("fixture manifest");
 
 	let mut unknown = pending_ledger.clone();
-	unknown.pending.as_mut().expect("pending").versions =
-		BTreeMap::from([("account:1:ff".to_owned(), pinned_history(1))]);
+	let pending_unknown = unknown.pending.as_mut().expect("pending");
+	pending_unknown.versions = BTreeMap::from([("account:1:ff".to_owned(), 0)]);
+	pending_unknown.pins = BTreeMap::from([("account:1:ff".to_owned(), pinned_history(1))]);
 	assert!(validate_ledger_for_manifest(&unknown, &manifest).is_err());
 
 	let mut future = pending_ledger.clone();
-	future
-		.pending
-		.as_mut()
-		.expect("pending")
-		.versions
+	let pending_future = future.pending.as_mut().expect("pending");
+	pending_future.versions.insert("account:1:01".to_owned(), 1);
+	pending_future
+		.pins
 		.insert("account:1:01".to_owned(), pinned_history(2));
 	assert!(validate_ledger_for_manifest(&future, &manifest).is_err());
 
@@ -1703,28 +1680,32 @@ fn ledger_binding_rejects_wrong_unknown_and_future_contracts() {
 		.unwrap_or_else(|error| panic!("read receipt ledger: {error}"));
 
 	let mut unknown = receipt_ledger.clone();
-	unknown.receipts[0].versions = BTreeMap::from([("account:1:ff".to_owned(), pinned_history(1))]);
+	unknown.receipts[0].versions = BTreeMap::from([("account:1:ff".to_owned(), 0)]);
+	unknown.frozen = BTreeMap::from([("account:1:ff".to_owned(), pinned_history(1))]);
 	assert!(validate_ledger_for_manifest(&unknown, &manifest).is_err());
 
 	let mut future = receipt_ledger;
 	future.receipts[0]
 		.versions
+		.insert("account:1:01".to_owned(), 1);
+	future
+		.frozen
 		.insert("account:1:01".to_owned(), pinned_history(2));
 	assert!(validate_ledger_for_manifest(&future, &manifest).is_err());
 }
 
 /// A well-formed pinned history of `count` versions with placeholder hashes.
-fn pinned_history(count: usize) -> PublishedContract {
-	PublishedContract {
-		history: (0..count)
-			.map(|version| {
-				PublishedSchema {
-					schema_sha256: "c".repeat(64),
-					transition_sha256: (version > 0).then(|| "d".repeat(64)),
-				}
-			})
-			.collect(),
-	}
+fn pinned_history(count: usize) -> Vec<PublishedSchema> {
+	(0..count)
+		.map(|version| {
+			PublishedSchema {
+				schema_sha256: "c".repeat(64),
+				process_sha256: None,
+				process_accounts: None,
+				transition_sha256: (version > 0).then(|| "d".repeat(64)),
+			}
+		})
+		.collect()
 }
 
 #[test]
@@ -1767,11 +1748,34 @@ fn transition_files_fail_closed_before_and_after_publication() {
 		Err(MigrationError::FrozenImplementationChanged { .. })
 	));
 
+	let auto_only = publication_fixture();
+	publish_current(&auto_only);
+	write_state_source(&auto_only, "value: u64, enabled: bool");
+	let auto_out = create_migrations(&auto_only.root)
+		.unwrap_or_else(|error| panic!("generate automatic transition: {error}"));
+	let auto_manifest = load_manifest(&auto_out.manifest)
+		.unwrap_or_else(|error| panic!("read auto manifest: {error}"))
+		.expect("auto manifest");
+	let auto_transition = auto_manifest.contracts["account:1:01"].versions[1]
+		.transition
+		.as_ref()
+		.expect("automatic transition");
+	assert_eq!(auto_transition.mode, TransitionMode::Automatic);
+	assert!(auto_transition.implementation_sha256.is_none());
+	let auto_path = transition_path(
+		&Project::discover(&auto_only.root).expect("discover fixture"),
+		&auto_manifest.contracts["account:1:01"].identity,
+		0,
+		1,
+	);
+	assert!(!auto_path.exists());
+	check_migrations(&auto_only.root).unwrap_or_else(|error| panic!("check automatic: {error}"));
+
 	let missing = publication_fixture();
 	publish_current(&missing);
-	write_state_source(&missing, "value: u64, enabled: bool");
+	write_state_source(&missing, "value: u32");
 	let generated = create_migrations(&missing.root)
-		.unwrap_or_else(|error| panic!("generate automatic transition: {error}"));
+		.unwrap_or_else(|error| panic!("generate manual transition: {error}"));
 	let manifest = load_manifest(&generated.manifest)
 		.unwrap_or_else(|error| panic!("read generated manifest: {error}"))
 		.expect("generated manifest");
@@ -1779,7 +1783,7 @@ fn transition_files_fail_closed_before_and_after_publication() {
 		.transition
 		.as_ref()
 		.expect("generated transition");
-	assert_eq!(transition.mode, TransitionMode::Automatic);
+	assert_eq!(transition.mode, TransitionMode::Manual);
 	// The transition sits on `versions[1]`, so it converts v0 into v1.
 	let path = transition_path(
 		&Project::discover(&missing.root).expect("discover fixture"),
@@ -2023,15 +2027,27 @@ fn ambiguous_renames_require_answers_and_generate_copies() {
 			to: "points".to_owned()
 		}]
 	);
-	let generated = std::fs::read_to_string(
-		fixture
-			.root
-			.join("migrations/transitions/account_1_01/v0_to_v1.rs"),
-	)
-	.unwrap_or_else(|error| panic!("read transition: {error}"));
 	assert!(
-		generated.contains("data.copy_within(2..10, 2)"),
-		"the rename must move the stored bytes: {generated}"
+		!fixture
+			.root
+			.join("migrations/transitions/account_1_01/v0_to_v1.rs")
+			.exists(),
+		"automatic renames synthesize inline without writing a .rs file"
+	);
+	let history = &manifest.contracts["account:1:01"];
+	let plan = pina_abi::plan_automatic_transition(
+		&history.versions[0].schema,
+		&history.versions[1].schema,
+		&transition.renames,
+		&BTreeSet::new(),
+		&manifest.defined_types,
+	)
+	.expect("automatic rename must produce a move plan");
+	assert_eq!(plan.source_size, 8);
+	assert_eq!(plan.destination_size, 8);
+	assert!(
+		plan.ops.is_empty(),
+		"in-place same-offset rename needs zero byte moves"
 	);
 
 	// Re-running make without answers stays stable: the recorded rename
@@ -2224,6 +2240,7 @@ fn oversized_growth_warns_about_the_runtime_realloc_cap() {
 		&[(0, &source)],
 		&destination,
 		MigrationVersionType::U8.bytes(),
+		&no_defined(),
 		&mut output,
 	);
 
@@ -2303,6 +2320,7 @@ fn cumulative_ladder_growth_warns_about_the_runtime_cap() {
 	let oldest = version(0);
 	let adjacent = version(750);
 	let destination = growing_schema(1_500);
+	let defined = no_defined();
 
 	// The adjacent hop alone stays under the runtime cap.
 	let mut adjacent_only = CreateMigrationsOutput::default();
@@ -2313,6 +2331,7 @@ fn cumulative_ladder_growth_warns_about_the_runtime_cap() {
 		&[(1, &adjacent)],
 		&destination,
 		MigrationVersionType::U8.bytes(),
+		&defined,
 		&mut adjacent_only,
 	);
 	assert!(
@@ -2333,6 +2352,7 @@ fn cumulative_ladder_growth_warns_about_the_runtime_cap() {
 		&[(0, &oldest), (1, &adjacent)],
 		&destination,
 		MigrationVersionType::U8.bytes(),
+		&defined,
 		&mut output,
 	);
 	let warning = output
@@ -3036,6 +3056,7 @@ fn growth_warnings_only_apply_to_account_contracts() {
 		&[(0, &source)],
 		&destination,
 		MigrationVersionType::U8.bytes(),
+		&no_defined(),
 		&mut output,
 	);
 	assert!(
@@ -3064,6 +3085,7 @@ fn compact_growth_warnings_estimate_rent_from_capacity() {
 		&[(0, &source)],
 		&destination,
 		MigrationVersionType::U8.bytes(),
+		&no_defined(),
 		&mut output,
 	);
 	let from_total = 2 + source.schema.maximum_payload_size().expect("fixed size");
@@ -3095,6 +3117,7 @@ fn manual_instruction_transitions_require_fixed_layouts() {
 		transition: None,
 	};
 	let compact_destination = schema(LayoutKind::Compact, &[("label", "String<8>")]);
+	let defined = no_defined();
 	let rejection = manual_transition_source(
 		&instruction,
 		MigrationVersionType::U8,
@@ -3103,6 +3126,7 @@ fn manual_instruction_transitions_require_fixed_layouts() {
 		1,
 		&compact_destination,
 		&[],
+		&defined,
 	)
 	.expect_err("a compact instruction destination must fail closed");
 	assert!(
@@ -3124,6 +3148,7 @@ fn manual_instruction_transitions_require_fixed_layouts() {
 		1,
 		&fixed_destination,
 		&[],
+		&defined,
 	)
 	.expect_err("a compact instruction source must fail closed");
 	assert!(
@@ -3209,6 +3234,7 @@ fn create_transition_propagates_manual_layout_errors() {
 	let destination = schema(LayoutKind::Compact, &[("label", "String<8>")]);
 	let mut output = CreateMigrationsOutput::default();
 
+	let empty_defined = BTreeMap::new();
 	let rejection = create_transition(
 		&project,
 		TransitionRequest {
@@ -3223,6 +3249,7 @@ fn create_transition_propagates_manual_layout_errors() {
 			destination_process: Some(&process),
 			preserve_manual: false,
 			version_type: MigrationVersionType::U8,
+			defined_types: &empty_defined,
 		},
 		&mut output,
 	)
@@ -3278,7 +3305,7 @@ fn published_contracts_must_carry_versions_and_matching_pins() {
 		},
 	);
 	let rejection =
-		validate_published_contract("receipt", &identity.key(), &pinned_history(1), &manifest)
+		validate_pinned_history("receipt", &identity.key(), &pinned_history(1), &manifest)
 			.expect_err("a versionless history cannot back a publication");
 	assert!(
 		format!("{rejection}").contains("has no versions"),
@@ -3299,20 +3326,20 @@ fn published_contracts_must_carry_versions_and_matching_pins() {
 				schema: pinned_schema,
 				process: None,
 				transition: Some(Transition {
-					mode: TransitionMode::Automatic,
+					mode: TransitionMode::Manual,
 					renames: vec![],
 					implementation_sha256: Some("manifest-implementation".to_owned()),
 				}),
 			}],
 		},
 	);
-	let published = PublishedContract {
-		history: vec![pina_abi::PublishedSchema {
-			schema_sha256: pinned_schema_sha256,
-			transition_sha256: Some("pinned-implementation".to_owned()),
-		}],
-	};
-	let rejection = validate_published_contract("receipt", &identity.key(), &published, &manifest)
+	let published = vec![PublishedSchema {
+		schema_sha256: pinned_schema_sha256,
+		process_sha256: None,
+		process_accounts: None,
+		transition_sha256: Some("pinned-implementation".to_owned()),
+	}];
+	let rejection = validate_pinned_history("receipt", &identity.key(), &published, &manifest)
 		.expect_err("mismatched transition pins must fail closed");
 	assert!(
 		format!("{rejection}").contains("pinned a different transition implementation"),
@@ -3463,7 +3490,7 @@ fn layout_comment_uses_header_size_for_optional_compact_tails() {
 	)
 	.expect("destination schema");
 
-	let comment = layout_comment(&stored, &destination, &[]);
+	let comment = layout_comment(&stored, &destination, &[], &no_defined());
 	// `Option<PodString<300, 2>>` has a 2-byte length prefix in the tail, while
 	// its header slot is only the 1-byte presence tag (`0..1` in stored, `1..2`
 	// in destination after `flag`).
@@ -3474,220 +3501,115 @@ fn layout_comment_uses_header_size_for_optional_compact_tails() {
 }
 
 #[test]
-fn legacy_make_automatic_header_does_not_produce_stale_backup() {
+fn automatic_transition_removes_obsolete_file_and_saves_finished_body() {
 	let fixture = publication_fixture();
 	publish_current(&fixture);
 
-	// Evolve the published v0 schema to draft v1 and overwrite the generated
-	// automatic file with the legacy `pina migrations make` header.
-	write_state_source(&fixture, "value: u64, extra: u8");
-	create_migrations_with_answers(
-		&fixture.root,
-		&MigrationAnswers {
-			no_interactive: true,
-			..MigrationAnswers::default()
-		},
-	)
-	.expect("create v1");
-
+	// 1. An obsolete TODO stub sitting at the transition path is removed
+	//    without creating a `.rs.stale` backup when an automatic v1 is created.
 	let transition_file = fixture
 		.root
 		.join("migrations/transitions/account_1_01/v0_to_v1.rs");
-	let contents = std::fs::read_to_string(&transition_file).expect("read v1 transition");
-	let legacy = contents.replace("pina migrations create", "pina migrations make");
-	std::fs::write(&transition_file, legacy).expect("write legacy header");
+	std::fs::create_dir_all(transition_file.parent().expect("transition parent"))
+		.expect("create transition dir");
+	std::fs::write(&transition_file, "// TODO(pina-manual-migration)\n")
+		.expect("seed obsolete todo stub");
 
-	// Changing the draft v1 schema regenerates the automatic transition and
-	// must recognize the legacy header instead of creating a `.rs.stale` file.
-	write_state_source(&fixture, "value: u64, extra: u16");
-	let out = create_migrations_with_answers(
-		&fixture.root,
-		&MigrationAnswers {
-			no_interactive: true,
-			..MigrationAnswers::default()
-		},
-	)
-	.expect("regenerate draft v1");
-	assert!(
-		out.stale_manual_transitions.is_empty(),
-		"legacy automatic header must not produce stale manual backup: {:?}",
-		out.stale_manual_transitions
-	);
+	write_state_source(&fixture, "value: u64, extra: u8");
+	let out = create_migrations(&fixture.root).expect("create automatic v1 over obsolete stub");
+	assert!(out.stale_manual_transitions.is_empty());
+	assert!(!transition_file.exists());
 	assert!(!transition_file.with_extension("rs.stale").exists());
+	check_migrations(&fixture.root).expect("synthesized automatic v1 checks cleanly");
+
+	// 2. A finished hand-written body sitting at the transition path is
+	//    preserved as `.rs.stale` before the obsolete file is removed.
+	let body = "pub(crate) fn migrate(_from: &From, _to: &mut To) {}\n";
+	std::fs::write(&transition_file, body).expect("seed finished body");
+
+	write_state_source(&fixture, "value: u64, extra: u16");
+	let out = create_migrations(&fixture.root).expect("refresh automatic v1 over finished body");
+	assert_eq!(out.stale_manual_transitions.len(), 1);
+	assert!(!transition_file.exists());
+	assert_eq!(
+		std::fs::read_to_string(transition_file.with_extension("rs.stale"))
+			.expect("read stale backup"),
+		body
+	);
+	check_migrations(&fixture.root).expect("synthesized automatic v1 checks cleanly");
 }
 
-/// The generated ABI layout test is the machine-checked replacement for the
-/// hand-written offset asserts every consumer maintains today. It must record
-/// the current size, every field offset, and the envelope geometry from the
-/// manifest, and it must go stale when the schema changes.
 #[test]
-fn abi_layout_test_records_manifest_geometry() {
-	let fixture = publication_fixture();
-	create_migrations_with_answers(
+fn pinapod_enum_defined_types_are_recorded_checked_and_frozen_on_publish() {
+	let fixture = migration_fixture();
+	let write_enum_source = |variants: &str, extra_fields: &str| {
+		std::fs::write(
+			fixture.root.join("src/lib.rs"),
+			format!(
+				"use pina::*;\ndeclare_id!(\"{}\");\n#[discriminator]\nenum Kind {{ State = 1 \
+				 }}\n#[derive(PinaPod)]\n#[repr(u8)]\nenum Status {{ {variants} \
+				 }}\n#[account(discriminator = Kind::State, migrations)]\nstruct State {{ status: \
+				 Status{extra_fields} }}\n",
+				fixture.program_id
+			),
+		)
+		.expect("write enum source");
+	};
+	write_enum_source("Active = 0, Paused = 1", "");
+
+	create_migrations(&fixture.root).expect("create enum v0");
+	let manifest = load_manifest(&fixture.root.join(MANIFEST_PATH))
+		.expect("load manifest")
+		.expect("manifest");
+	assert!(manifest.defined_types.contains_key("Status"));
+	check_migrations(&fixture.root).expect("check enum v0");
+
+	// Changing a referenced PinaPod enum's variants causes check to report
+	// SchemaDrift, and `create` updates the draft manifest.
+	write_enum_source("Active = 0, Paused = 1, Closed = 2", "");
+	assert!(matches!(
+		check_migrations(&fixture.root),
+		Err(MigrationError::SchemaDrift { .. })
+	));
+	create_migrations(&fixture.root).expect("update draft with new enum variant");
+	check_migrations(&fixture.root).expect("check updated enum draft");
+
+	// Publishing v0 freezes Status; adding a field still advances cleanly.
+	let artifact = fixture.root.join("program.so");
+	std::fs::write(&artifact, b"artifact").expect("write artifact");
+	let digest: [u8; 32] = Sha256::digest(b"artifact").into();
+	begin_publication(
 		&fixture.root,
-		&MigrationAnswers {
-			no_interactive: true,
-			..MigrationAnswers::default()
-		},
+		"devnet",
+		"https://api.devnet.solana.com",
+		fixture.program_id,
+		&artifact,
+		digest,
 	)
-	.unwrap_or_else(|error| panic!("make migrations: {error}"));
-
-	let generated = std::fs::read_to_string(fixture.root.join(ABI_LAYOUT_TEST_PATH))
-		.unwrap_or_else(|error| panic!("read generated abi layout test: {error}"));
-
-	// The fixture is one account with a single `u64` field behind a
-	// `version_type = "u8"` envelope: a 1-byte discriminator, a 1-byte version,
-	// and an 8-byte payload. Asserting the exact values pins the geometry
-	// rather than merely finding the words "SIZE" or a digit somewhere.
-	for expected in [
-		"pub const DISCRIMINATOR_BYTES: usize = 1;",
-		"pub const VERSION_OFFSET: usize = 1;",
-		"pub const VERSION_BYTES: usize = 1;",
-		"pub const MIGRATION_HEADER_SIZE: usize = 2;",
-		"pub const PAYLOAD_SIZE: usize = 8;",
-		"pub const MANIFEST_PAYLOAD_SIZE: usize = 8;",
-		"pub const SIZE: usize = MIGRATION_HEADER_SIZE + PAYLOAD_SIZE;",
-		"pub const VERSION: u32 = 0;",
-	] {
-		assert!(
-			generated.contains(expected),
-			"generated test must record `{expected}`:\n{generated}"
-		);
-	}
-	// The single field sits after the envelope, at the header size.
-	assert!(
-		generated.contains(r#"("value", MIGRATION_HEADER_SIZE + 0, 8),"#),
-		"generated test must record the field offset:\n{generated}"
-	);
-	// The program id is what a downstream decoder keys on.
-	assert!(
-		generated.contains("pub const PROGRAM_ID: &str ="),
-		"generated test must record the program id:\n{generated}"
-	);
-}
-
-/// Regeneration must be idempotent: running `create` twice produces identical
-/// bytes, so `check` can compare content instead of guessing.
-#[test]
-fn abi_layout_test_regeneration_is_stable() {
-	let fixture = publication_fixture();
-	let answers = MigrationAnswers {
-		no_interactive: true,
-		..MigrationAnswers::default()
-	};
-	create_migrations_with_answers(&fixture.root, &answers)
-		.unwrap_or_else(|error| panic!("first make: {error}"));
-	let first = std::fs::read(fixture.root.join(ABI_LAYOUT_TEST_PATH))
-		.unwrap_or_else(|error| panic!("read first: {error}"));
-
-	create_migrations_with_answers(&fixture.root, &answers)
-		.unwrap_or_else(|error| panic!("second make: {error}"));
-	let second = std::fs::read(fixture.root.join(ABI_LAYOUT_TEST_PATH))
-		.unwrap_or_else(|error| panic!("read second: {error}"));
-
-	assert_eq!(first, second, "regeneration must be byte-stable");
-}
-
-/// A stale generated test is a failure, not a silent pass: `check` must report
-/// it so the drift is fixed in the same change that moved the layout.
-#[test]
-fn check_rejects_a_stale_abi_layout_test() {
-	let fixture = publication_fixture();
-	let answers = MigrationAnswers {
-		no_interactive: true,
-		..MigrationAnswers::default()
-	};
-	create_migrations_with_answers(&fixture.root, &answers)
-		.unwrap_or_else(|error| panic!("make: {error}"));
-
-	// Simulate a hand edit that no longer matches the manifest.
-	std::fs::write(
-		fixture.root.join(ABI_LAYOUT_TEST_PATH),
-		"// stale\nfn main() {}\n",
+	.expect("begin enum pub");
+	record_publication(
+		&fixture.root,
+		"devnet",
+		"https://api.devnet.solana.com",
+		fixture.program_id,
+		&artifact,
+		digest,
 	)
-	.unwrap_or_else(|error| panic!("write stale test: {error}"));
+	.expect("record enum pub");
 
-	let error = check_migrations_with_abi_layout(&fixture.root)
-		.expect_err("a stale abi layout test must fail the check");
-	assert!(
-		error.to_string().contains("abi_layout") || error.to_string().contains("layout test"),
-		"the error must name the stale layout test: {error}"
-	);
-}
+	write_enum_source("Active = 0, Paused = 1, Closed = 2", ", amount: u64");
+	let advanced = create_migrations(&fixture.root).expect("advance enum contract to v1");
+	assert_eq!(advanced.advanced_versions, ["account:1:01@1"]);
+	assert!(advanced.manual_transitions.is_empty());
+	check_migrations(&fixture.root).expect("check enum v1");
 
-/// Formatting the guard file must not make it stale.
-///
-/// `rustfmt` re-wraps the long `SCHEMA_SHA256` constants past 100 columns, so a
-/// formatted file is never byte-identical to generator output. `fix:format` runs
-/// on every checkout, so byte equality would leave `create` and the formatter
-/// fighting: format, then `check`, then `create`, forever.
-#[test]
-fn formatting_the_abi_layout_test_keeps_it_current() {
-	let fixture = publication_fixture();
-	let answers = MigrationAnswers {
-		no_interactive: true,
-		..MigrationAnswers::default()
-	};
-	create_migrations_with_answers(&fixture.root, &answers)
-		.unwrap_or_else(|error| panic!("make: {error}"));
-	check_migrations_with_abi_layout(&fixture.root)
-		.unwrap_or_else(|error| panic!("freshly generated guard must pass: {error}"));
-
-	// Emulate the wrapping rustfmt applies to a long constant, without invoking
-	// the toolchain from a unit test.
-	let path = fixture.root.join(ABI_LAYOUT_TEST_PATH);
-	let generated = std::fs::read_to_string(&path)
-		.unwrap_or_else(|error| panic!("read generated guard: {error}"));
-	let formatted = generated.replace(
-		"pub const SCHEMA_SHA256: &str = \"",
-		"pub const SCHEMA_SHA256: &str =\n\t\t\"",
-	);
-	assert_ne!(
-		formatted, generated,
-		"the fixture must contain a schema hash to wrap"
-	);
-	std::fs::write(&path, &formatted)
-		.unwrap_or_else(|error| panic!("write formatted guard: {error}"));
-
-	check_migrations_with_abi_layout(&fixture.root)
-		.unwrap_or_else(|error| panic!("formatting must not report drift: {error}"));
-}
-
-/// A missing generated test is also stale: the account has migration history,
-/// so the guard file is required.
-#[test]
-fn check_requires_the_abi_layout_test_when_history_exists() {
-	let fixture = publication_fixture();
-	let answers = MigrationAnswers {
-		no_interactive: true,
-		..MigrationAnswers::default()
-	};
-	create_migrations_with_answers(&fixture.root, &answers)
-		.unwrap_or_else(|error| panic!("make: {error}"));
-	std::fs::remove_file(fixture.root.join(ABI_LAYOUT_TEST_PATH))
-		.unwrap_or_else(|error| panic!("remove test: {error}"));
-
-	let error = check_migrations_with_abi_layout(&fixture.root)
-		.expect_err("a missing abi layout test must fail the check");
-	assert!(
-		error.to_string().contains("abi_layout") || error.to_string().contains("layout test"),
-		"the error must name the missing layout test: {error}"
-	);
-}
-
-/// A current, matching test passes the check.
-#[test]
-fn check_accepts_a_current_abi_layout_test() {
-	let fixture = publication_fixture();
-	let answers = MigrationAnswers {
-		no_interactive: true,
-		..MigrationAnswers::default()
-	};
-	create_migrations_with_answers(&fixture.root, &answers)
-		.unwrap_or_else(|error| panic!("make: {error}"));
-
-	check_migrations_with_abi_layout(&fixture.root)
-		.unwrap_or_else(|error| panic!("check: {error}"));
+	// Mutating the published enum's wire definition in-place fails closed
+	// because v0's frozen schema hash pinned the original variants.
+	write_enum_source("Active = 0, Paused = 1", ", amount: u64");
+	assert!(matches!(
+		create_migrations(&fixture.root),
+		Err(MigrationError::InvalidHistory(_))
+	));
 }
 
 /// Enabling the migration envelope on a contract in a program that is already
@@ -3776,160 +3698,46 @@ fn enveloping_on_an_unpublished_program_needs_no_acknowledgement() {
 	.unwrap_or_else(|error| panic!("unpublished envelope must not need an ack: {error}"));
 }
 
-/// An unreadable guard file is reported as a read error, not silently
-/// overwritten or mistaken for a missing file.
-#[test]
-fn make_reports_an_unreadable_abi_layout_guard() {
-	let fixture = publication_fixture();
-	let guard = fixture.root.join(ABI_LAYOUT_TEST_PATH);
-	std::fs::create_dir_all(&guard).unwrap_or_else(|error| panic!("create dir: {error}"));
-
-	let error = create_migrations_with_answers(
-		&fixture.root,
-		&MigrationAnswers {
-			no_interactive: true,
-			..MigrationAnswers::default()
-		},
-	)
-	.expect_err("an unreadable guard must fail the run");
-
-	assert!(
-		matches!(error, MigrationError::Read { .. }),
-		"expected a read error, got {error}"
-	);
-}
-
-/// Read a `const NAME: usize = VALUE;` out of a generated transition.
+/// Apply an [`AutomaticMovePlan`] to raw account bytes (`[header][payload]`).
 ///
-/// The generator wraps the constants in a `pub(crate)` module, so the
-/// declaration may carry that visibility prefix; only the name and value are
-/// load-bearing here.
-fn generated_constant(generated: &str, name: &str) -> usize {
-	let prefix = format!("const {name}: usize = ");
-	generated
-		.lines()
-		.find_map(|line| {
-			let line = line.trim();
-			let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
-			line.strip_prefix(&prefix)
-		})
-		.and_then(|value| value.trim_end_matches(';').parse::<usize>().ok())
-		.unwrap_or_else(|| panic!("generated transition has no `{name}`:\n{generated}"))
-}
-
-/// Apply a generated automatic transition to raw account bytes.
-///
-/// The generator emits `data.copy_within(a..b, c);` and `data[d..e].fill(0);`
-/// statements. Interpreting those statements is the only way to prove the
-/// offsets are right: a plan whose numbers are self-consistent can still read
-/// and write the wrong bytes, and asserting on the rendered text cannot tell
-/// the difference. Anything the interpreter does not recognize is a panic, so
-/// the generator cannot quietly start emitting a form these tests ignore.
-///
-/// The buffer handling mirrors the on-chain executor: the account is grown to
-/// `WORKING_SIZE` before `migrate` runs, the transition edits it in place, and
-/// the result is then shrunk to `DESTINATION_SIZE`. Growing first matters for
-/// transitions that write above the stored length.
-fn apply_automatic_transition(generated: &str, mut data: Vec<u8>) -> Vec<u8> {
-	let working_size = generated_constant(generated, "WORKING_SIZE");
-	let destination_size = generated_constant(generated, "DESTINATION_SIZE");
+/// Mirrors the on-chain executor: resizes the buffer to
+/// `header + max(source_size, destination_size)`, executes each [`MoveOp`]
+/// against the payload slice with a scratch buffer of `plan.temp_bytes`, and
+/// truncates to `header + destination_size`.
+fn apply_move_plan(plan: &AutomaticMovePlan, header: usize, mut data: Vec<u8>) -> Vec<u8> {
+	let working_size = header + plan.source_size.max(plan.destination_size);
+	let destination_size = header + plan.destination_size;
 	assert!(
 		data.len() <= working_size,
 		"executor only grows an account, never shrinks before `migrate`"
 	);
 	data.resize(working_size, 0);
-	let mut copies = 0;
-	let mut fills = 0;
-	for line in generated.lines() {
-		let line = line.trim();
-		// Skip the `if data.len() < WORKING_SIZE { return; }` guard and the
-		// braces that surround it; every other line is a byte edit or a panic.
-		if !line.starts_with("data[") && !line.starts_with("data.") {
-			continue;
-		}
-		let Some(statement) = line.strip_suffix(';') else {
-			panic!("unterminated transition statement: {line}");
-		};
-		if let Some(rest) = statement.strip_prefix("data.") {
-			if let Some(arguments) = rest.strip_prefix("copy_within(") {
-				let arguments = arguments
-					.strip_suffix(')')
-					.unwrap_or_else(|| panic!("unterminated copy_within: {line}"));
-				let (range, destination) = arguments
-					.split_once(", ")
-					.unwrap_or_else(|| panic!("copy_within needs two arguments: {line}"));
-				let (start, end) = range
-					.split_once("..")
-					.unwrap_or_else(|| panic!("copy_within needs a range: {line}"));
-				let start = start
-					.parse::<usize>()
-					.unwrap_or_else(|error| panic!("copy source start: {error}"));
-				let end = end
-					.parse::<usize>()
-					.unwrap_or_else(|error| panic!("copy source end: {error}"));
-				let destination = destination
-					.parse::<usize>()
-					.unwrap_or_else(|error| panic!("copy destination: {error}"));
-				assert!(
-					end <= data.len() && destination + (end - start) <= data.len(),
-					"transition statement {line} runs past {} bytes",
-					data.len()
-				);
-				// `copy_within` is memmove semantics: the plan's ordering is what
-				// makes overlapping copies safe, so the interpreter must not
-				// buffer for the generator.
-				data.copy_within(start..end, destination);
-				copies += 1;
-				continue;
+	let mut temp = vec![0_u8; plan.temp_bytes];
+	let payload = &mut data[header..];
+	for op in &plan.ops {
+		match *op {
+			MoveOp::Copy { src, dst, len } => {
+				payload.copy_within(src..src + len, dst);
 			}
-			panic!("unrecognized data statement: {line}");
+			MoveOp::SaveToTemp {
+				src,
+				temp_offset,
+				len,
+			} => {
+				temp[temp_offset..temp_offset + len].copy_from_slice(&payload[src..src + len]);
+			}
+			MoveOp::RestoreFromTemp {
+				temp_offset,
+				dst,
+				len,
+			} => {
+				payload[dst..dst + len].copy_from_slice(&temp[temp_offset..temp_offset + len]);
+			}
+			MoveOp::Zero { dst, len } => {
+				payload[dst..dst + len].fill(0);
+			}
 		}
-		if let Some(arguments) = statement.strip_prefix("data[") {
-			let (range, operation) = arguments
-				.split_once("].")
-				.unwrap_or_else(|| panic!("malformed fill statement: {line}"));
-			assert_eq!(
-				operation, "fill(0)",
-				"the only supported fill writes zeroes: {line}"
-			);
-			let (start, end) = range
-				.split_once("..")
-				.unwrap_or_else(|| panic!("fill needs a range: {line}"));
-			let start = start
-				.parse::<usize>()
-				.unwrap_or_else(|error| panic!("fill start: {error}"));
-			let end = end
-				.parse::<usize>()
-				.unwrap_or_else(|error| panic!("fill end: {error}"));
-			assert!(
-				end <= data.len(),
-				"fill {line} runs past {} bytes",
-				data.len()
-			);
-			data[start..end].fill(0);
-			fills += 1;
-			continue;
-		}
-		panic!("unrecognized transition statement: {line}");
 	}
-	// The guard's own `data.len()` is a read, not an edit, so count only the
-	// statements that reach the interpreter above.
-	let edits = generated
-		.lines()
-		.filter(|line| {
-			let line = line.trim();
-			(line.starts_with("data[") || line.starts_with("data.")) && line.ends_with(';')
-		})
-		.count();
-	assert_eq!(
-		copies + fills,
-		edits,
-		"every generated byte edit must be interpreted:\n{generated}"
-	);
-	assert!(
-		copies + fills > 0,
-		"a transition with no byte movement cannot be verified:\n{generated}"
-	);
 	data.truncate(destination_size);
 	data
 }
@@ -3949,15 +3757,13 @@ fn offsets(schema: &DataSchema) -> BTreeMap<String, (usize, usize)> {
 		.unwrap_or_else(|| panic!("test schema must be a fixed layout"))
 }
 
-/// Plan and generate an automatic transition, failing closed when the proof
-/// refuses the change.
-fn generate_automatic(
+/// Plan an automatic transition, failing closed when the proof refuses the change.
+fn plan_automatic(
 	stored: &DataSchema,
 	intent: &SourceIntent,
 	destination: &DataSchema,
-	version_type: MigrationVersionType,
-) -> (String, MovePlan) {
-	let plan = automatic_move_plan(stored, intent, destination).unwrap_or_else(|| {
+) -> AutomaticMovePlan {
+	automatic_move_plan(stored, intent, destination, &no_defined()).unwrap_or_else(|| {
 		panic!(
 			"expected an automatic plan for {:?} -> {:?}",
 			stored.fields.iter().map(|f| &f.name).collect::<Vec<_>>(),
@@ -3967,10 +3773,7 @@ fn generate_automatic(
 				.map(|f| &f.name)
 				.collect::<Vec<_>>()
 		)
-	});
-	let identity = ContractIdentity::try_new(ContractKind::Account, 1, 1).unwrap();
-	let generated = automatic_transition_source(&identity, version_type, 0, 1, &plan);
-	(generated, plan)
+	})
 }
 
 /// Encode a fixed-layout version payload by concatenating field values.
@@ -3989,11 +3792,6 @@ fn payload(offsets: &BTreeMap<String, (usize, usize)>, values: &[(&str, &[u8])])
 
 /// Every removed field keeps occupying its bytes, so a retained field that
 /// follows one must be read from the stored offset, not the compacted one.
-///
-/// This is the regression test for the offset bug: the generator previously
-/// derived offsets from a source schema with dropped fields removed, which made
-/// the surviving field after a removal read the *removed* field's bytes. Every
-/// value here is a distinct byte, so a wrong offset is unambiguous.
 #[test]
 fn automatic_transition_reads_retained_fields_from_the_stored_layout() {
 	// Stored v0: a, b, c. Destination v1: a, c (the middle field is dropped).
@@ -4004,17 +3802,10 @@ fn automatic_transition_reads_retained_fields_from_the_stored_layout() {
 		..SourceIntent::default()
 	};
 
-	let (generated, plan) =
-		generate_automatic(&stored, &intent, &destination, MigrationVersionType::U8);
+	let plan = plan_automatic(&stored, &intent, &destination);
 	// The stored payload is three bytes even though only two survive.
 	assert_eq!(plan.source_size, 3);
 	assert_eq!(plan.destination_size, 2);
-	// Header (1 discriminator + 1 version) plus the three stored payload bytes.
-	assert!(generated.contains("SOURCE_SIZE: usize = 5"), "{generated}");
-	assert!(
-		generated.contains("DESTINATION_SIZE: usize = 4"),
-		"{generated}"
-	);
 
 	let stored_offsets = offsets(&stored);
 	let destination_offsets = offsets(&destination);
@@ -4025,7 +3816,7 @@ fn automatic_transition_reads_retained_fields_from_the_stored_layout() {
 		&[("a", &[0xAA]), ("b", &[0xBB]), ("c", &[0xCC])],
 	));
 
-	let migrated = apply_automatic_transition(&generated, account);
+	let migrated = apply_move_plan(&plan, header, account);
 	let body = &migrated[header..];
 	assert_eq!(
 		field_bytes(body, &destination_offsets, "c"),
@@ -4049,8 +3840,7 @@ fn automatic_transition_handles_a_leading_removal_without_shifting_bytes() {
 		..SourceIntent::default()
 	};
 
-	let (generated, _) =
-		generate_automatic(&stored, &intent, &destination, MigrationVersionType::U8);
+	let plan = plan_automatic(&stored, &intent, &destination);
 
 	let stored_offsets = offsets(&stored);
 	let destination_offsets = offsets(&destination);
@@ -4064,7 +3854,7 @@ fn automatic_transition_handles_a_leading_removal_without_shifting_bytes() {
 		],
 	));
 
-	let migrated = apply_automatic_transition(&generated, account);
+	let migrated = apply_move_plan(&plan, 2, account);
 	let body = &migrated[2..];
 	assert_eq!(field_bytes(body, &destination_offsets, "first"), vec![0x11]);
 	assert_eq!(
@@ -4093,10 +3883,11 @@ fn automatic_transition_moves_renamed_bytes_from_the_stored_field() {
 		..SourceIntent::default()
 	};
 
-	let (generated, plan) =
-		generate_automatic(&stored, &intent, &destination, MigrationVersionType::U8);
-	assert_eq!(plan.moves.len(), 2, "both fields survive the rename");
-	assert_eq!(plan.zero_fills.len(), 0, "a rename creates nothing new");
+	let plan = plan_automatic(&stored, &intent, &destination);
+	assert!(
+		!plan.ops.iter().any(|op| matches!(op, MoveOp::Zero { .. })),
+		"a rename creates nothing new"
+	);
 
 	let stored_offsets = offsets(&stored);
 	let destination_offsets = offsets(&destination);
@@ -4110,7 +3901,7 @@ fn automatic_transition_moves_renamed_bytes_from_the_stored_field() {
 		],
 	));
 
-	let migrated = apply_automatic_transition(&generated, account);
+	let migrated = apply_move_plan(&plan, 2, account);
 	let body = &migrated[2..];
 	assert_eq!(
 		field_bytes(body, &destination_offsets, "points"),
@@ -4140,9 +3931,14 @@ fn automatic_transition_zero_fills_an_inserted_field_and_keeps_neighbours() {
 	);
 	let intent = SourceIntent::default();
 
-	let (generated, plan) =
-		generate_automatic(&stored, &intent, &destination, MigrationVersionType::U8);
-	assert_eq!(plan.zero_fills.len(), 1);
+	let plan = plan_automatic(&stored, &intent, &destination);
+	assert_eq!(
+		plan.ops
+			.iter()
+			.filter(|op| matches!(op, MoveOp::Zero { .. }))
+			.count(),
+		1
+	);
 
 	let stored_offsets = offsets(&stored);
 	let destination_offsets = offsets(&destination);
@@ -4156,7 +3952,7 @@ fn automatic_transition_zero_fills_an_inserted_field_and_keeps_neighbours() {
 		],
 	));
 
-	let migrated = apply_automatic_transition(&generated, account);
+	let migrated = apply_move_plan(&plan, 2, account);
 	let body = &migrated[2..];
 	assert_eq!(field_bytes(body, &destination_offsets, "enabled"), vec![0]);
 	assert_eq!(
@@ -4170,7 +3966,8 @@ fn automatic_transition_zero_fills_an_inserted_field_and_keeps_neighbours() {
 }
 
 /// Widening the version envelope must not shift the payload offsets the plan
-/// reports: the plan is payload-relative and the generator adds the header.
+/// reports: the plan is payload-relative and compile-time synthesis indexes
+/// past the header.
 #[test]
 fn automatic_transition_offsets_are_payload_relative_across_version_widths() {
 	let stored = schema(LayoutKind::Fixed, &[("a", "u8"), ("b", "u8"), ("c", "u8")]);
@@ -4179,45 +3976,38 @@ fn automatic_transition_offsets_are_payload_relative_across_version_widths() {
 		dropped: BTreeSet::from(["b".to_owned()]),
 		..SourceIntent::default()
 	};
-	let plan =
-		automatic_move_plan(&stored, &intent, &destination).expect("removal after a survives");
+	let plan = automatic_move_plan(&stored, &intent, &destination, &no_defined())
+		.expect("removal after a survives");
 	assert_eq!(
 		plan.source_size, 3,
 		"the stored payload keeps the dropped byte"
 	);
-	assert_eq!(plan.moves, vec![(0, 0, 1), (2, 1, 1)]);
+	assert_eq!(
+		plan.ops,
+		vec![MoveOp::Copy {
+			src: 2,
+			dst: 1,
+			len: 1
+		}]
+	);
 
 	for version_type in [
 		MigrationVersionType::U8,
 		MigrationVersionType::U16,
 		MigrationVersionType::U32,
 	] {
-		let identity = ContractIdentity::try_new(ContractKind::Account, 1, 1).unwrap();
-		let generated = automatic_transition_source(&identity, version_type, 0, 1, &plan);
 		let header = 1 + version_type.bytes();
-		let expected_source = header + 3;
-		assert!(
-			generated.contains(&format!("SOURCE_SIZE: usize = {expected_source}")),
-			"{version_type:?}: {generated}"
-		);
-		// The last surviving field is read from stored offset 2 regardless of
-		// how wide the header is.
-		assert!(
-			generated.contains(&format!(
-				"copy_within({}..{}, {})",
-				header + 2,
-				header + 3,
-				header + 1
-			)),
-			"{version_type:?}: {generated}"
-		);
+		let mut data = vec![1_u8; header];
+		data.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+		let migrated = apply_move_plan(&plan, header, data);
+		assert_eq!(&migrated[header..], &[0xAA, 0xCC]);
 	}
 }
 
-/// A field that moves right and a field that moves left cannot be expressed as
-/// one sequence of `copy_within` calls, so the proof refuses it.
+/// Two-way movement (one field moving left while another moves right) is
+/// handled cleanly by the ABI 0.22 scratch-register dependency planner.
 #[test]
-fn automatic_plan_refuses_two_way_movement() {
+fn automatic_plan_handles_two_way_movement_safely() {
 	let stored = schema(
 		LayoutKind::Fixed,
 		&[("removed", "u64"), ("first", "u8"), ("second", "u8")],
@@ -4230,28 +4020,45 @@ fn automatic_plan_refuses_two_way_movement() {
 		dropped: BTreeSet::from(["removed".to_owned()]),
 		..SourceIntent::default()
 	};
-	assert!(automatic_move_plan(&stored, &intent, &destination).is_none());
+	let plan = plan_automatic(&stored, &intent, &destination);
+	let mut account = vec![1_u8, 0];
+	account.extend_from_slice(&[0xFF; 8]); // removed
+	account.push(0x11); // first
+	account.push(0x22); // second
+	let migrated = apply_move_plan(&plan, 2, account);
+	let body = &migrated[2..];
+	assert_eq!(body[0], 0x11);
+	assert_eq!(&body[1..17], &[0_u8; 16]);
+	assert_eq!(body[17], 0x22);
 }
 
 /// A stored field whose type changes in place reinterprets live bytes, so it is
-/// never automatic even when the widths happen to match. A respelling that
-/// reads the same bytes the same way (`Address` for `[u8; 32]`, `PodU64` for
-/// `u64`) is a plain copy.
+/// never automatic even when the widths happen to match. `Address` is also
+/// distinct from `[u8; 32]`, while genuine respellings (`Address` <-> `Pubkey`,
+/// `u64` <-> `PodU64`) stay automatic.
 #[test]
 fn automatic_plan_refuses_a_same_width_type_change() {
-	for (before, after) in [("u64", "i64"), ("u32", "f32"), ("u8", "bool")] {
+	let defined = no_defined();
+	for (before, after) in [
+		("u64", "i64"),
+		("u32", "f32"),
+		("u8", "bool"),
+		("Address", "[u8; 32]"),
+	] {
 		let stored = schema(LayoutKind::Fixed, &[("value", before)]);
 		let destination = schema(LayoutKind::Fixed, &[("value", after)]);
 		assert!(
-			automatic_move_plan(&stored, &SourceIntent::default(), &destination).is_none(),
+			automatic_move_plan(&stored, &SourceIntent::default(), &destination, &defined)
+				.is_none(),
 			"{before} -> {after} must stay manual"
 		);
 	}
-	for (before, after) in [("Address", "[u8; 32]"), ("u64", "PodU64")] {
+	for (before, after) in [("Address", "Pubkey"), ("u64", "PodU64")] {
 		let stored = schema(LayoutKind::Fixed, &[("value", before), ("extra", "u8")]);
 		let destination = schema(LayoutKind::Fixed, &[("value", after), ("extra", "u8")]);
 		assert!(
-			automatic_move_plan(&stored, &SourceIntent::default(), &destination).is_some(),
+			automatic_move_plan(&stored, &SourceIntent::default(), &destination, &defined)
+				.is_some(),
 			"{before} -> {after} is a respelling"
 		);
 	}
@@ -4271,7 +4078,13 @@ fn automatic_plan_requires_every_stored_field_to_be_accounted_for() {
 		&[("head", "u8"), ("amount", "u64"), ("tail", "u8")],
 	);
 	assert!(
-		automatic_move_plan(&stored, &SourceIntent::default(), &destination).is_none(),
+		automatic_move_plan(
+			&stored,
+			&SourceIntent::default(),
+			&destination,
+			&no_defined()
+		)
+		.is_none(),
 		"an unpaired stored field cannot be copied or discarded silently"
 	);
 }
@@ -4295,7 +4108,7 @@ fn automatic_plan_refuses_two_fields_reading_one_stored_field() {
 		],
 		..SourceIntent::default()
 	};
-	assert!(automatic_move_plan(&stored, &intent, &destination).is_none());
+	assert!(automatic_move_plan(&stored, &intent, &destination, &no_defined()).is_none());
 }
 
 /// A manual conversion is developer-owned by definition, so the proof refuses
@@ -4316,7 +4129,7 @@ fn manual_intent_forces_a_manual_transition() {
 		dropped: BTreeSet::from(["last_name".to_owned()]),
 		..SourceIntent::default()
 	};
-	assert!(automatic_move_plan(&stored, &intent, &destination).is_none());
+	assert!(automatic_move_plan(&stored, &intent, &destination, &no_defined()).is_none());
 	assert_eq!(
 		transition_mode(&stored, &intent, &destination),
 		TransitionMode::Manual
@@ -4361,7 +4174,13 @@ fn an_unacknowledged_removal_is_not_automatic() {
 	let stored = schema(LayoutKind::Fixed, &[("a", "u8"), ("b", "u8"), ("c", "u8")]);
 	let destination = schema(LayoutKind::Fixed, &[("a", "u8"), ("c", "u8")]);
 	assert!(
-		automatic_move_plan(&stored, &SourceIntent::default(), &destination).is_none(),
+		automatic_move_plan(
+			&stored,
+			&SourceIntent::default(),
+			&destination,
+			&no_defined()
+		)
+		.is_none(),
 		"dropping `b` needs the developer's acknowledgement"
 	);
 }
@@ -4379,8 +4198,9 @@ fn a_trailing_removal_shifts_nothing() {
 		dropped: BTreeSet::from(["stale".to_owned()]),
 		..SourceIntent::default()
 	};
-	let plan = automatic_move_plan(&stored, &intent, &destination).expect("trailing removal");
-	assert_eq!(plan.moves, vec![(0, 0, 1), (1, 1, 1)]);
+	let plan = automatic_move_plan(&stored, &intent, &destination, &no_defined())
+		.expect("trailing removal");
+	assert!(plan.ops.is_empty());
 
 	let stored_offsets = offsets(&stored);
 	let destination_offsets = offsets(&destination);
@@ -4389,9 +4209,7 @@ fn a_trailing_removal_shifts_nothing() {
 		&stored_offsets,
 		&[("a", &[0x0A]), ("b", &[0x0B]), ("stale", &[9; 8])],
 	));
-	let identity = ContractIdentity::try_new(ContractKind::Account, 1, 1).unwrap();
-	let generated = automatic_transition_source(&identity, MigrationVersionType::U8, 0, 1, &plan);
-	let migrated = apply_automatic_transition(&generated, account);
+	let migrated = apply_move_plan(&plan, 2, account);
 	let body = &migrated[2..];
 	assert_eq!(field_bytes(body, &destination_offsets, "a"), vec![0x0A]);
 	assert_eq!(field_bytes(body, &destination_offsets, "b"), vec![0x0B]);
@@ -4603,7 +4421,7 @@ fn manual_answers_pair_a_destination_with_a_differently_typed_stored_field() {
 	assert_eq!(intent.manual, BTreeSet::from(["name".to_owned()]));
 	assert_eq!(intent.dropped, BTreeSet::from(["last_name".to_owned()]));
 	assert!(
-		automatic_move_plan(&source, &intent, &destination).is_none(),
+		automatic_move_plan(&source, &intent, &destination, &no_defined()).is_none(),
 		"a manual field is never automatic"
 	);
 }
@@ -4709,7 +4527,7 @@ fn persisted_manual_answers_replay_without_flags() {
 		&mut prompts,
 	)
 	.unwrap_or_else(|error| panic!("resolve persisted answers: {error}"));
-	assert!(automatic_move_plan(&source, &intent, &destination).is_none());
+	assert!(automatic_move_plan(&source, &intent, &destination, &no_defined()).is_none());
 }
 
 /// A flag answer replaces the persisted answer for the same destination field
@@ -4928,9 +4746,8 @@ fn a_manual_answer_converts_an_unchanged_automatic_draft() {
 		.root
 		.join("migrations/transitions/account_1_01/v0_to_v1.rs");
 	assert!(
-		std::fs::read_to_string(&path)
-			.unwrap_or_else(|error| panic!("read: {error}"))
-			.contains("do not edit an automatic transition")
+		!path.exists(),
+		"automatic drafts are synthesized inline and write no transition file"
 	);
 
 	let answers = MigrationAnswers::from_flags_with_manual(&[], &[], &["derived".to_owned()], true)
@@ -4943,7 +4760,7 @@ fn a_manual_answer_converts_an_unchanged_automatic_draft() {
 	);
 	assert!(
 		output.stale_manual_transitions.is_empty(),
-		"an automatic body is regenerated, not kept"
+		"an automatic draft has no manual body to move aside"
 	);
 	assert!(
 		std::fs::read_to_string(&path)
@@ -4959,8 +4776,9 @@ fn a_manual_answer_converts_an_unchanged_automatic_draft() {
 fn an_unprovable_transition_stays_manual_without_a_named_field() {
 	let stored = schema(LayoutKind::Fixed, &[("amount", "u16")]);
 	let destination = schema(LayoutKind::Fixed, &[("amount", "u64")]);
+	let defined = no_defined();
 
-	let plan = automatic_move_plan(&stored, &SourceIntent::default(), &destination);
+	let plan = automatic_move_plan(&stored, &SourceIntent::default(), &destination, &defined);
 	assert!(plan.is_none(), "a width change is not provable");
 	assert_eq!(
 		transition_mode(&stored, &SourceIntent::default(), &destination),
@@ -4974,7 +4792,7 @@ fn an_unprovable_transition_stays_manual_without_a_named_field() {
 	};
 	assert!(recorded.manual.is_empty());
 	assert!(
-		automatic_move_plan(&stored, &recorded, &destination).is_none(),
+		automatic_move_plan(&stored, &recorded, &destination, &defined).is_none(),
 		"a recorded manual transition is never re-derived as automatic"
 	);
 }
@@ -5067,10 +4885,11 @@ fn automatic_plan_refuses_every_non_fixed_layout() {
 		dropped: BTreeSet::from(["name".to_owned()]),
 		..SourceIntent::default()
 	};
+	let defined = no_defined();
 
 	for (stored, destination) in [(&compact, &compact), (&compact, &fixed), (&fixed, &compact)] {
 		assert!(
-			automatic_move_plan(stored, &intent, destination).is_none(),
+			automatic_move_plan(stored, &intent, destination, &defined).is_none(),
 			"a non-fixed layout ({:?} -> {:?}) must stay manual",
 			stored.layout,
 			destination.layout
@@ -5116,7 +4935,7 @@ fn offset_comment_aligns_fixed_removal_and_addition() {
 		&[("authority", "Address"), ("memo", "u16"), ("flags", "u8")],
 	);
 
-	let comment = layout_comment(&stored, &destination, &[]);
+	let comment = layout_comment(&stored, &destination, &[], &no_defined());
 	let lines: Vec<&str> = comment.trim_end().split('\n').collect();
 	assert_eq!(
 		lines[0], "// Payload offsets, relative to the version envelope header:",
@@ -5153,7 +4972,7 @@ fn offset_comment_pairs_a_renamed_field_under_its_new_name() {
 		&[("authority", "Address"), ("name", "String<20>")],
 	);
 	let renames = vec![pin_rename("first_name", "name")];
-	let comment = layout_comment(&stored, &destination, &renames);
+	let comment = layout_comment(&stored, &destination, &renames, &no_defined());
 	assert!(
 		comment.contains("// name       32..41  32..53"),
 		"the renamed field shows its stored bytes under the new name: {comment}"
@@ -5179,7 +4998,7 @@ fn offset_comment_annotates_compact_tails() {
 		],
 	);
 
-	let comment = layout_comment(&stored, &destination, &[]);
+	let comment = layout_comment(&stored, &destination, &[], &no_defined());
 	assert!(
 		comment.contains("// balance  32..40  -            (removed)"),
 		"{comment}"
@@ -5214,7 +5033,7 @@ fn offset_comment_marks_optional_tails_and_header_fields() {
 			("tags", "Vec<u32, 5>"),
 		],
 	);
-	let comment = layout_comment(&source, &destination, &[]);
+	let comment = layout_comment(&source, &destination, &[], &no_defined());
 	assert!(
 		comment.contains("optional"),
 		"an optional tail's presence byte is named: {comment}"
@@ -5244,6 +5063,7 @@ fn manual_stub_embeds_the_offset_comment() {
 		1,
 		&destination,
 		&[],
+		&no_defined(),
 	)
 	.unwrap_or_else(|error| panic!("stub: {error:?}"));
 	assert!(
@@ -5271,7 +5091,8 @@ fn offset_comment_skips_a_schema_the_grammar_rejects() {
 	);
 
 	let valid = schema(LayoutKind::Fixed, &[("value", "u64")]);
-	let comment = layout_comment(&unphysical, &valid, &[]);
+	let defined = no_defined();
+	let comment = layout_comment(&unphysical, &valid, &[], &defined);
 	// The stored side contributes nothing, so the destination field reads as an
 	// addition that the conversion must initialize.
 	assert!(
@@ -5280,7 +5101,7 @@ fn offset_comment_skips_a_schema_the_grammar_rejects() {
 	);
 	// With neither side physical there are no rows at all, so only the header
 	// and its column labels remain.
-	let header_only = layout_comment(&unphysical, &unphysical, &[]);
+	let header_only = layout_comment(&unphysical, &unphysical, &[], &defined);
 	assert_eq!(
 		header_only.lines().count(),
 		2,
@@ -5297,7 +5118,8 @@ fn offset_comment_skips_a_schema_the_grammar_rejects() {
 fn offset_comment_prefers_the_destination_capacity_on_a_paired_row() {
 	let stored = schema(LayoutKind::Compact, &[("title", "String<12>")]);
 	let destination = schema(LayoutKind::Compact, &[("title", "String<20>")]);
-	let comment = layout_comment(&stored, &destination, &[]);
+	let defined = no_defined();
+	let comment = layout_comment(&stored, &destination, &[], &defined);
 	assert!(
 		comment.contains("(string prefix, capacity 20)"),
 		"the destination capacity is the one to write: {comment}"
@@ -5310,7 +5132,7 @@ fn offset_comment_prefers_the_destination_capacity_on_a_paired_row() {
 	// A paired fixed row has a note on neither side, so none is fabricated.
 	let fixed_stored = schema(LayoutKind::Fixed, &[("value", "u64")]);
 	let fixed_destination = schema(LayoutKind::Fixed, &[("value", "u32"), ("added", "u8")]);
-	let fixed_comment = layout_comment(&fixed_stored, &fixed_destination, &[]);
+	let fixed_comment = layout_comment(&fixed_stored, &fixed_destination, &[], &defined);
 	assert!(
 		!fixed_comment.contains("(string prefix"),
 		"fixed rows carry no compact note: {fixed_comment}"

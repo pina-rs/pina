@@ -3,7 +3,7 @@
 	"kind": "cli-surface",
 	"tool": {
 		"name": "pina",
-		"version": "0.26.0"
+		"version": "0.26.1"
 	},
 	"provenance": {
 		"extractor": "clap",
@@ -1202,25 +1202,6 @@
 						},
 						{
 							"names": [
-								"--pin-legacy"
-							],
-							"canonical_name": "--pin-legacy",
-							"hidden": false,
-							"global": false,
-							"summary": "Pin legacy receipts recorded without schema hashes to what migrations/manifest.json records now. Run it only after confirming with version control that the manifest still describes what those receipts made live",
-							"value": {
-								"kind": "flag",
-								"required": false,
-								"repeatable": false,
-								"variadic": false,
-								"enum_values": [
-									"true",
-									"false"
-								]
-							}
-						},
-						{
-							"names": [
 								"--json"
 							],
 							"canonical_name": "--json",
@@ -1310,6 +1291,61 @@
 								"required": false,
 								"repeatable": true,
 								"variadic": false
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"abi",
+						"layout"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Print the computed byte layout, field offsets, sizes, and SHA-256 hashes for every contract recorded in `migrations/manifest.json`",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory inside the project to discover. Defaults to the current directory",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit a machine-readable JSON document",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
 							}
 						}
 					]

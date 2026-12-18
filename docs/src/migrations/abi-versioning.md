@@ -11,8 +11,8 @@ A Pina program carries three unrelated kinds of version, and confusing them is t
 | Axis                       | Example value                 | Who owns it                   | Changes when                                     |
 | -------------------------- | ----------------------------- | ----------------------------- | ------------------------------------------------ |
 | On-chain contract version  | `3` (integer in the envelope) | Pina, allocated by `create`   | an enveloped contract's published schema changes |
-| ABI document `abiVersion`  | `"0.21"`                      | `pina_abi`'s own release line | a breaking `pina_abi` release — and nothing else |
-| `pina_abi` package version | `0.21.3`                      | the release planner           | any `pina_abi` release, including patches        |
+| ABI document `abiVersion`  | `"0.22"`                      | `pina_abi`'s own release line | a breaking `pina_abi` release — and nothing else |
+| `pina_abi` package version | `0.22.0`                      | the release planner           | any `pina_abi` release, including patches        |
 
 Only the first one is written into account bytes. An ABI document upgrade never consumes an on-chain migration version, and an on-chain migration never changes `abiVersion`.
 
@@ -34,9 +34,9 @@ While the major is `0`, the release planner shifts bump severity: a `breaking` c
 
 | changeset on `pina_abi` | crate version       | `abiVersion` |
 | ----------------------- | ------------------- | ------------ |
-| `breaking`              | `0.20.0` → `0.21.0` | `"0.21"`     |
-| `feat`                  | `0.20.0` → `0.20.1` | `"0.20"`     |
-| `fix`                   | `0.20.0` → `0.20.1` | `"0.20"`     |
+| `breaking`              | `0.21.0` → `0.22.0` | `"0.22"`     |
+| `feat`                  | `0.21.0` → `0.21.1` | `"0.21"`     |
+| `fix`                   | `0.21.0` → `0.21.1` | `"0.21"`     |
 
 The version moves if and only if the contract moved. This property is why `pina_abi` stays pre-1.0: at `1.0.0` the shift switches off, a `feat` would advance `major.minor` with no wire change, and `1.0.0` is not reachable through the planner anyway. Every `0.N` version also keeps a permanent schema URL under the publishing policy, and every ABI version is a real contract worth one.
 
@@ -59,12 +59,7 @@ Conversions run in memory only. No command rewrites a checked-in document as a s
 The reader carries an ordered table of adjacent converters — one edge per ABI version step — keyed by the version itself. There is no separate epoch table: the version advances exactly at contract changes, so it is the only axis. Both documents share one `abiVersion`, so each step carries a converter for each document, and `walk_document(AbiDocument::Manifest | AbiDocument::Publications, from, value)` applies the matching one and stamps the step's `to` version on the result:
 
 ```rust,ignore
-pub const ABI_STEPS: &[AbiStep] = &[AbiStep {
-	from: "0.20",
-	to: "0.21",
-	manifest: convert::manifest_0_20_to_0_21,
-	publications: convert::publications_0_20_to_0_21,
-}];
+pub const ABI_STEPS: &[AbiStep] = &[]; // 0.22 is the clean baseline; future breaking releases append edges here
 ```
 
 Four rules make the chain trustworthy.
@@ -92,33 +87,32 @@ The document stores what cannot be derived and re-derives everything else at loa
 | receipt and pending `programId`                | the manifest's `programId`: the ledger belongs to the manifest beside it                                    |
 | receipt and pending `manifestSha256`           | not recorded — it hashed a manifest later versions rewrite, and nothing compared it                         |
 | receipt and pending `previousReceiptSha256`    | not recorded — version control keeps the ledger append-only                                                 |
-| per-contract `version` in a receipt or pending | the position of the contract's last pin                                                                     |
-| `DataSchema.physical`                          | derived from `layout` and `fields` by the frozen grammar                                                    |
+| per-contract `version` in a receipt or pending | the integer version map in each receipt, referencing pins stored once in `frozen`                           |
+| `DataSchema.physical`                          | derived from `layout`, `fields`, and `definedTypes` by the unified `WireType` grammar                       |
 | `SchemaVersion.version`                        | the version's position in the `versions` array                                                              |
-| `SchemaVersion.schemaSha256`                   | computed from the decoded schema                                                                            |
-| `SchemaVersion.processSha256`                  | computed from the decoded process                                                                           |
+| `SchemaVersion.schemaSha256`                   | computed from the decoded schema and referenced `definedTypes`                                              |
+| `SchemaVersion.processSha256`                  | computed from the wire-significant instruction process account slots                                        |
 | `Transition.from` / `to`                       | adjacency — the transition sits on version `index` from `index-1`                                           |
 | `Transition` schema/process hashes             | the neighbouring versions' computed hashes                                                                  |
 | `Transition.process` proof                     | re-derived by `classify_process_transition`                                                                 |
 | `ProcessAccount.constraints`                   | not recorded — validation rules live in the IDL clients use                                                 |
 | receipt `cluster`                              | not recorded — `rpc_url` keeps the credential-free endpoint                                                 |
 
-What stays is what cannot be derived: `rust_name` (macro lookup), the `auto` policy, `envelope` (written only as `"envelope": false`, on an instruction recorded without one), identity validation including the path-traversal proofs, `mode`, `renames`, `implementation_sha256` (the hash of an external transition file), and the publication ledger: each receipt's credential-free `rpcUrl`, its `executableSha256`, the pinned schema history of every contract it made live, and its `abandoned` flag, plus the pending record's `cluster`. Publication receipts pin schema hashes by computing them from the decoded manifest at pin time.
+What stays is what cannot be derived: `rust_name` (macro lookup), the `auto` policy, `definedTypes` (referenced `#[derive(PinaPod)]` unit enums), `envelope` (written only as `"envelope": false`, on an instruction recorded without one), identity validation including the path-traversal proofs, `mode`, `renames`, `implementation_sha256` (the hash of a manual external transition file — omitted for synthesized automatic transitions), and the deduplicated publication ledger: top-level `frozen` pins plus each receipt's credential-free `rpcUrl`, `executableSha256`, `versions`, `freezes` flag, and `abandoned` flag (plus the pending record's `cluster`).
 
-A field's `rustType` is stored as the source spelled it when the version was recorded. Drift is decided with `DataSchema::same_wire`, which compares the layout, the field names, and each type after `pina_abi::wire_type` collapses spellings that store the same bytes under the same reading (`PodU64` and `u64`, `Address` and `[u8; 32]`, `PodString<N>` and `String<N>`, `PodVec<T, N>` and `Vec<T, N>`). A later respelling therefore neither rewrites the recorded spelling nor changes a pinned hash.
+A field's `rustType` is stored as the source spelled it when the version was recorded. Drift is decided with `DataSchema::same_wire`, which compares the layout, the field names, and each type after `pina_abi::wire_type` collapses spellings that store the same bytes under the same reading (`PodU64` and `u64`, `Address` and `Pubkey`, `PodString<N>` and `String<N>`, `PodVec<T, N>` and `Vec<T, N>`, `PodOption<T>` and `Option<T>`). `Address` remains distinct from `[u8; 32]`. A later respelling therefore neither rewrites the recorded spelling nor changes a pinned hash.
 
-The wire codec left the stored schema but not the schema hash. `schemaSha256` still hashes `layout`, `fields`, and `"codec": "pinaPodV2"` in that order, so every published pin keeps its value. A `PinaPod` release that changes wire bytes changes `SCHEMA_CODEC` through a breaking `pina_abi` release, and the converter for that release records the old format on every historical schema it carries forward.
+The wire codec left the stored schema but not the schema hash. `schemaSha256` hashes `layout`, `fields`, any referenced `definedTypes`, and `"codec": "pinaPodV2"` in that order. A `PinaPod` release that changes wire bytes changes `SCHEMA_CODEC` through a breaking `pina_abi` release, and the converter for that release records the old format on every historical schema it carries forward.
 
 Because `deny_unknown_fields` applies, any field change is a breaking change for older readers, and every document change therefore advances the ABI version through a `breaking` changeset. The converse does not hold — a breaking crate change with an unchanged document is the no-op edge above.
 
 ## The frozen fixture matrix
 
 ```text
-crates/pina_abi/fixtures/0.20/manifest.json
-crates/pina_abi/fixtures/0.20/publications.json
-crates/pina_abi/fixtures/0.20/manifest.schema.json
-crates/pina_abi/fixtures/0.20/publications.schema.json
-crates/pina_abi/fixtures/0.21/…
+crates/pina_abi/fixtures/0.22/manifest.json
+crates/pina_abi/fixtures/0.22/publications.json
+crates/pina_abi/fixtures/0.22/manifest.schema.json
+crates/pina_abi/fixtures/0.22/publications.schema.json
 crates/pina_abi/fixtures/current/…
 ```
 

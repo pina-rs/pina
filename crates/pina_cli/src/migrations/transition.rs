@@ -1,6 +1,6 @@
 //! Generation and verification of migration transition sources.
 
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -9,8 +9,10 @@ use pina_abi::ContractHistory;
 use pina_abi::ContractIdentity;
 use pina_abi::ContractKind;
 use pina_abi::DataSchema;
+use pina_abi::DefinedTypeSchema;
 use pina_abi::LayoutKind;
 use pina_abi::MigrationVersionType;
+use pina_abi::MoveOp;
 use pina_abi::PhysicalLayout;
 use pina_abi::ProcessContract;
 use pina_abi::ProcessTransition;
@@ -21,7 +23,6 @@ use pina_abi::TransitionMode;
 
 use super::CreateMigrationsOutput;
 use super::MigrationError;
-use super::diff::MovePlan;
 use super::diff::SourceIntent;
 use super::diff::automatic_move_plan;
 use super::remedy::ACCOUNT_GROWTH_REMEDY;
@@ -54,6 +55,8 @@ pub(super) struct TransitionRequest<'a> {
 	/// The manifest's version envelope width, which sizes every generated
 	/// transition's header.
 	pub(super) version_type: MigrationVersionType,
+	/// Named `PinaPod` types recorded in the manifest.
+	pub(super) defined_types: &'a BTreeMap<String, DefinedTypeSchema>,
 }
 
 pub(super) fn create_transition(
@@ -73,6 +76,7 @@ pub(super) fn create_transition(
 		destination_process,
 		preserve_manual,
 		version_type,
+		defined_types,
 	} = request;
 	// The account-list proof is derived from the neighbouring versions on load
 	// rather than stored, so this call only has to fail closed here.
@@ -82,33 +86,41 @@ pub(super) fn create_transition(
 		source.process.as_ref(),
 		destination_process,
 	)?;
-	// One proof decides both the recorded mode and the emitted bytes, so a
-	// transition can never be labelled automatic while writing movement its own
-	// plan never justified. The proof already refuses developer-owned
-	// conversions, so its verdict is the mode.
-	let plan = automatic_move_plan(&source.schema, &intent, destination).filter(|plan| {
-		// A zero-filled instruction argument is a default the handler cannot
-		// tell from a value the client sent, so the developer chooses it.
-		identity.kind != ContractKind::Instruction || plan.zero_fills.is_empty()
-	});
+	// One proof decides both the recorded mode and compile-time synthesis, so a
+	// transition can never be labelled automatic unless `pina_abi` can emit its
+	// byte movement directly from the neighbouring schemas.
+	let plan =
+		automatic_move_plan(&source.schema, &intent, destination, defined_types).filter(|plan| {
+			// A zero-filled instruction argument is a default the handler cannot
+			// tell from a value the client sent, so the developer chooses it.
+			identity.kind != ContractKind::Instruction
+				|| !plan.ops.iter().any(|op| matches!(op, MoveOp::Zero { .. }))
+		});
 	let mode = if plan.is_some() {
 		TransitionMode::Automatic
 	} else {
 		TransitionMode::Manual
 	};
 	let path = transition_path(project, identity, source_version, destination_version);
-	let generated = match (&mode, &plan) {
-		(TransitionMode::Automatic, Some(plan)) => {
-			automatic_transition_source(
-				identity,
-				version_type,
-				source_version,
-				destination_version,
-				plan,
-			)
+	let existing = std::fs::read_to_string(&path).ok();
+	let implementation_sha256 = match mode {
+		TransitionMode::Automatic => {
+			// Automatic transitions are synthesized inline by `pina_macros` from
+			// the manifest schemas and renames, so no `.rs` file is written. If
+			// a prior draft wrote a manual file at this path, move any finished
+			// body aside and remove the obsolete transition file.
+			if let Some(existing) = existing.as_deref() {
+				if !existing.contains(MANUAL_MIGRATION_TODO) {
+					let stale = path.with_extension("rs.stale");
+					write_atomic(&stale, existing.as_bytes())?;
+					output.stale_manual_transitions.push(stale);
+				}
+				remove_obsolete_transition_file(&path)?;
+			}
+			None
 		}
-		_ => {
-			manual_transition_source(
+		TransitionMode::Manual => {
+			let generated = manual_transition_source(
 				identity,
 				version_type,
 				source,
@@ -116,47 +128,37 @@ pub(super) fn create_transition(
 				destination_version,
 				destination,
 				&intent.renames,
-			)?
+				defined_types,
+			)?;
+			if preserve_manual && existing.is_some() {
+				// Keep a developer-owned draft body while only its process contract
+				// evolves: the byte layouts it converts between are unchanged.
+			} else {
+				let parent = path.parent().expect("transition path always has parent");
+				std::fs::create_dir_all(parent).map_err(|source| {
+					MigrationError::CreateDirectory {
+						path: parent.to_path_buf(),
+						source,
+					}
+				})?;
+				if let Some(existing) = existing.as_deref()
+					&& existing != generated
+					&& !existing.contains(MANUAL_MIGRATION_TODO)
+				{
+					// A finished hand-written body describes the layouts it was written
+					// for. Keeping it would compile against the new layout and silently
+					// misplace bytes, so it moves aside for the developer to port into
+					// the regenerated stub, whose TODO blocks the build until then.
+					let stale = path.with_extension("rs.stale");
+					write_atomic(&stale, existing.as_bytes())?;
+					output.stale_manual_transitions.push(stale);
+				}
+				write_atomic(&path, generated.as_bytes())?;
+			}
+			output.manual_transitions.push(path.clone());
+			Some(hash_transition_file(&path)?)
 		}
 	};
-	let existing = std::fs::read_to_string(&path).ok();
-	let existing_is_automatic = existing.as_deref().is_some_and(|contents| {
-		contents.starts_with(AUTOMATIC_TRANSITION_HEADER)
-			|| contents.starts_with(LEGACY_AUTOMATIC_TRANSITION_HEADER)
-	});
-	if mode == TransitionMode::Manual
-		&& preserve_manual
-		&& existing.is_some()
-		&& !existing_is_automatic
-	{
-		// Keep a developer-owned draft body while only its process contract
-		// evolves: the byte layouts it converts between are unchanged.
-	} else {
-		let parent = path.parent().expect("transition path always has parent");
-		std::fs::create_dir_all(parent).map_err(|source| {
-			MigrationError::CreateDirectory {
-				path: parent.to_path_buf(),
-				source,
-			}
-		})?;
-		if let Some(existing) = existing.as_deref()
-			&& !existing_is_automatic
-			&& existing != generated
-			&& !existing.contains(MANUAL_MIGRATION_TODO)
-		{
-			// A finished hand-written body describes the layouts it was written
-			// for. Keeping it would compile against the new layout and silently
-			// misplace bytes, so it moves aside for the developer to port into
-			// the regenerated stub, whose TODO blocks the build until then.
-			let stale = path.with_extension("rs.stale");
-			write_atomic(&stale, existing.as_bytes())?;
-			output.stale_manual_transitions.push(stale);
-		}
-		write_atomic(&path, generated.as_bytes())?;
-	}
-	if mode == TransitionMode::Manual {
-		output.manual_transitions.push(path.clone());
-	}
 	warn_about_account_growth(
 		identity,
 		rust_name,
@@ -164,24 +166,15 @@ pub(super) fn create_transition(
 		stale_ladder,
 		destination,
 		version_type.bytes(),
+		defined_types,
 		output,
 	);
-	let implementation_sha256 = Some(hash_transition_file(&path)?);
 	Ok(Transition {
 		mode,
 		renames: intent.renames,
 		implementation_sha256,
 	})
 }
-
-/// First line of every automatic transition file.
-const AUTOMATIC_TRANSITION_HEADER: &str =
-	"// @generated by `pina migrations create`; do not edit an automatic transition.";
-
-/// Previous automatic transition header emitted before `make` was renamed to
-/// `create`.
-const LEGACY_AUTOMATIC_TRANSITION_HEADER: &str =
-	"// @generated by `pina migrations make`; do not edit an automatic transition.";
 
 /// Marker left in a manual transition stub until the developer writes its body.
 const MANUAL_MIGRATION_TODO: &str = "TODO(pina-manual-migration)";
@@ -258,6 +251,7 @@ struct WorstLadderGrowth {
 /// worst-case growth the declared capacities imply. `adjacent` pairs the source
 /// of the new transition with its version number; `stale_ladder` lists the
 /// supported stale versions it walks from, oldest first.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn warn_about_account_growth(
 	identity: &ContractIdentity,
 	rust_name: &str,
@@ -265,6 +259,7 @@ pub(super) fn warn_about_account_growth(
 	stale_ladder: &[(u32, &SchemaVersion)],
 	destination: &DataSchema,
 	version_bytes: usize,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
 	output: &mut CreateMigrationsOutput,
 ) {
 	let (adjacent_version, adjacent) = adjacent;
@@ -272,8 +267,8 @@ pub(super) fn warn_about_account_growth(
 		return;
 	}
 	let header = usize::from(identity.discriminator_bytes) + version_bytes;
-	let destination_size = header.saturating_add(payload_size(destination));
-	let adjacent_size = header.saturating_add(payload_size(&adjacent.schema));
+	let destination_size = header.saturating_add(payload_size(destination, defined_types));
+	let adjacent_size = header.saturating_add(payload_size(&adjacent.schema, defined_types));
 	let compact = stale_ladder
 		.iter()
 		.any(|(_, source)| source.schema.layout == LayoutKind::Compact)
@@ -306,6 +301,7 @@ pub(super) fn warn_about_account_growth(
 		adjacent_version,
 		stale_ladder,
 		destination,
+		defined_types,
 	);
 	if worst.peak.saturating_sub(worst.from_size) > MAX_PERMITTED_DATA_INCREASE {
 		// A worst case starting at the adjacent version is the single
@@ -348,8 +344,10 @@ pub(super) fn warn_about_account_growth(
 ///
 /// Validated schemas always expose a size; an unmeasurable one saturates so an
 /// unexpected layout over-warns instead of silently under-warning.
-fn payload_size(schema: &DataSchema) -> usize {
-	schema.maximum_payload_size().unwrap_or(usize::MAX)
+fn payload_size(schema: &DataSchema, defined_types: &BTreeMap<String, DefinedTypeSchema>) -> usize {
+	schema
+		.maximum_payload_size_with_defined(defined_types)
+		.unwrap_or(usize::MAX)
 }
 
 /// Largest allocation reachable from a supported stale version, walking to the
@@ -364,19 +362,20 @@ fn worst_ladder_growth(
 	adjacent_version: u32,
 	stale_ladder: &[(u32, &SchemaVersion)],
 	destination: &DataSchema,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
 ) -> WorstLadderGrowth {
-	let destination_size = header.saturating_add(payload_size(destination));
-	let adjacent_size = header.saturating_add(payload_size(&adjacent.schema));
+	let destination_size = header.saturating_add(payload_size(destination, defined_types));
+	let adjacent_size = header.saturating_add(payload_size(&adjacent.schema, defined_types));
 	let mut worst = WorstLadderGrowth {
 		from_version: adjacent_version,
 		from_size: adjacent_size,
 		peak: adjacent_size.max(destination_size),
 	};
 	for (index, (from_version, source)) in stale_ladder.iter().enumerate() {
-		let from_size = header.saturating_add(payload_size(&source.schema));
+		let from_size = header.saturating_add(payload_size(&source.schema, defined_types));
 		let mut peak = from_size;
-		for (_, later) in &stale_ladder[index + 1..] {
-			peak = peak.max(header.saturating_add(payload_size(&later.schema)));
+		for (_, later) in &stale_ladder[index..] {
+			peak = peak.max(header.saturating_add(payload_size(&later.schema, defined_types)));
 		}
 		peak = peak.max(destination_size);
 		let growth = peak.saturating_sub(from_size);
@@ -435,50 +434,6 @@ pub(super) fn process_transition(
 	}
 }
 
-/// Render an automatic transition from its proof.
-///
-/// The plan already carries payload-relative offsets, so this is a pure
-/// translation into source: header bytes are added, moves are emitted in the
-/// plan's own order, and zero fills come last so they cannot be overwritten by a
-/// later copy.
-pub(super) fn automatic_transition_source(
-	identity: &ContractIdentity,
-	version_type: MigrationVersionType,
-	source_version: u32,
-	destination_version: u32,
-	plan: &MovePlan,
-) -> String {
-	let header = usize::from(identity.discriminator_bytes) + version_type.bytes();
-	let source_size = header + plan.source_size;
-	let destination_size = header + plan.destination_size;
-	let working_size = source_size.max(destination_size);
-	let mut moves = String::new();
-	for (source_offset, destination_offset, size) in plan.ordered_moves() {
-		let source_start = header + source_offset;
-		let source_end = source_start + size;
-		let destination_start = header + destination_offset;
-		let _ = writeln!(
-			moves,
-			"\tdata.copy_within({source_start}..{source_end}, {destination_start});"
-		);
-	}
-	let mut zeroes = String::new();
-	for (destination_offset, size) in &plan.zero_fills {
-		let start = header + destination_offset;
-		let end = start + size;
-		let _ = writeln!(zeroes, "\tdata[{start}..{end}].fill(0);");
-	}
-	format!(
-		"// @generated by `pina migrations create`; do not edit an automatic \
-		 transition.\npub(crate) const FROM_VERSION: u32 = {source_version};\npub(crate) const \
-		 TO_VERSION: u32 = {destination_version};\npub(crate) const SOURCE_SIZE: usize = \
-		 {source_size};\npub(crate) const DESTINATION_SIZE: usize = \
-		 {destination_size};\n\npub(crate) const WORKING_SIZE: usize = \
-		 {working_size};\n\npub(crate) fn migrate(data: &mut [u8]) {{\n\tif data.len() < \
-		 WORKING_SIZE {{\n\t\treturn;\n\t}}\n{moves}{zeroes}}}\n",
-	)
-}
-
 /// One field's byte footprint in a manual-transition offset comment.
 struct OffsetRow {
 	/// Destination name: the name a developer reads in the new schema. A
@@ -501,8 +456,11 @@ struct OffsetRow {
 /// A schema the grammar rejects yields no rows. `DataSchema::try_new` proves the
 /// grammar at construction, so both schemas reaching the generator have a
 /// physical layout.
-fn own_rows(schema: &DataSchema) -> Vec<(String, String, String)> {
-	let Ok(layout) = schema.physical() else {
+fn own_rows(
+	schema: &DataSchema,
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
+) -> Vec<(String, String, String)> {
+	let Ok(layout) = schema.physical_with_defined(defined_types) else {
 		return Vec::new();
 	};
 	// `physical_layout` walks the declared fields in order, so both layouts are
@@ -568,9 +526,10 @@ pub(super) fn layout_comment(
 	source: &DataSchema,
 	destination: &DataSchema,
 	renames: &[pina_abi::RenameMapping],
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
 ) -> String {
-	let stored_rows = own_rows(source);
-	let destination_rows = own_rows(destination);
+	let stored_rows = own_rows(source, defined_types);
+	let destination_rows = own_rows(destination, defined_types);
 	// A renamed field's bytes live under the stored name, so pairing resolves
 	// through the recorded rename: one row shows both ranges under the new
 	// name the developer reads in the destination schema.
@@ -680,6 +639,7 @@ pub(super) fn layout_comment(
 	comment
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn manual_transition_source(
 	identity: &ContractIdentity,
 	version_type: MigrationVersionType,
@@ -688,13 +648,19 @@ pub(super) fn manual_transition_source(
 	destination_version: u32,
 	destination: &DataSchema,
 	renames: &[pina_abi::RenameMapping],
+	defined_types: &BTreeMap<String, DefinedTypeSchema>,
 ) -> Result<String, MigrationError> {
 	let header = usize::from(identity.discriminator_bytes) + version_type.bytes();
-	let source_size = source.schema.fixed_payload_size().map(|size| header + size);
-	let destination_size = destination.fixed_payload_size().map(|size| header + size);
+	let source_size = source
+		.schema
+		.fixed_payload_size_with_defined(defined_types)
+		.map(|size| header + size);
+	let destination_size = destination
+		.fixed_payload_size_with_defined(defined_types)
+		.map(|size| header + size);
 	let source_max_size = source
 		.schema
-		.maximum_payload_size()
+		.maximum_payload_size_with_defined(defined_types)
 		.and_then(|size| header.checked_add(size));
 	let source_description =
 		source_size.map_or_else(|| "variable".to_owned(), |size| size.to_string());
@@ -800,7 +766,7 @@ pub(super) fn manual_transition_source(
 			)
 		}
 	};
-	let offsets = layout_comment(&source.schema, destination, renames);
+	let offsets = layout_comment(&source.schema, destination, renames, defined_types);
 	Ok(format!(
 		"// Manual adjacent ABI migration generated by `pina migrations create`.\n// Source \
 		 version: {source_version} ({source_description} bytes)\n// Destination version: \
@@ -864,6 +830,11 @@ pub(super) fn verify_transition_files(
 				"contract `{key}` version {number} has no transition"
 			))
 		})?;
+		// Automatic transitions are synthesized inline by `pina_macros` from
+		// the manifest schemas and renames, so they have no `.rs` file on disk.
+		if transition.mode == TransitionMode::Automatic {
+			continue;
+		}
 		let path = transition_path_in_dir(program_dir, &history.identity, number - 1, number);
 		if !path.is_file() {
 			return Err(MigrationError::MissingTransition { path });
@@ -874,9 +845,7 @@ pub(super) fn verify_transition_files(
 				source,
 			}
 		})?;
-		if transition.mode == TransitionMode::Manual
-			&& contents.contains("TODO(pina-manual-migration)")
-		{
+		if contents.contains(MANUAL_MIGRATION_TODO) {
 			return Err(MigrationError::ManualTransitionIncomplete { path });
 		}
 		let current_hash = hash_transition_contents(&contents);
@@ -912,6 +881,9 @@ pub(super) fn refresh_draft_transition_hash(
 	let Some(transition) = latest.transition.as_mut() else {
 		return Ok(());
 	};
+	if transition.mode == TransitionMode::Automatic {
+		return Ok(());
+	}
 	let path = transition_path(
 		project,
 		&history.identity,
@@ -933,4 +905,28 @@ pub(super) fn refresh_draft_transition_hash(
 		.updated_drafts
 		.push(format!("{key}@{latest_version}"));
 	Ok(())
+}
+
+fn remove_obsolete_transition_file(path: &Path) -> Result<(), MigrationError> {
+	std::fs::remove_file(path).map_err(|source| {
+		MigrationError::Write {
+			path: path.to_path_buf(),
+			source,
+		}
+	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn remove_obsolete_transition_file_reports_write_error_when_missing() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let missing = dir.path().join("does_not_exist.rs");
+		assert!(matches!(
+			remove_obsolete_transition_file(&missing),
+			Err(MigrationError::Write { .. })
+		));
+	}
 }

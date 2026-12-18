@@ -38,7 +38,6 @@ counter_program/
 │       │   └── lib.rs
 │       └── Cargo.toml
 ├── .gitignore
-├── build.rs
 ├── Cargo.toml
 ├── pina.toml
 ├── README.md
@@ -52,7 +51,7 @@ The scaffold includes:
 - an `Accounts` struct with signer validation;
 - a `cargo build-program` alias for the Agave `cargo build-sbf` driver;
 - a pinned nightly Rust toolchain with the `rust-src` and `clippy` components, matching the nightly Pina publishes prebuilt lint drivers for;
-- the `build.rs` rerun directive, but no migration manifest yet, because the history binds to the program address and the migration policy lives only in that manifest;
+- no `build.rs` and no migration manifest yet — once `pina migrations create` writes `migrations/manifest.json`, Pina's macros track it directly via `include_bytes!` without any build script;
 - no source-installed lint tooling; `pina lint` resolves a prebuilt `pina_lint_driver` for the project's active toolchain, and `pina lint --build-driver` compiles one when no prebuilt driver matches;
 - host-side discriminator and program-ID smoke tests;
 - a `pina` dependency with the `account-resize`, `logs`, and `derive` features (no Mollusk; add it when you need VM-level unit tests);

@@ -22,6 +22,16 @@ pub struct EventStruct {
 /// An event is migration-aware when its declaration carries the `migrations`
 /// token or `auto` covers events. `migrations = false` always wins.
 pub fn extract_migratable_events(file: &File, auto: bool) -> Result<Vec<EventStruct>, IdlError> {
+	extract_migratable_events_with_defined(file, auto, &std::collections::BTreeMap::new())
+}
+
+/// Extract migration-aware events, validating named `PinaPod` enum fields
+/// against `defined_types`.
+pub fn extract_migratable_events_with_defined(
+	file: &File,
+	auto: bool,
+	defined_types: &std::collections::BTreeMap<String, pina_abi::DefinedTypeSchema>,
+) -> Result<Vec<EventStruct>, IdlError> {
 	let mut events = Vec::new();
 	for item in &file.items {
 		let Item::Struct(item_struct) = item else {
@@ -39,8 +49,12 @@ pub fn extract_migratable_events(file: &File, auto: bool) -> Result<Vec<EventStr
 		let (discriminator_enum, variant) =
 			extract_discriminator_and_variant(&item_struct.attrs, "event", &item_struct.ident)?
 				.expect("an event attribute with `migrations` always supplies the parsed event");
-		let schema = pina_abi::data_schema(item_struct, pina_abi::LayoutKind::Fixed)
-			.map_err(IdlError::Other)?;
+		let schema = pina_abi::data_schema_with_defined(
+			item_struct,
+			pina_abi::LayoutKind::Fixed,
+			defined_types,
+		)
+		.map_err(IdlError::Other)?;
 		events.push(EventStruct {
 			name: item_struct.ident.to_string(),
 			discriminator_enum,

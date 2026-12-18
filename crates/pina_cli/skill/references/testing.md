@@ -28,7 +28,7 @@ For any project created with `pina init`:
 ```sh
 pina lint                         # 27 compiler security lints
 pina locks --deny-hotspots        # fail on unallowed write-lock hotspots
-pina migrations check             # verify ABI manifest, transitions, tests/abi_layout.rs
+pina migrations check             # verify ABI manifest, transitions, and frozen pins
 pina test --unit                  # fast native Rust / Mollusk tests (no SBF build)
 pina test                         # builds SBPF v3 .so and runs isolated tests/surfpool
 pina test --compatibility         # runs Surfpool suite against historical ABI fixtures

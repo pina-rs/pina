@@ -266,7 +266,8 @@ fn meta_is_cfg_test(meta: &syn::Meta) -> bool {
 
 /// Derive a Rust module prefix (`""`, `"limits::"`, `"nested::limits::"`) from
 /// a source file path relative to a `src/` root.
-fn file_module_prefix(root: &Path, path: &Path) -> String {
+#[must_use]
+pub fn file_module_prefix(root: &Path, path: &Path) -> String {
 	let Ok(relative) = path.strip_prefix(root) else {
 		return String::new();
 	};
@@ -286,6 +287,35 @@ fn file_module_prefix(root: &Path, path: &Path) -> String {
 	} else {
 		format!("{}::", segments.join("::"))
 	}
+}
+
+/// Normalize a `use` target path relative to `module` (`""` at crate root or
+/// `"a::b::"` inside a submodule) into a crate-root-relative lookup path.
+fn canonicalize_use_target(raw_target: &str, module: &str) -> Option<String> {
+	let target = raw_target.trim_start_matches("::");
+	if matches!(target, "" | "crate" | "self" | "super") {
+		return None;
+	}
+	if let Some(rest) = target.strip_prefix("crate::") {
+		return Some(rest.to_owned());
+	}
+	if let Some(rest) = target.strip_prefix("self::") {
+		return Some(format!("{module}{rest}"));
+	}
+	if target.starts_with("super::") {
+		let mut scope: Vec<&str> = module.split("::").filter(|seg| !seg.is_empty()).collect();
+		let mut rest = target;
+		while let Some(next) = rest.strip_prefix("super::") {
+			scope.pop()?;
+			rest = next;
+		}
+		return Some(if scope.is_empty() {
+			rest.to_owned()
+		} else {
+			format!("{}::{rest}", scope.join("::"))
+		});
+	}
+	Some(target.to_owned())
 }
 
 /// Integer constants available to one schema expansion.
@@ -314,6 +344,9 @@ pub struct SchemaConsts {
 	/// Map from bare identifier to its unique qualified path, or `None` once
 	/// two declarations share that bare identifier.
 	bare_targets: BTreeMap<String, Option<String>>,
+	/// Module-scoped `use` import aliases (`"{module}{alias}" -> Some("canonical::target")`,
+	/// or `None` when two imports bind the same local name in the same module).
+	use_aliases: BTreeMap<String, Option<String>>,
 }
 
 impl std::fmt::Debug for SchemaConsts {
@@ -324,6 +357,7 @@ impl std::fmt::Debug for SchemaConsts {
 			.field("declared_qualified", &self.declared_qualified)
 			.field("ambiguous_qualified", &self.ambiguous_qualified)
 			.field("bare_targets", &self.bare_targets)
+			.field("use_aliases", &self.use_aliases)
 			.finish_non_exhaustive()
 	}
 }
@@ -449,6 +483,9 @@ impl SchemaConsts {
 		for (ident, target) in other.bare_targets {
 			self.bare_targets.entry(ident).or_insert(target);
 		}
+		for (alias, target) in other.use_aliases {
+			self.use_aliases.entry(alias).or_insert(target);
+		}
 		for (module, name, expression) in other.expressions {
 			if !self.resolved.contains_key(&name)
 				&& !self
@@ -478,13 +515,27 @@ impl SchemaConsts {
 	/// value outside the `usize` range a capacity must fit.
 	#[must_use]
 	pub fn resolve(&self, expression: &syn::Expr) -> Option<usize> {
-		usize::try_from(self.evaluate(expression, 0)?).ok()
+		self.resolve_in_module(expression, "")
+	}
+
+	/// Resolve one capacity expression evaluated inside `module` (e.g. `"a::b::"`).
+	#[must_use]
+	pub fn resolve_in_module(&self, expression: &syn::Expr, module: &str) -> Option<usize> {
+		let lowered = lower_expr(expression, 0)?;
+		usize::try_from(self.evaluate_const_in(&lowered, module)?).ok()
 	}
 
 	/// Resolve a capacity written as a bare path, such as `MAX_MEMBERS`.
 	#[must_use]
 	pub fn resolve_path(&self, path: &syn::Path) -> Option<usize> {
-		self.lookup(path)
+		self.resolve_path_in_module(path, "")
+	}
+
+	/// Resolve a capacity path evaluated inside `module`.
+	#[must_use]
+	pub fn resolve_path_in_module(&self, path: &syn::Path, module: &str) -> Option<usize> {
+		let key = const_path_key(path)?;
+		self.resolve_scoped_key(&key, module)
 			.and_then(|value| usize::try_from(value).ok())
 	}
 
@@ -504,10 +555,19 @@ impl SchemaConsts {
 	/// come out identical for a `const` and its value. An expression this table
 	/// cannot evaluate is left alone for the schema grammar to reject by name.
 	pub fn normalize_item(&self, item: &mut syn::ItemStruct) -> proc_macro2::TokenStream {
+		self.normalize_item_in_module(item, "")
+	}
+
+	/// Rewrite every resolvable capacity in `item` evaluated inside `module`.
+	pub fn normalize_item_in_module(
+		&self,
+		item: &mut syn::ItemStruct,
+		module: &str,
+	) -> proc_macro2::TokenStream {
 		let mut proofs = proc_macro2::TokenStream::new();
 
 		for field in &mut item.fields {
-			proofs.extend(self.normalize_type(&mut field.ty));
+			proofs.extend(self.normalize_type_in_module(&mut field.ty, module));
 		}
 
 		proofs
@@ -520,22 +580,28 @@ impl SchemaConsts {
 	/// without threading the table through each extractor. The CLI has no
 	/// generated code to keep constants alive in, so the proofs are discarded.
 	pub fn normalize_file(&self, file: &mut syn::File) {
+		self.normalize_file_in_module(file, "");
+	}
+
+	/// Rewrite every resolvable capacity in a parsed file belonging to `module`.
+	pub fn normalize_file_in_module(&self, file: &mut syn::File, module: &str) {
 		for item in &mut file.items {
-			self.normalize_items_in_place(item);
+			self.normalize_items_in_place(item, module);
 		}
 	}
 
-	fn normalize_items_in_place(&self, item: &mut syn::Item) {
+	fn normalize_items_in_place(&self, item: &mut syn::Item, module: &str) {
 		match item {
 			syn::Item::Struct(item_struct) => {
-				self.normalize_item(item_struct);
+				self.normalize_item_in_module(item_struct, module);
 			}
 			syn::Item::Mod(item_mod) => {
 				let Some((_, items)) = &mut item_mod.content else {
 					return;
 				};
+				let nested_module = format!("{module}{}::", item_mod.ident);
 				for nested in items {
-					self.normalize_items_in_place(nested);
+					self.normalize_items_in_place(nested, &nested_module);
 				}
 			}
 			_ => {}
@@ -549,19 +615,23 @@ impl SchemaConsts {
 	/// bare identifier naming a type is never mistaken for a capacity: `Vec<T,
 	/// N>` resolves `N` and leaves `T`, and `PodVec<T, N, PFX>` leaves the
 	/// prefix width, which the grammar requires to be a literal.
-	fn normalize_type(&self, ty: &mut syn::Type) -> proc_macro2::TokenStream {
+	fn normalize_type_in_module(
+		&self,
+		ty: &mut syn::Type,
+		module: &str,
+	) -> proc_macro2::TokenStream {
 		let mut proofs = proc_macro2::TokenStream::new();
 
 		match ty {
 			syn::Type::Array(array) => {
-				proofs.extend(self.normalize_length(&mut array.len));
-				proofs.extend(self.normalize_type(&mut array.elem));
+				proofs.extend(self.normalize_length_in_module(&mut array.len, module));
+				proofs.extend(self.normalize_type_in_module(&mut array.elem, module));
 			}
 			syn::Type::Paren(paren) => {
-				proofs.extend(self.normalize_type(&mut paren.elem));
+				proofs.extend(self.normalize_type_in_module(&mut paren.elem, module));
 			}
 			syn::Type::Group(group) => {
-				proofs.extend(self.normalize_type(&mut group.elem));
+				proofs.extend(self.normalize_type_in_module(&mut group.elem, module));
 			}
 			syn::Type::Path(path) => {
 				for segment in &mut path.path.segments {
@@ -574,11 +644,11 @@ impl SchemaConsts {
 						"String" | "PodString" => 0,
 						"Vec" | "PodVec" => 1,
 						_ => {
-							// `Option<T>` wraps another schema type; an unknown
+							// `Option<T>` / `PodOption<T>` wraps another schema type; an unknown
 							// name belongs to the grammar's rejection path.
 							for argument in &mut arguments.args {
 								if let syn::GenericArgument::Type(inner) = argument {
-									proofs.extend(self.normalize_type(inner));
+									proofs.extend(self.normalize_type_in_module(inner, module));
 								}
 							}
 							continue;
@@ -594,18 +664,20 @@ impl SchemaConsts {
 							// constant. Rewrite it to a literal in the capacity
 							// position so the grammar sees the value.
 							syn::GenericArgument::Type(inner) if is_capacity => {
-								if let Some((path, value)) = self.resolve_type_name(inner) {
-									proofs.extend(self.reference_assertion(path));
+								if let Some((path, value)) =
+									self.resolve_type_name_in_module(inner, module)
+								{
+									proofs.extend(self.reference_assertion_in_module(path, module));
 									*argument = syn::GenericArgument::Const(numeric_literal(value));
 								} else {
-									proofs.extend(self.normalize_type(inner));
+									proofs.extend(self.normalize_type_in_module(inner, module));
 								}
 							}
 							syn::GenericArgument::Const(expression) if is_capacity => {
-								proofs.extend(self.normalize_length(expression));
+								proofs.extend(self.normalize_length_in_module(expression, module));
 							}
 							syn::GenericArgument::Type(inner) => {
-								proofs.extend(self.normalize_type(inner));
+								proofs.extend(self.normalize_type_in_module(inner, module));
 							}
 							_ => {}
 						}
@@ -623,14 +695,18 @@ impl SchemaConsts {
 	/// Returns the proof that keeps the constant alive when the expression named
 	/// one. A braced capacity (`Vec<u8, {N}>`) parses as a block holding the
 	/// name, so both spellings are unwrapped.
-	fn normalize_length(&self, length: &mut syn::Expr) -> proc_macro2::TokenStream {
-		let Some(value) = self.resolve(length) else {
+	fn normalize_length_in_module(
+		&self,
+		length: &mut syn::Expr,
+		module: &str,
+	) -> proc_macro2::TokenStream {
+		let Some(value) = self.resolve_in_module(length, module) else {
 			return proc_macro2::TokenStream::new();
 		};
 
 		let mut proof = proc_macro2::TokenStream::new();
 		for path in constant_paths(length) {
-			proof.extend(self.reference_assertion(path));
+			proof.extend(self.reference_assertion_in_module(path, module));
 		}
 
 		*length = numeric_literal(value);
@@ -641,7 +717,11 @@ impl SchemaConsts {
 	///
 	/// The path is returned alongside the value so the caller can emit the
 	/// reference proof without walking the type a second time.
-	fn resolve_type_name<'a>(&self, ty: &'a syn::Type) -> Option<(&'a syn::Path, usize)> {
+	fn resolve_type_name_in_module<'a>(
+		&self,
+		ty: &'a syn::Type,
+		module: &str,
+	) -> Option<(&'a syn::Path, usize)> {
 		let syn::Type::Path(path) = ty else {
 			return None;
 		};
@@ -649,13 +729,17 @@ impl SchemaConsts {
 			return None;
 		}
 
-		self.resolve_path(&path.path)
+		self.resolve_path_in_module(&path.path, module)
 			.map(|value| (&path.path, value))
 	}
 
 	/// Emit an assertion that reads a constant and pins its resolved value.
-	fn reference_assertion(&self, path: &syn::Path) -> proc_macro2::TokenStream {
-		let Some(value) = self.resolve_path(path) else {
+	fn reference_assertion_in_module(
+		&self,
+		path: &syn::Path,
+		module: &str,
+	) -> proc_macro2::TokenStream {
+		let Some(value) = self.resolve_path_in_module(path, module) else {
 			return proc_macro2::TokenStream::new();
 		};
 		let literal = syn::LitInt::new(&value.to_string(), proc_macro2::Span::call_site());
@@ -665,29 +749,21 @@ impl SchemaConsts {
 		}
 	}
 
-	/// Look up the value a constant path names.
-	///
-	/// The lookup is scope-aware: a declaration is recorded under its
-	/// module-qualified path, and a name declared at more than one path is
-	/// treated as unknown. Selecting one by file order would size a schema with
-	/// the wrong number and change its ABI document, so an ambiguous name fails
-	/// the build instead.
-	///
-	/// A path whose leading segments are types (`Bounds::MAX_MEMBERS`) names an
-	/// associated constant, which expansion cannot evaluate. It is rejected
-	/// rather than matched against an unrelated free constant of the same name.
-	fn lookup(&self, path: &syn::Path) -> Option<i128> {
-		let key = const_path_key(path)?;
-		self.resolve_scoped_key(&key, "")
+	fn resolve_scoped_key(&self, key: &str, module: &str) -> Option<i128> {
+		self.resolve_scoped_key_at_depth(key, module, MAX_CONST_REFERENCE_DEPTH)
 	}
 
-	fn resolve_scoped_key(&self, key: &str, module: &str) -> Option<i128> {
+	fn resolve_scoped_key_at_depth(
+		&self,
+		key: &str,
+		module: &str,
+		remaining_depth: usize,
+	) -> Option<i128> {
 		if let Some(rest) = key.strip_prefix("crate::") {
-			return self.lookup_key(rest);
+			return self.lookup_key_following_aliases(rest, "", remaining_depth);
 		}
 		if let Some(rest) = key.strip_prefix("self::") {
-			let target = format!("{module}{rest}");
-			return self.lookup_key(&target);
+			return self.lookup_key_following_aliases(rest, module, remaining_depth);
 		}
 		if key.starts_with("super::") {
 			let mut scope: Vec<&str> = module.split("::").filter(|seg| !seg.is_empty()).collect();
@@ -696,20 +772,54 @@ impl SchemaConsts {
 				scope.pop()?;
 				rest = next;
 			}
-			let target = if scope.is_empty() {
-				rest.to_owned()
+			let target_module = if scope.is_empty() {
+				String::new()
 			} else {
-				format!("{}::{rest}", scope.join("::"))
+				format!("{}::", scope.join("::"))
 			};
-			return self.lookup_key(&target);
+			return self.lookup_key_following_aliases(rest, &target_module, remaining_depth);
 		}
+		self.lookup_key_following_aliases(key, module, remaining_depth)
+	}
+
+	fn lookup_key_following_aliases(
+		&self,
+		key: &str,
+		module: &str,
+		remaining_depth: usize,
+	) -> Option<i128> {
+		// 1. Direct declaration inside `module`.
 		if !module.is_empty() {
 			let local = format!("{module}{key}");
 			if self.declared_qualified.contains(&local) {
 				return self.lookup_key(&local);
 			}
 		}
+		// 2. Module-scoped `use` alias matching either the full key
+		//    (`use a::MAX as CAP;` or a re-export `mod a { pub use crate::b::MAX; }`)
+		//    or its leading module segment (`use a::limits as lim; lim::MAX`).
+		let full_alias_key = format!("{module}{key}");
+		if let Some(target) = self.use_aliases.get(&full_alias_key) {
+			let target = target.as_deref()?;
+			return self.follow_alias(target, remaining_depth);
+		}
+		for (idx, _) in key.match_indices("::") {
+			let prefix = &key[..idx];
+			let tail = &key[idx + 2..];
+			let prefix_alias_key = format!("{module}{prefix}");
+			if let Some(target) = self.use_aliases.get(&prefix_alias_key) {
+				let target = target.as_deref()?;
+				let rewritten = format!("{target}::{tail}");
+				return self.follow_alias(&rewritten, remaining_depth);
+			}
+		}
+		// 3. Fallback to crate-level qualified or unique bare lookup.
 		self.lookup_key(key)
+	}
+
+	fn follow_alias(&self, target: &str, remaining_depth: usize) -> Option<i128> {
+		let next_depth = remaining_depth.checked_sub(1)?;
+		self.resolve_scoped_key_at_depth(target, "", next_depth)
 	}
 
 	fn lookup_key(&self, key: &str) -> Option<i128> {
@@ -741,6 +851,77 @@ impl SchemaConsts {
 			*slot = expression;
 		} else {
 			self.expressions.push((module, name, expression));
+		}
+	}
+
+	fn record_use_alias(&mut self, module: &str, local: &str, raw_target: &str) {
+		let Some(resolved_target) = canonicalize_use_target(raw_target, module) else {
+			return;
+		};
+		let alias_key = format!("{module}{local}");
+		match self.use_aliases.entry(alias_key) {
+			std::collections::btree_map::Entry::Vacant(slot) => {
+				slot.insert(Some(resolved_target));
+			}
+			std::collections::btree_map::Entry::Occupied(mut slot) => {
+				if slot.get().as_deref() != Some(resolved_target.as_str()) {
+					slot.insert(None);
+				}
+			}
+		}
+	}
+
+	fn collect_use_tree(&mut self, tree: &syn::UseTree, module: &str, prefix: &str) {
+		match tree {
+			syn::UseTree::Path(path) => {
+				let seg = path.ident.to_string();
+				let next = if prefix.is_empty() {
+					seg
+				} else {
+					format!("{prefix}::{seg}")
+				};
+				self.collect_use_tree(&path.tree, module, &next);
+			}
+			syn::UseTree::Name(name) => {
+				let ident = name.ident.to_string();
+				if ident == "self" {
+					if let Some(last) = prefix.rsplit("::").next()
+						&& !last.is_empty()
+					{
+						self.record_use_alias(module, last, prefix);
+					}
+					return;
+				}
+				let target = if prefix.is_empty() {
+					ident.clone()
+				} else {
+					format!("{prefix}::{ident}")
+				};
+				self.record_use_alias(module, &ident, &target);
+			}
+			syn::UseTree::Rename(rename) => {
+				let alias = rename.rename.to_string();
+				if alias == "_" {
+					return;
+				}
+				let ident = rename.ident.to_string();
+				let target = if ident == "self" {
+					prefix.to_owned()
+				} else if prefix.is_empty() {
+					ident
+				} else {
+					format!("{prefix}::{ident}")
+				};
+				if !target.is_empty() {
+					self.record_use_alias(module, &alias, &target);
+				}
+			}
+			syn::UseTree::Group(group) => {
+				for nested in &group.items {
+					self.collect_use_tree(nested, module, prefix);
+				}
+			}
+			syn::UseTree::Glob(_) => {}
 		}
 	}
 
@@ -793,6 +974,12 @@ impl SchemaConsts {
 						}
 					}
 				}
+				syn::Item::Use(item_use) => {
+					if is_cfg_test(&item_use.attrs) {
+						continue;
+					}
+					self.collect_use_tree(&item_use.tree, module, "");
+				}
 				syn::Item::Mod(item_mod) => {
 					if is_cfg_test(&item_mod.attrs) {
 						continue;
@@ -841,11 +1028,6 @@ impl SchemaConsts {
 
 		// A name that never resolved must not masquerade as a value.
 		self.resolved.retain(|_, value| *value != UNRESOLVED);
-	}
-
-	fn evaluate(&self, expression: &syn::Expr, depth: usize) -> Option<i128> {
-		let lowered = lower_expr(expression, depth)?;
-		self.evaluate_const_in(&lowered, "")
 	}
 
 	fn evaluate_const_in(&self, expression: &ConstExpr, module: &str) -> Option<i128> {
@@ -1005,7 +1187,6 @@ mod tests {
 
 	#[test]
 	fn collection_stops_at_the_depth_limit() {
-		let table = SchemaConsts::empty();
 		let expression: syn::Expr = syn::parse_quote!(WIDTH);
 		let mut paths = Vec::new();
 		collect_paths(&expression, MAX_CONST_REFERENCE_DEPTH + 1, &mut paths);
@@ -1051,10 +1232,7 @@ mod tests {
 		// A negative value is not a valid capacity, so `resolve_path` reports
 		// none; the evaluator itself sees the signed reinterpretation.
 		assert!(table.resolve_path(&syn::parse_quote!(SMALL)).is_none());
-		assert_eq!(
-			table.lookup(&syn::parse_quote!(SMALL)),
-			Some(i128::from(-1i8))
-		);
+		assert_eq!(table.lookup_key("SMALL"), Some(i128::from(-1i8)));
 	}
 
 	#[test]
@@ -1439,18 +1617,22 @@ mod tests {
 	fn resolution_stops_at_the_reference_depth_limit() {
 		let table = table("const A: usize = 4;");
 		let expression: syn::Expr = syn::parse_quote!(A);
-		assert_eq!(
-			table.evaluate(&expression, MAX_CONST_REFERENCE_DEPTH + 1),
-			None
-		);
-		// Just inside the limit still resolves.
-		assert_eq!(
-			table.evaluate(&expression, MAX_CONST_REFERENCE_DEPTH),
-			Some(4)
-		);
+		assert!(lower_expr(&expression, MAX_CONST_REFERENCE_DEPTH + 1).is_none());
+		// Just inside the limit still parses and evaluates.
+		let parsed =
+			lower_expr(&expression, MAX_CONST_REFERENCE_DEPTH).expect("at depth limit parses");
+		assert_eq!(table.evaluate_const_in(&parsed, ""), Some(4));
 		// One nested layer at the limit crosses the depth bound.
 		let nested: syn::Expr = syn::parse_quote!((A));
-		assert_eq!(table.evaluate(&nested, MAX_CONST_REFERENCE_DEPTH), None);
+		assert!(lower_expr(&nested, MAX_CONST_REFERENCE_DEPTH).is_none());
+		let aliased = self::table("mod m { pub const A: usize = 4; } use m::A as ALIAS;");
+		assert_eq!(aliased.resolve_scoped_key_at_depth("ALIAS", "", 0), None);
+		assert_eq!(aliased.resolve_scoped_key_at_depth("ALIAS", "", 1), Some(4));
+		assert_eq!(aliased.lookup_key_following_aliases("ALIAS", "", 0), None);
+		assert_eq!(
+			aliased.lookup_key_following_aliases("ALIAS", "", 1),
+			Some(4)
+		);
 	}
 
 	#[test]
@@ -1548,7 +1730,7 @@ mod tests {
 		let table = table("const WIDTH: usize = 4;");
 		let mut ty: syn::Type = syn::parse_quote!(([u8; WIDTH]));
 
-		table.normalize_type(&mut ty);
+		table.normalize_type_in_module(&mut ty, "");
 
 		let printed = quote::ToTokens::to_token_stream(&ty).to_string();
 		assert!(
@@ -1569,7 +1751,7 @@ mod tests {
 
 		// A grouped type has no capacity, so normalization is a no-op that must
 		// not panic and must preserve the group.
-		table.normalize_type(&mut ty);
+		table.normalize_type_in_module(&mut ty, "");
 
 		assert!(matches!(ty, syn::Type::Group(_)));
 	}
@@ -2154,7 +2336,7 @@ mod tests {
 	fn reference_assertion_is_empty_for_a_name_the_table_does_not_know() {
 		let table = SchemaConsts::empty();
 		let path: syn::Path = syn::parse_quote!(UNKNOWN);
-		assert!(table.reference_assertion(&path).is_empty());
+		assert!(table.reference_assertion_in_module(&path, "").is_empty());
 	}
 
 	#[test]
@@ -2408,5 +2590,179 @@ mod tests {
 		assert_eq!(multi.resolve_path(&syn::parse_quote!(alpha::MAX)), Some(4));
 		assert_eq!(multi.resolve_path(&syn::parse_quote!(beta::MAX)), Some(9));
 		assert_eq!(multi.resolve_path(&syn::parse_quote!(MAX)), None);
+	}
+
+	#[test]
+	fn file_module_prefix_maps_standard_rust_module_layouts() {
+		let root = Path::new("/repo/src");
+		assert_eq!(file_module_prefix(root, Path::new("/repo/src/lib.rs")), "");
+		assert_eq!(file_module_prefix(root, Path::new("/repo/src/main.rs")), "");
+		assert_eq!(
+			file_module_prefix(root, Path::new("/repo/src/limits.rs")),
+			"limits::"
+		);
+		assert_eq!(
+			file_module_prefix(root, Path::new("/repo/src/limits/mod.rs")),
+			"limits::"
+		);
+		assert_eq!(
+			file_module_prefix(root, Path::new("/repo/src/a/b/state.rs")),
+			"a::b::state::"
+		);
+		assert_eq!(
+			file_module_prefix(root, Path::new("/repo/src/a/b/mod.rs")),
+			"a::b::"
+		);
+		// Outside root returns empty prefix.
+		assert_eq!(file_module_prefix(root, Path::new("/other/foo.rs")), "");
+	}
+
+	#[test]
+	fn use_aliases_and_chained_reexports_resolve_in_scoped_modules() {
+		let source = r#"
+			mod limits {
+				pub const MAX: usize = 16;
+				pub const OTHER: usize = 32;
+			}
+			mod reexport {
+				pub use crate::limits::{MAX as LIMIT_MAX, OTHER};
+				pub use super::limits as lim;
+			}
+			mod consumer {
+				use crate::reexport::LIMIT_MAX as CAP;
+				use crate::reexport::lim;
+				use self::local::INNER;
+				mod local {
+					pub const INNER: usize = 7;
+				}
+				pub const FROM_CHAIN: usize = CAP + 1;
+				pub const FROM_PREFIX: usize = lim::OTHER;
+				pub const FROM_SELF_USE: usize = INNER;
+			}
+			mod conflict {
+				use crate::limits::MAX as DUP;
+				use crate::limits::OTHER as DUP;
+				use crate::limits::MAX as SAME;
+				use crate::limits::MAX as SAME;
+				pub const BAD: usize = DUP;
+				pub const OK_SAME: usize = SAME;
+			}
+			mod self_imports {
+				use self;
+				use self as empty_self;
+				use crate;
+				use limits;
+				use limits as top_lim;
+				use crate::limits::*;
+				use crate::limits::{self, self as lim_alias, MAX as _};
+				#[cfg(test)]
+				use crate::limits::OTHER as TEST_ONLY;
+				pub const LOCAL: usize = 5;
+				mod nested {
+					use super::LOCAL;
+					pub const NESTED_VAL: usize = LOCAL;
+				}
+				pub const VIA_SELF: usize = limits::MAX + lim_alias::OTHER + nested::NESTED_VAL;
+			}
+			mod cycle {
+				use crate::cycle::B as A;
+				use crate::cycle::A as B;
+				pub const LOOPED: usize = A;
+			}
+		"#;
+		let table = table(source);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(consumer::FROM_CHAIN)),
+			Some(17)
+		);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(consumer::FROM_PREFIX)),
+			Some(32)
+		);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(consumer::FROM_SELF_USE)),
+			Some(7)
+		);
+		assert_eq!(table.resolve_path(&syn::parse_quote!(conflict::BAD)), None);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(conflict::OK_SAME)),
+			Some(16)
+		);
+		assert_eq!(
+			table.resolve_path(&syn::parse_quote!(self_imports::VIA_SELF)),
+			Some(53)
+		);
+		assert_eq!(table.resolve_path(&syn::parse_quote!(cycle::LOOPED)), None);
+		assert_eq!(canonicalize_use_target("", ""), None);
+
+		let mut extended = SchemaConsts::default();
+		extended.extend(table);
+		assert_eq!(
+			extended.resolve_path(&syn::parse_quote!(consumer::FROM_CHAIN)),
+			Some(17)
+		);
+
+		// File-level normalization resolves `super::` and module-scoped `use` aliases.
+		let mut subfile: syn::File = syn::parse_quote! {
+			use super::limits::MAX as SUB_CAP;
+			pub struct Account {
+				pub items: [u8; SUB_CAP],
+				pub extra: [u8; super::limits::OTHER],
+			}
+		};
+		let lib = syn::parse_str::<syn::File>(
+			"mod limits { pub const MAX: usize = 8; pub const OTHER: usize = 12; }",
+		)
+		.expect("lib");
+		let multi = SchemaConsts::from_module_files(&[("", &lib), ("state::", &subfile)]);
+		multi.normalize_file_in_module(&mut subfile, "state::");
+		let printed = quote::ToTokens::to_token_stream(&subfile).to_string();
+		assert!(printed.contains("[u8 ; 8]"), "got: {printed}");
+		assert!(printed.contains("[u8 ; 12]"), "got: {printed}");
+
+		// Nested `super::` in a two-level module preserves parent segment `"a::X"`.
+		assert_eq!(
+			canonicalize_use_target("super::X", "a::b::"),
+			Some("a::X".to_owned())
+		);
+
+		// `use path::{self}` binds the module segment as an alias so `limits::MAX` resolves.
+		let self_group = self::table(
+			r#"
+			mod inner {
+				pub mod limits {
+					pub const MAX: usize = 19;
+				}
+			}
+			mod caller {
+				use crate::inner::limits::{self};
+				pub const VAL: usize = limits::MAX;
+			}
+			"#,
+		);
+		assert_eq!(
+			self_group.resolve_path(&syn::parse_quote!(caller::VAL)),
+			Some(19)
+		);
+
+		// `is_capacity` guards keep non-capacity generic arguments untouched even when a
+		// const shares the element type's name or a const expression sits in a non-capacity slot.
+		let cap_table = self::table("const CAP: usize = 8;");
+		let mut elem_ty: syn::Type = syn::parse_quote!(PodVec<CAP, 4>);
+		cap_table.normalize_type_in_module(&mut elem_ty, "");
+		assert_eq!(
+			quote::ToTokens::to_token_stream(&elem_ty)
+				.to_string()
+				.replace(' ', ""),
+			"PodVec<CAP,4>"
+		);
+		let mut trailing_const_ty: syn::Type = syn::parse_quote!(PodString<4, { 1 + 1 }>);
+		cap_table.normalize_type_in_module(&mut trailing_const_ty, "");
+		assert_eq!(
+			quote::ToTokens::to_token_stream(&trailing_const_ty)
+				.to_string()
+				.replace(' ', ""),
+			"PodString<4,{1+1}>"
+		);
 	}
 }

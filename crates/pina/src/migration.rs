@@ -561,6 +561,7 @@ impl<P> AccountMigrationPlan<P> {
 	/// `working_size` must be at least the final `target_size`. The executor grows
 	/// to this size before applying the infallible rewrite and shrinks to the
 	/// target only after the rewrite completes.
+	#[inline]
 	pub fn try_with_working_size(
 		from_version: u32,
 		to_version: u32,
@@ -641,6 +642,20 @@ pub trait MigratableAccount: HasMigrationVersion {
 	/// Validate the selected historical representation and build a detached plan
 	/// for its immediate successor.
 	fn plan_migration(data: &[u8]) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError>;
+
+	/// Validate the selected historical representation and build a detached plan
+	/// advancing up to `max_steps` logical transitions (at least one).
+	///
+	/// Generated implementations with consecutive automatic fixed transitions
+	/// collapse runs within `max_steps` into one direct in-place rewrite,
+	/// skipping redundant intermediate resizes and validations.
+	fn plan_migration_bounded(
+		data: &[u8],
+		max_steps: u16,
+	) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+		let _ = max_steps;
+		Self::plan_migration(data)
+	}
 
 	/// Rewrite `destination` according to a successfully preflighted plan.
 	fn apply_migration(plan: Self::Plan, destination: &mut [u8]);
@@ -823,28 +838,33 @@ mod executor {
 		funding: u64,
 	}
 
-	/// Plan the next adjacent transition without producing any effect.
+	/// Plan the next transition (one adjacent step or a collapsed automatic
+	/// chain within `target_version`) without producing any effect.
 	///
 	/// Every check here is effect-free, so [`Preflight`] may surface failures
 	/// as ordinary errors while [`Mutating`] must abort on them instead.
 	fn plan_next_step<T>(
 		ctx: &mut MigrationCtx<'_, '_, '_>,
+		target_version: u32,
 	) -> Result<PlannedStep<T::Plan>, ProgramError>
 	where
 		T: MigratableAccount,
 	{
+		#[allow(
+			clippy::cast_possible_truncation,
+			reason = "Preflight::open bounds `target_version - ctx.from` by `MAX_INLINE_STEPS <= u16::MAX`"
+		)]
+		let remaining_steps = (target_version - ctx.from) as u16;
 		let plan = {
 			let data = ctx.account.try_borrow()?;
-			T::plan_migration(&data)?
+			T::plan_migration_bounded(&data, remaining_steps)?
 		};
 
-		// `from < current <= u32::MAX`, so this addition cannot overflow.
-		let to = ctx.from + 1;
+		let to = plan.to_version();
 		if plan.from_version() != ctx.from
-			|| plan.to_version() != to
-			|| plan.steps() != 1
+			|| to > target_version
+			|| to - ctx.from != u32::from(plan.steps())
 			|| plan.target_size() < T::MIGRATION_HEADER_SIZE
-			|| plan.working_size() < plan.target_size()
 		{
 			return Err(PinaProgramError::MigrationUnavailable.into());
 		}
@@ -921,16 +941,11 @@ mod executor {
 			if funding > 0 {
 				finish_after_mutation(self.execute_funding_transfer(funding));
 			}
-			if working_size > self.account.data_len() {
-				let old_len = self.account.data_len();
+			if working_size.saturating_sub(self.account.data_len()) != 0 {
+				// `pinocchio`'s `AccountView::resize` zero-fills every newly grown byte,
+				// so a transition that skips an added field commits zeros rather than
+				// realloc residue without needing a second pass over the tail.
 				finish_after_mutation(self.account.resize(working_size));
-				// Zero-fill the grown region before the transition runs so a
-				// hand-written transition that skips an added field commits
-				// zeros, never the account's own realloc residue. This mirrors
-				// the instruction/event workspaces and is defense in depth:
-				// transitions are still required to write every added byte.
-				let mut data = finish_after_mutation(self.account.try_borrow_mut());
-				data[old_len..].fill(0);
 			}
 		}
 
@@ -948,13 +963,9 @@ mod executor {
 				*funding = 0;
 			} else if working_size > self.account.data_len() {
 				// The resize is the first effect; its failure also leaves the
-				// account untouched. Once the resize succeeds, zero-fill the
-				// newly grown tail so a manual transition never sees realloc
-				// residue even though the tail's own size check skips it.
-				let old_len = self.account.data_len();
+				// account untouched, and `AccountView::resize` zero-fills the
+				// newly grown bytes before returning.
 				self.account.resize(working_size)?;
-				let mut data = finish_after_mutation(self.account.try_borrow_mut());
-				data[old_len..].fill(0);
 			}
 
 			Ok(())
@@ -1005,11 +1016,14 @@ mod executor {
 		/// transfer, resize, or rewrite has succeeded, every later failure
 		/// aborts the instruction through [`Mutating`], so a partial
 		/// migration can never be caught and committed.
-		fn first_step<T>(mut self) -> Result<Mutating<'account, 'payer, 'signers>, ProgramError>
+		fn first_step<T>(
+			mut self,
+			target_version: u32,
+		) -> Result<Mutating<'account, 'payer, 'signers>, ProgramError>
 		where
 			T: MigratableAccount,
 		{
-			let mut step = plan_next_step::<T>(&mut self.ctx)?;
+			let mut step = plan_next_step::<T>(&mut self.ctx, target_version)?;
 			self.ctx
 				.apply_first_effect(&mut step.funding, step.working_size)?;
 
@@ -1028,13 +1042,17 @@ mod executor {
 	}
 
 	impl Mutating<'_, '_, '_> {
-		/// Run one adjacent transition to completion, aborting on failure.
-		fn step<T>(&mut self)
+		/// Run every remaining planned transition (single hop or collapsed
+		/// automatic run) until `target_version`, aborting on failure.
+		fn finish<T>(mut self, target_version: u32)
 		where
 			T: MigratableAccount,
 		{
-			let mut planned = finish_after_mutation(plan_next_step::<T>(&mut self.ctx));
-			self.ctx.complete_step_after_effect::<T>(&mut planned);
+			while self.ctx.from < target_version {
+				let mut planned =
+					finish_after_mutation(plan_next_step::<T>(&mut self.ctx, target_version));
+				self.ctx.complete_step_after_effect::<T>(&mut planned);
+			}
 		}
 	}
 
@@ -1288,10 +1306,8 @@ mod executor {
 				},
 			};
 
-			let mut mutating = ladder.first_step::<T>()?;
-			for _ in mutating.ctx.from..target_version {
-				mutating.step::<T>();
-			}
+			let mutating = ladder.first_step::<T>(target_version)?;
+			mutating.finish::<T>(target_version);
 
 			Ok(())
 		}
@@ -4111,5 +4127,419 @@ mod tests {
 		);
 		assert_eq!(&*views[2].try_borrow().unwrap(), &[55, 10, 55]);
 		assert_eq!(&*views[3].try_borrow().unwrap(), &[55, 10, 55]);
+	}
+
+	#[cfg(feature = "account-resize")]
+	#[test]
+	fn collapsed_multi_hop_plan_respects_step_bounds_and_rejects_mismatched_spans() {
+		use core::sync::atomic::AtomicUsize;
+		use core::sync::atomic::Ordering;
+
+		static APPLY_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+		struct CollapsedAccount;
+
+		impl HasDiscriminator for CollapsedAccount {
+			type Type = u8;
+
+			const VALUE: Self::Type = 56;
+		}
+
+		impl HasMigrationVersion for CollapsedAccount {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 3;
+		}
+
+		impl MigratableAccount for CollapsedAccount {
+			type Plan = (u32, u32);
+
+			const MAX_INLINE_STEPS: u16 = 8;
+
+			fn plan_migration(
+				data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				Self::plan_migration_bounded(data, 1)
+			}
+
+			fn plan_migration_bounded(
+				data: &[u8],
+				max_steps: u16,
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				let from = u32::from(data[1]);
+				let (to, steps) = match (from, max_steps) {
+					// v0 -> v1 -> v2 collapses when max_steps >= 2.
+					(0, 2..) => (2, 2),
+					(0, 1) => (1, 1),
+					(1, _) => (2, 1),
+					_ => (3, 1),
+				};
+				AccountMigrationPlan::try_new(from, to, 3, steps, (from, to))
+			}
+
+			fn apply_migration(plan: Self::Plan, destination: &mut [u8]) {
+				APPLY_CALLS.fetch_add(1, Ordering::Relaxed);
+				match plan {
+					(0, 2) => destination[2] += 11,
+					(0, 1) => destination[2] += 1,
+					(1, 2) => destination[2] += 10,
+					_ => destination[2] += 100,
+				}
+			}
+
+			fn validate_migration_destination(_version: u32, _data: &[u8]) -> ProgramResult {
+				Ok(())
+			}
+		}
+
+		// Verify 1-step `plan_migration` still produces a single hop.
+		let single = CollapsedAccount::plan_migration(&[56, 0, 0]).expect("v0 single hop");
+		assert_eq!(single.to_version(), 1);
+		assert_eq!(single.steps(), 1);
+
+		let owner = Address::new_from_array([7; 32]);
+
+		// Full migration v0 -> v3 runs ONLY 2 apply calls: collapsed (0->2) + manual (2->3).
+		APPLY_CALLS.store(0, Ordering::Relaxed);
+		let mut full =
+			TestAccount::<8>::new(Address::new_from_array([1; 32]), owner, 10_000, &[56, 0, 0]);
+		let mut view = full.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke::<CollapsedAccount>(),
+			Ok(AccountMigrationOutcome::Migrated {
+				from: 0,
+				to: 3,
+				steps: 3,
+			})
+		);
+		assert_eq!(APPLY_CALLS.load(Ordering::Relaxed), 2);
+		assert_eq!(&*view.try_borrow().unwrap(), &[56, 3, 111]);
+
+		// Chunking with max_steps = 1 executes v0 -> v1 without overshooting to v2.
+		APPLY_CALLS.store(0, Ordering::Relaxed);
+		let mut chunked =
+			TestAccount::<8>::new(Address::new_from_array([2; 32]), owner, 10_000, &[56, 0, 0]);
+		let mut chunk_view = chunked.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut chunk_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_chunked::<CollapsedAccount>(1),
+			Ok(AccountMigrationOutcome::PartiallyMigrated {
+				from: 0,
+				to: 1,
+				current: 3,
+				steps: 1,
+			})
+		);
+		assert_eq!(APPLY_CALLS.load(Ordering::Relaxed), 1);
+		assert_eq!(&*chunk_view.try_borrow().unwrap(), &[56, 1, 1]);
+
+		// Next chunk of 2 finishes v1 -> v2 -> v3.
+		assert_eq!(
+			MigrateAccount {
+				account: &mut chunk_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_chunked::<CollapsedAccount>(2),
+			Ok(AccountMigrationOutcome::Migrated {
+				from: 1,
+				to: 3,
+				steps: 2,
+			})
+		);
+		assert_eq!(APPLY_CALLS.load(Ordering::Relaxed), 3);
+		assert_eq!(&*chunk_view.try_borrow().unwrap(), &[56, 3, 111]);
+
+		// Adversarial planners that overshoot `target_version` or lie about `steps` fail closed.
+		struct BadMultiHopAccount;
+		impl HasDiscriminator for BadMultiHopAccount {
+			type Type = u8;
+
+			const VALUE: Self::Type = 57;
+		}
+		impl HasMigrationVersion for BadMultiHopAccount {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 3;
+		}
+		impl MigratableAccount for BadMultiHopAccount {
+			type Plan = ();
+
+			const MAX_INLINE_STEPS: u16 = 8;
+
+			fn plan_migration(
+				data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				if data[2] == 0 {
+					// Overshoots target_version (1) when called with max_steps = 1.
+					AccountMigrationPlan::try_new(0, 2, 3, 2, ())
+				} else {
+					// Mismatched steps (claims 1 step for 0 -> 2).
+					AccountMigrationPlan::try_new(0, 2, 3, 1, ())
+				}
+			}
+
+			fn apply_migration(_plan: Self::Plan, _destination: &mut [u8]) {}
+
+			fn validate_migration_destination(_version: u32, _data: &[u8]) -> ProgramResult {
+				Ok(())
+			}
+		}
+
+		let mut bad_a =
+			TestAccount::<8>::new(Address::new_from_array([3; 32]), owner, 10_000, &[57, 0, 0]);
+		let mut bad_a_view = bad_a.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut bad_a_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_chunked::<BadMultiHopAccount>(1),
+			Err(PinaProgramError::MigrationUnavailable.into())
+		);
+		let mut bad_b =
+			TestAccount::<8>::new(Address::new_from_array([4; 32]), owner, 10_000, &[57, 0, 1]);
+		let mut bad_b_view = bad_b.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut bad_b_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke::<BadMultiHopAccount>(),
+			Err(PinaProgramError::MigrationUnavailable.into())
+		);
+		// Touch the unreachable trait methods directly for test coverage cleanliness.
+		BadMultiHopAccount::apply_migration((), &mut []);
+		assert_eq!(
+			BadMultiHopAccount::validate_migration_destination(0, &[]),
+			Ok(())
+		);
+	}
+
+	#[cfg(feature = "account-resize")]
+	#[test]
+	fn plan_next_step_and_zero_grown_tail_edge_cases() {
+		let owner = Address::new_from_array([7; 32]);
+
+		// 1. Non-zero `from` with `max_steps = 1` must compute `target_version - ctx.from == 1`
+		//    (not `+`), preventing a collapsible planner from overshooting `target_version`.
+		struct FromOneCollapsible;
+		impl HasDiscriminator for FromOneCollapsible {
+			type Type = u8;
+
+			const VALUE: Self::Type = 58;
+		}
+		impl HasMigrationVersion for FromOneCollapsible {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 3;
+		}
+		impl MigratableAccount for FromOneCollapsible {
+			type Plan = u32;
+
+			const MAX_INLINE_STEPS: u16 = 8;
+
+			fn plan_migration(
+				data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				Self::plan_migration_bounded(data, 1)
+			}
+
+			fn plan_migration_bounded(
+				data: &[u8],
+				max_steps: u16,
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				let from = u32::from(data[1]);
+				let (to, steps) = match (from, max_steps) {
+					(1, 2..) => (3, 2),
+					(1, 1) => (2, 1),
+					_ => (from + 1, 1),
+				};
+				AccountMigrationPlan::try_new(from, to, 3, steps, to)
+			}
+
+			fn apply_migration(plan: Self::Plan, destination: &mut [u8]) {
+				destination[2] = plan as u8;
+			}
+
+			fn validate_migration_destination(_version: u32, _data: &[u8]) -> ProgramResult {
+				Ok(())
+			}
+		}
+
+		let single = FromOneCollapsible::plan_migration(&[58, 1, 0]).expect("single");
+		assert_eq!(single.to_version(), 2);
+		let collapsed =
+			FromOneCollapsible::plan_migration_bounded(&[58, 1, 0], 2).expect("collapsed");
+		assert_eq!(collapsed.to_version(), 3);
+		assert_eq!(collapsed.steps(), 2);
+		let mut from_one = TestAccount::<8>::new(
+			Address::new_from_array([10; 32]),
+			owner,
+			10_000,
+			&[58, 1, 0],
+		);
+		let mut from_one_view = from_one.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut from_one_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_chunked::<FromOneCollapsible>(1),
+			Ok(AccountMigrationOutcome::PartiallyMigrated {
+				from: 1,
+				to: 2,
+				current: 3,
+				steps: 1,
+			})
+		);
+		assert_eq!(&*from_one_view.try_borrow().unwrap(), &[58, 2, 2]);
+		assert_eq!(
+			MigrateAccount {
+				account: &mut from_one_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke::<FromOneCollapsible>(),
+			Ok(AccountMigrationOutcome::Migrated {
+				from: 2,
+				to: 3,
+				steps: 1,
+			})
+		);
+		assert_eq!(&*from_one_view.try_borrow().unwrap(), &[58, 3, 3]);
+
+		// 2. Destination size equal to `MIGRATION_HEADER_SIZE` (zero-byte payload) is valid.
+		struct HeaderOnlyTarget;
+		impl HasDiscriminator for HeaderOnlyTarget {
+			type Type = u8;
+
+			const VALUE: Self::Type = 59;
+		}
+		impl HasMigrationVersion for HeaderOnlyTarget {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 1;
+		}
+		impl MigratableAccount for HeaderOnlyTarget {
+			type Plan = ();
+
+			const MAX_INLINE_STEPS: u16 = 1;
+
+			fn plan_migration(
+				_data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				AccountMigrationPlan::try_new(0, 1, Self::MIGRATION_HEADER_SIZE, 1, ())
+			}
+
+			fn apply_migration(_plan: Self::Plan, _destination: &mut [u8]) {}
+
+			fn validate_migration_destination(_version: u32, _data: &[u8]) -> ProgramResult {
+				Ok(())
+			}
+		}
+
+		let mut shrinking = TestAccount::<8>::new(
+			Address::new_from_array([11; 32]),
+			owner,
+			10_000,
+			&[59, 0, 99],
+		);
+		let mut shrinking_view = shrinking.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut shrinking_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke::<HeaderOnlyTarget>(),
+			Ok(AccountMigrationOutcome::Migrated {
+				from: 0,
+				to: 1,
+				steps: 1,
+			})
+		);
+		assert_eq!(&*shrinking_view.try_borrow().unwrap(), &[59, 1]);
+		assert_eq!(
+			HeaderOnlyTarget::validate_migration_destination(0, &[]),
+			Ok(())
+		);
+
+		// 3. `zero_grown_tail` zeroes stale realloc residue beyond the old length even when
+		//    the transition does not overwrite the grown bytes.
+		struct SparseGrower;
+		impl HasDiscriminator for SparseGrower {
+			type Type = u8;
+
+			const VALUE: Self::Type = 60;
+		}
+		impl HasMigrationVersion for SparseGrower {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 1;
+		}
+		impl MigratableAccount for SparseGrower {
+			type Plan = ();
+
+			const MAX_INLINE_STEPS: u16 = 1;
+
+			fn plan_migration(
+				_data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				AccountMigrationPlan::try_new(0, 1, 5, 1, ())
+			}
+
+			fn apply_migration(_plan: Self::Plan, _destination: &mut [u8]) {}
+
+			fn validate_migration_destination(_version: u32, _data: &[u8]) -> ProgramResult {
+				Ok(())
+			}
+		}
+
+		let mut dirty = TestAccount::<8>::new(
+			Address::new_from_array([12; 32]),
+			owner,
+			10_000,
+			&[60, 0, 42],
+		);
+		// Simulate non-zero residue in the realloc slack region after `data_len`.
+		dirty.data[3..].fill(0xAA);
+		let mut dirty_view = dirty.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut dirty_view,
+				payer: None,
+				program_id: &owner,
+				max_lamports: Some(0),
+			}
+			.invoke_with_rent::<SparseGrower>(test_rent()),
+			Ok(AccountMigrationOutcome::Migrated {
+				from: 0,
+				to: 1,
+				steps: 1,
+			})
+		);
+		assert_eq!(&*dirty_view.try_borrow().unwrap(), &[60, 1, 42, 0, 0]);
+		assert_eq!(SparseGrower::validate_migration_destination(0, &[]), Ok(()));
 	}
 }

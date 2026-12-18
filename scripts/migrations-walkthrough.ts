@@ -920,16 +920,14 @@ async function step3_rename(context: StepContext): Promise<void> {
 		output.includes("Advanced account:1:01@2"),
 		"the answered rename advances Profile to version 2",
 	);
-	const transition = readFileSync(
-		resolve(
-			PROGRAM_DIR,
-			"migrations/transitions/account_1_01/v1_to_v2.rs",
-		),
-		"utf8",
-	);
 	expect(
-		transition.includes("@generated"),
-		"the rename generates an automatic byte-preserving transition",
+		!existsSync(
+			resolve(
+				PROGRAM_DIR,
+				"migrations/transitions/account_1_01/v1_to_v2.rs",
+			),
+		),
+		"the automatic rename synthesizes inline without writing a transition file",
 	);
 	const artifact = buildSbf();
 	await deploy(context, artifact);

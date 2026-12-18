@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "5BeQ7VMZHYdnUD6PyrMd29WQo2DLfo7N2NDXCDQZ5MQc",
 	"versionType": "u8",
 	"auto": [
@@ -397,7 +397,8 @@
 					"process": {
 						"accounts": [
 							{
-								"name": "program_config"
+								"name": "program_config",
+								"pda": "program_config"
 							},
 							{
 								"name": "create_key",
@@ -478,7 +479,8 @@
 								"signer": true
 							},
 							{
-								"name": "program_config"
+								"name": "program_config",
+								"pda": "program_config"
 							},
 							{
 								"name": "create_key",
@@ -602,7 +604,8 @@
 					"process": {
 						"accounts": [
 							{
-								"name": "multisig"
+								"name": "multisig",
+								"pda": "multisig"
 							},
 							{
 								"name": "proposal",
@@ -632,7 +635,8 @@
 					"process": {
 						"accounts": [
 							{
-								"name": "multisig"
+								"name": "multisig",
+								"pda": "multisig"
 							},
 							{
 								"name": "proposal",
@@ -662,7 +666,8 @@
 					"process": {
 						"accounts": [
 							{
-								"name": "multisig"
+								"name": "multisig",
+								"pda": "multisig"
 							},
 							{
 								"name": "proposal",
@@ -692,7 +697,8 @@
 					"process": {
 						"accounts": [
 							{
-								"name": "multisig"
+								"name": "multisig",
+								"pda": "multisig"
 							},
 							{
 								"name": "proposal",
@@ -722,7 +728,8 @@
 					"process": {
 						"accounts": [
 							{
-								"name": "multisig"
+								"name": "multisig",
+								"pda": "multisig"
 							},
 							{
 								"name": "proposal",
@@ -752,11 +759,13 @@
 					"process": {
 						"accounts": [
 							{
-								"name": "multisig"
+								"name": "multisig",
+								"pda": "multisig"
 							},
 							{
 								"name": "proposal",
-								"writable": true
+								"writable": true,
+								"pda": "proposal"
 							},
 							{
 								"name": "member",
@@ -786,11 +795,13 @@
 						"accounts": [
 							{
 								"name": "multisig",
-								"writable": true
+								"writable": true,
+								"pda": "multisig"
 							},
 							{
 								"name": "proposal",
-								"writable": true
+								"writable": true,
+								"pda": "proposal"
 							},
 							{
 								"name": "member",
@@ -843,7 +854,8 @@
 						"accounts": [
 							{
 								"name": "multisig",
-								"writable": true
+								"writable": true,
+								"pda": "multisig"
 							},
 							{
 								"name": "authority",
@@ -1001,7 +1013,8 @@
 							},
 							{
 								"name": "proposal",
-								"writable": true
+								"writable": true,
+								"pda": "proposal"
 							},
 							{
 								"name": "clock"

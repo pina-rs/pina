@@ -61,7 +61,7 @@ fn manifest() -> MigrationManifest {
 		Transition {
 			mode: TransitionMode::Automatic,
 			renames: vec![],
-			implementation_sha256: Some("implementation".to_owned()),
+			implementation_sha256: None,
 		}
 	};
 	v1.transition = Some(transition());

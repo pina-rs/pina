@@ -1,5 +1,5 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
 	"programId": "3B7roNNQLnW43Par9AfTuVzEqZx7yPtXRA9K3Ev7RHyX",
 	"versionType": "u8",
 	"auto": [
@@ -137,7 +137,8 @@
 							},
 							{
 								"name": "registry_config",
-								"writable": true
+								"writable": true,
+								"pda": "registry_config"
 							},
 							{
 								"name": "role_entry",
@@ -174,11 +175,13 @@
 								"signer": true
 							},
 							{
-								"name": "registry_config"
+								"name": "registry_config",
+								"pda": "registry_config"
 							},
 							{
 								"name": "role_entry",
-								"writable": true
+								"writable": true,
+								"pda": "role_entry"
 							}
 						]
 					}
@@ -201,11 +204,13 @@
 								"signer": true
 							},
 							{
-								"name": "registry_config"
+								"name": "registry_config",
+								"pda": "registry_config"
 							},
 							{
 								"name": "role_entry",
-								"writable": true
+								"writable": true,
+								"pda": "role_entry"
 							}
 						]
 					}
@@ -232,7 +237,8 @@
 							},
 							{
 								"name": "registry_config",
-								"writable": true
+								"writable": true,
+								"pda": "registry_config"
 							}
 						]
 					}

@@ -1,5 +1,6 @@
 //! Manifest and publication ledger loading, recording, and validation.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use pina_abi::MANIFEST_PATH;
@@ -8,9 +9,7 @@ use pina_abi::PUBLICATIONS_PATH;
 use pina_abi::PendingPublication;
 use pina_abi::PublicationLedger;
 use pina_abi::PublicationReceipt;
-use pina_abi::PublishedContract;
 use pina_abi::PublishedSchema;
-use pina_abi::SchemaVersion;
 use serde::Serialize;
 
 use super::MigrationError;
@@ -123,26 +122,31 @@ pub fn begin_publication_attempt(
 			path: artifact.to_path_buf(),
 		});
 	}
-	let versions = statuses
-		.into_iter()
-		.map(|status| {
-			let history = manifest
-				.contracts
-				.get(&status.identity)
-				.unwrap_or_else(|| panic!("migration status must name a manifest contract"));
-			// The pins cover every recorded version, so the last one is the
-			// version this deployment makes live.
-			let pinned = PublishedContract {
-				history: history.versions.iter().map(pin_version).collect(),
-			};
-			(status.identity, pinned)
-		})
-		.collect();
+	let mut versions = BTreeMap::new();
+	let mut pins = BTreeMap::new();
+	for status in statuses {
+		let history = manifest
+			.contracts
+			.get(&status.identity)
+			.expect("migration status must name a manifest contract");
+		let latest = history
+			.current_version()
+			.expect("validated history always has a current version");
+		let history_pins: Vec<PublishedSchema> = history
+			.versions
+			.iter()
+			.map(|version| PublishedSchema::from_version(version, &manifest.defined_types))
+			.collect();
+		versions.insert(status.identity.clone(), latest);
+		pins.insert(status.identity, history_pins);
+	}
 	let pending = PendingPublication {
 		cluster: cluster.to_owned(),
 		rpc_url: rpc_url.to_owned(),
 		executable_sha256: hex_digest(artifact_digest),
 		versions,
+		pins,
+		freezes: true,
 	};
 	ledger.pending = Some(pending.clone());
 	validate_ledger_for_manifest(&ledger, &manifest)?;
@@ -220,17 +224,32 @@ pub fn record_publication(
 	{
 		return Err(MigrationError::MissingPendingPublication);
 	}
+	let receipt = commit_pending_into_ledger(&mut ledger, pending, false);
+	validate_ledger_for_manifest(&ledger, &manifest)?;
+	write_json_atomic(&publication_path, &ledger)?;
+	Ok(Some(receipt))
+}
+
+fn commit_pending_into_ledger(
+	ledger: &mut PublicationLedger,
+	pending: PendingPublication,
+	abandoned: bool,
+) -> PublicationReceipt {
+	if pending.freezes {
+		for (contract, pins) in pending.pins {
+			ledger.frozen.insert(contract, pins);
+		}
+	}
 	let receipt = PublicationReceipt {
 		rpc_url: pending.rpc_url,
 		executable_sha256: pending.executable_sha256,
 		versions: pending.versions,
-		abandoned: false,
+		freezes: pending.freezes,
+		abandoned,
 	};
 	ledger.receipts.push(receipt.clone());
 	ledger.pending = None;
-	validate_ledger_for_manifest(&ledger, &manifest)?;
-	write_json_atomic(&publication_path, &ledger)?;
-	Ok(Some(receipt))
+	receipt
 }
 
 /// Outcome of reconciling a pending deployment.
@@ -298,14 +317,7 @@ pub fn reconcile_publication(
 	}
 
 	let mut ledger = ledger;
-	let receipt = PublicationReceipt {
-		rpc_url: pending.rpc_url,
-		executable_sha256: pending.executable_sha256,
-		versions: pending.versions,
-		abandoned: true,
-	};
-	ledger.receipts.push(receipt);
-	ledger.pending = None;
+	let _ = commit_pending_into_ledger(&mut ledger, pending, true);
 	validate_ledger_for_manifest(&ledger, &manifest)?;
 	write_json_atomic(&publication_path, &ledger)?;
 	Ok(ReconcileOutput {
@@ -318,88 +330,38 @@ pub fn reconcile_publication(
 	})
 }
 
-/// Pin every receipt a 0.20 ledger records without schema pins.
-///
-/// This is trust on first use: the operator asserts, from version control,
-/// that the manifest still describes what those receipts made live. The
-/// pinned ledger is written in the current document shape. Returns the number
-/// of contract entries pinned. A ledger with nothing to pin is still verified,
-/// so a current one that fails to pin its history is reported, not passed.
-pub fn pin_legacy_publications(start: &Path) -> Result<usize, MigrationError> {
-	let project = Project::discover(start)?;
-	let _lock = acquire_migration_lock(&project.program_dir)?;
-	let manifest_path = project.program_dir.join(MANIFEST_PATH);
-	let manifest = load_manifest(&manifest_path)?.ok_or_else(|| {
-		MigrationError::InvalidHistory("no migration manifest to pin receipts against".to_owned())
-	})?;
-	let publication_path = project.program_dir.join(PUBLICATIONS_PATH);
-	if !publication_path.exists() {
-		return Ok(0);
-	}
-	let invalid = |reason: String| {
-		MigrationError::InvalidDocument {
-			path: publication_path.clone(),
-			reason,
-		}
-	};
-	let mut ledger =
-		serde_json::from_slice::<serde_json::Value>(&read_bytes(&publication_path)?)
-			.map_err(|error| invalid(format!("invalid publication ledger JSON: {error}")))?;
-	let pinned = pina_abi::pin_legacy_publications(&mut ledger, &manifest).map_err(invalid)?;
-	let ledger =
-		pina_abi::decode_publication_ledger(ledger.to_string().as_bytes()).map_err(invalid)?;
-	validate_ledger_for_manifest(&ledger, &manifest)?;
-	if pinned > 0 {
-		write_json_atomic(&publication_path, &ledger)?;
-	}
-	Ok(pinned)
-}
-
-/// Pin one recorded version: its schema and entering transition hashes.
-fn pin_version(version: &SchemaVersion) -> PublishedSchema {
-	PublishedSchema {
-		schema_sha256: version.schema_sha256(),
-		transition_sha256: version
-			.transition
-			.as_ref()
-			.and_then(|transition| transition.implementation_sha256.clone()),
-	}
-}
-
 /// Verify the ledger and every pin it holds against the checked-in manifest.
 pub(super) fn validate_ledger_for_manifest(
 	ledger: &PublicationLedger,
 	manifest: &MigrationManifest,
 ) -> Result<(), MigrationError> {
 	ledger.validate().map_err(MigrationError::InvalidHistory)?;
+	for (key, pins) in &ledger.frozen {
+		validate_pinned_history("frozen publication table", key, pins, manifest)?;
+	}
 	for (index, receipt) in ledger.receipts.iter().enumerate() {
-		for (key, published) in &receipt.versions {
-			validate_published_contract(
-				&format!("publication receipt {index}"),
-				key,
-				published,
-				manifest,
-			)?;
+		let label = format!("publication receipt {index}");
+		for (key, &version) in &receipt.versions {
+			validate_contract_version_exists(&label, key, version, manifest)?;
 		}
 	}
 	if let Some(pending) = &ledger.pending {
-		for (key, candidate) in &pending.versions {
-			validate_published_contract("pending publication", key, candidate, manifest)?;
+		for (key, &version) in &pending.versions {
+			validate_contract_version_exists("pending publication", key, version, manifest)?;
+		}
+		if pending.freezes {
+			for (key, pins) in &pending.pins {
+				validate_pinned_history("pending publication", key, pins, manifest)?;
+			}
 		}
 	}
 	Ok(())
 }
 
-/// Verify one receipt or pending record against the checked-in manifest.
-///
-/// Every pinned schema and transition must still be present with exactly the
-/// recorded hash. A published schema rewritten with consistently recomputed
-/// internal hashes therefore still fails the check instead of silently
-/// changing how historical account bytes are interpreted.
-pub(super) fn validate_published_contract(
+fn validate_contract_version_exists(
 	source: &str,
 	key: &str,
-	published: &PublishedContract,
+	version: u32,
 	manifest: &MigrationManifest,
 ) -> Result<(), MigrationError> {
 	let history = manifest.contracts.get(key).ok_or_else(|| {
@@ -408,32 +370,74 @@ pub(super) fn validate_published_contract(
 	let current_version = history.current_version().ok_or_else(|| {
 		MigrationError::InvalidHistory(format!("contract `{key}` has no versions"))
 	})?;
-	if published.version() > current_version {
+	if version > current_version {
 		return Err(MigrationError::InvalidHistory(format!(
-			"{source} claims future version {} for `{key}`",
-			published.version()
+			"{source} claims future version {version} for `{key}`"
 		)));
 	}
-	for (index, pin) in published.history.iter().enumerate() {
-		// A pinned history is positional: entry `index` pins version `index`.
-		let version = history.version(index as u32).ok_or_else(|| {
-			MigrationError::InvalidHistory(format!(
-				"{source} pins version {index} for `{key}`, which the manifest does not record"
-			))
-		})?;
-		if pin.schema_sha256 != version.schema_sha256() {
+	Ok(())
+}
+
+/// Verify every frozen contract that remains in `manifest` still matches its
+/// pinned schema, process prefix, and transition hashes.
+///
+/// Used at the end of `create_migrations` after releasing unenveloped snapshots
+/// and refreshing `manifest.defined_types`, so mutating a published `PinaPod`
+/// enum fails closed without blocking snapshot release.
+pub(super) fn validate_frozen_contracts_in_manifest(
+	ledger: &PublicationLedger,
+	manifest: &MigrationManifest,
+) -> Result<(), MigrationError> {
+	for (key, pins) in &ledger.frozen {
+		if manifest.contracts.contains_key(key) {
+			validate_pinned_history("frozen publication table", key, pins, manifest)?;
+		}
+	}
+	if let Some(pending) = &ledger.pending
+		&& pending.freezes
+	{
+		for (key, pins) in &pending.pins {
+			if manifest.contracts.contains_key(key) {
+				validate_pinned_history("pending publication", key, pins, manifest)?;
+			}
+		}
+	}
+	Ok(())
+}
+
+/// Verify every positional pin against the checked-in manifest.
+///
+/// Every pinned schema, wire-significant instruction process prefix, and
+/// transition must still match the manifest. Rewriting a published schema,
+/// mutating a published instruction's account slots, or altering a manual
+/// transition therefore fails closed.
+pub(super) fn validate_pinned_history(
+	source: &str,
+	key: &str,
+	pins: &[PublishedSchema],
+	manifest: &MigrationManifest,
+) -> Result<(), MigrationError> {
+	let highest = pins.len().checked_sub(1).ok_or_else(|| {
+		MigrationError::InvalidHistory(format!("{source} pins no versions for `{key}`"))
+	})? as u32;
+	validate_contract_version_exists(source, key, highest, manifest)?;
+	let history = &manifest.contracts[key];
+	for (index, pin) in pins.iter().enumerate() {
+		let version = &history.versions[index];
+		let expected = PublishedSchema::from_version(version, &manifest.defined_types);
+		if pin.schema_sha256 != expected.schema_sha256 {
 			return Err(MigrationError::InvalidHistory(format!(
 				"{source} pinned schema {} for `{key}` version {index}, but the manifest now \
 				 records {}",
-				pin.schema_sha256,
-				version.schema_sha256()
+				pin.schema_sha256, expected.schema_sha256
 			)));
 		}
-		let implementation = version
-			.transition
-			.as_ref()
-			.and_then(|transition| transition.implementation_sha256.as_deref());
-		if pin.transition_sha256.as_deref() != implementation {
+		if !pin.matches_process(version.process.as_ref()) {
+			return Err(MigrationError::InvalidHistory(format!(
+				"{source} pinned a different instruction process for `{key}` version {index}"
+			)));
+		}
+		if pin.transition_sha256 != expected.transition_sha256 {
 			return Err(MigrationError::InvalidHistory(format!(
 				"{source} pinned a different transition implementation for `{key}` version {index}"
 			)));
@@ -495,4 +499,111 @@ pub(super) fn load_publication_ledger_for_manifest(
 		));
 	}
 	Ok(ledger)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn non_freezing_commit_and_pin_validation_errors_are_enforced() {
+		let key = "instruction:1:00".to_owned();
+		let schema = pina_abi::DataSchema::try_new(
+			pina_abi::LayoutKind::Fixed,
+			vec![pina_abi::FieldSchema {
+				name: "amount".to_owned(),
+				rust_type: "u64".to_owned(),
+			}],
+		)
+		.expect("schema");
+		let proc_a = pina_abi::ProcessContract {
+			accounts: vec![pina_abi::ProcessAccount {
+				name: "authority".to_owned(),
+				writable: false,
+				signer: true,
+				optional: false,
+				default_value: None,
+				pda: None,
+			}],
+		};
+		let proc_b = pina_abi::ProcessContract {
+			accounts: vec![pina_abi::ProcessAccount {
+				name: "authority".to_owned(),
+				writable: true,
+				signer: true,
+				optional: false,
+				default_value: None,
+				pda: None,
+			}],
+		};
+		let version_a = pina_abi::SchemaVersion {
+			schema: schema.clone(),
+			process: Some(proc_a),
+			transition: None,
+		};
+		let version_b = pina_abi::SchemaVersion {
+			schema,
+			process: Some(proc_b),
+			transition: None,
+		};
+		let pin_a = PublishedSchema::from_version(&version_a, &BTreeMap::new());
+
+		// Non-freezing pending commit records a non-freezing receipt without populating `frozen`.
+		let mut ledger = PublicationLedger::default();
+		let pending_non_freezing = PendingPublication {
+			cluster: "devnet".to_owned(),
+			rpc_url: "https://api.devnet.solana.com".to_owned(),
+			executable_sha256: "a".repeat(64),
+			versions: BTreeMap::from([(key.clone(), 0)]),
+			pins: BTreeMap::new(),
+			freezes: false,
+		};
+		let receipt = commit_pending_into_ledger(&mut ledger, pending_non_freezing, false);
+		assert!(!receipt.freezes);
+		assert!(ledger.frozen.is_empty());
+
+		// Build a manifest containing version_b so `pin_a` fails on process mismatch.
+		let mut manifest = MigrationManifest::new(
+			"11111111111111111111111111111111".to_owned(),
+			pina_abi::MigrationVersionType::U8,
+		);
+		manifest.contracts.insert(
+			key.clone(),
+			pina_abi::ContractHistory {
+				identity: pina_abi::ContractIdentity::from_key(&key).expect("key"),
+				rust_name: "Transfer".to_owned(),
+				envelope: true,
+				versions: vec![version_b],
+			},
+		);
+
+		// Empty pin list is rejected.
+		assert!(validate_pinned_history("test", &key, &[], &manifest).is_err());
+
+		// Process mismatch on a pinned instruction is rejected.
+		let err = validate_pinned_history("test", &key, &[pin_a.clone()], &manifest)
+			.expect_err("process mismatch must fail");
+		assert!(err.to_string().contains("different instruction process"));
+
+		// `validate_frozen_contracts_in_manifest` checks present pending pins and skips absent ones.
+		let mut pending_ledger = PublicationLedger::default();
+		pending_ledger.pending = Some(PendingPublication {
+			cluster: "mainnet".to_owned(),
+			rpc_url: "https://api.mainnet-beta.solana.com".to_owned(),
+			executable_sha256: "b".repeat(64),
+			versions: BTreeMap::from([(key.clone(), 0), ("instruction:1:01".to_owned(), 0)]),
+			pins: BTreeMap::from([
+				(
+					key.clone(),
+					vec![PublishedSchema::from_version(
+						&manifest.contracts[&key].versions[0],
+						&BTreeMap::new(),
+					)],
+				),
+				("instruction:1:01".to_owned(), vec![pin_a]),
+			]),
+			freezes: true,
+		});
+		assert!(validate_frozen_contracts_in_manifest(&pending_ledger, &manifest).is_ok());
+	}
 }

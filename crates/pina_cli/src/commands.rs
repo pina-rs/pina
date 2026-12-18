@@ -353,6 +353,12 @@ fn run_abi(command: AbiCommands) {
 				std::process::exit(code);
 			}
 		}
+		AbiCommands::Layout { project, json } => {
+			let code = abi::run_abi_layout(&project, json);
+			if code != 0 {
+				std::process::exit(code);
+			}
+		}
 	}
 }
 
@@ -551,11 +557,7 @@ fn run_migrations(command: MigrationCommands) {
 			print_migration_notices(&output);
 		}
 		MigrationCommands::Check { project, json } => {
-			// `check` is the CI gate, so it also requires the generated ABI
-			// layout test to match the manifest.
-			let statuses = unwrap_or_exit(pina_cli::migrations::check_migrations_with_abi_layout(
-				&project,
-			));
+			let statuses = unwrap_or_exit(pina_cli::migrations::check_migrations(&project));
 			if json {
 				print_json(&statuses);
 				return;
@@ -583,30 +585,8 @@ fn run_migrations(command: MigrationCommands) {
 		}
 		MigrationCommands::Reconcile {
 			project,
-			pin_legacy: true,
-			json,
-			..
-		} => {
-			let pinned = unwrap_or_exit(pina_cli::migrations::pin_legacy_publications(&project));
-			if json {
-				print_json(&serde_json::json!({ "pinned": pinned }));
-				return;
-			}
-			if pinned == 0 {
-				println!("Every publication receipt already pins its history.");
-			} else {
-				println!(
-					"{} Pinned {pinned} published contract histories to the current manifest. \
-					 Commit migrations/publications.json.",
-					"✔".green()
-				);
-			}
-		}
-		MigrationCommands::Reconcile {
-			project,
 			abandon,
 			json,
-			..
 		} => {
 			let output = unwrap_or_exit(pina_cli::migrations::reconcile_publication(
 				&project, abandon,
@@ -1048,10 +1028,8 @@ fn run_explain(project: PathBuf, input: pina_cli::explain::TransactionInput, jso
 	}
 }
 
-/// Print the auto-policy and build-script notices shared by `create` and `sync`.
+/// Print the auto-policy and rebind notices shared by `create` and `sync`.
 fn print_migration_notices(output: &pina_cli::migrations::CreateMigrationsOutput) {
-	use pina_cli::migrations::BuildScriptStatus;
-
 	if output.placeholder_program_id {
 		println!(
 			"{} The history is bound to the `pina init` placeholder program ID. Run `pina keys \
@@ -1074,23 +1052,6 @@ fn print_migration_notices(output: &pina_cli::migrations::CreateMigrationsOutput
 			"✔".green(),
 			output.version_type
 		);
-	}
-	match &output.build_script {
-		Some(BuildScriptStatus::Created { path }) => {
-			println!(
-				"{} Created {} for migration-policy changes",
-				"✔".green(),
-				escaped_path(path)
-			);
-		}
-		Some(BuildScriptStatus::Manual { path, directive }) => {
-			println!(
-				"{} Add `{directive}` to {} so policy flips re-expand macros",
-				"⚠".yellow().bold(),
-				escaped_path(path)
-			);
-		}
-		_ => {}
 	}
 }
 

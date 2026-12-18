@@ -15,6 +15,8 @@ use codama_nodes::PublicKeyTypeNode;
 use codama_nodes::SizePrefixTypeNode;
 use codama_nodes::StringTypeNode;
 use codama_nodes::TypeNode;
+use pina_abi::FixedPointKind;
+use pina_abi::WireType;
 
 use crate::ir::PinaPodEnumIr;
 
@@ -31,50 +33,143 @@ pub fn try_rust_type_to_codama_with_pinapod_enums(
 	ty: &str,
 	pinapod_enums: &[PinaPodEnumIr],
 ) -> Result<TypeNode, String> {
-	match ty {
-		"u8" => Ok(NumberTypeNode::le(NumberFormat::U8).into()),
-		"u16" | "PodU16" => Ok(NumberTypeNode::le(NumberFormat::U16).into()),
+	let trimmed = ty.trim();
+	if trimmed == "PodOption" || trimmed.starts_with("PodOption<") {
+		return parse_explicit_pod_option(trimmed, pinapod_enums);
+	}
+	let wire = WireType::parse(trimmed)?;
+	wire_type_to_codama(&wire, trimmed, pinapod_enums)
+}
+
+fn wire_type_to_codama(
+	wire: &WireType,
+	original_ty: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+) -> Result<TypeNode, String> {
+	match wire {
+		WireType::U8 => Ok(NumberTypeNode::le(NumberFormat::U8).into()),
+		WireType::I8 => Ok(NumberTypeNode::le(NumberFormat::I8).into()),
+		WireType::U16 => Ok(NumberTypeNode::le(NumberFormat::U16).into()),
+		WireType::I16 => Ok(NumberTypeNode::le(NumberFormat::I16).into()),
 		// Float fields are stored as the complete bit pattern of their backing
 		// little-endian integer, so generated clients read and write plain
 		// integers and convert to floats themselves.
-		"u32" | "PodU32" | "f32" => Ok(NumberTypeNode::le(NumberFormat::U32).into()),
-		"u64" | "PodU64" | "f64" => Ok(NumberTypeNode::le(NumberFormat::U64).into()),
-		"u128" | "PodU128" => Ok(NumberTypeNode::le(NumberFormat::U128).into()),
-		"i8" => Ok(NumberTypeNode::le(NumberFormat::I8).into()),
-		"i16" | "PodI16" => Ok(NumberTypeNode::le(NumberFormat::I16).into()),
-		"i32" | "PodI32" => Ok(NumberTypeNode::le(NumberFormat::I32).into()),
-		"i64" | "PodI64" => Ok(NumberTypeNode::le(NumberFormat::I64).into()),
-		"i128" | "PodI128" => Ok(NumberTypeNode::le(NumberFormat::I128).into()),
-		"PodBool" | "bool" => Ok(BooleanTypeNode::default().into()),
-		"Address" | "Pubkey" => Ok(PublicKeyTypeNode::new().into()),
-		_ => {
-			if pinapod_enums.iter().any(|item| item.name == ty) {
-				return Ok(DefinedTypeLinkNode::new(ty).into());
+		WireType::U32 | WireType::F32 => Ok(NumberTypeNode::le(NumberFormat::U32).into()),
+		WireType::I32 => Ok(NumberTypeNode::le(NumberFormat::I32).into()),
+		WireType::U64 | WireType::F64 => Ok(NumberTypeNode::le(NumberFormat::U64).into()),
+		WireType::I64 => Ok(NumberTypeNode::le(NumberFormat::I64).into()),
+		WireType::U128 => Ok(NumberTypeNode::le(NumberFormat::U128).into()),
+		WireType::I128 => Ok(NumberTypeNode::le(NumberFormat::I128).into()),
+		WireType::Bool => Ok(BooleanTypeNode::default().into()),
+		WireType::Address => Ok(PublicKeyTypeNode::new().into()),
+		WireType::FixedPoint { kind, .. } => {
+			let format = match kind {
+				FixedPointKind::I8 => NumberFormat::I8,
+				FixedPointKind::U8 => NumberFormat::U8,
+				FixedPointKind::I16 => NumberFormat::I16,
+				FixedPointKind::U16 => NumberFormat::U16,
+				FixedPointKind::I32 => NumberFormat::I32,
+				FixedPointKind::U32 => NumberFormat::U32,
+				FixedPointKind::I64 => NumberFormat::I64,
+				FixedPointKind::U64 => NumberFormat::U64,
+				FixedPointKind::I128 => NumberFormat::I128,
+				FixedPointKind::U128 => NumberFormat::U128,
+			};
+			Ok(NumberTypeNode::le(format).into())
+		}
+		WireType::Array { element, len } => {
+			if matches!(element.as_ref(), WireType::U8) {
+				Ok(FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), *len).into())
+			} else {
+				let item = wire_type_to_codama(element, original_ty, pinapod_enums)?;
+				Ok(ArrayTypeNode::fixed(item, *len as u64).into())
 			}
-			// Fixed-point schema types store the bit pattern of their backing
-			// little-endian integer.
-			if let Some(mapped) = fixed_point_number_format(ty) {
-				let format = mapped?;
-				return Ok(NumberTypeNode::le(format).into());
+		}
+		WireType::String {
+			capacity,
+			prefix_bytes,
+		} => {
+			let size = capacity
+				.checked_add(*prefix_bytes)
+				.ok_or_else(|| format!("`{original_ty}` byte size overflows usize"))?;
+			let prefix = prefix_number_type(*prefix_bytes, original_ty)?;
+			let string = SizePrefixTypeNode::<TypeNode>::new(StringTypeNode::utf8(), prefix);
+			Ok(FixedSizeTypeNode::<TypeNode>::new(string, size).into())
+		}
+		WireType::Vec {
+			element,
+			capacity,
+			prefix_bytes,
+		} => {
+			if matches!(element.as_ref(), WireType::U8) {
+				let size = capacity
+					.checked_add(*prefix_bytes)
+					.ok_or_else(|| format!("`{original_ty}` byte size overflows usize"))?;
+				let prefix = prefix_number_type(*prefix_bytes, original_ty)?;
+				let bytes = SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix);
+				return Ok(FixedSizeTypeNode::<TypeNode>::new(bytes, size).into());
 			}
-			// Handle fixed-size arrays like `[u8; 32]` and typed arrays like
-			// `[PodU64; 4]`.
-			if let Some((elem, size)) = parse_fixed_array(ty) {
-				if elem == "u8" {
-					Ok(FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), size).into())
-				} else {
-					let item = try_rust_type_to_codama_with_pinapod_enums(elem, pinapod_enums)?;
-					Ok(ArrayTypeNode::fixed(item, size as u64).into())
-				}
-			} else if let Some(node) = parse_pod_collection(ty, pinapod_enums)? {
-				Ok(node)
+			let (mut item, item_size) =
+				wire_type_to_codama_with_size(element, original_ty, pinapod_enums)?;
+			if matches!(item, TypeNode::Link(_)) {
+				item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
+			}
+			let size = capacity
+				.checked_mul(item_size)
+				.and_then(|size| size.checked_add(*prefix_bytes))
+				.ok_or_else(|| format!("`{original_ty}` byte size overflows usize"))?;
+			let prefix = prefix_number_type(*prefix_bytes, original_ty)?;
+			let array = ArrayTypeNode::prefixed(item, prefix);
+			Ok(FixedSizeTypeNode::<TypeNode>::new(array, size).into())
+		}
+		WireType::Option(inner) => {
+			let (mut item, item_size) =
+				wire_type_to_codama_with_size(inner, original_ty, pinapod_enums)?;
+			if matches!(item, TypeNode::Link(_)) {
+				item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
+			}
+			1_usize
+				.checked_add(item_size)
+				.ok_or_else(|| format!("`{original_ty}` byte size overflows usize"))?;
+			Ok(OptionTypeNode {
+				fixed: Some(true),
+				item: Box::new(item),
+				prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+			}
+			.into())
+		}
+		WireType::Defined(name) => {
+			let key = pina_abi::defined_type_key(name);
+			if pinapod_enums.iter().any(|item| item.name == key) {
+				Ok(DefinedTypeLinkNode::new(key).into())
 			} else {
 				Err(format!(
-					"unknown fixed-layout type `{ty}`; only Address and Pubkey map to public keys"
+					"unknown fixed-layout type `{original_ty}`; only Address and Pubkey map to \
+					 public keys"
 				))
 			}
 		}
 	}
+}
+
+fn wire_type_to_codama_with_size(
+	wire: &WireType,
+	original_ty: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+) -> Result<(TypeNode, usize), String> {
+	let item = wire_type_to_codama(wire, original_ty, pinapod_enums)?;
+	let size = match wire {
+		WireType::Defined(name) => {
+			let key = pina_abi::defined_type_key(name);
+			pinapod_enums
+				.iter()
+				.find(|item| item.name == key)
+				.map(|item| item.repr_size)
+		}
+		_ => type_node_size(&item),
+	}
+	.ok_or_else(|| format!("cannot determine the byte size of `{original_ty}`"))?;
+	Ok((item, size))
 }
 
 /// Map a trailing collection in a compact account without fixed-size padding.
@@ -382,171 +477,50 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 	}
 }
 
-/// Parse a pinapod collection schema or explicit storage type into a semantic,
-/// fixed-size Codama node.
-///
-/// - `PodString<N, PFX = 1>` maps to a fixed-size, size-prefixed UTF-8 string.
-/// - `PodVec<u8, N, PFX = 2>` maps to a fixed-size, size-prefixed byte slice.
-/// - `PodVec<T, N, PFX = 2>` maps to a fixed-size, prefix-counted array.
-/// - `Option<T>` maps to a fixed option with pinapod's one-byte tag.
-/// - `PodOption<T, PFX = 1>` maps to a fixed option with an explicit tag width.
-///
-/// Returns `Ok(None)` for non-collection types and an error for collection
-/// layouts whose byte size cannot be resolved statically.
-fn parse_pod_collection(
+/// Parse an explicit `PodOption<T, PFX = 1>` storage type, enforcing pinapod's
+/// alignment-one storage element constraint and 1/2/4-byte tag prefix widths.
+fn parse_explicit_pod_option(
 	ty: &str,
 	pinapod_enums: &[PinaPodEnumIr],
-) -> Result<Option<TypeNode>, String> {
+) -> Result<TypeNode, String> {
 	let Some((name, args)) = parse_generic_args(ty) else {
-		if ty == "String"
-			|| ty.starts_with("String<")
-			|| ty == "Vec"
-			|| ty.starts_with("Vec<")
-			|| ty == "PodString"
-			|| ty.starts_with("PodString<")
-			|| ty == "PodVec"
-			|| ty.starts_with("PodVec<")
-			|| ty == "Option"
-			|| ty.starts_with("Option<")
-			|| ty == "PodOption"
-			|| ty.starts_with("PodOption<")
-		{
-			return Err(format!("unable to parse Pod collection type `{ty}`"));
-		}
-
-		return Ok(None);
+		return Err(format!("unable to parse Pod collection type `{ty}`"));
 	};
-
-	match name.as_str() {
-		"String" | "PodString" => {
-			if !(1..=2).contains(&args.len()) {
-				return Err(format!("`{ty}` expects one or two generic arguments"));
-			}
-
-			let n = parse_collection_size(args.first(), ty, "capacity")?;
-			let pfx: usize = match args.get(1) {
-				Some(s) => parse_collection_size(Some(s), ty, "prefix size")?,
-				None => 1,
-			};
-			validate_prefix_size(pfx, ty)?;
-			validate_collection_capacity(n, pfx, ty)?;
-			let size = n
-				.checked_add(pfx)
-				.ok_or_else(|| format!("`{ty}` byte size overflows usize"))?;
-			let prefix = prefix_number_type(pfx, ty)?;
-			let string = SizePrefixTypeNode::<TypeNode>::new(StringTypeNode::utf8(), prefix);
-			Ok(Some(
-				FixedSizeTypeNode::<TypeNode>::new(string, size).into(),
-			))
-		}
-		"Vec" | "PodVec" => {
-			if !(2..=3).contains(&args.len()) {
-				return Err(format!("`{ty}` expects two or three generic arguments"));
-			}
-
-			let item_ty = args
-				.first()
-				.ok_or_else(|| format!("`{ty}` is missing its element type"))?;
-			let n = parse_collection_size(args.get(1), ty, "capacity")?;
-			let pfx: usize = match args.get(2) {
-				Some(s) => parse_collection_size(Some(s), ty, "prefix size")?,
-				None => 2,
-			};
-			validate_prefix_size(pfx, ty)?;
-			validate_collection_capacity(n, pfx, ty)?;
-			if item_ty == "u8" {
-				let size = n
-					.checked_add(pfx)
-					.ok_or_else(|| format!("`{ty}` byte size overflows usize"))?;
-				let prefix = prefix_number_type(pfx, ty)?;
-				let bytes = SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix);
-				return Ok(Some(FixedSizeTypeNode::<TypeNode>::new(bytes, size).into()));
-			}
-			if !is_known_fixed_size_type(item_ty, pinapod_enums) {
-				return Err(format!(
-					"cannot determine the byte size of PodVec element `{item_ty}` in `{ty}`"
-				));
-			}
-			let mut item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)?;
-			// Wire layout: [count: PFX bytes][items: N × T]. Emit the full
-			// fixed size (prefix + elements) so generated clients decode the
-			// correct account size and field offsets.
-			let item_size = pinapod_enums
-				.iter()
-				.find(|item| item.name == *item_ty)
-				.map(|item| item.repr_size)
-				.or_else(|| type_node_size(&item))
-				.ok_or_else(|| format!("cannot determine the byte size of `{item_ty}`"))?;
-			if matches!(item, TypeNode::Link(_)) {
-				item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
-			}
-			let size = n
-				.checked_mul(item_size)
-				.and_then(|size| size.checked_add(pfx))
-				.ok_or_else(|| format!("`{ty}` byte size overflows usize"))?;
-			let prefix = prefix_number_type(pfx, ty)?;
-			let array = ArrayTypeNode::prefixed(item, prefix);
-			Ok(Some(FixedSizeTypeNode::<TypeNode>::new(array, size).into()))
-		}
-		"Option" | "PodOption" => {
-			let valid_argument_count = if name == "Option" {
-				args.len() == 1
-			} else {
-				(1..=2).contains(&args.len())
-			};
-			if !valid_argument_count {
-				let expected = if name == "Option" {
-					"one generic argument"
-				} else {
-					"one or two generic arguments"
-				};
-				return Err(format!("`{ty}` expects {expected}"));
-			}
-
-			let item_ty = args
-				.first()
-				.ok_or_else(|| format!("`{ty}` is missing its element type"))?;
-			if name == "PodOption" && !is_known_pinapod_storage_type(item_ty) {
-				return Err(format!(
-					"`{ty}` requires an alignment-one PinaPod storage element; use \
-					 `Option<{item_ty}>` for a native schema type"
-				));
-			}
-			if !is_known_fixed_size_type(item_ty, pinapod_enums) {
-				return Err(format!(
-					"cannot determine the byte size of PodOption element `{item_ty}` in `{ty}`"
-				));
-			}
-			let mut item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)?;
-			let item_size = pinapod_enums
-				.iter()
-				.find(|item| item.name == *item_ty)
-				.map(|item| item.repr_size)
-				.or_else(|| type_node_size(&item))
-				.ok_or_else(|| format!("cannot determine the byte size of `{item_ty}`"))?;
-			if matches!(item, TypeNode::Link(_)) {
-				item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
-			}
-
-			let pfx = match args.get(1) {
-				Some(value) => parse_collection_size(Some(value), ty, "prefix size")?,
-				None => 1,
-			};
-			validate_option_prefix_size(pfx, ty)?;
-			pfx.checked_add(item_size)
-				.ok_or_else(|| format!("`{ty}` byte size overflows usize"))?;
-			let prefix = prefix_number_type(pfx, ty)?;
-			Ok(Some(
-				OptionTypeNode {
-					fixed: Some(true),
-					item: Box::new(item),
-					prefix: prefix.into(),
-				}
-				.into(),
-			))
-		}
-		_ => Ok(None),
+	if name != "PodOption" || !(1..=2).contains(&args.len()) {
+		return Err(format!("`{ty}` expects one or two generic arguments"));
 	}
+	let item_ty = &args[0];
+	let is_pinapod_enum = pinapod_enums.iter().any(|item| item.name == *item_ty);
+	if !is_pinapod_enum && !is_known_pinapod_storage_type(item_ty) {
+		return Err(format!(
+			"`{ty}` requires an alignment-one PinaPod storage element; use `Option<{item_ty}>` \
+			 for a native schema type"
+		));
+	}
+	let mut item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)?;
+	let item_size = pinapod_enums
+		.iter()
+		.find(|item| item.name == *item_ty)
+		.map(|item| item.repr_size)
+		.or_else(|| type_node_size(&item))
+		.ok_or_else(|| format!("cannot determine the byte size of `{item_ty}`"))?;
+	if matches!(item, TypeNode::Link(_)) {
+		item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
+	}
+	let pfx = match args.get(1) {
+		Some(value) => parse_collection_size(Some(value), ty, "prefix size")?,
+		None => 1,
+	};
+	validate_option_prefix_size(pfx, ty)?;
+	pfx.checked_add(item_size)
+		.ok_or_else(|| format!("`{ty}` byte size overflows usize"))?;
+	let prefix = prefix_number_type(pfx, ty)?;
+	Ok(OptionTypeNode {
+		fixed: Some(true),
+		item: Box::new(item),
+		prefix: prefix.into(),
+	}
+	.into())
 }
 
 fn is_known_pinapod_storage_type(ty: &str) -> bool {
@@ -627,32 +601,7 @@ fn prefix_number_type(pfx: usize, ty: &str) -> Result<NumberTypeNode, String> {
 }
 
 fn is_known_fixed_size_type(ty: &str, pinapod_enums: &[PinaPodEnumIr]) -> bool {
-	matches!(
-		ty,
-		"u8" | "u16"
-			| "PodU16"
-			| "u32" | "PodU32"
-			| "u64" | "PodU64"
-			| "u128" | "PodU128"
-			| "i8" | "i16"
-			| "PodI16"
-			| "i32" | "PodI32"
-			| "i64" | "PodI64"
-			| "i128" | "PodI128"
-			| "PodBool"
-			| "bool" | "Address"
-			| "Pubkey"
-			| "f32" | "f64"
-	) || fixed_point_number_format(ty).is_some_and(|mapped| mapped.is_ok())
-		|| pinapod_enums.iter().any(|item| item.name == ty)
-		|| parse_fixed_array(ty)
-			.is_some_and(|(elem, _)| is_known_fixed_size_type(elem, pinapod_enums))
-		|| ty.starts_with("String<")
-		|| ty.starts_with("Vec<")
-		|| ty.starts_with("Option<")
-		|| ty.starts_with("PodString<")
-		|| ty.starts_with("PodVec<")
-		|| ty.starts_with("PodOption<")
+	try_rust_type_to_codama_with_pinapod_enums(ty, pinapod_enums).is_ok()
 }
 
 /// Compute the on-chain byte size of a fixed-size Codama type node.
@@ -683,7 +632,8 @@ pub(crate) fn type_node_size(node: &TypeNode) -> Option<usize> {
 		TypeNode::Array(array) => {
 			match array.count.as_ref() {
 				CountNode::Fixed(count) => {
-					type_node_size(&array.item).map(|size| size * count.value as usize)
+					let len = usize::try_from(count.value).ok()?;
+					type_node_size(&array.item).and_then(|size| size.checked_mul(len))
 				}
 				_ => None,
 			}
@@ -748,37 +698,6 @@ fn parse_fixed_array(ty: &str) -> Option<(&str, usize)> {
 	Some((elem.trim(), size))
 }
 
-/// Map a `fixed` crate schema type to its backing little-endian number format.
-///
-/// Fixed-point values are stored as the complete bit pattern of the backing
-/// integer, so generated clients read and write a plain little-endian number.
-/// `None` means the type is not a `FixedI*`/`FixedU*` spelling; `Some(Err)`
-/// reports a malformed fractional-bits parameter list.
-fn fixed_point_number_format(ty: &str) -> Option<Result<NumberFormat, String>> {
-	let (name, args) = parse_generic_args(ty)?;
-	let format = match name.as_str() {
-		"FixedI8" => NumberFormat::I8,
-		"FixedI16" => NumberFormat::I16,
-		"FixedI32" => NumberFormat::I32,
-		"FixedI64" => NumberFormat::I64,
-		"FixedI128" => NumberFormat::I128,
-		"FixedU8" => NumberFormat::U8,
-		"FixedU16" => NumberFormat::U16,
-		"FixedU32" => NumberFormat::U32,
-		"FixedU64" => NumberFormat::U64,
-		"FixedU128" => NumberFormat::U128,
-		_ => return None,
-	};
-
-	if args.len() != 1 {
-		return Some(Err(format!(
-			"`{ty}` requires exactly one fractional-bits parameter, for example `{name}<U16>`"
-		)));
-	}
-
-	Some(Ok(format))
-}
-
 /// Extract the simple type name from a `syn::Type`. Handles paths like
 /// `PodU64`, `Address`, `u8`, and arrays like `[u8; 32]`.
 pub fn type_to_string(ty: &syn::Type) -> String {
@@ -807,6 +726,7 @@ mod tests {
 	#[test]
 	fn maps_primitives() {
 		assert_eq!(mapped("u8"), NumberTypeNode::le(NumberFormat::U8).into());
+		assert_eq!(mapped("i64"), NumberTypeNode::le(NumberFormat::I64).into());
 	}
 
 	#[test]
@@ -1406,5 +1326,42 @@ mod tests {
 
 		let ty: syn::Type = syn::parse_str("PodU64").unwrap_or_else(|e| panic!("{e}"));
 		assert_eq!(type_to_string(&ty), "PodU64");
+	}
+
+	#[test]
+	fn wire_type_and_pod_option_edge_cases_are_covered() {
+		assert_eq!(
+			try_rust_type_to_codama("i8"),
+			Ok(NumberTypeNode::le(NumberFormat::I8).into())
+		);
+		assert_eq!(
+			try_rust_type_to_codama("u128"),
+			Ok(NumberTypeNode::le(NumberFormat::U128).into())
+		);
+
+		let max = usize::MAX;
+		for overflow_ty in [
+			format!("String<{max}, 8>"),
+			format!("Vec<u8, {max}, 8>"),
+			format!("Vec<u64, {max}, 8>"),
+			format!("Option<[u64; {max}]>"),
+			format!("PodOption<[u8; {max}], 1>"),
+			format!("PodOption<[PodU64; {max}], 1>"),
+		] {
+			assert!(
+				try_rust_type_to_codama(&overflow_ty).is_err(),
+				"`{overflow_ty}` must fail with size/overflow error"
+			);
+		}
+
+		let enums = [PinaPodEnumIr {
+			name: "Status".to_owned(),
+			repr_size: 2,
+			variants: Vec::new(),
+			docs: Vec::new(),
+		}];
+		let opt_enum = try_rust_type_to_codama_with_pinapod_enums("PodOption<Status, 2>", &enums)
+			.expect("PodOption<Status, 2> must resolve");
+		assert!(matches!(opt_enum, TypeNode::Option(_)));
 	}
 }

@@ -299,12 +299,34 @@ pub fn pending_hops(
 	discriminator_bytes: usize,
 	version_bytes: usize,
 ) -> Vec<InspectHop> {
+	pending_hops_with_defined(
+		history,
+		stored,
+		discriminator_bytes,
+		version_bytes,
+		&std::collections::BTreeMap::new(),
+	)
+}
+
+/// Like [`pending_hops`], resolving named `PinaPod` types through
+/// `defined_types`.
+pub fn pending_hops_with_defined(
+	history: &ContractHistory,
+	stored: u32,
+	discriminator_bytes: usize,
+	version_bytes: usize,
+	defined_types: &std::collections::BTreeMap<String, pina_abi::DefinedTypeSchema>,
+) -> Vec<InspectHop> {
 	let header = discriminator_bytes + version_bytes;
 	let size_at = |version_index: usize| {
 		history
 			.versions
 			.get(version_index)
-			.and_then(|version| version.schema.maximum_payload_size())
+			.and_then(|version| {
+				version
+					.schema
+					.maximum_payload_size_with_defined(defined_types)
+			})
 			.map_or(header, |payload| header + payload)
 	};
 	let mut hops = Vec::new();
@@ -395,11 +417,12 @@ pub(crate) fn build_report_with_owner(
 		report.current_version = history.current_version();
 		report.state = state;
 		if state == InspectState::Stale {
-			report.hops = pending_hops(
+			report.hops = pending_hops_with_defined(
 				history,
 				stored,
 				usize::from(history.identity.discriminator_bytes),
 				manifest.version_type.bytes(),
+				&manifest.defined_types,
 			);
 		}
 	}

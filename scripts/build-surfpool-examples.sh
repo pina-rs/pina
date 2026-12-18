@@ -163,7 +163,6 @@ standalone_counter() {
 	local package_dir="$1" package="$2" edit="$3"
 	rm -rf -- "$package_dir"
 	mkdir -p "$package_dir/src" "$package_dir/migrations"
-	cp "$counter_dir/build.rs" "$package_dir/"
 	cp "$counter_dir/migrations/publications.json" "$package_dir/migrations/"
 	sed "$edit" "$counter_dir/src/lib.rs" >"$package_dir/src/lib.rs"
 	sed "$edit" "$counter_dir/migrations/manifest.json" >"$package_dir/migrations/manifest.json"

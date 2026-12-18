@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "PendingPublication": {
+      "additionalProperties": false,
+      "description": "Recoverable record written before a deployment starts.\n\nA freezing pending record means the named versions may already be live. Pina\nfreezes them until the exact deployment is completed into a receipt and its\n`pins` are merged into [`PublicationLedger::frozen`].",
+      "properties": {
+        "cluster": {
+          "description": "Cluster label used to reconcile the in-flight deployment.",
+          "type": "string"
+        },
+        "executableSha256": {
+          "description": "SHA-256 of the program executable the deployment ships.",
+          "type": "string"
+        },
+        "freezes": {
+          "description": "Whether this deployment freezes history once live (defaults to `true`).",
+          "type": "boolean"
+        },
+        "pins": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/PublishedSchema"
+            },
+            "type": "array"
+          },
+          "description": "Full version pins (`0..=version`) for every contract this in-flight\ndeployment freezes. Empty when `freezes` is `false`.",
+          "type": "object"
+        },
+        "rpcUrl": {
+          "description": "Credential-free RPC endpoint used by the deployment plan.",
+          "type": "string"
+        },
+        "versions": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Highest contract version the in-flight deployment may make live.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "cluster",
+        "rpcUrl",
+        "executableSha256",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "PublicationReceipt": {
+      "additionalProperties": false,
+      "description": "One deployment receipt recorded in `migrations/publications.json`.\n\nReceipts reference contract version numbers rather than duplicating the\ncomplete schema hash history on every deployment. Full schema, process, and\nmanual transition pins live once in [`PublicationLedger::frozen`].",
+      "properties": {
+        "abandoned": {
+          "description": "Marks a receipt created by reconciling an ambiguous deployment as\nabandoned. Freezing receipts keep their versions frozen because the\ndeployment may still have gone live.",
+          "type": "boolean"
+        },
+        "executableSha256": {
+          "description": "SHA-256 of the deployed program executable.",
+          "type": "string"
+        },
+        "freezes": {
+          "description": "Whether this deployment permanently freezes the shipped versions.\nDefaults to `true` (omitted when `true`); set to `false` for ephemeral\ndevnet/staging deployments that should not freeze history.",
+          "type": "boolean"
+        },
+        "rpcUrl": {
+          "description": "Credential-free RPC endpoint used by the deployment plan.",
+          "type": "string"
+        },
+        "versions": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Highest contract version shipped by this deployment.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "rpcUrl",
+        "executableSha256",
+        "versions"
+      ],
+      "type": "object"
+    },
+    "PublishedSchema": {
+      "additionalProperties": false,
+      "description": "One published schema pinned in [`PublicationLedger::frozen`].",
+      "properties": {
+        "processAccounts": {
+          "description": "Number of leading instruction process account slots covered by\n`process_sha256`. Appending trailing optional accounts in place keeps the\npublished prefix valid while locking every published slot.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "processSha256": {
+          "description": "Content hash of the published wire-significant instruction process prefix,\nwhen the contract is an instruction.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schemaSha256": {
+          "description": "Content hash of the published canonical wire schema.",
+          "type": "string"
+        },
+        "transitionSha256": {
+          "description": "Hash of the transition entering this schema: the manual transition Rust\nimplementation SHA-256 for manual transitions, or the canonical rename\nmap SHA-256 for automatic transitions with explicit renames. Omitted for\nversion zero, events, and rename-free automatic transitions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "schemaSha256"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://pina-rs.github.io/pina/abi/schemas/0.22/publications.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Local record of the versions that have been deployed.\n\nSchema, process, and manual transition pins are stored once per contract in\n[`Self::frozen`] (indexed by version number `0..=highest_frozen`), keeping\nledger size `O(versions)` instead of `O(deployments * versions)`.",
+  "properties": {
+    "abiVersion": {
+      "description": "The ABI document version that wrote this ledger.",
+      "type": "string"
+    },
+    "frozen": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/PublishedSchema"
+        },
+        "type": "array"
+      },
+      "description": "Deduplicated per-contract frozen pins in version order.",
+      "type": "object"
+    },
+    "pending": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PendingPublication"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "receipts": {
+      "items": {
+        "$ref": "#/$defs/PublicationReceipt"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "abiVersion",
+    "receipts"
+  ],
+  "title": "PublicationLedger",
+  "type": "object"
+}
