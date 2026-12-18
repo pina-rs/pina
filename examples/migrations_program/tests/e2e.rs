@@ -754,6 +754,7 @@ fn reserved_migrate_batches_arbitrary_order_and_advances_chunks_under_mollusk() 
 	let payer = Pubkey::new_unique();
 	let state_a = Pubkey::new_unique();
 	let state_b = Pubkey::new_unique();
+	let state_c = Pubkey::new_unique();
 	let manual_state = Pubkey::new_unique();
 	let compact_state = Pubkey::new_unique();
 
@@ -780,9 +781,13 @@ fn reserved_migrate_batches_arbitrary_order_and_advances_chunks_under_mollusk() 
 			state_a,
 			stored_state(historical_state_data(&authority, 11), state_rent),
 		),
+		(
+			state_c,
+			stored_state(historical_state_data(&authority, 33), state_rent),
+		),
 	];
 
-	// Chunk 1 (`max_steps = 1`): every stale account advances exactly one hop.
+	// Chunk 1 (`max_steps = 1`): 7 accounts total (5 targets > old 6-slot legacy cap).
 	let metas = vec![
 		AccountMeta::new(payer, true),
 		AccountMeta::new_readonly(solana_sdk_ids::system_program::id(), false),
@@ -790,6 +795,7 @@ fn reserved_migrate_batches_arbitrary_order_and_advances_chunks_under_mollusk() 
 		AccountMeta::new(state_b, false),
 		AccountMeta::new(manual_state, false),
 		AccountMeta::new(state_a, false),
+		AccountMeta::new(state_c, false),
 	];
 	let chunk1 = Instruction::new_with_bytes(
 		program_id(),
@@ -799,10 +805,10 @@ fn reserved_migrate_batches_arbitrary_order_and_advances_chunks_under_mollusk() 
 	let res1 = mollusk.process_and_validate_instruction(&chunk1, &accounts, &[Check::success()]);
 	assert_eq!(account(&res1, &compact_state).data.len(), 9);
 	assert_eq!(account(&res1, &compact_state).data[1], 1);
-	assert_eq!(account(&res1, &state_a).data.len(), 43);
-	assert_eq!(account(&res1, &state_a).data[1], 1);
-	assert_eq!(account(&res1, &state_b).data.len(), 43);
-	assert_eq!(account(&res1, &state_b).data[1], 1);
+	for addr in [state_a, state_b, state_c] {
+		assert_eq!(account(&res1, &addr).data.len(), 43);
+		assert_eq!(account(&res1, &addr).data[1], 1);
+	}
 	assert_eq!(account(&res1, &manual_state).data, vec![2, 1, 42, 0]);
 
 	// Chunk 2 (`max_steps = 1`): remaining stale accounts reach current while
@@ -814,7 +820,7 @@ fn reserved_migrate_batches_arbitrary_order_and_advances_chunks_under_mollusk() 
 		&res1.resulting_accounts,
 		&[Check::success()],
 	);
-	for (addr, value) in [(state_a, 11_u64), (state_b, 22_u64)] {
+	for (addr, value) in [(state_a, 11_u64), (state_b, 22_u64), (state_c, 33_u64)] {
 		let stored = account(&res2, &addr);
 		State::validate_current_migration(&stored.data)
 			.unwrap_or_else(|error| panic!("state validation failed: {error:?}"));

@@ -38,7 +38,7 @@ pub const MAX_MIGRATION_WORKSPACE: usize = 1024;
 ///
 /// ```rust,ignore
 /// if is_migrate_instruction(data) {
-///     return process_migrate(program_id, accounts);
+///     return process_migrate(program_id, accounts, data);
 /// }
 /// ```
 ///
@@ -723,21 +723,27 @@ impl<'a, T: crate::PinaPodCompact> CompactMigrationWriter<'a, T> {
 	/// Initialize the destination representation from a generated `PinaPod`
 	/// patch and restore the leading discriminator bytes.
 	///
+	/// Any trailing bytes past the active encoded length are zeroed so callers
+	/// that reserve spare capacity (for example `To::MAX_SIZE`) leave a clean
+	/// compact buffer.
+	///
 	/// # Errors
 	///
 	/// Propagates any [`crate::PinaPodError`] from `patch.initialize`, or
 	/// returns [`crate::PinaPodError::InvalidLength`] (zeroing the buffer) when
-	/// the encoded length differs from the planned destination size.
+	/// the encoded length exceeds the planned destination slice or is shorter
+	/// than the discriminator.
 	#[inline]
 	pub fn write<P: crate::PinaPodPatch<T>>(
 		&mut self,
 		patch: P,
 	) -> Result<usize, crate::PinaPodError> {
 		let encoded = patch.initialize(self.destination)?;
-		if encoded != self.destination.len() || self.discriminator.len() > encoded {
+		if encoded > self.destination.len() || self.discriminator.len() > encoded {
 			self.destination.fill(0);
 			return Err(crate::PinaPodError::InvalidLength);
 		}
+		self.destination[encoded..].fill(0);
 		self.destination[..self.discriminator.len()].copy_from_slice(self.discriminator);
 		Ok(encoded)
 	}
@@ -3835,12 +3841,25 @@ mod tests {
 		);
 		assert_eq!(exact_buf, [0xDE, 0xAD]);
 
-		// Encoded length different from destination slice fails closed and zeroes buffer.
+		// Shorter encoded length within planned spare capacity succeeds and leaves
+		// trailing bytes zeroed.
 		let mut buf = [0x99_u8; 5];
 		let mut writer = CompactMigrationWriter::<FakeCompact>::new(&mut buf, &[0xAB]);
 		assert_eq!(
 			writer.write(FakePatch {
 				written_len: 4,
+				fill_byte: 0x77,
+			}),
+			Ok(4)
+		);
+		assert_eq!(buf, [0xAB, 0x77, 0x77, 0x77, 0x00]);
+
+		// Encoded length exceeding destination slice fails closed and zeroes buffer.
+		let mut buf = [0x99_u8; 5];
+		let mut writer = CompactMigrationWriter::<FakeCompact>::new(&mut buf, &[0xAB]);
+		assert_eq!(
+			writer.write(FakePatch {
+				written_len: 6,
 				fill_byte: 0x77,
 			}),
 			Err(crate::PinaPodError::InvalidLength)

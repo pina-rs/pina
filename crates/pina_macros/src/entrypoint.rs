@@ -33,10 +33,6 @@ const ACCOUNTS_SUFFIX: &str = "Accounts";
 /// program declare two entrypoints.
 const UNIQUENESS_MARKER: &str = "__pina_entrypoint_must_be_unique_per_program";
 
-/// Account slots the reserved `Migrate` route reads before its migratable
-/// accounts: the payer and the system program.
-const MIGRATE_LEADING_SLOTS: usize = 2;
-
 /// The most routes whose account walks the dispatch-first router inlines;
 /// a program with more calls one shared copy of the walk from every route.
 ///
@@ -732,10 +728,10 @@ fn expand_with_resolved_migrations(
 	let migrate_dispatch_prelude = migration_ladder.map(|route| &route.dispatch_prelude);
 	let migrate_dispatch_direct_prelude =
 		migration_ladder.map(|route| &route.dispatch_direct_prelude);
-	let migrate_slots = migration_ladder.map(|route| route.account_slots);
+	let has_migrate_route = migration_ladder.is_some();
 	let shared_walk = routes.len() > INLINE_ACCOUNT_ROUTES;
 	let shared_error = routes.len() > INLINE_ERROR_ROUTES;
-	let capacity_values = capacity_values(&limit_values, migrate_slots);
+	let capacity_values = capacity_values(&limit_values, has_migrate_route, &args.crate_path);
 	let capacity_count = Literal::usize_unsuffixed(capacity_values.len());
 
 	// `macro_export` lifts the name into the crate root regardless of the module
@@ -1047,15 +1043,13 @@ fn expand_with_resolved_migrations(
 /// slot count is a limit like any route's.
 fn capacity_values(
 	limit_values: &[proc_macro2::TokenStream],
-	migrate_slots: Option<usize>,
+	has_migrate_route: bool,
+	crate_path: &Path,
 ) -> Vec<proc_macro2::TokenStream> {
 	limit_values
 		.iter()
 		.cloned()
-		.chain(migrate_slots.map(|slots| {
-			let slots = Literal::usize_unsuffixed(slots);
-			quote!(#slots)
-		}))
+		.chain(has_migrate_route.then(|| quote!(#crate_path::pinocchio::MAX_TX_ACCOUNTS)))
 		.collect()
 }
 
@@ -1069,9 +1063,6 @@ struct MigrateRoute {
 	dispatch_prelude: proc_macro2::TokenStream,
 	/// The same guard for `__dispatch_direct`, slicing the SIMD-0449 pointers.
 	dispatch_direct_prelude: proc_macro2::TokenStream,
-	/// Account slots the route reads: the leading slots plus one per ladder
-	/// entry.
-	account_slots: usize,
 }
 
 /// Resolve the optional reserved-`Migrate` routing.
@@ -1324,7 +1315,6 @@ fn migrate_emission(
 		prelude,
 		dispatch_prelude,
 		dispatch_direct_prelude,
-		account_slots: MIGRATE_LEADING_SLOTS + unique_ladder.len(),
 	}
 }
 
@@ -1691,7 +1681,6 @@ mod tests {
 			prelude,
 			dispatch_prelude,
 			dispatch_direct_prelude,
-			account_slots,
 		} = migrate_emission(
 			&crate_path,
 			Primitive::U8,
@@ -1700,8 +1689,6 @@ mod tests {
 			&program_id,
 			false,
 		);
-		// Duplicate `State` entries are deduplicated: 2 leading slots + 3 unique contracts.
-		assert_eq!(account_slots, 5);
 		let helper = squeezed(&helper.to_string());
 		let prelude = squeezed(&prelude.to_string());
 
@@ -2110,19 +2097,20 @@ mod tests {
 
 	#[test]
 	fn capacity_values_append_the_migrate_route_slots() {
+		let crate_path: Path = syn::parse_quote!(::pina);
 		let bounds = vec![quote!(3), quote!(2)];
 
-		let without = capacity_values(&bounds, None)
+		let without = capacity_values(&bounds, false, &crate_path)
 			.iter()
 			.map(ToString::to_string)
 			.collect::<Vec<_>>();
 		assert_eq!(without, ["3", "2"]);
 
-		let with = capacity_values(&bounds, Some(MIGRATE_LEADING_SLOTS + 4))
+		let with = capacity_values(&bounds, true, &crate_path)
 			.iter()
-			.map(ToString::to_string)
+			.map(|tokens| squeezed(&tokens.to_string()))
 			.collect::<Vec<_>>();
-		assert_eq!(with, ["3", "2", "6"]);
+		assert_eq!(with, ["3", "2", "::pina::pinocchio::MAX_TX_ACCOUNTS"]);
 	}
 
 	#[test]

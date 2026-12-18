@@ -259,7 +259,7 @@ Pina reserves the all-ones value of every instruction discriminator width (`0xff
 
 ```rust,ignore
 if is_migrate_instruction(data) {
-    return process_migrate(program_id, accounts);
+    return process_migrate(program_id, accounts, data);
 }
 ```
 
@@ -284,7 +284,7 @@ pub enum Instruction { /* … */ }
 
 `migrations_max_lamports` is optional and defaults to zero. Declare an explicit cap to permit payer-funded growth; without one, only migrations needing no payer transfer can run. The cap covers the total lamports the reserved instruction may transfer across all passed accounts. Allocation growth limits do not bound an existing account's rent deficit, so even a small increase can require substantial funding. `MigrateAccount` and `MigrateContext` also treat `max_lamports: None` as zero. Any slot holding the program address is skipped as an omitted placeholder, so a client sends only the accounts it needs. `MigrateContext` validates ownership, rejects duplicated account slots and payer aliasing, dispatches every account by discriminator through `for_each_account`, and runs each slot through the same `MigrateAccount` executor — the same step, growth, and lamport caps as the inline path (or the caller-provided `max_steps` cap when chunking).
 
-That makes the client flow explicit: when an account is stale and the business instruction cannot carry a payer, prepend `[Migrate { payer, accounts }, …real instructions]` in the same transaction — the payer authorizes exactly the migration cost, and the real instruction observes current data or the whole transaction fails.
+That makes the client flow explicit: when an account is stale and the business instruction cannot carry a payer, send `Migrate` until the account reaches the current version. If a single chunk (defaulting to at most `MAX_INLINE_STEPS = 8` steps, or `maxSteps` when specified) finishes the ladder, you can prepend `[Migrate { payer, accounts }, …real instructions]` in the same transaction — the payer authorizes exactly the migration cost, and the real instruction observes current data or the whole transaction fails. When an account is further behind than one chunk can advance, submit the partial chunks in their own transactions first and confirm each before refetching; putting a business instruction in the same transaction as an unfinished chunk would reject the still-stale account and roll back that chunk's progress.
 
 ### Reading without migrating
 
@@ -314,14 +314,15 @@ Generated clients turn that flow into a one-call routine. Next to each migratabl
 - the generic `needsMigration` envelope check is that per-account helper (`stateNeedsMigration` for a `State` account, and so on);
 - `<account>NeedsMigration(bytes)` — a cheap envelope check that returns true only when the bytes name this account's discriminator and a version older than the client's schema. Future versions and foreign discriminators return false; the decoder explains those when the account is decoded.
 
-The clients also emit a self-describing, chunkable `Migrate` instruction composer (TypeScript `getMigrateInstruction`, Dart `getMigrateInstruction`, Rust `Migrate::new().instruction()`). In the `Migrate` composer, the payer and system program slots are always sent, `systemProgram` defaults to the system program because the program rejects anything else in slot 1, `accounts` accepts any mix and count of stale accounts in arbitrary order, and optional `maxSteps` (`1..=255`) caps steps per transaction. The intended catch → migrate → retry loop:
+The clients also emit a self-describing, chunkable `Migrate` instruction composer (TypeScript `getMigrateInstruction`, Dart `getMigrateInstruction`, Rust `Migrate::new().instruction()`). In the `Migrate` composer, the payer and system program slots are always sent, `systemProgram` defaults to the system program because the program rejects anything else in slot 1, `accounts` accepts any mix and count of stale accounts in arbitrary order, and optional `maxSteps` (`1..=255`) caps steps per transaction. Because a chunked `Migrate` returns success after advancing up to its step cap (even when more versions remain), confirm each chunk and refetch until `needsMigration` is false before decoding or retrying:
 
 ```ts
-const account = await fetchEncodedAccount(rpc, address);
-if (account.exists && stateNeedsMigration(account.data)) {
+let account = await fetchEncodedAccount(rpc, address);
+while (account.exists && stateNeedsMigration(account.data)) {
 	// `getMigrateInstruction` returns a complete instruction; add it to a
 	// transaction message like any other. Pass `maxSteps` to chunk long ladders.
-	await send(getMigrateInstruction({ accounts: [address], payer }));
+	await sendAndConfirm(getMigrateInstruction({ accounts: [address], payer }));
+	account = await fetchEncodedAccount(rpc, address);
 }
 // now decode `state` and send the real instruction
 ```
@@ -423,7 +424,7 @@ Every account is owner-checked and writability-checked before anything is inspec
 
 ### Forward compatibility
 
-The reserved `Migrate` instruction above is the framework-owned instance of this pattern. `MigrateContext` runs the same `[payer, systemProgram, …accounts]` layout through the same `MigrateAccount` executor, skipping program-address placeholders and dispatching each remaining account by discriminator via `for_each_account` (with optional `max_steps` chunking), so it is also a self-describing sweep. Generated clients emit a `Migrate` composer and the per-account `needsMigration` checks, so the standard sweep needs no hand-composed metas; the one-call `migrateIfNeeded` wrapper is tracked in #339. A hand-written sweep stays compatible with that route because it drives the same executor and produces exactly the same account state. Prefer it when the handler needs policy the generated route does not carry — extra gates, per-account caps, or a different payer rule — and prefer the reserved instruction when it does not.
+The reserved `Migrate` instruction above is the framework-owned instance of this pattern. `MigrateContext` runs the same `[payer, systemProgram, …accounts]` layout through the same `MigrateAccount` executor, skipping program-address placeholders and dispatching each remaining account by discriminator via `for_each_account` (with optional `max_steps` chunking), so it is also a self-describing sweep. Note that a chunked `Migrate` returns success after advancing up to its step cap (even when more versions remain), so callers must confirm each chunk and refetch until the account is current before submitting a business instruction (a business instruction that rejects a still-stale account in the same transaction also rolls back the preceding chunk). Generated clients emit a `Migrate` composer and the per-account `needsMigration` checks, so the standard sweep needs no hand-composed metas; the one-call `migrateIfNeeded` wrapper is tracked in #339. A hand-written sweep stays compatible with that route because it drives the same executor and produces exactly the same account state. Prefer it when the handler needs policy the generated route does not carry — extra gates, per-account caps, or a different payer rule — and prefer the reserved instruction when it does not.
 
 ## The four scenarios
 

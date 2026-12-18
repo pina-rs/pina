@@ -284,10 +284,11 @@ fn rejects_extra_trailing_accounts_inside_and_past_the_entrypoint_capacity() {
 		let capacity = CounterInstruction::ENTRYPOINT_ACCOUNT_CAPACITY;
 		assert_eq!(
 			capacity,
-			CounterInstruction::MAX_INSTRUCTION_ACCOUNTS + 1,
-			"the counter's routes are bounded, so the capacity is one spare slot"
+			pina::pinocchio::MAX_TX_ACCOUNTS,
+			"programs with a self-describing Migrate route accept unbounded migration batches"
 		);
-		let extras = (1..=capacity)
+		let max_extra = CounterInstruction::MAX_INSTRUCTION_ACCOUNTS + 1;
+		let extras = (1..=max_extra)
 			.map(|seed| {
 				AccountMeta::new_readonly(
 					Pubkey::new_from_array([u8::try_from(seed).expect("small seed"); 32]),

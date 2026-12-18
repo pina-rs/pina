@@ -32,7 +32,7 @@ Per contract, add `migrations` (or `migrations = true`) to the schema attribute 
 #[event(discriminator = EventKind::Changed, migrations)]
 ```
 
-`#[discriminator(entrypoint)]` automatically wires the reserved `Migrate` instruction (`0xff` for `u8` discriminators) using the account contracts recorded in `migrations/manifest.json` in identity-sorted order (matching generated clients). Pass an explicit `migrations(A, B)` list only when batching multiple accounts of the same contract in one sweep, and set `migrations_max_lamports` to cap payer-funded rent transfers (default is `0`):
+`#[discriminator(entrypoint)]` automatically wires the self-describing, chunkable reserved `Migrate` instruction (`0xff` for `u8` discriminators, with optional trailing `max_steps: u8` byte) using the account contracts recorded in `migrations/manifest.json`. Callers may pass any mix and count of stale accounts in arbitrary order. Set `migrations_max_lamports` to cap payer-funded rent transfers (default is `0`):
 
 ```rust
 #[discriminator(entrypoint)]
@@ -40,8 +40,8 @@ pub enum ProgramInstruction {
 	// ...
 }
 
-// Optional lamport cap and explicit slot batching override:
-#[discriminator(entrypoint, migrations(State, State), migrations_max_lamports = 20_000)]
+// Optional lamport cap for payer-funded growth:
+#[discriminator(entrypoint, migrations_max_lamports = 20_000)]
 ```
 
 The reserved `Migrate` route requires the `account-resize` feature on `pina`. Only one discriminator enum per program may declare `entrypoint`.
@@ -120,23 +120,28 @@ If a draft's destination layout changes after you finish a manual body, `create`
 
 ### Transition ABI
 
-```rust
-pub(crate) const SOURCE_SIZE: usize = 42;
-pub(crate) const DESTINATION_SIZE: usize = 50;
-pub(crate) const WORKING_SIZE: usize = 50;
+When the source representation fits within `MAX_MIGRATION_WORKSPACE` (1,024 bytes), manual transitions receive typed source and destination handles injected into the transition module (`From`, `To`, and for compact destinations `ToPatch<'_>` and `Writer<'_>`):
 
-pub(crate) fn migrate(data: &mut [u8]) {
-	if data.len() < WORKING_SIZE {
-		return;
-	}
-	// Copy moved fields before overwriting their source offsets; zero-fill new bytes.
+```rust
+// Fixed -> Fixed account transition
+pub(crate) fn migrate(from: &From, to: &mut To) {
+	to.authority = from.authority;
+	to.amount.set(u16::from(from.amount));
+}
+
+// Compact destination transition
+pub(crate) fn target_size(from: &From<'_>) -> Option<usize> {
+	To::projected_bytes(from.name().len(), 0).ok()
+}
+
+pub(crate) fn migrate(from: &From<'_>, to: &mut Writer<'_>) {
+	let _ = to.write(ToPatch::new().name(from.name()).replace_tags(&[]));
 }
 ```
 
-- `data` includes the full `[discriminator][version][payload]` header (`MIGRATION_HEADER_SIZE` bytes — e.g. `2` for `u8` discriminator + `u8` version). Field offsets printed in the generated header comment are relative to the envelope header, so add `MIGRATION_HEADER_SIZE` when indexing `data`.
-- `WORKING_SIZE` is at least `SOURCE_SIZE.max(DESTINATION_SIZE)` and at most `MAX_MIGRATION_WORKSPACE` (1,024 bytes). Keep the length guard.
-- Manual account `migrate` returns `()` and must initialize every active destination byte. Manual instruction `migrate` returns `bool` (`false` rejects in scratch space before dispatch).
-- Compact manual transitions also implement `target_size(data: &[u8]) -> Option<usize>` (returns exact destination bytes before funding/resizing, or `None` to reject) and `working_size(data: &[u8], target_size: usize) -> Option<usize>`.
+- Manual account `migrate` returns `()` and must initialize every active destination field. Manual instruction `migrate(from: &From, to: &mut To) -> bool` returns `false` to reject in scratch space before dispatch.
+- The framework preserves discriminator and version envelope bytes automatically.
+- Accounts whose maximum source size exceeds `MAX_MIGRATION_WORKSPACE` (1,024 bytes) fall back to raw in-place `migrate(data: &mut [u8])` (and `target_size(data: &[u8])` / `working_size(data: &[u8], target_size: usize)` for compact layouts) to stay within the SBF stack budget.
 - After filling a manual transition, re-run `pina migrations create` so the manifest records the implementation's SHA-256 hash.
 
 ## Runtime behavior and budgets
