@@ -47,7 +47,7 @@ fn fuzz_event(data: &[u8]) {
 
 fn fuzz_account<T>(data: &[u8])
 where
-	T: MigratableAccount<Plan = u32>,
+	T: MigratableAccount,
 {
 	let Ok(plan) = T::plan_migration(data) else {
 		return;
