@@ -1,5 +1,5 @@
 error: transfer into `vault` is not accounted from its observed balance delta
-  --> $DIR/passes_receiver_through.rs:64:2
+  --> $DIR/passes_receiver_through.rs:77:2
    |
 LL |     TransferChecked::new(source, mint, vault, owner, 10, 0).invoke_with_program(owner)?;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -2447,7 +2447,8 @@ where
 {
 	let accounts = route.into_accounts();
 	let mut cursor = if const {
-		T::ALIAS_LAYOUT.is_simple_mut_64()
+		T::ALIAS_LAYOUT.static_layout
+			&& T::ALIAS_LAYOUT.is_simple_mut_64()
 			&& (MUT_MASK & T::ALIAS_LAYOUT.mut_mask[0]) == T::ALIAS_LAYOUT.mut_mask[0]
 	} {
 		AccountsCursor::from_prechecked(*program_id, accounts)
@@ -3489,6 +3490,41 @@ mod tests {
 		.unwrap();
 		assert_eq!(
 			__parse_derived_route_prechecked::<StaticWritableAccount<'_>, true, 0>(
+				&Address::default(),
+				route
+			)
+			.err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+
+		// A manual `ParseAccounts` impl that retains default `__AliasLayout::DYNAMIC`
+		// MUST NOT select prechecked parsing even when `MUT_MASK = 0`.
+		#[derive(Debug)]
+		struct DynamicWritableAccount<'a> {
+			_target: WritableAccount<'a>,
+		}
+
+		impl<'a> ParseAccounts<'a> for DynamicWritableAccount<'a> {
+			const ACCOUNT_BOUND: usize = 1;
+
+			fn parse_accounts(cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+				Ok(Self {
+					_target: cursor.next_writable()?,
+				})
+			}
+		}
+
+		let mut readonly_dynamic_input = serialize_single_account_input(false);
+		let mut slots = [core::mem::MaybeUninit::<AccountView>::uninit(); 1];
+		let route = crate::EntrypointInput::parse_exact_route_with_mut::<1, true, 0>(
+			crate::entry::EntrypointInput::from_raw_for_test(
+				readonly_dynamic_input.as_mut_ptr().cast(),
+			),
+			&mut slots,
+		)
+		.unwrap();
+		assert_eq!(
+			__parse_derived_route_prechecked::<DynamicWritableAccount<'_>, true, 0>(
 				&Address::default(),
 				route
 			)

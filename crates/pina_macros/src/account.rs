@@ -229,23 +229,24 @@ pub(crate) fn expand(
 			}
 		}
 	};
-	let discriminator_slot_const = discriminator
+	let discriminator_path_key = discriminator
 		.segments
-		.last()
-		.map(|segment| {
-			format_ident!(
-				"__PINA_ACCOUNT_DISCRIMINATOR_SLOT_{}_{}",
-				segment.ident,
-				variant
-			)
-		})
-		.map(|slot_ident| {
-			quote! {
-				#[doc(hidden)]
-				#[allow(dead_code, non_upper_case_globals)]
-				const #slot_ident: () = ();
-			}
-		});
+		.iter()
+		.map(|segment| segment.ident.to_string())
+		.collect::<Vec<_>>()
+		.join("__");
+	let discriminator_slot_const = (!discriminator_path_key.is_empty()).then(|| {
+		let slot_ident = format_ident!(
+			"__PINA_ACCOUNT_DISCRIMINATOR_SLOT_{}_{}",
+			discriminator_path_key,
+			variant
+		);
+		quote! {
+			#[doc(hidden)]
+			#[allow(dead_code, non_upper_case_globals)]
+			const #slot_ident: () = ();
+		}
+	});
 	let account_impl = if compact {
 		quote! {
 			impl #crate_path::PinaCompactAccount for #struct_name {
@@ -1039,7 +1040,8 @@ mod validation_gating_tests {
 		assert!(closable_compact.contains(":: ClosableAccount"));
 		assert!(closable_compact.contains("PinaCompactAccount > :: validate_account_data"));
 		assert!(
-			closable_compact.contains("__PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountType_VaultCompact")
+			closable_compact
+				.contains("__PINA_ACCOUNT_DISCRIMINATOR_SLOT_external__AccountType_VaultCompact")
 		);
 
 		let non_closable_fixed = super::expand(
@@ -1080,6 +1082,27 @@ mod validation_gating_tests {
 		)
 		.to_string();
 		assert!(unknown_arg.contains("non_closable"));
+
+		let left_slot = super::expand(
+			quote!(discriminator = left::Kind::Slot),
+			quote! {
+				struct LeftState {
+					value: u64,
+				}
+			},
+		)
+		.to_string();
+		let right_slot = super::expand(
+			quote!(discriminator = right::Kind::Slot),
+			quote! {
+				struct RightState {
+					value: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(left_slot.contains("__PINA_ACCOUNT_DISCRIMINATOR_SLOT_left__Kind_Slot"));
+		assert!(right_slot.contains("__PINA_ACCOUNT_DISCRIMINATOR_SLOT_right__Kind_Slot"));
 	}
 }
 

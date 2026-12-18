@@ -141,7 +141,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 				.to_compile_error();
 			}
 
-			let remaining_kind = classify_remaining_field(&field.ty);
+			let remaining_kind = classify_remaining_field(&field.ty, crate_path);
 			let is_mut = remaining_kind.is_mutable();
 			if field.distinct.is_some() && !is_mut {
 				return syn::Error::new_spanned(
@@ -169,7 +169,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 		}
 
 		field_idents.push(ident);
-		let field_kind = match account_field_kind(&field.ty) {
+		let field_kind = match account_field_kind(&field.ty, crate_path) {
 			Ok(kind) => kind,
 			Err(error) => return error.to_compile_error(),
 		};
@@ -1149,11 +1149,21 @@ fn last_type_ident(ty: &Type) -> Option<&Ident> {
 	type_path.path.segments.last().map(|segment| &segment.ident)
 }
 
-/// Return the terminal identifier only when `ty` refers to an unqualified type
-/// or a `pina::` / `pina::handles::` path. Qualified user types such as
+fn matches_crate_prefix(prefix: &[&Ident], crate_path: &syn::Path) -> bool {
+	let configured: Vec<&Ident> = crate_path
+		.segments
+		.iter()
+		.map(|segment| &segment.ident)
+		.collect();
+	prefix == configured.as_slice() || matches!(prefix, [root] if *root == "pina")
+}
+
+/// Return the terminal identifier only when `ty` refers to an unqualified type,
+/// a `pina::` / `pina::handles::` path, or the configured `#[pina(crate = ...)]`
+/// prefix (with or without `::handles`). Qualified user types such as
 /// `child::SignerAccount<'a>` return `None` so nested `ParseAccounts` groups
 /// with colliding names are not misclassified as built-in capability handles.
-fn pina_handle_ident(ty: &Type) -> Option<&Ident> {
+fn pina_handle_ident<'a>(ty: &'a Type, crate_path: &syn::Path) -> Option<&'a Ident> {
 	let Type::Path(type_path) = ty else {
 		return None;
 	};
@@ -1167,13 +1177,19 @@ fn pina_handle_ident(ty: &Type) -> Option<&Ident> {
 		.iter()
 		.map(|segment| &segment.ident)
 		.collect();
+	let (&ident, prefix) = segments.split_last()?;
 
-	match segments.as_slice() {
-		[ident] => Some(*ident),
-		[root, ident] if *root == "pina" => Some(*ident),
-		[root, module, ident] if *root == "pina" && *module == "handles" => Some(*ident),
-		_ => None,
+	if prefix.is_empty() || matches_crate_prefix(prefix, crate_path) {
+		return Some(ident);
 	}
+	if let Some((&module, crate_prefix)) = prefix.split_last()
+		&& module == "handles"
+		&& matches_crate_prefix(crate_prefix, crate_path)
+	{
+		return Some(ident);
+	}
+
+	None
 }
 
 fn is_account_view(ty: &Type) -> bool {
@@ -1195,14 +1211,14 @@ impl RemainingFieldKind {
 	}
 }
 
-fn classify_remaining_field(ty: &Type) -> RemainingFieldKind {
+fn classify_remaining_field(ty: &Type, crate_path: &syn::Path) -> RemainingFieldKind {
 	if is_mut_reference(ty) {
 		return RemainingFieldKind::RawMutable;
 	}
-	if pina_handle_ident(ty).is_some_and(|ident| ident == "WritableAccounts") {
+	if pina_handle_ident(ty, crate_path).is_some_and(|ident| ident == "WritableAccounts") {
 		return RemainingFieldKind::WritableHandle;
 	}
-	if pina_handle_ident(ty).is_some_and(|ident| ident == "ReadonlyAccounts") {
+	if pina_handle_ident(ty, crate_path).is_some_and(|ident| ident == "ReadonlyAccounts") {
 		return RemainingFieldKind::ReadonlyHandle;
 	}
 
@@ -1281,8 +1297,8 @@ impl AccountFieldKind {
 	}
 }
 
-fn handle_field_kind(ty: &Type) -> Option<AccountFieldKind> {
-	let ident = pina_handle_ident(ty)?;
+fn handle_field_kind(ty: &Type, crate_path: &syn::Path) -> Option<AccountFieldKind> {
+	let ident = pina_handle_ident(ty, crate_path)?;
 	if ident == "ReadonlyAccount" {
 		Some(AccountFieldKind::ReadonlyHandle)
 	} else if ident == "WritableAccount" {
@@ -1301,8 +1317,8 @@ fn handle_field_kind(ty: &Type) -> Option<AccountFieldKind> {
 /// Returns an error for `Option<T>` wrappers whose inner type is not an
 /// account reference or capability handle, since those cannot be mapped onto
 /// fixed account slots.
-fn account_field_kind(ty: &Type) -> Result<AccountFieldKind, syn::Error> {
-	if let Some(kind) = option_inner_kind(ty)? {
+fn account_field_kind(ty: &Type, crate_path: &syn::Path) -> Result<AccountFieldKind, syn::Error> {
+	if let Some(kind) = option_inner_kind(ty, crate_path)? {
 		return Ok(kind);
 	}
 
@@ -1314,7 +1330,7 @@ fn account_field_kind(ty: &Type) -> Result<AccountFieldKind, syn::Error> {
 		return Ok(AccountFieldKind::Immutable);
 	}
 
-	if let Some(kind) = handle_field_kind(ty) {
+	if let Some(kind) = handle_field_kind(ty, crate_path) {
 		return Ok(kind);
 	}
 
@@ -1325,7 +1341,10 @@ fn account_field_kind(ty: &Type) -> Result<AccountFieldKind, syn::Error> {
 ///
 /// Returns `Ok(None)` when the type is not an `Option` at all and `Err`
 /// when the wrapped type cannot be used as a fixed account slot.
-fn option_inner_kind(ty: &Type) -> Result<Option<AccountFieldKind>, syn::Error> {
+fn option_inner_kind(
+	ty: &Type,
+	crate_path: &syn::Path,
+) -> Result<Option<AccountFieldKind>, syn::Error> {
 	let Type::Path(type_path) = ty else {
 		return Ok(None);
 	};
@@ -1363,7 +1382,7 @@ fn option_inner_kind(ty: &Type) -> Result<Option<AccountFieldKind>, syn::Error> 
 			Ok(Some(AccountFieldKind::OptionalImmutable))
 		}
 		other => {
-			match handle_field_kind(other) {
+			match handle_field_kind(other, crate_path) {
 				Some(AccountFieldKind::ReadonlyHandle) => {
 					Ok(Some(AccountFieldKind::OptionalReadonlyHandle))
 				}
@@ -1395,24 +1414,32 @@ mod tests {
 
 	#[test]
 	fn optional_fields_require_account_view_references() {
+		let default_crate: syn::Path = syn::parse_quote!(pina);
+
 		for ty in [
 			syn::parse_quote!(Option<&u64>),
 			syn::parse_quote!(Option<&mut u64>),
 			syn::parse_quote!(Option<&[AccountView]>),
 		] {
-			let error =
-				account_field_kind(&ty).expect_err("non-AccountView references must be rejected");
+			let error = account_field_kind(&ty, &default_crate)
+				.expect_err("non-AccountView references must be rejected");
 			assert!(error.to_string().contains("Option<&AccountView>"));
 		}
 
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(Option<&pina::AccountView>))
-				.unwrap_or_else(|error| panic!("qualified AccountView reference: {error}")),
+			account_field_kind(
+				&syn::parse_quote!(Option<&pina::AccountView>),
+				&default_crate
+			)
+			.expect("qualified AccountView reference"),
 			AccountFieldKind::OptionalImmutable
 		);
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(Option<&mut pina::AccountView>))
-				.unwrap_or_else(|error| panic!("qualified mutable AccountView reference: {error}"),),
+			account_field_kind(
+				&syn::parse_quote!(Option<&mut pina::AccountView>),
+				&default_crate
+			)
+			.expect("qualified mutable AccountView reference"),
 			AccountFieldKind::OptionalMutable
 		);
 	}
@@ -1874,48 +1901,99 @@ mod tests {
 
 	#[test]
 	fn qualified_nested_groups_with_colliding_names_are_not_treated_as_handles() {
+		let default_crate: syn::Path = syn::parse_quote!(pina);
+		let custom_crate: syn::Path = syn::parse_quote!(framework);
+
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(SignerAccount<'a>)).unwrap(),
+			account_field_kind(&syn::parse_quote!(SignerAccount<'a>), &default_crate).unwrap(),
 			AccountFieldKind::SignerHandle
 		);
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(pina::SignerAccount<'a>)).unwrap(),
+			account_field_kind(&syn::parse_quote!(pina::SignerAccount<'a>), &default_crate)
+				.unwrap(),
 			AccountFieldKind::SignerHandle
 		);
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(pina::handles::WritableAccount<'a>)).unwrap(),
+			account_field_kind(
+				&syn::parse_quote!(pina::handles::WritableAccount<'a>),
+				&default_crate
+			)
+			.unwrap(),
 			AccountFieldKind::WritableHandle
 		);
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(child::SignerAccount<'a>)).unwrap(),
+			account_field_kind(
+				&syn::parse_quote!(framework::SignerAccount<'a>),
+				&custom_crate
+			)
+			.unwrap(),
+			AccountFieldKind::SignerHandle
+		);
+		assert_eq!(
+			account_field_kind(
+				&syn::parse_quote!(framework::handles::WritableAccount<'a>),
+				&custom_crate
+			)
+			.unwrap(),
+			AccountFieldKind::WritableHandle
+		);
+		assert_eq!(
+			account_field_kind(&syn::parse_quote!(child::SignerAccount<'a>), &custom_crate)
+				.unwrap(),
 			AccountFieldKind::Nested
 		);
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(pina::other::SignerAccount<'a>)).unwrap(),
+			account_field_kind(
+				&syn::parse_quote!(framework::other::SignerAccount<'a>),
+				&custom_crate
+			)
+			.unwrap(),
 			AccountFieldKind::Nested
 		);
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(other::handles::SignerAccount<'a>)).unwrap(),
+			account_field_kind(
+				&syn::parse_quote!(other::handles::SignerAccount<'a>),
+				&default_crate
+			)
+			.unwrap(),
 			AccountFieldKind::Nested
 		);
 		assert_eq!(
-			account_field_kind(&syn::parse_quote!(<T as Trait>::SignerAccount)).unwrap(),
+			account_field_kind(
+				&syn::parse_quote!(<T as Trait>::SignerAccount),
+				&default_crate
+			)
+			.unwrap(),
 			AccountFieldKind::Nested
 		);
 		assert_eq!(
-			classify_remaining_field(&syn::parse_quote!(pina::handles::WritableAccounts<'a>)),
+			classify_remaining_field(
+				&syn::parse_quote!(pina::handles::WritableAccounts<'a>),
+				&default_crate
+			),
 			RemainingFieldKind::WritableHandle
 		);
 		assert_eq!(
-			classify_remaining_field(&syn::parse_quote!(child::WritableAccounts<'a>)),
+			classify_remaining_field(
+				&syn::parse_quote!(framework::handles::WritableAccounts<'a>),
+				&custom_crate
+			),
+			RemainingFieldKind::WritableHandle
+		);
+		assert_eq!(
+			classify_remaining_field(
+				&syn::parse_quote!(child::WritableAccounts<'a>),
+				&custom_crate
+			),
 			RemainingFieldKind::RawImmutable
 		);
 
 		let expanded = expand(quote! {
 			#[derive(Accounts)]
+			#[pina(crate = framework)]
 			struct Outer<'a> {
 				nested: child::SignerAccount<'a>,
-				real_signer: pina::SignerAccount<'a>,
+				real_signer: framework::SignerAccount<'a>,
 			}
 		})
 		.to_string();

@@ -47,7 +47,8 @@ pub fn extract_accounts_structs(file: &File) -> Result<Vec<AccountsStruct>, syn:
 			continue;
 		}
 
-		let fields = extract_account_fields(&item_struct.fields)?;
+		let crate_path = extract_crate_path(&item_struct.attrs);
+		let fields = extract_account_fields(&item_struct.fields, &crate_path)?;
 		let docs = extract_docs(&item_struct.attrs);
 
 		result.push(AccountsStruct {
@@ -58,6 +59,27 @@ pub fn extract_accounts_structs(file: &File) -> Result<Vec<AccountsStruct>, syn:
 	}
 
 	Ok(result)
+}
+
+fn extract_crate_path(attrs: &[syn::Attribute]) -> syn::Path {
+	for attr in attrs {
+		if !attr.path().is_ident("pina") {
+			continue;
+		}
+		let mut found = None;
+		let _ = attr.parse_nested_meta(|meta| {
+			if meta.path.is_ident("crate") {
+				let value = meta.value()?;
+				found = Some(value.parse::<syn::Path>()?);
+			}
+			Ok(())
+		});
+		if let Some(path) = found {
+			return path;
+		}
+	}
+
+	syn::parse_quote!(pina)
 }
 
 pub(crate) fn has_accounts_derive(attrs: &[syn::Attribute]) -> bool {
@@ -79,7 +101,10 @@ pub(crate) fn has_accounts_derive(attrs: &[syn::Attribute]) -> bool {
 	false
 }
 
-fn extract_account_fields(fields: &syn::Fields) -> Result<Vec<AccountsField>, syn::Error> {
+fn extract_account_fields(
+	fields: &syn::Fields,
+	crate_path: &syn::Path,
+) -> Result<Vec<AccountsField>, syn::Error> {
 	let syn::Fields::Named(named) = fields else {
 		return Ok(Vec::new());
 	};
@@ -94,18 +119,18 @@ fn extract_account_fields(fields: &syn::Fields) -> Result<Vec<AccountsField>, sy
 				.map_or_else(|| "unknown".to_owned(), ToString::to_string);
 			let docs = extract_docs(&field.attrs);
 			let (is_optional, is_mutable, is_signer) =
-				if let Some((mutable, signer)) = type_is_optional_account(&field.ty)? {
+				if let Some((mutable, signer)) = type_is_optional_account(&field.ty, crate_path)? {
 					(true, mutable, signer)
 				} else {
-					let (mutable, signer) = type_privileges(&field.ty);
+					let (mutable, signer) = type_privileges(&field.ty, crate_path);
 					(false, mutable, signer)
 				};
 			// Parse helper attributes here as well as during IR assembly so callers
 			// of this parser receive the same precise diagnostics.
 			let _ = super::validation::extract_attribute_properties(&field.attrs)?;
 			let constraints = super::validation::canonical_account_constraints(&field.attrs)?;
-			let is_remaining =
-				constraints.iter().any(|c| c == "remaining") || is_remaining_type(&field.ty);
+			let is_remaining = constraints.iter().any(|c| c == "remaining")
+				|| is_remaining_type(&field.ty, crate_path);
 
 			Ok(AccountsField {
 				name,
@@ -128,11 +153,21 @@ fn last_type_ident(ty: &syn::Type) -> Option<&syn::Ident> {
 	type_path.path.segments.last().map(|segment| &segment.ident)
 }
 
-/// Return the terminal identifier only when `ty` refers to an unqualified type
-/// or a `pina::` / `pina::handles::` path. Qualified user types such as
+fn matches_crate_prefix(prefix: &[&syn::Ident], crate_path: &syn::Path) -> bool {
+	let configured: Vec<&syn::Ident> = crate_path
+		.segments
+		.iter()
+		.map(|segment| &segment.ident)
+		.collect();
+	prefix == configured.as_slice() || matches!(prefix, [root] if *root == "pina")
+}
+
+/// Return the terminal identifier only when `ty` refers to an unqualified type,
+/// a `pina::` / `pina::handles::` path, or the configured `#[pina(crate = ...)]`
+/// prefix (with or without `::handles`). Qualified user types such as
 /// `child::SignerAccount<'a>` return `None` so nested `ParseAccounts` groups
 /// with colliding names are not misclassified as built-in capability handles.
-fn pina_handle_ident(ty: &syn::Type) -> Option<&syn::Ident> {
+fn pina_handle_ident<'a>(ty: &'a syn::Type, crate_path: &syn::Path) -> Option<&'a syn::Ident> {
 	let syn::Type::Path(type_path) = ty else {
 		return None;
 	};
@@ -145,34 +180,45 @@ fn pina_handle_ident(ty: &syn::Type) -> Option<&syn::Ident> {
 		.iter()
 		.map(|segment| &segment.ident)
 		.collect();
-	match segments.as_slice() {
-		[ident] => Some(*ident),
-		[root, ident] if *root == "pina" => Some(*ident),
-		[root, module, ident] if *root == "pina" && *module == "handles" => Some(*ident),
-		_ => None,
+	let (&ident, prefix) = segments.split_last()?;
+
+	if prefix.is_empty() || matches_crate_prefix(prefix, crate_path) {
+		return Some(ident);
 	}
+	if let Some((&module, crate_prefix)) = prefix.split_last()
+		&& module == "handles"
+		&& matches_crate_prefix(crate_prefix, crate_path)
+	{
+		return Some(ident);
+	}
+	None
 }
 
 /// Return `true` when `ty` is a remaining-accounts slice or handle type
 /// (`&[AccountView]`, `&mut [AccountView]`, `ReadonlyAccounts`, `WritableAccounts`).
-fn is_remaining_type(ty: &syn::Type) -> bool {
+fn is_remaining_type(ty: &syn::Type, crate_path: &syn::Path) -> bool {
 	if let syn::Type::Reference(reference) = ty {
 		return matches!(reference.elem.as_ref(), syn::Type::Slice(_));
 	}
 
 	matches!(
-		pina_handle_ident(ty).map(ToString::to_string).as_deref(),
+		pina_handle_ident(ty, crate_path)
+			.map(ToString::to_string)
+			.as_deref(),
 		Some("ReadonlyAccounts" | "WritableAccounts")
 	)
 }
 
 /// Classify a non-optional account type's `(is_mutable, is_signer)` flags.
-fn type_privileges(ty: &syn::Type) -> (bool, bool) {
+fn type_privileges(ty: &syn::Type, crate_path: &syn::Path) -> (bool, bool) {
 	if let syn::Type::Reference(reference) = ty {
 		return (reference.mutability.is_some(), false);
 	}
 
-	match pina_handle_ident(ty).map(ToString::to_string).as_deref() {
+	match pina_handle_ident(ty, crate_path)
+		.map(ToString::to_string)
+		.as_deref()
+	{
 		Some("WritableAccount" | "WritableAccounts") => (true, false),
 		Some("SignerAccount") => (false, true),
 		Some("WritableSignerAccount") => (true, true),
@@ -181,7 +227,7 @@ fn type_privileges(ty: &syn::Type) -> (bool, bool) {
 }
 
 /// Classify an inner `Option<...>` account type's `(is_mutable, is_signer)`.
-fn optional_inner_privileges(inner: &syn::Type) -> Option<(bool, bool)> {
+fn optional_inner_privileges(inner: &syn::Type, crate_path: &syn::Path) -> Option<(bool, bool)> {
 	if let syn::Type::Reference(reference) = inner {
 		if last_type_ident(&reference.elem).is_some_and(|ident| ident == "AccountView") {
 			return Some((reference.mutability.is_some(), false));
@@ -189,7 +235,10 @@ fn optional_inner_privileges(inner: &syn::Type) -> Option<(bool, bool)> {
 		return None;
 	}
 
-	match pina_handle_ident(inner).map(ToString::to_string).as_deref() {
+	match pina_handle_ident(inner, crate_path)
+		.map(ToString::to_string)
+		.as_deref()
+	{
 		Some("ReadonlyAccount") => Some((false, false)),
 		Some("WritableAccount") => Some((true, false)),
 		Some("SignerAccount") => Some((false, true)),
@@ -200,7 +249,10 @@ fn optional_inner_privileges(inner: &syn::Type) -> Option<(bool, bool)> {
 
 /// Detect `Option<&AccountView>`, `Option<&mut AccountView>`, and `Option`
 /// capability handle fields and report `(is_mutable, is_signer)`.
-fn type_is_optional_account(ty: &syn::Type) -> Result<Option<(bool, bool)>, syn::Error> {
+fn type_is_optional_account(
+	ty: &syn::Type,
+	crate_path: &syn::Path,
+) -> Result<Option<(bool, bool)>, syn::Error> {
 	let syn::Type::Path(type_path) = ty else {
 		return Ok(None);
 	};
@@ -228,13 +280,15 @@ fn type_is_optional_account(ty: &syn::Type) -> Result<Option<(bool, bool)>, syn:
 		));
 	};
 
-	optional_inner_privileges(inner).map(Some).ok_or_else(|| {
-		syn::Error::new_spanned(
-			ty,
-			"only `Option<&AccountView>`, `Option<&mut AccountView>`, and `Option` capability \
+	optional_inner_privileges(inner, crate_path)
+		.map(Some)
+		.ok_or_else(|| {
+			syn::Error::new_spanned(
+				ty,
+				"only `Option<&AccountView>`, `Option<&mut AccountView>`, and `Option` capability \
 			 handle fields are supported",
-		)
-	})
+			)
+		})
 }
 
 #[cfg(test)]
@@ -351,8 +405,12 @@ mod tests {
 		assert_eq!(structs.len(), 2);
 		assert!(structs.iter().all(|item| item.fields.is_empty()));
 
+		let default_crate: syn::Path = syn::parse_quote!(pina);
 		let non_option = syn::parse_quote!(u64);
-		assert_eq!(type_is_optional_account(&non_option).unwrap(), None);
+		assert_eq!(
+			type_is_optional_account(&non_option, &default_crate).unwrap(),
+			None
+		);
 
 		let empty_path = syn::Type::Path(syn::TypePath {
 			attrs: Vec::new(),
@@ -362,7 +420,10 @@ mod tests {
 				segments: syn::punctuated::Punctuated::new(),
 			},
 		});
-		assert_eq!(type_is_optional_account(&empty_path).unwrap(), None);
+		assert_eq!(
+			type_is_optional_account(&empty_path, &default_crate).unwrap(),
+			None
+		);
 	}
 
 	#[test]
@@ -464,14 +525,67 @@ mod tests {
 		// Qualified nested group `child::SignerAccount` must NOT be classified as a built-in signer handle.
 		assert!(!ro_fields[3].is_mutable && !ro_fields[3].is_signer && !ro_fields[3].is_remaining);
 		assert!(!ro_fields[4].is_mutable && !ro_fields[4].is_signer && !ro_fields[4].is_remaining);
-		assert!(pina_handle_ident(&syn::parse_quote!((u8, u8))).is_none());
-		assert!(pina_handle_ident(&syn::parse_quote!(pina::other::SignerAccount<'a>)).is_none());
-		assert!(pina_handle_ident(&syn::parse_quote!(other::handles::SignerAccount<'a>)).is_none());
+		let default_crate: syn::Path = syn::parse_quote!(pina);
+		let custom_crate: syn::Path = syn::parse_quote!(framework);
+		assert!(pina_handle_ident(&syn::parse_quote!((u8, u8)), &default_crate).is_none());
+		assert!(
+			pina_handle_ident(
+				&syn::parse_quote!(pina::other::SignerAccount<'a>),
+				&default_crate
+			)
+			.is_none()
+		);
+		assert!(
+			pina_handle_ident(
+				&syn::parse_quote!(other::handles::SignerAccount<'a>),
+				&default_crate
+			)
+			.is_none()
+		);
 		assert_eq!(
-			pina_handle_ident(&syn::parse_quote!(pina::handles::ReadonlyAccounts<'a>))
-				.map(ToString::to_string)
-				.as_deref(),
+			pina_handle_ident(
+				&syn::parse_quote!(pina::handles::ReadonlyAccounts<'a>),
+				&default_crate
+			)
+			.map(ToString::to_string)
+			.as_deref(),
 			Some("ReadonlyAccounts")
+		);
+
+		let custom_crate_source = r#"
+			#[derive(Accounts)]
+			#[pina(crate = framework)]
+			pub struct CustomCrateAccounts<'a> {
+				pub signer: framework::SignerAccount<'a>,
+				pub extra: framework::handles::WritableAccounts<'a>,
+				pub nested: child::SignerAccount<'a>,
+			}
+		"#;
+		let custom_file = syn::parse_file(custom_crate_source).expect("valid Rust");
+		let custom_structs =
+			extract_accounts_structs(&custom_file).expect("extract custom crate structs");
+		let custom_fields = &custom_structs[0].fields;
+		assert!(
+			!custom_fields[0].is_mutable
+				&& custom_fields[0].is_signer
+				&& !custom_fields[0].is_remaining
+		);
+		assert!(
+			custom_fields[1].is_mutable
+				&& !custom_fields[1].is_signer
+				&& custom_fields[1].is_remaining
+		);
+		assert!(
+			!custom_fields[2].is_mutable
+				&& !custom_fields[2].is_signer
+				&& !custom_fields[2].is_remaining
+		);
+		assert!(
+			pina_handle_ident(
+				&syn::parse_quote!(framework::other::SignerAccount<'a>),
+				&custom_crate
+			)
+			.is_none()
 		);
 	}
 }

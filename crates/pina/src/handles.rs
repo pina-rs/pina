@@ -353,8 +353,11 @@ impl<'a> WritableAccount<'a> {
 		lamports: u64,
 		recipient: &mut R,
 	) -> ProgramResult {
-		self.0
-			.send_owned(program_id, lamports, recipient.writable_view_mut())
+		self.0.send_owned(
+			program_id,
+			lamports,
+			recipient.writable_view_mut(sealed_writable_target::WritableTargetToken),
+		)
 	}
 
 	/// Zero this account's data bytes, transfer all lamports to `recipient`,
@@ -365,8 +368,10 @@ impl<'a> WritableAccount<'a> {
 		program_id: &Address,
 		recipient: &mut R,
 	) -> ProgramResult {
-		self.0
-			.close_with_recipient(program_id, recipient.writable_view_mut())
+		self.0.close_with_recipient(
+			program_id,
+			recipient.writable_view_mut(sealed_writable_target::WritableTargetToken),
+		)
 	}
 
 	/// Verify that this account holds closable schema `T`, zero its data bytes,
@@ -380,8 +385,10 @@ impl<'a> WritableAccount<'a> {
 		program_id: &Address,
 		recipient: &mut dyn WritableTarget,
 	) -> ProgramResult {
-		self.0
-			.close_account_typed::<T>(program_id, recipient.writable_view_mut())
+		self.0.close_account_typed::<T>(
+			program_id,
+			recipient.writable_view_mut(sealed_writable_target::WritableTargetToken),
+		)
 	}
 
 	/// Upgrade this handle to a [`WritableSignerAccount`] after checking
@@ -442,20 +449,25 @@ impl<'a> WritableAccount<'a> {
 mod sealed_writable_target {
 	use crate::AccountView;
 
+	/// Crate-private token preventing external crates from invoking
+	/// [`SealedWritableTarget::writable_view_mut`] even through a generic
+	/// `T: WritableTarget` bound.
+	pub struct WritableTargetToken;
+
 	pub trait SealedWritableTarget {
-		fn writable_view_mut(&mut self) -> &mut AccountView;
+		fn writable_view_mut(&mut self, token: WritableTargetToken) -> &mut AccountView;
 	}
 
 	impl SealedWritableTarget for super::WritableAccount<'_> {
 		#[inline(always)]
-		fn writable_view_mut(&mut self) -> &mut AccountView {
+		fn writable_view_mut(&mut self, _: WritableTargetToken) -> &mut AccountView {
 			self.0
 		}
 	}
 
 	impl SealedWritableTarget for super::WritableSignerAccount<'_> {
 		#[inline(always)]
-		fn writable_view_mut(&mut self) -> &mut AccountView {
+		fn writable_view_mut(&mut self, _: WritableTargetToken) -> &mut AccountView {
 			self.0.0
 		}
 	}
