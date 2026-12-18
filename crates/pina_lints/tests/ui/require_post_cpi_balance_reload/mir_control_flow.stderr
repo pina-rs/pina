@@ -1,0 +1,275 @@
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:44:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+   = note: `#[deny(require_post_cpi_balance_reload)]` on by default
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:62:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault_one` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:106:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault_one, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault_b` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:113:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault_b, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault_b` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:135:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault_b, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:170:2
+   |
+LL |     bad_builder.invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:177:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:205:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `target_vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:230:2
+   |
+LL |     pick(legacy, t22).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:255:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:271:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:332:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:336:2
+   |
+LL |     sink(bad);
+   |     ^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:348:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:353:2
+   |
+LL |     sink(bad);
+   |     ^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:365:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:369:2
+   |
+LL |     sink(bad);
+   |     ^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:382:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:385:5
+   |
+LL |     if before < derived_unknown {
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:399:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:401:5
+   |
+LL |     if unknown < before {
+   |        ^^^^^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:415:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:417:10
+   |
+LL |     let _ = unknown.cmp(&before);
+   |             ^^^^^^^^^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:430:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:439:2
+   |
+LL |     sink(chosen);
+   |     ^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:451:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:460:2
+   |
+LL |     sink(chosen);
+   |     ^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:473:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:476:2
+   |
+LL |     sink(inverted);
+   |     ^^^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:488:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:490:2
+   |
+LL |     sink(pair.0);
+   |     ^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:501:10
+   |
+LL |     let _ = Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:503:2
+   |
+LL |     before
+   |     ^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:514:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:516:2
+   |
+LL |     state.balance = before;
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `user_ata` makes an earlier read of its balance stale
+  --> $DIR/mir_control_flow.rs:528:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+note: the pre-CPI balance snapshot is used here
+  --> $DIR/mir_control_flow.rs:531:2
+   |
+LL |     sink(swapped);
+   |     ^^^^^^^^^^^^^
+   = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:596:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: transfer into `vault` is not accounted from its observed balance delta
+  --> $DIR/mir_control_flow.rs:603:2
+   |
+LL |     Token2022TransferChecked::new(source, mint, vault, owner, 10, 0).invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: read the destination amount before CPI, release the destination borrow (drop or scope it), invoke the transfer, reload the amount, and use `checked_sub` for the received value
+
+error: aborting due to 26 previous errors

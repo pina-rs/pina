@@ -11,7 +11,7 @@
 | `pina_codama_renderer`         | `crates/pina_codama_renderer`  | Codama Rust client renderer matching Pina's discriminator-first PinaPod layouts.         |
 | `pina_cpi_renderer`            | `crates/pina_cpi_renderer`     | Standalone Codama renderer generating `no_std` Pina CPI client crates.                   |
 | `pina_cli_renderer`            | `crates/pina_cli_renderer`     | Codama renderer generating clap-based Rust CLI applications from program IDLs.           |
-| `pina_lints`                   | `crates/pina_lints`            | 27 Solana security lints and the rustc driver behind `pina lint`.                        |
+| `pina_lints`                   | `crates/pina_lints`            | 7 MIR Solana security lints and the rustc driver behind `pina lint`.                     |
 | `pina_test`                    | `crates/pina_test`             | Surfpool-backed program test harness with Transaction v1 and historical fixture helpers. |
 | `pina_profile`                 | `crates/pina_profile`          | Static `.so` CU estimator, baseline differ, and DWARF/Mollusk trace-driven CU profiler.  |
 | `pina_sdk_ids`                 | `crates/pina_sdk_ids`          | `no_std` typed constants for well-known Solana program and sysvar IDs.                   |
@@ -134,7 +134,7 @@ Commands:
 <!-- {=pinaCliCommands} -->
 
 - `pina init <name>`: scaffold a `no_std` Pina program with tests, `pina.toml`, and toolchain pin
-- `pina lint [--fix|--explain <LINT>]`: run Pina's 27 compiler security lints on program source
+- `pina lint [--fix|--explain <LINT>]`: run Pina's 7 MIR compiler security lints on program source
 - `pina locks [--json|--deny-hotspots]`: detect write-lock hotspots and instruction conflicts
 - `pina map [--output <FILE>|--json]`: render an interactive HTML (or JSON) lock and conflict map
 - `pina spec [--format markdown|kani|qedoverlay|cvlr|json]`: generate Spec Cards and formal verifier skeletons
@@ -299,11 +299,11 @@ The renderer is organized into focused modules under `src/render/`:
 
 <!-- {=cratePinaLintsOverview} -->
 
-`pina_lints` implements Pina's 27 compiler security lints and the `pina_lint_driver` binary executed by `pina lint`. The driver links the complete catalog directly into one rustc wrapper so programs are audited at compile time for missing signer/owner checks, unsafe account closes, borrow-guard leaks across CPIs, unverified program/sysvar handles, post-quantum replay hazards, and IDL-extraction pitfalls.
+`pina_lints` implements Pina's 7 MIR-backed compiler security lints and the `pina_lint_driver` binary executed by `pina lint`. The driver links the catalog directly into one rustc wrapper to prove CFG- and dataflow-level invariants — borrow-guard leaks across CPIs, dynamic CPI target authentication, post-CPI balance reloads, bounded remaining accounts, canonical PDA bumps, and raw sysvar checks — complementing Pina's stable-Rust capability types and Clippy defaults.
 
 <!-- {/cratePinaLintsOverview} -->
 
-See [Security Lints](./security-lints.md) and [Lint Reference](./lint-reference.md) for the complete 27-rule catalog.
+See [Security Lints](./security-lints.md) and [Lint Reference](./lint-reference.md) for the complete 7-rule MIR catalog and 4-tier security architecture.
 
 ## `crates/pina_test`
 

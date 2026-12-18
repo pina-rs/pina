@@ -2,55 +2,11 @@
 	"schemaVersion": 3,
 	"lints": [
 		{ "name": "deny_account_borrows_across_cpi", "level": "deny" },
-		{ "name": "deny_closing_stateful_pq_account", "level": "deny" },
-		{
-			"name": "deny_colliding_account_discriminators",
-			"level": "deny"
-		},
-		{
-			"name": "deny_heap_allocations_in_onchain_instruction_handlers",
-			"level": "warn"
-		},
-		{ "name": "deny_readonly_account_copy_escalation", "level": "deny" },
-		{ "name": "deny_unchecked_remaining_mut", "level": "deny" },
-		{
-			"name": "deny_unused_account_borrow_guards",
-			"level": "warn"
-		},
+		{ "name": "deny_unused_account_borrow_guards", "level": "warn" },
 		{ "name": "require_bounded_remaining_accounts", "level": "deny" },
 		{ "name": "require_canonical_bump_before_pda_write", "level": "deny" },
-		{
-			"name": "require_canonical_instruction_dispatch_for_idl",
-			"level": "warn"
-		},
-		{ "name": "require_checked_asset_arithmetic", "level": "deny" },
-		{ "name": "require_consistent_token_program", "level": "deny" },
-		{
-			"name": "require_explicit_discriminators_and_seed_namespaces",
-			"level": "warn"
-		},
-		{ "name": "require_explicit_token_2022_extension_policy", "level": "deny" },
-		{
-			"name": "require_guarded_full_balance_drain",
-			"level": "warn"
-		},
-		{ "name": "require_idl_root_to_define_one_program_id", "level": "warn" },
 		{ "name": "require_post_cpi_balance_reload", "level": "deny" },
 		{ "name": "require_program_check_before_cpi", "level": "deny" },
-		{
-			"name": "require_reason_for_duplicate_remaining_accounts",
-			"level": "deny"
-		},
-		{
-			"name": "require_stack_height_for_sysvar_auth",
-			"level": "warn"
-		},
-		{ "name": "require_sysvar_assert_before_sysvar_use", "level": "deny" },
-		{ "name": "require_type_assert_before_zero_copy_cast", "level": "deny" },
-		{ "name": "require_writable_before_account_resize", "level": "deny" },
-		{ "name": "require_zeroed_before_close", "level": "deny" },
-		{ "name": "warn_large_zc_stack_copy", "level": "warn" },
-		{ "name": "warn_on_curve_signer_assumption", "level": "warn" },
-		{ "name": "warn_unversioned_ec_signature_verify", "level": "warn" }
+		{ "name": "require_sysvar_assert_before_sysvar_use", "level": "deny" }
 	]
 }

@@ -46,76 +46,6 @@ struct Directives {
 }
 
 #[test]
-fn ui_deny_heap_allocations_in_onchain_instruction_handlers() {
-	run_ui_tests("deny_heap_allocations_in_onchain_instruction_handlers");
-}
-
-#[test]
-fn ui_deny_colliding_account_discriminators() {
-	run_ui_tests("deny_colliding_account_discriminators");
-}
-
-#[test]
-fn ui_deny_readonly_account_copy_escalation() {
-	run_ui_tests("deny_readonly_account_copy_escalation");
-}
-
-#[test]
-fn ui_deny_unchecked_remaining_mut() {
-	run_ui_tests("deny_unchecked_remaining_mut");
-}
-
-#[test]
-fn ui_require_canonical_instruction_dispatch_for_idl() {
-	run_ui_tests("require_canonical_instruction_dispatch_for_idl");
-}
-
-#[test]
-fn ui_require_idl_root_to_define_one_program_id() {
-	run_ui_tests("require_idl_root_to_define_one_program_id");
-}
-
-#[test]
-fn ui_require_sysvar_assert_before_sysvar_use() {
-	run_ui_tests("require_sysvar_assert_before_sysvar_use");
-}
-
-#[test]
-fn ui_require_type_assert_before_zero_copy_cast() {
-	run_ui_tests("require_type_assert_before_zero_copy_cast");
-}
-
-#[test]
-fn ui_require_zeroed_before_close() {
-	run_ui_tests("require_zeroed_before_close");
-}
-
-#[test]
-fn ui_require_stack_height_for_sysvar_auth() {
-	run_ui_tests("require_stack_height_for_sysvar_auth");
-}
-
-#[test]
-fn ui_warn_large_zc_stack_copy() {
-	run_ui_tests("warn_large_zc_stack_copy");
-}
-
-#[test]
-fn ui_warn_on_curve_signer_assumption() {
-	run_ui_tests("warn_on_curve_signer_assumption");
-}
-
-#[test]
-fn ui_warn_unversioned_ec_signature_verify() {
-	run_ui_tests("warn_unversioned_ec_signature_verify");
-}
-
-#[test]
-fn ui_deny_closing_stateful_pq_account() {
-	run_ui_tests("deny_closing_stateful_pq_account");
-}
-
-#[test]
 fn ui_deny_account_borrows_across_cpi() {
 	run_ui_tests("deny_account_borrows_across_cpi");
 }
@@ -136,31 +66,6 @@ fn ui_require_canonical_bump_before_pda_write() {
 }
 
 #[test]
-fn ui_require_checked_asset_arithmetic() {
-	run_ui_tests("require_checked_asset_arithmetic");
-}
-
-#[test]
-fn ui_require_consistent_token_program() {
-	run_ui_tests("require_consistent_token_program");
-}
-
-#[test]
-fn ui_require_explicit_discriminators_and_seed_namespaces() {
-	run_ui_tests("require_explicit_discriminators_and_seed_namespaces");
-}
-
-#[test]
-fn ui_require_explicit_token_2022_extension_policy() {
-	run_ui_tests("require_explicit_token_2022_extension_policy");
-}
-
-#[test]
-fn ui_require_guarded_full_balance_drain() {
-	run_ui_tests("require_guarded_full_balance_drain");
-}
-
-#[test]
 fn ui_require_post_cpi_balance_reload() {
 	run_ui_tests("require_post_cpi_balance_reload");
 }
@@ -171,13 +76,8 @@ fn ui_require_program_check_before_cpi() {
 }
 
 #[test]
-fn ui_require_reason_for_duplicate_remaining_accounts() {
-	run_ui_tests("require_reason_for_duplicate_remaining_accounts");
-}
-
-#[test]
-fn ui_require_writable_before_account_resize() {
-	run_ui_tests("require_writable_before_account_resize");
+fn ui_require_sysvar_assert_before_sysvar_use() {
+	run_ui_tests("require_sysvar_assert_before_sysvar_use");
 }
 
 /// Compile every fixture of one lint and compare its stderr with the

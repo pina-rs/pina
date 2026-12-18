@@ -48,7 +48,7 @@
 - **Framework-managed ABI migrations**: version envelopes, generated transitions, cost previews, and a publication ledger evolve account, instruction, and event schemas without breaking deployed programs or clients.
 - **Validated zero-copy accounts**: PinaPod validates every discriminator, boolean, UTF-8 string, prefix, and nested field before Pina exposes a borrow-guarded in-place view — for both fixed and variable-length compact schemas.
 - **One-byte discriminators & declarative validation**: explicit `u8`–`u64` discriminators, composable `AccountView` assertion chains, and opt-in allocation-free `#[pina(validate(...))]` rules.
-- **Full-lifecycle CLI & 27 security lints**: scaffold, lint (`pina lint`), detect write-lock hotspots (`pina locks` / `pina map`), generate formal specs (`pina spec`), profile per-line CU (`pina profile trace`), rehearse upgrades against live traffic (`pina rehearse`), and verify deployments (`pina verify`) from one binary.
+- **Full-lifecycle CLI & 7 MIR security lints**: scaffold, lint (`pina lint`), detect write-lock hotspots (`pina locks` / `pina map`), generate formal specs (`pina spec`), profile per-line CU (`pina profile trace`), rehearse upgrades against live traffic (`pina rehearse`), and verify deployments (`pina verify`) from one binary.
 - **Multi-language clients & post-quantum crypto**: generate Rust, Solana Kit (`rust-kit`), TypeScript, Dart, CPI crates, and full CLIs from source; opt into in-program Ed25519 (`pina::ed25519`), native SHA-512 (`pina::sha512`), and post-quantum verifiers (`pina::quantum`).
 
 <!-- {/pinaFeatureHighlights} -->
@@ -131,7 +131,7 @@ pub mod entrypoint {
 | One-byte discriminators          | ✅ default (`u8`–`u64`)                                                                       | ❌ 8-byte hash                   | 🟡 opt-in                  | ✅                        |
 | Managed ABI migrations           | ✅ version envelopes · transitions · publication ledger                                       | ❌ off-chain migrate script only | ❌                         | ❌                        |
 | Versioned events                 | ✅ every released schema decodable by clients                                                 | ❌                               | ❌                         | ❌                        |
-| Security lints on program source | ✅ `pina lint` (27 lints)                                                                     | ❌                               | ❌                         | ❌                        |
+| Security lints on program source | ✅ `pina lint` (7 MIR lints + stable Clippy)                                                  | ❌                               | ❌                         | ❌                        |
 | CU profiler                      | ✅ static `.so` + Mollusk trace flamegraphs                                                   | 🟡 trace flamegraphs only        | 🟡 shares the Anchor CLI   | ✅ static + flamegraph    |
 | Upgrade rehearsal before deploy  | ✅ `pina rehearse` / `pina deploy --rehearse`                                                 | ❌                               | ❌                         | ❌                        |
 | Built-in agent skill & `--json`  | ✅ `pina skill` · `@pina-rs/skill` · `--json`                                                 | ❌                               | ❌                         | ❌                        |
@@ -289,7 +289,7 @@ Thirty-one examples live in [`examples/`](./examples); the complete annotated in
 | `pina_codama_renderer`         | `crates/pina_codama_renderer`  | Codama Rust client renderer matching Pina's discriminator-first PinaPod layouts.         |
 | `pina_cpi_renderer`            | `crates/pina_cpi_renderer`     | Standalone Codama renderer generating `no_std` Pina CPI client crates.                   |
 | `pina_cli_renderer`            | `crates/pina_cli_renderer`     | Codama renderer generating clap-based Rust CLI applications from program IDLs.           |
-| `pina_lints`                   | `crates/pina_lints`            | 27 Solana security lints and the rustc driver behind `pina lint`.                        |
+| `pina_lints`                   | `crates/pina_lints`            | 7 MIR Solana security lints and the rustc driver behind `pina lint`.                     |
 | `pina_test`                    | `crates/pina_test`             | Surfpool-backed program test harness with Transaction v1 and historical fixture helpers. |
 | `pina_profile`                 | `crates/pina_profile`          | Static `.so` CU estimator, baseline differ, and DWARF/Mollusk trace-driven CU profiler.  |
 | `pina_sdk_ids`                 | `crates/pina_sdk_ids`          | `no_std` typed constants for well-known Solana program and sysvar IDs.                   |

@@ -88,7 +88,7 @@ pina generate           # refresh IDL and render configured clients
 
 `pina build` passes `--arch v3` to Agave `cargo-build-sbf` (with fat LTO on `cdylib`-only crates), warns on unresolved dynamic `sol_*` relocations under SBPF v3, and honors `[project].sbpf-linker = true` when opting into nightly `sbpf-linker`. Pass program features with `--features <A,B>` and `--no-default-features`.
 
-Use `pina lint --explain <LINT>` to read the complete reference and remediation for any of the 27 security lints.
+Use `pina lint --explain <LINT>` to read the complete reference and remediation for any of the 7 MIR security lints.
 
 ## Client, CPI, and CLI generation
 

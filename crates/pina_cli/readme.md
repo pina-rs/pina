@@ -52,7 +52,7 @@ cargo run -p pina_cli -- --help
 <!-- {=pinaCliCommands} -->
 
 - `pina init <name>`: scaffold a `no_std` Pina program with tests, `pina.toml`, and toolchain pin
-- `pina lint [--fix|--explain <LINT>]`: run Pina's 27 compiler security lints on program source
+- `pina lint [--fix|--explain <LINT>]`: run Pina's 7 MIR compiler security lints on program source
 - `pina locks [--json|--deny-hotspots]`: detect write-lock hotspots and instruction conflicts
 - `pina map [--output <FILE>|--json]`: render an interactive HTML (or JSON) lock and conflict map
 - `pina spec [--format markdown|kani|qedoverlay|cvlr|json]`: generate Spec Cards and formal verifier skeletons
@@ -93,7 +93,7 @@ pina test --unit
 pina test --record-compute-units
 ```
 
-`pina lint` resolves the matching `pina_lint_driver` binary (bundled, cached, or downloaded — or built locally with `--build-driver`) and runs all 27 security, performance, and IDL rules via `RUSTC_WORKSPACE_WRAPPER`, honoring `[lints]` in `pina.toml`.
+`pina lint` resolves the matching `pina_lint_driver` binary (bundled, cached, or downloaded — or built locally with `--build-driver`) and runs all 7 MIR security rules via `RUSTC_WORKSPACE_WRAPPER`, honoring `[lints]` in `pina.toml`.
 
 `pina build` builds the SBF artifact (`target/deploy/<program>.so`) and Codama IDL (`target/idl/<program>.json`). Pass `--verify` for an air-gapped verifiable container build with an in-toto attestation record.
 

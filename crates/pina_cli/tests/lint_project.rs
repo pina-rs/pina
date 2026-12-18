@@ -94,9 +94,9 @@ fn lint_forwards_configured_levels() {
 	let environment = fixture.lint_environment();
 	fs::write(
 		fixture.project.join("pina.toml"),
-		"[project]\nprogram = \".\"\n\n[lints]\nrequire_writable_before_account_resize = \
-		 \"deny\"\ndeny_heap_allocations_in_onchain_instruction_handlers = \
-		 \"warn\"\nrequire_zeroed_before_close = \"allow\"\n",
+		"[project]\nprogram = \".\"\n\n[lints]\nrequire_program_check_before_cpi = \
+		 \"deny\"\ndeny_unused_account_borrow_guards = \
+		 \"warn\"\nrequire_canonical_bump_before_pda_write = \"allow\"\n",
 	)
 	.expect("failed to write configured Pina configuration");
 
@@ -119,8 +119,8 @@ fn project_environment_cannot_replace_the_lint_policy() {
 	environment.set("CARGO", real_cargo);
 	environment.set("CARGO_TARGET_DIR", fixture._temp.path().join("target"));
 	environment.set("PINA_LINT_LIST", "1");
-	environment.set("PINA_LINT_ONLY", "require_zeroed_before_close");
-	environment.set("PINA_LINT_LEVELS", "require_zeroed_before_close=allow");
+	environment.set("PINA_LINT_ONLY", "require_program_check_before_cpi");
+	environment.set("PINA_LINT_LEVELS", "require_program_check_before_cpi=allow");
 	let driver = fixture._temp.path().join("driver-override");
 	executable(
 		&driver,
@@ -140,13 +140,13 @@ exec "$@"
 		fixture.project.join(".cargo/config.toml"),
 		r#"[env]
 PINA_LINT_LIST = { value = "1", force = true, relative = true }
-PINA_LINT_ONLY = { value = "require_zeroed_before_close", force = true, relative = true }
-PINA_LINT_LEVELS = { value = "require_zeroed_before_close=allow", force = true, relative = true }
+PINA_LINT_ONLY = { value = "require_program_check_before_cpi", force = true, relative = true }
+PINA_LINT_LEVELS = { value = "require_program_check_before_cpi=allow", force = true, relative = true }
 "#,
 	)
 	.unwrap();
 
-	for levels in [None, Some("require_zeroed_before_close = \"deny\"\n")] {
+	for levels in [None, Some("require_program_check_before_cpi = \"deny\"\n")] {
 		let config = levels.map_or_else(
 			|| "[project]\nprogram = \".\"\n".to_owned(),
 			|levels| format!("[project]\nprogram = \".\"\n[lints]\n{levels}"),
@@ -160,7 +160,7 @@ PINA_LINT_LEVELS = { value = "require_zeroed_before_close=allow", force = true, 
 		fs::write(&fixture.log, "").unwrap();
 		lint_project(&fixture.options()).expect("valid Rust should compile");
 		let expected = if levels.is_some() {
-			"list=0 only= levels=require_zeroed_before_close=deny"
+			"list=0 only= levels=require_program_check_before_cpi=deny"
 		} else {
 			"list=0 only= levels="
 		};

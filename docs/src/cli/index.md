@@ -32,7 +32,7 @@ The shortcut runs `cargo run -p pina_cli -- ...` against the checked-out source.
 | Command                                | Purpose                                                                 | Primary output                                |
 | -------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------- |
 | [`pina init`](./init.md)               | Create a project-aware program scaffold                                 | Files plus next steps                         |
-| [`pina lint`](./lint.md)               | Run the 27-rule security lint catalog via `pina_lint_driver`            | Compiler diagnostics and optional fixes       |
+| [`pina lint`](./lint.md)               | Run the 7-rule MIR security lint catalog via `pina_lint_driver`         | Compiler diagnostics and optional fixes       |
 | [`pina locks`](./locks.md)             | Report write-lock hotspots and conflicting instructions                 | Text or JSON                                  |
 | [`pina map`](./map.md)                 | Chart instructions, account locks, and conflicts                        | Self-contained HTML or JSON                   |
 | [`pina spec`](./spec.md)               | Generate formal Spec Cards and verifier skeletons                       | Markdown, Kani, qedoverlay, CVLR, or JSON     |

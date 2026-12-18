@@ -2,32 +2,39 @@ extern crate rustc_hir;
 extern crate rustc_middle;
 extern crate rustc_span;
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 
-use rustc_hir::BinOpKind;
-use rustc_hir::Expr;
-use rustc_hir::ExprKind;
-use rustc_hir::HirId;
-use rustc_hir::MatchSource;
-use rustc_hir::Node;
-use rustc_hir::Pat;
-use rustc_hir::PatKind;
-use rustc_hir::def::DefKind;
-use rustc_hir::def::Res;
 use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::FnKind;
-use rustc_hir::intravisit::Visitor;
 use rustc_lint::LateContext;
 use rustc_lint::LateLintPass;
 use rustc_lint::LintContext;
+use rustc_middle::mir;
+use rustc_middle::mir::AggregateKind;
+use rustc_middle::mir::BasicBlock;
+use rustc_middle::mir::BinOp;
+use rustc_middle::mir::Local;
+use rustc_middle::mir::Operand;
+use rustc_middle::mir::PlaceElem;
+use rustc_middle::mir::Rvalue;
+use rustc_middle::mir::Statement;
+use rustc_middle::mir::StatementKind;
+use rustc_middle::mir::Terminator;
+use rustc_middle::mir::TerminatorKind;
 use rustc_middle::ty::Ty;
+use rustc_middle::ty::TyCtxt;
 use rustc_middle::ty::TyKind;
 use rustc_span::Span;
+use rustc_span::Symbol;
 use rustc_span::sym;
 
 use crate::diagnostics;
-use crate::shared;
+use crate::lints::mir_analysis;
+use crate::lints::mir_analysis::ForwardTransfer;
+use crate::lints::mir_analysis::MirPlace;
 
 crate::declare_late_lint! {
 	/// ### What it does
@@ -53,7 +60,6 @@ crate::declare_late_lint! {
 	"token balances snapshotted before a value-moving CPI must be reloaded after it"
 }
 
-/// Crates whose builders are token-program instructions by provenance.
 const TOKEN_PROGRAM_CRATES: &[&str] = &[
 	"pina",
 	"pinocchio_token",
@@ -63,11 +69,8 @@ const TOKEN_PROGRAM_CRATES: &[&str] = &[
 	"spl_token_interface",
 ];
 
-/// Crates whose `Transfer` builders move lamports, not tokens.
 const SYSTEM_PROGRAM_CRATES: &[&str] = &["pinocchio_system", "solana_system_interface"];
 
-/// Pina methods that parse an account's data into a token view without
-/// changing which account is read.
 const TOKEN_VIEW_METHODS: &[&str] = &[
 	"as_account",
 	"as_associated_token_account",
@@ -76,20 +79,8 @@ const TOKEN_VIEW_METHODS: &[&str] = &[
 	"as_token_account_for_program",
 ];
 
-/// Associated functions of the token crates' state types (`TokenAccount`,
-/// `Mint`, and their Token-2022 equivalents) that parse the account passed
-/// as their first argument.
-const TOKEN_VIEW_FUNCTIONS: &[&str] = &[
-	"from_account_info",
-	"from_account_info_unchecked",
-	"from_account_view",
-	"from_account_view_unchecked",
-];
-
-/// `Option`/`Result` adaptors that pass the success value through.
 const UNWRAPPING_METHODS: &[&str] = &["expect", "map_err", "ok_or", "ok_or_else", "unwrap"];
 
-/// A token-program instruction that increases its destination's balance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TokenCpiKind {
 	Transfer,
@@ -99,8 +90,6 @@ enum TokenCpiKind {
 }
 
 impl TokenCpiKind {
-	/// Matches on the suffix so wrappers such as `SplTransfer` and the real
-	/// `transfer_checked::TransferChecked` resolve alike.
 	fn from_type_name(name: &str) -> Option<Self> {
 		if name.ends_with("TransferChecked") {
 			Some(Self::TransferChecked)
@@ -115,11 +104,6 @@ impl TokenCpiKind {
 		}
 	}
 
-	/// Position of the credited account, given how many account parameters
-	/// lead the constructor.
-	///
-	/// Transfers take `(from, to, authority)` or, when the mint is checked,
-	/// `(from, mint, to, authority)`; mints take `(mint, account, authority)`.
 	fn destination_index(self, leading_accounts: usize) -> usize {
 		if self.is_transfer() && leading_accounts >= 4 {
 			2
@@ -128,13 +112,6 @@ impl TokenCpiKind {
 		}
 	}
 
-	/// The fewest leading account parameters a builder must take.
-	///
-	/// A builder from a token crate is a token instruction by provenance. A
-	/// builder defined anywhere else must also name what only a token
-	/// instruction has: a transfer must take the mint (`from, mint, to,
-	/// authority`), which a lamport transfer never does; a mint takes the
-	/// mint first by definition.
 	fn minimum_accounts(self, from_token_crate: bool) -> usize {
 		if self.is_transfer() && !from_token_crate {
 			4
@@ -143,7 +120,6 @@ impl TokenCpiKind {
 		}
 	}
 
-	/// Transfers can be charged a Token-2022 fee on arrival; mints cannot.
 	fn is_transfer(self) -> bool {
 		matches!(self, Self::Transfer | Self::TransferChecked)
 	}
@@ -154,119 +130,6 @@ impl TokenCpiKind {
 		} else {
 			"mint"
 		}
-	}
-}
-
-/// A constructor call whose resolved result type is a value-moving token
-/// instruction builder.
-struct TokenCpiConstructor {
-	kind: TokenCpiKind,
-	destination_index: usize,
-	/// The destination argument as written, for diagnostics and the custody
-	/// name check.
-	display: String,
-	/// The credited account's key, or `None` when it names no account
-	/// precisely.
-	destination: Option<AccountKey>,
-	builder: DefId,
-}
-
-/// A `.invoke*()` call and the builder type it is called on.
-struct Invocation {
-	hir_id: HirId,
-	receiver: Option<DefId>,
-	/// The receiver's full type is a builder bound to the legacy SPL Token
-	/// program.
-	receiver_is_legacy_builder: bool,
-}
-
-/// Which account an expression names.
-#[derive(Clone)]
-struct AccountKey {
-	/// Unique within the function: locals are keyed by their binding
-	/// `HirId`, and stateful calls by their call site.
-	id: String,
-	/// The human-readable path, used for the custody name check.
-	text: String,
-	/// The expression is a parsed token view of the account rather than the
-	/// account handle itself.
-	view: bool,
-	/// The key passes through a `let` bound to a non-cursor `&mut self`
-	/// method result, which may be an accessor (the same account on every
-	/// call) or a hand-written cursor (a new account on every call).
-	through_mut_binding: bool,
-}
-
-/// A read of a token balance outside any closure: `.amount()` or
-/// `Type::amount(account)`.
-struct AmountRead {
-	hir_id: HirId,
-	span: Span,
-	/// `None` when the receiver names no account precisely.
-	account: Option<String>,
-	through_mut_binding: bool,
-}
-
-/// A binding or assignment that gives integer locals a new value.
-struct Definition<'tcx> {
-	bindings: Vec<HirId>,
-	/// The whole `let` statement or assignment expression.
-	span: Span,
-	/// The expression providing the value.
-	value: &'tcx Expr<'tcx>,
-}
-
-/// A read of a local variable.
-struct LocalUse {
-	binding: HirId,
-	hir_id: HirId,
-	span: Span,
-}
-
-/// Collects the type-resolved facts the analysis needs in one pass.
-struct Analyzer<'cx, 'tcx> {
-	cx: &'cx LateContext<'tcx>,
-	let_initializers: HashMap<HirId, &'tcx Expr<'tcx>>,
-	/// `let` bindings initialized from a non-cursor `&mut self` method call.
-	mut_bindings: HashMap<HirId, &'tcx Expr<'tcx>>,
-	constructors: HashMap<Span, TokenCpiConstructor>,
-	invocations: HashMap<Span, Invocation>,
-	amount_reads: Vec<AmountRead>,
-	definitions: Vec<Definition<'tcx>>,
-	local_uses: Vec<LocalUse>,
-	closure_depth: usize,
-}
-
-fn local_path(expr: &Expr<'_>) -> Option<HirId> {
-	match expr.kind {
-		ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) => {
-			match path.res {
-				Res::Local(binding) => Some(binding),
-				_ => None,
-			}
-		}
-		ExprKind::DropTemps(inner) => local_path(inner),
-		_ => None,
-	}
-}
-
-/// Whether `earlier` ends before `later` starts in the source the user wrote.
-///
-/// Macro and desugaring spans are mapped to their call site first so `?` and
-/// assertion macros order like the code around them.
-fn precedes(earlier: Span, later: Span) -> bool {
-	earlier.source_callsite().hi() <= later.source_callsite().lo()
-}
-
-fn encloses(outer: Span, inner: Span) -> bool {
-	outer.source_callsite().contains(inner.source_callsite())
-}
-
-fn node_span(node: Node<'_>) -> Option<Span> {
-	match node {
-		Node::Expr(expr) => Some(expr.span),
-		Node::Block(block) => Some(block.span),
-		_ => None,
 	}
 }
 
@@ -282,413 +145,399 @@ fn is_cpi_method(method: &str) -> bool {
 	)
 }
 
-/// What a value is judged against: the CPI's destination, the CPI, and the
-/// use a reload must dominate.
-#[derive(Clone, Copy)]
-struct ValueContext<'a> {
-	destination: &'a str,
-	invocation: Span,
-	target: Span,
+fn is_custody_account(identity: &str) -> bool {
+	let name = identity.to_ascii_lowercase();
+	["vault", "custody", "reserve", "pool"]
+		.iter()
+		.any(|part| name.contains(part))
 }
 
-fn is_comparison(operation: &str) -> bool {
-	matches!(
-		operation,
-		"eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp"
-	)
-}
-
-fn is_subtraction_like(operation: &str) -> bool {
-	matches!(
-		operation,
-		"sub" | "checked_sub" | "saturating_sub" | "wrapping_sub" | "overflowing_sub" | "abs_diff"
-	)
-}
-
-fn is_addition_like(operation: &str) -> bool {
-	matches!(
-		operation,
-		"add" | "checked_add" | "saturating_add" | "wrapping_add" | "overflowing_add"
-	)
-}
-
-impl<'tcx> Analyzer<'_, 'tcx> {
-	fn crate_name(&self, definition: DefId) -> String {
-		self.cx.tcx.crate_name(definition.krate).as_str().to_owned()
-	}
-
-	fn snippet(&self, span: Span) -> Option<String> {
-		self.cx.sess().source_map().span_to_snippet(span).ok()
-	}
-
-	/// Peels references, `Result`, and `Option` to the ADT underneath.
-	fn core_adt(&self, mut ty: Ty<'tcx>) -> Option<DefId> {
-		loop {
-			ty = ty.peel_refs();
-			let TyKind::Adt(definition, generics) = ty.kind() else {
-				return None;
-			};
-			if self
-				.cx
-				.tcx
-				.is_diagnostic_item(sym::Result, definition.did())
-				|| self
-					.cx
-					.tcx
-					.is_diagnostic_item(sym::Option, definition.did())
-			{
-				ty = generics.type_at(0);
-				continue;
-			}
-			return Some(definition.did());
-		}
-	}
-
-	/// Whether `ty` is a `pinocchio_token` builder bound to the legacy
-	/// `TokenProgram`. Such a builder's static `invoke()` calls
-	/// `invoke_with_unverified_program(&TokenProgram::ID)`, the legacy SPL
-	/// Token program, which has no transfer-fee extension.
-	fn is_legacy_builder(&self, ty: Ty<'tcx>) -> bool {
-		let TyKind::Adt(builder, generics) = ty.peel_refs().kind() else {
-			return false;
+fn core_adt<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> Option<DefId> {
+	loop {
+		ty = ty.peel_refs();
+		let TyKind::Adt(definition, generics) = ty.kind() else {
+			return None;
 		};
+		if tcx.is_diagnostic_item(sym::Result, definition.did())
+			|| tcx.is_diagnostic_item(sym::Option, definition.did())
+		{
+			ty = generics.type_at(0);
+			continue;
+		}
+		return Some(definition.did());
+	}
+}
 
-		self.crate_name(builder.did()) == "pinocchio_token"
-			&& generics.types().last().is_none_or(|program| {
-				program.ty_adt_def().is_some_and(|program| {
-					self.crate_name(program.did()) == "pinocchio_token"
-						&& self.cx.tcx.item_name(program.did()).as_str() == "TokenProgram"
-				})
+fn is_legacy_builder<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+	let TyKind::Adt(builder, generics) = ty.peel_refs().kind() else {
+		return false;
+	};
+	tcx.crate_name(builder.did().krate).as_str() == "pinocchio_token"
+		&& generics.types().last().is_none_or(|program| {
+			program.ty_adt_def().is_some_and(|program| {
+				crate::shared::cached_def_path_str(tcx, program.did()).as_ref()
+					== "pinocchio_token::TokenProgram"
 			})
+		})
+}
+
+fn is_advancing_method(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+	let name = tcx.item_name(def_id);
+	let name = name.as_str();
+	if let Some(trait_id) = tcx.trait_of_assoc(def_id) {
+		return tcx.crate_name(trait_id.krate).as_str() == "core"
+			&& matches!(
+				tcx.item_name(trait_id).as_str(),
+				"Iterator" | "DoubleEndedIterator"
+			) && matches!(name, "next" | "nth" | "next_back" | "nth_back");
 	}
+	tcx.crate_name(def_id.krate).as_str() == "pina"
+		&& name.starts_with("next")
+		&& crate::shared::cached_def_path_str(tcx, def_id).contains("AccountsCursor")
+}
 
-	/// Whether an argument is fixed at compile time: a literal, `()`, or a
-	/// path to a constant or static, optionally borrowed, negated, or cast.
-	fn is_constant(&self, expr: &Expr<'_>) -> bool {
-		match &expr.kind {
-			ExprKind::Lit(_) => true,
-			ExprKind::Tup([]) => true,
-			ExprKind::Unary(rustc_hir::UnOp::Neg, inner)
-			| ExprKind::AddrOf(_, _, inner)
-			| ExprKind::Cast(inner, _)
-			| ExprKind::DropTemps(inner) => self.is_constant(inner),
-			ExprKind::Path(path) => {
-				matches!(
-					self.cx.qpath_res(path, expr.hir_id),
-					Res::Def(
-						DefKind::Const
-							| DefKind::AssocConst | DefKind::ConstParam
-							| DefKind::Static { .. },
-						_
-					)
-				)
-			}
-			_ => false,
-		}
+fn mutates_receiver(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+	if !tcx
+		.opt_associated_item(def_id)
+		.is_some_and(|item| item.is_method())
+	{
+		return false;
 	}
-
-	/// Whether a method call advances a cursor, so each call returns the next
-	/// account: `Iterator::{next, nth}`, `DoubleEndedIterator::{next_back,
-	/// nth_back}`, and Pina's `AccountsCursor::next*`. Other `&mut self`
-	/// methods, such as accessors, return the same account on every call.
-	fn is_advancing_method(&self, call: &Expr<'_>) -> bool {
-		let Some(method) = self.cx.typeck_results().type_dependent_def_id(call.hir_id) else {
-			return false;
-		};
-		let name = self.cx.tcx.item_name(method);
-		let name = name.as_str();
-
-		if let Some(trait_id) = self.cx.tcx.trait_of_assoc(method) {
-			let trait_name = self.cx.tcx.item_name(trait_id);
-			return self.crate_name(trait_id) == "core"
-				&& matches!(trait_name.as_str(), "Iterator" | "DoubleEndedIterator")
-				&& matches!(name, "next" | "nth" | "next_back" | "nth_back");
-		}
-
-		self.crate_name(method) == "pina"
-			&& name.starts_with("next")
-			&& self
-				.cx
-				.tcx
-				.impl_of_assoc(method)
-				.and_then(|implementation| {
-					self.cx
-						.tcx
-						.type_of(implementation)
-						.instantiate_identity()
-						// Only the ADT's identity is read, which normalization cannot
-						// change.
-						.skip_normalization()
-						.ty_adt_def()
-				})
-				.is_some_and(|cursor| {
-					self.cx.tcx.item_name(cursor.did()).as_str() == "AccountsCursor"
-				})
-	}
-
-	/// Whether an initializer comes from a `&mut self` method call (looking
-	/// through `?` and `Option`/`Result` adaptors). Such a call may hand out
-	/// a different account each time, like a hand-written cursor's `take()`,
-	/// so the binding it initializes names its own account instead of
-	/// aliasing the call.
-	fn mutates_receiver(&self, initializer: &'tcx Expr<'tcx>) -> bool {
-		let call = self.peel_value(initializer);
-		let ExprKind::MethodCall(..) = call.kind else {
-			return false;
-		};
-		let Some(method) = self.cx.typeck_results().type_dependent_def_id(call.hir_id) else {
-			return false;
-		};
-		let signature = self
-			.cx
-			.tcx
-			.fn_sig(method)
-			.instantiate_identity()
-			.skip_binder();
-
-		signature.inputs().first().is_some_and(|receiver| {
+	tcx.fn_sig(def_id)
+		.instantiate_identity()
+		.skip_binder()
+		.inputs()
+		.first()
+		.is_some_and(|receiver| {
 			matches!(
 				receiver.kind(),
 				TyKind::Ref(_, _, rustc_middle::ty::Mutability::Mut)
 			)
 		})
+}
+
+fn passes_receiver_through(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+	let method = tcx.item_name(def_id);
+	let method = method.as_str();
+	if let Some(trait_id) = tcx.trait_of_assoc(def_id)
+		&& tcx.is_diagnostic_item(sym::Deref, trait_id)
+		&& method == "deref"
+	{
+		return true;
 	}
+	if mir_analysis::is_try_branch(tcx, def_id) {
+		return true;
+	}
+	match tcx.crate_name(def_id.krate).as_str() {
+		"core" => UNWRAPPING_METHODS.contains(&method),
+		"pina" => method.starts_with("assert_") || method == "allow_any_extensions",
+		_ => false,
+	}
+}
 
-	/// Whether a method returns its receiver's value unchanged: `Option` and
-	/// `Result` adaptors that pass the success value through, and Pina's
-	/// `assert_*` checks, which return the account they checked.
-	fn passes_receiver_through(&self, call: &Expr<'_>, method: &str) -> bool {
-		let Some(definition) = self.cx.typeck_results().type_dependent_def_id(call.hir_id) else {
-			return false;
-		};
+fn is_program_state_loader<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, arg_count: usize) -> bool {
+	if arg_count != 1 {
+		return false;
+	}
+	if tcx
+		.opt_associated_item(def_id)
+		.is_none_or(|item| item.is_method())
+	{
+		return false;
+	}
+	let krate = tcx.crate_name(def_id.krate);
+	if matches!(krate.as_str(), "core" | "std" | "alloc" | "pina") {
+		return false;
+	}
+	let sig = tcx.fn_sig(def_id).instantiate_identity().skip_binder();
+	sig.inputs().first().is_some_and(|ty| {
+		matches!(ty.kind(), TyKind::Ref(_, inner, _) if matches!(inner.kind(), TyKind::Adt(..) | TyKind::Param(_)))
+	})
+}
 
-		match self.crate_name(definition).as_str() {
-			"core" => UNWRAPPING_METHODS.contains(&method),
-			"pina" => method.starts_with("assert_") || method == "allow_any_extensions",
+fn is_comparison_name(op: &str) -> bool {
+	matches!(
+		op,
+		"eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp"
+	)
+}
+
+fn is_subtraction_name(op: &str) -> bool {
+	matches!(
+		op,
+		"sub" | "checked_sub" | "saturating_sub" | "wrapping_sub" | "overflowing_sub" | "abs_diff"
+	)
+}
+
+fn is_addition_name(op: &str) -> bool {
+	matches!(
+		op,
+		"add" | "checked_add" | "saturating_add" | "wrapping_add" | "overflowing_add"
+	)
+}
+
+/// Canonical account identity tracked across MIR dataflow.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum AccountIdentity {
+	Place(MirPlace),
+	Field(Box<Self>, Symbol),
+	Indexed(Box<Self>, String),
+	AdvancingCall(Box<Self>, BasicBlock),
+	MutAccessor {
+		receiver: Box<Self>,
+		callee: DefId,
+		bound_name: Option<Symbol>,
+	},
+	Call {
+		receiver: Box<Self>,
+		callee: DefId,
+		args: Vec<String>,
+	},
+}
+
+impl AccountIdentity {
+	/// Exact match for snapshot tracking, or relaxed `MutAccessor` matching
+	/// (`bound_name` wild-matches `None`) for custody bracketing.
+	fn matches_custody(&self, other: &Self) -> bool {
+		if self == other {
+			return true;
+		}
+		match (self, other) {
+			(
+				Self::MutAccessor {
+					receiver: r1,
+					callee: c1,
+					bound_name: b1,
+				},
+				Self::MutAccessor {
+					receiver: r2,
+					callee: c2,
+					bound_name: b2,
+				},
+			) => r1 == r2 && c1 == c2 && (b1.is_none() || b2.is_none()),
 			_ => false,
 		}
 	}
+}
 
-	/// Whether `callee` resolves to a token crate's state loader such as
-	/// `TokenAccount::from_account_view`.
-	fn is_token_view_function(&self, callee: &Expr<'_>) -> bool {
-		let ExprKind::Path(path) = &callee.kind else {
-			return false;
-		};
-		let Res::Def(DefKind::AssocFn, function) = self.cx.qpath_res(path, callee.hir_id) else {
-			return false;
-		};
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AccountKey {
+	id: AccountIdentity,
+	text: String,
+	is_view: bool,
+}
 
-		TOKEN_VIEW_FUNCTIONS.contains(&self.cx.tcx.item_name(function).as_str())
-			&& TOKEN_PROGRAM_CRATES.contains(&self.crate_name(function).as_str())
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct BuilderInfo {
+	kind: TokenCpiKind,
+	builder_adt: DefId,
+	destination: Option<AccountKey>,
+	display: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AccountFlowState {
+	accounts: BTreeMap<MirPlace, AccountKey>,
+	builders: BTreeMap<MirPlace, BuilderInfo>,
+}
+
+impl AccountFlowState {
+	fn join_with(&mut self, other: &Self) {
+		self.accounts
+			.retain(|k, v| other.accounts.get(k) == Some(v));
+		self.builders
+			.retain(|k, v| other.builders.get(k) == Some(v));
 	}
 
-	/// Names the account an expression refers to.
-	///
-	/// Every local is keyed by its binding `HirId`, and fields extend the key
-	/// with their full path, so `ctx.user_ata` and `ctx.fee_ata` never
-	/// collapse onto `ctx`, and shadowed or pattern-bound locals with the same
-	/// name stay distinct. Only a fixed allow-list of steps is looked through:
-	/// `let` aliases, `&`, `*`, `?`, Pina's token-view methods, the token
-	/// crates' `from_account_view`-style loaders, the `.base` field of a
-	/// loaded view, and methods with constant arguments that return the
-	/// receiver's type. A stateful method (`&mut self`, such as `next()`)
-	/// yields a key unique to its call site. A method with constant arguments
-	/// that returns another type becomes part of the key (`get(2)`).
-	/// Anything else names no account and matches nothing.
-	fn account_key(&self, expr: &'tcx Expr<'tcx>) -> Option<AccountKey> {
-		match &expr.kind {
-			ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) => {
-				let name = path
-					.segments
-					.iter()
-					.map(|segment| segment.ident.name.as_str())
-					.collect::<Vec<_>>()
-					.join("::");
-				let Res::Local(binding) = path.res else {
-					return Some(AccountKey {
-						id: name.clone(),
-						text: name,
-						view: false,
-						through_mut_binding: false,
-					});
-				};
-				if let Some(initializer) = self.let_initializers.get(&binding) {
-					return self.account_key(initializer);
-				}
-				if let Some(initializer) = self.mut_bindings.get(&binding) {
-					// The call's own key plus the binding's name: rebinding the same
-					// accessor under the same name (`let vault = ctx.vault_mut();`
-					// twice) names one account, as the name-based check treats it,
-					// while `let fee = c.take()?; let vault = c.take()?;` stay
-					// distinct.
-					let call = self.account_key(initializer);
-					return Some(AccountKey {
-						id: match &call {
-							Some(call) => format!("{}~{name}", call.id),
-							None => format!("{name}#{}", binding.local_id.as_u32()),
-						},
-						text: name,
-						view: call.is_some_and(|call| call.view),
-						through_mut_binding: true,
-					});
-				}
+	fn invalidate(&mut self, target: &MirPlace) {
+		self.accounts
+			.retain(|k, _| !k.is_same_or_descendant_of(target));
+		self.builders
+			.retain(|k, _| !k.is_same_or_descendant_of(target));
+	}
 
+	fn resolve_place<'tcx>(
+		&self,
+		_tcx: TyCtxt<'tcx>,
+		body: &mir::Body<'tcx>,
+		user_locals: &HashMap<Local, Symbol>,
+		place: mir::Place<'tcx>,
+	) -> Option<AccountKey> {
+		let mut current = self
+			.accounts
+			.get(&MirPlace::local(place.local))
+			.cloned()
+			.or_else(|| {
+				let name = user_locals.get(&place.local)?;
 				Some(AccountKey {
-					id: format!("{name}#{}", binding.local_id.as_u32()),
-					text: name,
-					view: false,
-					through_mut_binding: false,
+					id: AccountIdentity::Place(MirPlace::local(place.local)),
+					text: name.as_str().to_owned(),
+					is_view: false,
 				})
-			}
-			ExprKind::Field(base, field) => {
-				let base = self.account_key(base)?;
-				if base.view {
-					// Token-2022's `StateWithExtensions` keeps the token account in
-					// `.base`; any other field of a view is not an account.
-					return (field.name.as_str() == "base").then_some(base);
-				}
+			});
 
-				Some(AccountKey {
-					id: format!("{}.{field}", base.id),
-					text: format!("{}.{field}", base.text),
-					view: false,
-					through_mut_binding: base.through_mut_binding,
-				})
-			}
-			ExprKind::Index(base, index, _) => {
-				let base = self.account_key(base)?;
-				if base.view || !matches!(index.kind, ExprKind::Lit(_)) {
-					return None;
+		let mut ty = body.local_decls[place.local].ty;
+		let mut fields_so_far = Vec::new();
+		let mut after_downcast = false;
+		for elem in place.projection {
+			match elem {
+				PlaceElem::Deref => {
+					after_downcast = false;
+					ty = ty.builtin_deref(true).unwrap_or(ty);
 				}
-				let index = self.snippet(index.span)?;
-
-				Some(AccountKey {
-					id: format!("{}[{index}]", base.id),
-					text: format!("{}[{index}]", base.text),
-					view: false,
-					through_mut_binding: base.through_mut_binding,
-				})
-			}
-			ExprKind::Unary(rustc_hir::UnOp::Deref, inner)
-			| ExprKind::AddrOf(_, _, inner)
-			| ExprKind::DropTemps(inner)
-			| ExprKind::Type(inner, _)
-			| ExprKind::Match(inner, _, MatchSource::TryDesugar(_)) => self.account_key(inner),
-			ExprKind::Call(callee, arguments) => {
-				if let Some(argument) = shared::try_branch_argument(self.cx, expr) {
-					return self.account_key(argument);
+				PlaceElem::Field(field_idx, field_ty) => {
+					if after_downcast {
+						// Unpacking `ControlFlow::Continue(val)` / `Result::Ok(val)` / `Option::Some(val)`.
+						after_downcast = false;
+						ty = field_ty;
+						continue;
+					}
+					fields_so_far.push(field_idx);
+					let full_place = MirPlace {
+						local: place.local,
+						fields: fields_so_far.clone(),
+					};
+					if let Some(exact) = self.accounts.get(&full_place) {
+						current = Some(exact.clone());
+						ty = field_ty;
+						continue;
+					}
+					let peeled = ty.peel_refs();
+					let field_name = match peeled.kind() {
+						TyKind::Adt(adt, _) => adt.non_enum_variant().fields[field_idx].name,
+						_ => return None,
+					};
+					let base = current?;
+					if base.is_view {
+						if field_name.as_str() == "base" {
+							current = Some(base);
+						} else {
+							return None;
+						}
+					} else {
+						current = Some(AccountKey {
+							id: AccountIdentity::Field(Box::new(base.id), field_name),
+							text: format!("{}.{field_name}", base.text),
+							is_view: false,
+						});
+					}
+					ty = field_ty;
 				}
-				let [account, ..] = arguments else {
-					return None;
-				};
-				if !self.is_token_view_function(callee) {
-					return None;
+				PlaceElem::Downcast(..) => {
+					// Keep base account key through `Result::Ok` / `ControlFlow::Continue` downcasts.
+					after_downcast = true;
 				}
-				let account = self.account_key(account)?;
-
-				Some(AccountKey {
-					view: true,
-					..account
-				})
-			}
-			ExprKind::MethodCall(segment, receiver, arguments, _) => {
-				let receiver_key = self.account_key(receiver)?;
-				let method = segment.ident.name.as_str();
-				if TOKEN_VIEW_METHODS.contains(&method) && !receiver_key.view {
-					return Some(AccountKey {
-						view: true,
-						..receiver_key
+				PlaceElem::ConstantIndex { offset, .. } => {
+					after_downcast = false;
+					let base = current?;
+					if base.is_view {
+						return None;
+					}
+					let idx = offset.to_string();
+					current = Some(AccountKey {
+						id: AccountIdentity::Indexed(Box::new(base.id), idx.clone()),
+						text: format!("{}[{idx}]", base.text),
+						is_view: false,
 					});
 				}
-				if self.is_advancing_method(expr) {
-					return Some(AccountKey {
-						id: format!(
-							"{}.{method}@{}",
-							receiver_key.id,
-							expr.hir_id.local_id.as_u32()
-						),
-						text: format!("{}.{method}()", receiver_key.text),
-						view: false,
-						through_mut_binding: receiver_key.through_mut_binding,
-					});
-				}
-				if self.passes_receiver_through(expr, method) {
-					return Some(receiver_key);
-				}
-				if !arguments.iter().all(|argument| self.is_constant(argument)) {
-					return None;
-				}
-
-				let definition = self
-					.cx
-					.typeck_results()
-					.type_dependent_def_id(expr.hir_id)?;
-				let arguments = arguments
-					.iter()
-					.map(|argument| self.snippet(argument.span))
-					.collect::<Option<Vec<_>>>()?
-					.join(", ");
-				Some(AccountKey {
-					id: format!("{}.{definition:?}({arguments})", receiver_key.id),
-					text: format!("{}.{method}({arguments})", receiver_key.text),
-					view: false,
-					through_mut_binding: receiver_key.through_mut_binding,
-				})
+				_ => return None,
 			}
-			ExprKind::Block(block, _) => block.expr.and_then(|tail| self.account_key(tail)),
-			_ => None,
+		}
+		current
+	}
+
+	fn resolve_operand<'tcx>(
+		&self,
+		tcx: TyCtxt<'tcx>,
+		body: &mir::Body<'tcx>,
+		user_locals: &HashMap<Local, Symbol>,
+		op: &Operand<'tcx>,
+	) -> Option<AccountKey> {
+		match op {
+			Operand::Copy(place) | Operand::Move(place) => {
+				self.resolve_place(tcx, body, user_locals, *place)
+			}
+			Operand::Constant(_) | Operand::RuntimeChecks(_) => None,
 		}
 	}
 
-	/// Classifies a call by the type it returns and by its signature.
-	///
-	/// The resolved builder type (after unwrapping `Result`/`Option`) must end
-	/// in a token instruction name, and the constructor must have the token
-	/// builder shape: leading parameters that are references to a struct or
-	/// generic type (see [`TokenCpiKind::minimum_accounts`]) followed by an
-	/// integer amount.
-	fn token_cpi_constructor(
+	fn resolve_builder(&self, op: &Operand<'_>) -> Option<BuilderInfo> {
+		let (Operand::Copy(place) | Operand::Move(place)) = op else {
+			return None;
+		};
+		if let Some(mir_place) = MirPlace::from_mir(*place)
+			&& let Some(builder) = self.builders.get(&mir_place)
+		{
+			return Some(builder.clone());
+		}
+		if let Some(base) = mir_analysis::downcast_base_place(*place)
+			&& let Some(builder) = self.builders.get(&base)
+		{
+			return Some(builder.clone());
+		}
+		self.builders.get(&MirPlace::local(place.local)).cloned()
+	}
+}
+
+struct AccountFlowTransfer<'cx, 'tcx> {
+	cx: &'cx LateContext<'tcx>,
+	body: &'tcx mir::Body<'tcx>,
+	user_locals: HashMap<Local, Symbol>,
+}
+
+impl<'tcx> AccountFlowTransfer<'_, 'tcx> {
+	fn snippet(&self, span: Span) -> Option<String> {
+		self.cx.sess().source_map().span_to_snippet(span).ok()
+	}
+
+	fn arg_key_text(&self, op: &Operand<'tcx>, span: Span) -> Option<String> {
+		match op {
+			Operand::Constant(c) => Some(format!("const:{:?}", c.const_)),
+			Operand::Copy(p) | Operand::Move(p) => {
+				if self.user_locals.contains_key(&p.local)
+					&& let Some(mp) = MirPlace::from_mir(*p)
+				{
+					Some(format!("place:{mp:?}"))
+				} else {
+					self.snippet(span)
+						.or_else(|| MirPlace::from_mir(*p).map(|mp| format!("place:{mp:?}")))
+				}
+			}
+			Operand::RuntimeChecks(_) => None,
+		}
+	}
+
+	fn classify_token_constructor(
 		&self,
-		expr: &'tcx Expr<'tcx>,
-		callee: &'tcx Expr<'tcx>,
-		args: &'tcx [Expr<'tcx>],
-	) -> Option<TokenCpiConstructor> {
-		let ExprKind::Path(path) = &callee.kind else {
-			return None;
-		};
-		let Res::Def(DefKind::AssocFn, function) = self.cx.qpath_res(path, callee.hir_id) else {
-			return None;
-		};
+		callee: DefId,
+		dest_ty: Ty<'tcx>,
+		args: &[rustc_span::Spanned<Operand<'tcx>>],
+		state: &AccountFlowState,
+	) -> Option<BuilderInfo> {
+		let tcx = self.cx.tcx;
 		if !matches!(
-			self.cx.tcx.item_name(function).as_str(),
+			tcx.item_name(callee).as_str(),
 			"new" | "with_multisig_signers"
 		) {
 			return None;
 		}
-
-		let builder = self.core_adt(self.cx.typeck_results().expr_ty(expr))?;
-		let builder_crate = self.crate_name(builder);
+		let builder_adt = core_adt(tcx, dest_ty)?;
+		let builder_crate = tcx.crate_name(builder_adt.krate);
 		if SYSTEM_PROGRAM_CRATES.contains(&builder_crate.as_str()) {
 			return None;
 		}
-		let kind = TokenCpiKind::from_type_name(self.cx.tcx.item_name(builder).as_str())?;
+		let kind = TokenCpiKind::from_type_name(tcx.item_name(builder_adt).as_str())?;
 
-		let signature = self
-			.cx
-			.tcx
-			.fn_sig(function)
-			.instantiate_identity()
-			.skip_binder();
-		let parameters = signature.inputs();
-		let leading_accounts = parameters
+		let sig = tcx.fn_sig(callee).instantiate_identity().skip_binder();
+		let params = sig.inputs();
+		let leading_accounts = params
 			.iter()
-			.take_while(|parameter| {
-				matches!(parameter.kind(), TyKind::Ref(_, inner, _)
+			.take_while(|p| {
+				matches!(p.kind(), TyKind::Ref(_, inner, _)
 					if matches!(inner.kind(), TyKind::Adt(..) | TyKind::Param(_)))
 			})
 			.count();
-		let has_amount = parameters
+		let has_amount = params
 			.get(leading_accounts)
 			.is_some_and(|amount| amount.is_integral());
 		let from_token_crate = TOKEN_PROGRAM_CRATES.contains(&builder_crate.as_str());
@@ -696,839 +545,801 @@ impl<'tcx> Analyzer<'_, 'tcx> {
 			return None;
 		}
 
-		let destination_index = kind.destination_index(leading_accounts);
-		let destination = args.get(destination_index)?;
-		let display = self.snippet(destination.span)?;
-		let display = display
-			.trim_start_matches("&mut ")
-			.trim_start_matches('&')
-			.to_owned();
+		let dest_index = kind.destination_index(leading_accounts);
+		let dest_arg = args.get(dest_index)?;
+		let destination = state.resolve_operand(tcx, self.body, &self.user_locals, &dest_arg.node);
+		let display = self
+			.snippet(dest_arg.span)
+			.map(|s| {
+				s.trim_start_matches("&mut ")
+					.trim_start_matches('&')
+					.to_owned()
+			})
+			.or_else(|| destination.as_ref().map(|k| k.text.clone()))?;
 
-		Some(TokenCpiConstructor {
+		Some(BuilderInfo {
 			kind,
-			destination_index,
-			display,
-			destination: self.account_key(destination),
-			builder,
-		})
-	}
-
-	/// Records integer bindings introduced by `pattern = value`, pairing tuple
-	/// patterns with tuple expressions element by element.
-	fn record_definitions(&mut self, pattern: &Pat<'_>, value: &'tcx Expr<'tcx>, span: Span) {
-		if let (PatKind::Tuple(patterns, rest), ExprKind::Tup(values)) =
-			(&pattern.kind, &value.kind)
-			&& rest.as_opt_usize().is_none()
-			&& patterns.len() == values.len()
-		{
-			for (pattern, value) in patterns.iter().zip(values.iter()) {
-				self.record_definitions(pattern, value, span);
-			}
-			return;
-		}
-
-		let typeck = self.cx.typeck_results();
-		let mut bindings = Vec::new();
-		pattern.each_binding(|_, binding, _, _| {
-			if typeck.node_type(binding).is_integral() {
-				bindings.push(binding);
-			}
-		});
-		if bindings.is_empty() {
-			return;
-		}
-
-		self.definitions.push(Definition {
-			bindings,
-			span,
-			value,
-		});
-	}
-
-	fn reads_of<'a>(&'a self, destination: &'a str) -> impl Iterator<Item = &'a AmountRead> {
-		self.amount_reads
-			.iter()
-			.filter(move |read| read.account.as_deref() == Some(destination))
-	}
-
-	/// Definitions made before the CPI whose value is snapshot-derived.
-	fn snapshot_definitions(&self, value: &ValueContext<'_>) -> Vec<&Definition<'tcx>> {
-		self.definitions
-			.iter()
-			.filter(|definition| precedes(definition.span, value.invocation))
-			.filter(|definition| self.is_snapshot_derived(definition.value, value, 0))
-			.collect()
-	}
-
-	/// The lexically latest definition of `binding` before `point`.
-	fn reaching_definition(&self, binding: HirId, point: Span) -> Option<&Definition<'tcx>> {
-		self.definitions
-			.iter()
-			.filter(|definition| {
-				definition.bindings.contains(&binding) && precedes(definition.span, point)
-			})
-			.max_by_key(|definition| definition.span.source_callsite().lo())
-	}
-
-	fn diverges(&self, expr: &Expr<'_>) -> bool {
-		match expr.kind {
-			ExprKind::Ret(_)
-			| ExprKind::Break(..)
-			| ExprKind::Continue(_)
-			| ExprKind::Become(_) => true,
-			ExprKind::Block(..) | ExprKind::Loop(..) => {
-				self.cx.typeck_results().expr_ty(expr).is_never()
-			}
-			_ => false,
-		}
-	}
-
-	/// Whether control can flow from the CPI at `invocation` to `target`.
-	///
-	/// A CPI inside a block that always diverges (`return`, `break`, ...)
-	/// cannot reach code after that block, and a CPI in one `if`/`match` arm
-	/// cannot reach a sibling arm.
-	fn reaches(&self, invocation: HirId, target: Span) -> bool {
-		let mut child = invocation;
-
-		for (id, node) in self.cx.tcx.hir_parent_iter(invocation) {
-			if node_span(node).is_some_and(|span| encloses(span, target)) {
-				return match node {
-					Node::Expr(Expr {
-						kind: ExprKind::If(condition, ..),
-						..
-					}) => condition.hir_id == child,
-					Node::Expr(Expr {
-						kind: ExprKind::Match(_, arms, _),
-						..
-					}) => !arms.iter().any(|arm| arm.hir_id == child),
-					_ => true,
-				};
-			}
-			if let Node::Expr(expr) = node
-				&& self.diverges(expr)
-			{
-				return false;
-			}
-			child = id;
-		}
-
-		true
-	}
-
-	/// Whether `read` runs on every path that reaches `target`: it may not sit
-	/// in a conditional arm, a loop body, a closure, or the short-circuited
-	/// operand of `&&`/`||` that does not also contain `target`. A reload in
-	/// the same loop iteration as the use still dominates it.
-	fn dominates(&self, read: HirId, target: Span) -> bool {
-		let mut child = read;
-
-		for (id, node) in self.cx.tcx.hir_parent_iter(read) {
-			let conditional = match node {
-				Node::Arm(_) => true,
-				Node::Expr(expr) => {
-					match expr.kind {
-						ExprKind::If(condition, ..) => condition.hir_id != child,
-						ExprKind::Loop(..) | ExprKind::Closure(..) => true,
-						ExprKind::Binary(operator, _, right) => {
-							matches!(operator.node, BinOpKind::And | BinOpKind::Or)
-								&& right.hir_id == child
-						}
-						_ => false,
-					}
-				}
-				_ => false,
-			};
-			if conditional {
-				return false;
-			}
-			if node_span(node).is_some_and(|span| encloses(span, target)) {
-				return true;
-			}
-			child = id;
-		}
-
-		false
-	}
-
-	/// Peels expressions that pass a value through unchanged: casts, `?`,
-	/// and `Option`/`Result` unwrapping adaptors.
-	fn peel_value(&self, mut expr: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
-		loop {
-			if let Some(operand) = self.integer_conversion_operand(expr) {
-				expr = operand;
-				continue;
-			}
-			expr = match &expr.kind {
-				ExprKind::DropTemps(inner)
-				| ExprKind::Cast(inner, _)
-				| ExprKind::Type(inner, _)
-				| ExprKind::AddrOf(_, _, inner)
-				| ExprKind::Unary(rustc_hir::UnOp::Deref, inner)
-				| ExprKind::Match(inner, _, MatchSource::TryDesugar(_)) => inner,
-				ExprKind::Call(..) => {
-					match shared::try_branch_argument(self.cx, expr) {
-						Some(inner) => inner,
-						None => return expr,
-					}
-				}
-				ExprKind::MethodCall(segment, receiver, ..)
-					if UNWRAPPING_METHODS.contains(&segment.ident.name.as_str()) =>
-				{
-					receiver
-				}
-				_ => return expr,
-			};
-		}
-	}
-
-	/// Whether a resolved function or method is `From::from`, `Into::into`,
-	/// `TryFrom::try_from`, or `TryInto::try_into`, called on the trait or
-	/// through one of its impls.
-	fn is_conversion(&self, function: DefId) -> bool {
-		let tcx = self.cx.tcx;
-		let conversion_trait = tcx.trait_of_assoc(function).or_else(|| {
-			tcx.trait_impl_of_assoc(function)
-				.map(|implementation| tcx.impl_trait_id(implementation))
-		});
-
-		conversion_trait.is_some_and(|conversion| {
-			[sym::From, sym::Into, sym::TryFrom, sym::TryInto]
-				.into_iter()
-				.any(|name| tcx.is_diagnostic_item(name, conversion))
-		})
-	}
-
-	/// The integer carried by a type: the type itself, or the success type of
-	/// a `Result` from a fallible conversion.
-	fn is_integer_payload(&self, ty: Ty<'tcx>) -> bool {
-		match ty.kind() {
-			TyKind::Adt(definition, generics)
-				if self
-					.cx
-					.tcx
-					.is_diagnostic_item(sym::Result, definition.did()) =>
-			{
-				generics.type_at(0).is_integral()
-			}
-			_ => ty.is_integral(),
-		}
-	}
-
-	/// The converted operand of an integer-to-integer conversion
-	/// (`u128::from(x)`, `x.into()`, `i128::try_from(x)`, `x.try_into()`),
-	/// which carries the same value.
-	fn integer_conversion_operand(&self, expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
-		let typeck = self.cx.typeck_results();
-		let (function, operand) = match &expr.kind {
-			ExprKind::Call(callee, [operand]) => {
-				let ExprKind::Path(path) = &callee.kind else {
-					return None;
-				};
-				let Res::Def(DefKind::AssocFn, function) = self.cx.qpath_res(path, callee.hir_id)
-				else {
-					return None;
-				};
-				(function, operand)
-			}
-			ExprKind::MethodCall(_, receiver, [], _) => {
-				(typeck.type_dependent_def_id(expr.hir_id)?, *receiver)
-			}
-			_ => return None,
-		};
-		let converts_integers = self.is_conversion(function)
-			&& typeck.expr_ty(operand).peel_refs().is_integral()
-			&& self.is_integer_payload(typeck.expr_ty(expr));
-
-		converts_integers.then_some(operand)
-	}
-
-	/// Splits integer arithmetic into its operation name and operands:
-	/// `a - b` is `("sub", [a, b])`, `a.checked_sub(b)` and
-	/// `u64::checked_sub(a, b)` are `("checked_sub", [a, b])`.
-	fn arithmetic_parts(&self, expr: &'tcx Expr<'tcx>) -> Option<(String, Vec<&'tcx Expr<'tcx>>)> {
-		match &expr.kind {
-			ExprKind::Binary(operator, left, right) => {
-				let name = match operator.node {
-					BinOpKind::Add => "add",
-					BinOpKind::Sub => "sub",
-					BinOpKind::Mul => "mul",
-					BinOpKind::Div => "div",
-					BinOpKind::Rem => "rem",
-					BinOpKind::Eq => "eq",
-					BinOpKind::Ne => "ne",
-					BinOpKind::Lt => "lt",
-					BinOpKind::Le => "le",
-					BinOpKind::Gt => "gt",
-					BinOpKind::Ge => "ge",
-					BinOpKind::BitAnd => "bitand",
-					BinOpKind::BitOr => "bitor",
-					BinOpKind::BitXor => "bitxor",
-					BinOpKind::Shl => "shl",
-					BinOpKind::Shr => "shr",
-					BinOpKind::And | BinOpKind::Or => return None,
-				};
-				Some((name.to_owned(), vec![*left, *right]))
-			}
-			ExprKind::MethodCall(segment, receiver, arguments, _) => {
-				let integer_receiver = self
-					.cx
-					.typeck_results()
-					.expr_ty(receiver)
-					.peel_refs()
-					.is_integral();
-				integer_receiver.then(|| {
-					let mut operands = vec![*receiver];
-					operands.extend(arguments.iter());
-					(segment.ident.name.as_str().to_owned(), operands)
-				})
-			}
-			ExprKind::Call(callee, arguments) => {
-				let ExprKind::Path(path) = &callee.kind else {
-					return None;
-				};
-				let Res::Def(DefKind::AssocFn, function) = self.cx.qpath_res(path, callee.hir_id)
-				else {
-					return None;
-				};
-				let integer_first = arguments.first().is_some_and(|first| {
-					self.cx
-						.typeck_results()
-						.expr_ty(first)
-						.peel_refs()
-						.is_integral()
-				});
-				integer_first.then(|| {
-					(
-						self.cx.tcx.item_name(function).as_str().to_owned(),
-						arguments.iter().collect(),
-					)
-				})
-			}
-			_ => None,
-		}
-	}
-
-	/// The reaching definition of a local used in `expr`, when `expr` is a
-	/// local path.
-	fn local_definition(&self, expr: &'tcx Expr<'tcx>) -> Option<&Definition<'tcx>> {
-		let binding = local_path(expr)?;
-		self.reaching_definition(binding, expr.span)
-	}
-
-	/// A post-CPI balance of the destination: a read after the CPI that
-	/// dominates `value.target`, a local defined as one, or a cast of one.
-	/// Arithmetic over a reload is not itself a reload.
-	fn is_reload(&self, expr: &'tcx Expr<'tcx>, value: &ValueContext<'_>, depth: usize) -> bool {
-		if depth > 16 {
-			return false;
-		}
-		let expr = self.peel_value(expr);
-		if self.amount_reads.iter().any(|read| {
-			read.hir_id == expr.hir_id
-				&& read.account.as_deref() == Some(value.destination)
-				&& precedes(value.invocation, read.span)
-				&& self.dominates(read.hir_id, value.target)
-		}) {
-			return true;
-		}
-
-		self.local_definition(expr).is_some_and(|definition| {
-			precedes(value.invocation, definition.span)
-				&& self.is_reload(definition.value, value, depth + 1)
-		})
-	}
-
-	/// A delta: a subtraction-like operation (`-`, `checked_sub`,
-	/// `saturating_sub`, `wrapping_sub`, `overflowing_sub`, in method or
-	/// `u64::checked_sub(a, b)` form) of a snapshot-derived subtrahend from a
-	/// reload, `abs_diff` between the two in either order, or a local defined
-	/// as one after the CPI.
-	fn is_delta(&self, expr: &'tcx Expr<'tcx>, value: &ValueContext<'_>, depth: usize) -> bool {
-		if depth > 16 {
-			return false;
-		}
-		let expr = self.peel_value(expr);
-		if let Some(definition) = self.local_definition(expr) {
-			return precedes(value.invocation, definition.span)
-				&& self.is_delta(definition.value, value, depth + 1);
-		}
-		let Some((operation, operands)) = self.arithmetic_parts(expr) else {
-			return false;
-		};
-		let [left, right] = operands[..] else {
-			return false;
-		};
-
-		// The reload is the minuend (`after - before`), except for the
-		// symmetric `abs_diff`; `before - after` is not the amount received.
-		let forward = self.is_reload(left, value, depth + 1)
-			&& self.is_snapshot_derived(right, value, depth + 1);
-		let symmetric = operation == "abs_diff"
-			&& self.is_snapshot_derived(left, value, depth + 1)
-			&& self.is_reload(right, value, depth + 1);
-
-		is_subtraction_like(&operation) && (forward || symmetric)
-	}
-
-	/// A reload-derived value: a reload, a delta, or a local, cast, or
-	/// arithmetic result computed from one.
-	fn is_reload_derived(
-		&self,
-		expr: &'tcx Expr<'tcx>,
-		value: &ValueContext<'_>,
-		depth: usize,
-	) -> bool {
-		if depth > 16 {
-			return false;
-		}
-		if self.is_reload(expr, value, depth + 1) || self.is_delta(expr, value, depth + 1) {
-			return true;
-		}
-		let expr = self.peel_value(expr);
-		if let Some(definition) = self.local_definition(expr) {
-			return precedes(value.invocation, definition.span)
-				&& self.is_reload_derived(definition.value, value, depth + 1);
-		}
-
-		self.arithmetic_parts(expr).is_some_and(|(_, operands)| {
-			operands
-				.iter()
-				.any(|operand| self.is_reload_derived(operand, value, depth + 1))
-		})
-	}
-
-	/// A snapshot-derived value: a read of the destination before the CPI, a
-	/// local defined from one, or a cast or arithmetic result computed from
-	/// one. A delta is reload-derived instead.
-	fn is_snapshot_derived(
-		&self,
-		expr: &'tcx Expr<'tcx>,
-		value: &ValueContext<'_>,
-		depth: usize,
-	) -> bool {
-		if depth > 16 || self.is_delta(expr, value, depth + 1) {
-			return false;
-		}
-		let expr = self.peel_value(expr);
-		if self.amount_reads.iter().any(|read| {
-			read.hir_id == expr.hir_id
-				&& read.account.as_deref() == Some(value.destination)
-				&& precedes(read.span, value.invocation)
-		}) {
-			return true;
-		}
-		if let Some(definition) = self.local_definition(expr) {
-			return self.is_snapshot_derived(definition.value, value, depth + 1);
-		}
-		if let ExprKind::Block(block, _) = &expr.kind {
-			return block
-				.expr
-				.is_some_and(|tail| self.is_snapshot_derived(tail, value, depth + 1));
-		}
-
-		self.arithmetic_parts(expr).is_some_and(|(_, operands)| {
-			operands
-				.iter()
-				.any(|operand| self.is_snapshot_derived(operand, value, depth + 1))
-		})
-	}
-
-	/// Follows a snapshot-derived value from `expr` to where it ends up and
-	/// returns the span where it is trusted as a balance, if anywhere.
-	///
-	/// The value may only become:
-	/// - one side of a comparison whose other side is reload-derived or a
-	///   constant;
-	/// - an operand of a subtraction-like operation with a reload, which
-	///   yields a delta; or
-	/// - an operand of an addition-like operation whose other operand is a
-	///   delta.
-	///
-	/// Casts, `?`, unwrapping, other arithmetic, and `let`/assignment carry
-	/// the value on; every other destination (a call argument, a return, a
-	/// tuple, a struct field, a store) is a stale use.
-	fn stale_flow(
-		&self,
-		expr: &'tcx Expr<'tcx>,
-		value: &ValueContext<'_>,
-		depth: usize,
-	) -> Option<Span> {
-		if depth > 16 {
-			return Some(expr.span);
-		}
-		let mut current = expr;
-
-		loop {
-			let parent = self.cx.tcx.parent_hir_node(current.hir_id);
-			let Node::Expr(parent_expr) = parent else {
-				return self.stale_flow_into_binding(parent, current, value, depth);
-			};
-
-			let converts = self
-				.integer_conversion_operand(parent_expr)
-				.is_some_and(|operand| operand.hir_id == current.hir_id);
-			let passes_through = converts
-				|| match &parent_expr.kind {
-					ExprKind::DropTemps(_)
-					| ExprKind::Cast(..)
-					| ExprKind::Type(..)
-					| ExprKind::AddrOf(..)
-					| ExprKind::Unary(rustc_hir::UnOp::Deref, _) => true,
-					ExprKind::Match(scrutinee, _, MatchSource::TryDesugar(_)) => {
-						scrutinee.hir_id == current.hir_id
-					}
-					ExprKind::Call(..) => {
-						shared::try_branch_argument(self.cx, parent_expr)
-							.is_some_and(|argument| argument.hir_id == current.hir_id)
-					}
-					ExprKind::MethodCall(segment, receiver, ..) => {
-						receiver.hir_id == current.hir_id
-							&& UNWRAPPING_METHODS.contains(&segment.ident.name.as_str())
-					}
-					_ => false,
-				};
-			if passes_through {
-				current = parent_expr;
-				continue;
-			}
-
-			if let ExprKind::Assign(target, source, _) = &parent_expr.kind
-				&& source.hir_id == current.hir_id
-				&& local_path(target).is_some()
-			{
-				return self.stale_uses_of_definition(parent_expr.span, value, depth);
-			}
-
-			let Some((operation, operands)) = self.arithmetic_parts(parent_expr) else {
-				return Some(current.span);
-			};
-			let others = operands
-				.iter()
-				.filter(|operand| operand.hir_id != current.hir_id)
-				.copied()
-				.collect::<Vec<_>>();
-
-			if is_comparison(&operation) {
-				let verified = others.iter().all(|other| {
-					self.is_constant(other) || self.is_reload_derived(other, value, depth + 1)
-				});
-				return (!verified).then_some(current.span);
-			}
-			// A delta takes the snapshot as the subtrahend of a reload
-			// (`after - before`), or either side of the symmetric `abs_diff`.
-			let is_subtrahend = operands.len() == 2 && operands[1].hir_id == current.hir_id;
-			if is_subtraction_like(&operation)
-				&& (is_subtrahend || operation == "abs_diff")
-				&& others
-					.iter()
-					.any(|other| self.is_reload(other, value, depth + 1))
-			{
-				return None;
-			}
-			if is_addition_like(&operation)
-				&& others
-					.iter()
-					.any(|other| self.is_delta(other, value, depth + 1))
-			{
-				return None;
-			}
-
-			// Any other arithmetic keeps the result snapshot-derived.
-			current = parent_expr;
-		}
-	}
-
-	/// A snapshot-derived value bound by `let` or assigned to a local flows
-	/// on through that local's later uses.
-	fn stale_flow_into_binding(
-		&self,
-		parent: Node<'tcx>,
-		current: &'tcx Expr<'tcx>,
-		value: &ValueContext<'_>,
-		depth: usize,
-	) -> Option<Span> {
-		let Node::LetStmt(local) = parent else {
-			return Some(current.span);
-		};
-		if local
-			.init
-			.is_none_or(|initializer| initializer.hir_id != current.hir_id)
-		{
-			return Some(current.span);
-		}
-		if matches!(local.pat.kind, PatKind::Wild) {
-			return None;
-		}
-		if !matches!(local.pat.kind, PatKind::Binding(_, _, _, None)) {
-			return Some(current.span);
-		}
-
-		self.stale_uses_of_definition(local.span, value, depth)
-	}
-
-	fn stale_uses_of_definition(
-		&self,
-		span: Span,
-		value: &ValueContext<'_>,
-		depth: usize,
-	) -> Option<Span> {
-		// Only integer locals are tracked; a snapshot-derived value bound to
-		// anything else (an `Option`, a struct) is treated as trusted there.
-		let Some(definition) = self
-			.definitions
-			.iter()
-			.find(|definition| definition.span == span)
-		else {
-			return Some(span);
-		};
-
-		self.local_uses
-			.iter()
-			.filter(|usage| definition.bindings.contains(&usage.binding))
-			.filter(|usage| {
-				self.reaching_definition(usage.binding, usage.span)
-					.is_some_and(|reaching| std::ptr::eq(reaching, definition))
-			})
-			.find_map(|usage| {
-				let use_expr = self.cx.tcx.hir_expect_expr(usage.hir_id);
-				let nested = ValueContext {
-					target: usage.span,
-					..*value
-				};
-				self.stale_flow(use_expr, &nested, depth + 1)
-			})
-	}
-
-	/// The snapshot tier, which applies to every destination: returns where
-	/// a pre-CPI balance snapshot of `destination` is trusted after a CPI
-	/// that can reach it.
-	fn stale_snapshot_use(
-		&self,
-		destination: &str,
-		invocation: HirId,
-		invocation_span: Span,
-	) -> Option<Span> {
-		let context = ValueContext {
+			builder_adt,
 			destination,
-			invocation: invocation_span,
-			target: invocation_span,
-		};
-		let snapshots = self.snapshot_definitions(&context);
-
-		self.local_uses
-			.iter()
-			.filter(|usage| precedes(invocation_span, usage.span))
-			.filter(|usage| {
-				self.reaching_definition(usage.binding, usage.span)
-					.is_some_and(|definition| {
-						snapshots
-							.iter()
-							.any(|snapshot| std::ptr::eq(*snapshot, definition))
-					})
-			})
-			.filter(|usage| self.reaches(invocation, usage.span))
-			.find_map(|usage| {
-				let use_expr = self.cx.tcx.hir_expect_expr(usage.hir_id);
-				let context = ValueContext {
-					target: usage.span,
-					..context
-				};
-				self.stale_flow(use_expr, &context, 0)
-			})
-	}
-
-	/// The custody tier: a transfer into a custody-named account must be
-	/// bracketed by destination reads with no other CPI in between.
-	fn custody_transfer_is_unaccounted(
-		&self,
-		destination: &str,
-		invocation: Span,
-		cpi_spans: &[Span],
-	) -> bool {
-		let cpi_between = |start: Span, end: Span| {
-			cpi_spans
-				.iter()
-				.any(|cpi| precedes(start, *cpi) && precedes(*cpi, end))
-		};
-		let before = self
-			.reads_of(destination)
-			.filter(|read| precedes(read.span, invocation))
-			.max_by_key(|read| read.span.source_callsite().lo());
-		let after = self
-			.reads_of(destination)
-			.filter(|read| precedes(invocation, read.span))
-			.min_by_key(|read| read.span.source_callsite().lo());
-		let has_before = before.is_some_and(|read| !cpi_between(read.span, invocation));
-		let has_after = after.is_some_and(|read| !cpi_between(invocation, read.span));
-
-		!(has_before && has_after)
-	}
-
-	fn record_amount_read(&mut self, expr: &Expr<'_>, account: &'tcx Expr<'tcx>) {
-		// A read inside a closure only happens if and when the closure runs,
-		// so it cannot bracket or reload a CPI.
-		if self.closure_depth > 0 {
-			return;
-		}
-		let key = self.account_key(account);
-		self.amount_reads.push(AmountRead {
-			hir_id: expr.hir_id,
-			span: expr.span,
-			through_mut_binding: key.as_ref().is_some_and(|key| key.through_mut_binding),
-			account: key.map(|key| key.id),
-		});
+			display,
+		})
 	}
 }
 
-impl<'tcx> Visitor<'tcx> for Analyzer<'_, 'tcx> {
-	fn visit_local(&mut self, local: &'tcx rustc_hir::LetStmt<'tcx>) {
-		if let Some(initializer) = local.init {
-			if let PatKind::Binding(_, binding, _, None) = local.pat.kind
-				&& local.els.is_none()
-			{
-				if !self.mutates_receiver(initializer) {
-					self.let_initializers.insert(binding, initializer);
-				} else if !self.is_advancing_method(self.peel_value(initializer)) {
-					self.mut_bindings.insert(binding, initializer);
-				}
-			}
-			self.record_definitions(local.pat, initializer, local.span);
-		}
+impl<'tcx> ForwardTransfer<'tcx> for AccountFlowTransfer<'_, 'tcx> {
+	type State = AccountFlowState;
 
-		rustc_hir::intravisit::walk_local(self, local);
+	fn join(&self, into: &mut Self::State, incoming: &Self::State) {
+		into.join_with(incoming);
 	}
 
-	fn visit_expr(&mut self, expr: &'tcx Expr<'tcx>) {
-		match &expr.kind {
-			ExprKind::Call(callee, args) => {
-				if let Some(constructor) = self.token_cpi_constructor(expr, callee, args) {
-					self.constructors.insert(expr.span, constructor);
+	fn transfer_statement(&self, statement: &Statement<'tcx>, state: &mut Self::State) {
+		let StatementKind::Assign(assign) = &statement.kind else {
+			return;
+		};
+		let (lhs, rvalue) = &**assign;
+		let tcx = self.cx.tcx;
+		let mut rhs_account = None;
+		let mut rhs_builder = None;
+
+		match rvalue {
+			Rvalue::Use(op, _) | Rvalue::Cast(_, op, _) => {
+				rhs_account = state.resolve_operand(tcx, self.body, &self.user_locals, op);
+				rhs_builder = state.resolve_builder(op);
+			}
+			Rvalue::Ref(_, _, place) | Rvalue::RawPtr(_, place) => {
+				rhs_account = state.resolve_place(tcx, self.body, &self.user_locals, *place);
+				if let Some(mp) = MirPlace::from_mir(*place) {
+					rhs_builder = state.builders.get(&mp).cloned();
 				}
-				if let (ExprKind::Path(path), [account]) = (&callee.kind, args) {
-					let is_amount = match self.cx.qpath_res(path, callee.hir_id) {
-						Res::Def(DefKind::AssocFn | DefKind::Fn, function) => {
-							self.cx.tcx.item_name(function).as_str() == "amount"
+			}
+			Rvalue::Aggregate(kind, ops) => {
+				// Wrapper structs like `Relay(Transfer::new(...))` preserve the inner builder.
+				if matches!(**kind, AggregateKind::Adt(..)) {
+					for op in ops {
+						if let Some(b) = state.resolve_builder(op) {
+							rhs_builder = Some(b);
+							break;
 						}
-						_ => false,
-					};
-					if is_amount {
-						self.record_amount_read(expr, account);
 					}
 				}
-			}
-			ExprKind::MethodCall(segment, receiver, arguments, _) => {
-				let method = segment.ident.name.as_str();
-				if is_cpi_method(method) {
-					let receiver_ty = self.cx.typeck_results().expr_ty(receiver);
-					self.invocations.insert(
-						expr.span,
-						Invocation {
-							hir_id: expr.hir_id,
-							receiver: receiver_ty
-								.peel_refs()
-								.ty_adt_def()
-								.map(|definition| definition.did()),
-							receiver_is_legacy_builder: self.is_legacy_builder(receiver_ty),
-						},
-					);
-				}
-				if method == "amount" && arguments.is_empty() {
-					self.record_amount_read(expr, receiver);
-				}
-			}
-			ExprKind::Assign(target, value, _) => {
-				if let Some(binding) = local_path(target)
-					&& self.cx.typeck_results().expr_ty(target).is_integral()
-				{
-					self.definitions.push(Definition {
-						bindings: vec![binding],
-						span: expr.span,
-						value,
-					});
-					// Writing a local is not a read of its previous value.
-					self.visit_expr(value);
-					return;
-				}
-			}
-			ExprKind::Path(rustc_hir::QPath::Resolved(None, path)) => {
-				if let Res::Local(binding) = path.res {
-					self.local_uses.push(LocalUse {
-						binding,
-						hir_id: expr.hir_id,
-						span: expr.span,
-					});
-				}
-			}
-			ExprKind::Closure(closure) => {
-				// A snapshot captured by a closure is still used where the
-				// closure runs; nested bodies are not visited by default.
-				self.closure_depth += 1;
-				self.visit_body(self.cx.tcx.hir_body(closure.body));
-				self.closure_depth -= 1;
 			}
 			_ => {}
 		}
 
-		rustc_hir::intravisit::walk_expr(self, expr);
+		let Some(lhs_place) = MirPlace::from_mir(*lhs) else {
+			return;
+		};
+		state.invalidate(&lhs_place);
+
+		if let Some(mut acc) = rhs_account {
+			// When a non-advancing `&mut self` accessor result is bound to a
+			// user local (`let fee = cursor.take()?;`), specialize its identity
+			// with the binding's name so distinct bindings stay distinct while
+			// rebinding under the same name (`let vault = ctx.vault_mut();`)
+			// keeps the same identity.
+			if lhs_place.fields.is_empty()
+				&& let Some(&name) = self.user_locals.get(&lhs_place.local)
+				&& let AccountIdentity::MutAccessor {
+					ref mut bound_name, ..
+				} = acc.id && bound_name.is_none()
+			{
+				*bound_name = Some(name);
+				acc.text = name.as_str().to_owned();
+			}
+			state.accounts.insert(lhs_place.clone(), acc);
+		}
+		if let Some(builder) = rhs_builder {
+			state.builders.insert(lhs_place, builder);
+		}
+	}
+
+	fn transfer_terminator(
+		&self,
+		bb: BasicBlock,
+		terminator: &Terminator<'tcx>,
+		state: &Self::State,
+	) -> Vec<(BasicBlock, Self::State)> {
+		let TerminatorKind::Call {
+			func,
+			args,
+			destination,
+			target: Some(target),
+			..
+		} = &terminator.kind
+		else {
+			return mir_analysis::normal_successors(terminator)
+				.into_iter()
+				.map(|t| (t, state.clone()))
+				.collect();
+		};
+
+		let tcx = self.cx.tcx;
+		let mut next = state.clone();
+		let Some(dest) = MirPlace::from_mir(*destination) else {
+			return vec![(*target, next)];
+		};
+		next.invalidate(&dest);
+
+		let Some(callee) = mir_analysis::call_callee(tcx, self.body, func) else {
+			return vec![(*target, next)];
+		};
+
+		let dest_ty = destination.ty(self.body, tcx).ty;
+		if let Some(builder) = self.classify_token_constructor(callee, dest_ty, args, state) {
+			next.builders.insert(dest, builder);
+			return vec![(*target, next)];
+		}
+
+		// Propagate builders through `Try::branch`, `unwrap`/`expect`/`map_err`, or
+		// transparent selector functions returning the exact type of a single builder arg.
+		if passes_receiver_through(tcx, callee)
+			&& let Some(arg0) = args.first()
+			&& let Some(builder) = state.resolve_builder(&arg0.node)
+		{
+			next.builders.insert(dest.clone(), builder);
+		} else {
+			let matching_builders: Vec<_> = args
+				.iter()
+				.filter(|arg| arg.node.ty(self.body, tcx) == dest_ty)
+				.filter_map(|arg| state.resolve_builder(&arg.node))
+				.collect();
+			if matching_builders.len() == 1 {
+				next.builders
+					.insert(dest.clone(), matching_builders[0].clone());
+			}
+		}
+
+		let method = tcx.item_name(callee);
+		let method = method.as_str();
+
+		// Token view functions (`TokenAccount::from_account_view(vault)`) and program
+		// state loaders (`PoolState::load(vault)`).
+		if is_program_state_loader(tcx, callee, args.len())
+			&& let Some(arg0) = args.first()
+			&& let Some(mut acc) =
+				state.resolve_operand(tcx, self.body, &self.user_locals, &arg0.node)
+		{
+			acc.is_view = true;
+			next.accounts.insert(dest, acc);
+			return vec![(*target, next)];
+		}
+
+		// Method calls on an account or view.
+		if let Some(arg0) = args.first()
+			&& let Some(receiver_key) =
+				state.resolve_operand(tcx, self.body, &self.user_locals, &arg0.node)
+		{
+			if TOKEN_VIEW_METHODS.contains(&method) && !receiver_key.is_view {
+				next.accounts.insert(
+					dest,
+					AccountKey {
+						is_view: true,
+						..receiver_key
+					},
+				);
+			} else if is_advancing_method(tcx, callee) {
+				next.accounts.insert(
+					dest,
+					AccountKey {
+						id: AccountIdentity::AdvancingCall(Box::new(receiver_key.id), bb),
+						text: format!("{}.{method}()", receiver_key.text),
+						is_view: false,
+					},
+				);
+			} else if passes_receiver_through(tcx, callee) {
+				next.accounts.insert(dest, receiver_key);
+			} else if mutates_receiver(tcx, callee) && args.len() == 1 {
+				let bound_name = dest
+					.fields
+					.is_empty()
+					.then(|| self.user_locals.get(&dest.local).copied())
+					.flatten();
+				let text = bound_name.map_or_else(
+					|| format!("{}.{method}()", receiver_key.text),
+					|name| name.as_str().to_owned(),
+				);
+				next.accounts.insert(
+					dest,
+					AccountKey {
+						id: AccountIdentity::MutAccessor {
+							receiver: Box::new(receiver_key.id),
+							callee,
+							bound_name,
+						},
+						text,
+						is_view: false,
+					},
+				);
+			} else if method == "get"
+				&& tcx.crate_name(callee.krate).as_str() == "core"
+				&& let Some(idx_arg) = args.get(1)
+				&& let Some(arg_key) = self.arg_key_text(&idx_arg.node, idx_arg.span)
+			{
+				let arg_display = self
+					.snippet(idx_arg.span)
+					.unwrap_or_else(|| arg_key.clone());
+				next.accounts.insert(
+					dest,
+					AccountKey {
+						id: AccountIdentity::Call {
+							receiver: Box::new(receiver_key.id),
+							callee,
+							args: vec![arg_key],
+						},
+						text: format!("{}.get({arg_display})", receiver_key.text),
+						is_view: false,
+					},
+				);
+			}
+		}
+
+		vec![(*target, next)]
 	}
 }
 
-fn invocation_matches(constructor: &shared::CallInfo, invocation: &shared::CallInfo) -> bool {
-	if !is_cpi_method(&invocation.method) {
-		return false;
-	}
+struct AmountReadEvent {
+	bb: BasicBlock,
+	dest: Local,
+	account: Option<AccountKey>,
+}
 
-	if let Some(binding) = constructor.result_binding.as_deref()
-		&& invocation.receiver.as_deref() == Some(binding)
-	{
+struct TokenCpiEvent {
+	bb: BasicBlock,
+	after_bb: BasicBlock,
+	span: Span,
+	builder: BuilderInfo,
+}
+
+/// Custody tier check on the real MIR CFG:
+/// 1. Every path from `START_BLOCK` to `cpi_bb` must observe a read of `dest`
+///    with no other CPI in between.
+/// 2. Every returning path from `cpi_after_bb` must observe a read of `dest`
+///    before any other CPI or `Return` (skipping `Try::branch` `Break` edges).
+fn custody_transfer_is_unaccounted<'tcx>(
+	tcx: TyCtxt<'tcx>,
+	body: &mir::Body<'tcx>,
+	cpi_bb: BasicBlock,
+	cpi_after_bb: BasicBlock,
+	dest: &AccountIdentity,
+	reads: &[AmountReadEvent],
+	all_cpi_bbs: &HashSet<BasicBlock>,
+) -> bool {
+	let read_bbs: HashSet<BasicBlock> = reads
+		.iter()
+		.filter(|r| {
+			r.account
+				.as_ref()
+				.is_some_and(|k| k.id.matches_custody(dest))
+		})
+		.map(|r| r.bb)
+		.collect();
+
+	// 1. Forward must-analysis from START_BLOCK to cpi_bb: has a clean read occurred?
+	let mut before_states: Vec<Option<bool>> = vec![None; body.basic_blocks.len()];
+	let mut queue = VecDeque::new();
+	before_states[mir::START_BLOCK.as_usize()] = Some(false);
+	queue.push_back(mir::START_BLOCK);
+	while let Some(bb) = queue.pop_front() {
+		if bb == cpi_bb {
+			continue;
+		}
+		let Some(mut has_read) = before_states[bb.as_usize()] else {
+			continue;
+		};
+		if read_bbs.contains(&bb) {
+			has_read = true;
+		} else if all_cpi_bbs.contains(&bb) {
+			has_read = false;
+		}
+		for next in mir_analysis::normal_successors(body.basic_blocks[bb].terminator()) {
+			match before_states[next.as_usize()] {
+				None => {
+					before_states[next.as_usize()] = Some(has_read);
+					queue.push_back(next);
+				}
+				Some(existing) => {
+					let joined = existing && has_read;
+					if joined != existing {
+						before_states[next.as_usize()] = Some(joined);
+						queue.push_back(next);
+					}
+				}
+			}
+		}
+	}
+	if before_states[cpi_bb.as_usize()] != Some(true) {
 		return true;
 	}
 
-	invocation
-		.receiver_span
-		.is_some_and(|receiver| receiver.contains(constructor.span))
+	// 2. Forward check from `cpi_after_bb`: must hit a read of `dest` before
+	//    any other CPI or `Return` along every non-error exit path.
+	#[derive(Clone, Copy, PartialEq, Eq)]
+	enum AfterState {
+		NeedRead,
+		FoundRead,
+		BlockedByCpi,
+	}
+	let mut after_states: Vec<Option<AfterState>> = vec![None; body.basic_blocks.len()];
+	let mut queue = VecDeque::new();
+	after_states[cpi_after_bb.as_usize()] = Some(AfterState::NeedRead);
+	queue.push_back(cpi_after_bb);
+	while let Some(bb) = queue.pop_front() {
+		let Some(mut state) = after_states[bb.as_usize()] else {
+			continue;
+		};
+		if state == AfterState::NeedRead {
+			if read_bbs.contains(&bb) {
+				state = AfterState::FoundRead;
+			} else if all_cpi_bbs.contains(&bb) && bb != cpi_bb {
+				state = AfterState::BlockedByCpi;
+			}
+		}
+		let term = body.basic_blocks[bb].terminator();
+		if matches!(term.kind, TerminatorKind::Return) {
+			if state != AfterState::FoundRead {
+				return true;
+			}
+			continue;
+		}
+		// Skip early-return `Break` arms of subsequent `?` calls (e.g. `as_token_2022_account()?`)
+		// after the CPI because error returns abort the transaction.
+		let successors = if let TerminatorKind::Call {
+			func,
+			destination,
+			target: Some(next_bb),
+			..
+		} = &term.kind
+			&& mir_analysis::call_callee(tcx, body, func)
+				.is_some_and(|callee| mir_analysis::is_try_branch(tcx, callee))
+		{
+			if let TerminatorKind::SwitchInt { targets, .. } =
+				&body.basic_blocks[*next_bb].terminator().kind
+				&& let Some(cont_bb) = mir_analysis::control_flow_continue_target(
+					tcx,
+					destination.ty(body, tcx).ty,
+					targets,
+				) {
+				vec![cont_bb]
+			} else {
+				vec![*next_bb]
+			}
+		} else {
+			mir_analysis::normal_successors(term)
+		};
+		for next in successors {
+			match after_states[next.as_usize()] {
+				None => {
+					after_states[next.as_usize()] = Some(state);
+					queue.push_back(next);
+				}
+				Some(existing) => {
+					let joined = match (existing, state) {
+						(AfterState::BlockedByCpi, _) | (_, AfterState::BlockedByCpi) => {
+							AfterState::BlockedByCpi
+						}
+						(AfterState::NeedRead, _) | (_, AfterState::NeedRead) => {
+							AfterState::NeedRead
+						}
+						(AfterState::FoundRead, AfterState::FoundRead) => AfterState::FoundRead,
+					};
+					if joined != existing {
+						after_states[next.as_usize()] = Some(joined);
+						queue.push_back(next);
+					}
+				}
+			}
+		}
+	}
+
+	false
 }
 
-/// The custody check as the name-based lint on `main` performs it: reads
-/// matched by their written receiver text, ordered by collected call
-/// position.
-///
-/// Used only where the typed identity names no account, so code the
-/// name-based check accepted is not newly rejected for that reason alone.
-fn textual_custody_is_accounted(
-	calls: &[shared::CallInfo],
-	invocation: usize,
-	written: &str,
-) -> bool {
-	let reads_amount = |candidate: &shared::CallInfo| {
-		candidate.method == "amount" && candidate.receiver.as_deref() == Some(written)
+/// Value provenance lattice for snapshot staleness analysis of a single CPI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValClass {
+	Unknown,
+	Const,
+	Snapshot,
+	Reload,
+	Delta,
+	ReloadDerived,
+}
+
+impl ValClass {
+	fn join(self, other: Self) -> Self {
+		if self == other {
+			return self;
+		}
+		if matches!(self, Self::Snapshot) || matches!(other, Self::Snapshot) {
+			return Self::Snapshot;
+		}
+		Self::Unknown
+	}
+
+	fn is_reload_or_derived(self) -> bool {
+		matches!(self, Self::Reload | Self::Delta | Self::ReloadDerived)
+	}
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ValState {
+	locals: BTreeMap<Local, ValClass>,
+}
+
+impl ValState {
+	fn get(&self, local: Local) -> ValClass {
+		self.locals
+			.get(&local)
+			.copied()
+			.unwrap_or(ValClass::Unknown)
+	}
+
+	fn set(&mut self, local: Local, class: ValClass) {
+		if class == ValClass::Unknown {
+			self.locals.remove(&local);
+		} else {
+			self.locals.insert(local, class);
+		}
+	}
+
+	fn operand_class(&self, op: &Operand<'_>) -> ValClass {
+		match op {
+			Operand::Constant(_) => ValClass::Const,
+			Operand::Copy(p) | Operand::Move(p) => {
+				if p.projection.iter().any(|elem| {
+					matches!(
+						elem,
+						PlaceElem::Downcast(Some(name), _)
+							if matches!(name.as_str(), "Break" | "Err")
+					)
+				}) {
+					return ValClass::Unknown;
+				}
+				self.get(p.local)
+			}
+			Operand::RuntimeChecks(_) => ValClass::Unknown,
+		}
+	}
+
+	fn join_with(&mut self, other: &Self) {
+		let all_keys: Vec<Local> = self
+			.locals
+			.keys()
+			.chain(other.locals.keys())
+			.copied()
+			.collect();
+		for key in all_keys {
+			let joined = self.get(key).join(other.get(key));
+			self.set(key, joined);
+		}
+	}
+}
+
+struct SnapshotTransfer<'tcx> {
+	tcx: TyCtxt<'tcx>,
+	body: &'tcx mir::Body<'tcx>,
+	pre_read_bbs: HashMap<BasicBlock, Local>,
+	post_read_bbs: HashMap<BasicBlock, Local>,
+}
+
+impl<'tcx> SnapshotTransfer<'tcx> {
+	fn combine_binary(&self, op_name: &str, left: ValClass, right: ValClass) -> ValClass {
+		if is_comparison_name(op_name) {
+			return ValClass::Unknown;
+		}
+		if is_subtraction_name(op_name) {
+			if left == ValClass::Reload && right == ValClass::Snapshot {
+				return ValClass::Delta;
+			}
+			if op_name == "abs_diff" && left == ValClass::Snapshot && right == ValClass::Reload {
+				return ValClass::Delta;
+			}
+		}
+		if is_addition_name(op_name)
+			&& ((left == ValClass::Snapshot && right == ValClass::Delta)
+				|| (left == ValClass::Delta && right == ValClass::Snapshot))
+		{
+			return ValClass::ReloadDerived;
+		}
+		if left == ValClass::Snapshot || right == ValClass::Snapshot {
+			return ValClass::Snapshot;
+		}
+		if left.is_reload_or_derived() || right.is_reload_or_derived() {
+			return ValClass::ReloadDerived;
+		}
+		ValClass::Unknown
+	}
+
+	fn binop_name(op: BinOp) -> Option<&'static str> {
+		Some(match op {
+			BinOp::Add | BinOp::AddUnchecked | BinOp::AddWithOverflow => "add",
+			BinOp::Sub | BinOp::SubUnchecked | BinOp::SubWithOverflow => "sub",
+			BinOp::Mul | BinOp::MulUnchecked | BinOp::MulWithOverflow => "mul",
+			BinOp::Div => "div",
+			BinOp::Rem => "rem",
+			BinOp::Eq => "eq",
+			BinOp::Ne => "ne",
+			BinOp::Lt => "lt",
+			BinOp::Le => "le",
+			BinOp::Gt => "gt",
+			BinOp::Ge => "ge",
+			BinOp::Cmp => "cmp",
+			BinOp::BitAnd => "bitand",
+			BinOp::BitOr => "bitor",
+			BinOp::BitXor => "bitxor",
+			BinOp::Shl | BinOp::ShlUnchecked => "shl",
+			BinOp::Shr | BinOp::ShrUnchecked => "shr",
+			BinOp::Offset => return None,
+		})
+	}
+
+	fn is_core_integer_call(
+		&self,
+		callee: DefId,
+		args: &[rustc_span::Spanned<Operand<'tcx>>],
+	) -> bool {
+		self.tcx.crate_name(callee.krate).as_str() == "core"
+			&& args
+				.first()
+				.is_some_and(|arg0| arg0.node.ty(self.body, self.tcx).peel_refs().is_integral())
+	}
+
+	fn is_passthrough_call(&self, callee: DefId) -> bool {
+		if mir_analysis::is_try_branch(self.tcx, callee) {
+			return true;
+		}
+		let name = self.tcx.item_name(callee);
+		self.tcx.crate_name(callee.krate).as_str() == "core"
+			&& UNWRAPPING_METHODS.contains(&name.as_str())
+	}
+
+	fn classify_call_result(
+		&self,
+		callee: DefId,
+		args: &[rustc_span::Spanned<Operand<'tcx>>],
+		state: &ValState,
+	) -> ValClass {
+		if self.is_passthrough_call(callee) {
+			return args
+				.first()
+				.map_or(ValClass::Unknown, |arg| state.operand_class(&arg.node));
+		}
+		if self.is_core_integer_call(callee, args) {
+			let name = self.tcx.item_name(callee);
+			return match args {
+				[left, right] => {
+					self.combine_binary(
+						name.as_str(),
+						state.operand_class(&left.node),
+						state.operand_class(&right.node),
+					)
+				}
+				[only] => state.operand_class(&only.node),
+				_ => ValClass::Unknown,
+			};
+		}
+		ValClass::Unknown
+	}
+}
+
+fn is_stale_comparison(left: ValClass, right: ValClass) -> bool {
+	(left == ValClass::Snapshot && !(right == ValClass::Const || right.is_reload_or_derived()))
+		|| (right == ValClass::Snapshot
+			&& !(left == ValClass::Const || left.is_reload_or_derived()))
+}
+
+impl<'tcx> ForwardTransfer<'tcx> for SnapshotTransfer<'tcx> {
+	type State = ValState;
+
+	fn join(&self, into: &mut Self::State, incoming: &Self::State) {
+		into.join_with(incoming);
+	}
+
+	fn transfer_statement(&self, statement: &Statement<'tcx>, state: &mut Self::State) {
+		let StatementKind::Assign(assign) = &statement.kind else {
+			return;
+		};
+		let (lhs, rvalue) = &**assign;
+		let class = match rvalue {
+			Rvalue::Use(op, _) | Rvalue::Cast(_, op, _) => state.operand_class(op),
+			Rvalue::UnaryOp(_, op) => state.operand_class(op),
+			Rvalue::Ref(_, _, place) | Rvalue::RawPtr(_, place) => state.get(place.local),
+			Rvalue::BinaryOp(op, operands) => {
+				let (left, right) = &**operands;
+				if let Some(name) = Self::binop_name(*op) {
+					self.combine_binary(name, state.operand_class(left), state.operand_class(right))
+				} else {
+					ValClass::Unknown
+				}
+			}
+			Rvalue::Aggregate(kind, ops) if matches!(**kind, AggregateKind::Tuple) => {
+				if ops
+					.iter()
+					.any(|op| state.operand_class(op) == ValClass::Snapshot)
+				{
+					ValClass::Snapshot
+				} else {
+					ValClass::Unknown
+				}
+			}
+			_ => ValClass::Unknown,
+		};
+
+		if lhs.projection.is_empty() {
+			state.set(lhs.local, class);
+		}
+	}
+
+	fn transfer_terminator(
+		&self,
+		bb: BasicBlock,
+		terminator: &Terminator<'tcx>,
+		state: &Self::State,
+	) -> Vec<(BasicBlock, Self::State)> {
+		let TerminatorKind::Call {
+			func,
+			args,
+			destination,
+			target: Some(target),
+			..
+		} = &terminator.kind
+		else {
+			return mir_analysis::normal_successors(terminator)
+				.into_iter()
+				.map(|t| (t, state.clone()))
+				.collect();
+		};
+
+		let mut next = state.clone();
+		if destination.projection.is_empty() {
+			if self.pre_read_bbs.get(&bb) == Some(&destination.local) {
+				next.set(destination.local, ValClass::Snapshot);
+				return vec![(*target, next)];
+			}
+			if self.post_read_bbs.get(&bb) == Some(&destination.local) {
+				next.set(destination.local, ValClass::Reload);
+				return vec![(*target, next)];
+			}
+
+			let class = mir_analysis::call_callee(self.tcx, self.body, func)
+				.map_or(ValClass::Unknown, |callee| {
+					self.classify_call_result(callee, args, state)
+				});
+			next.set(destination.local, class);
+		}
+		vec![(*target, next)]
+	}
+}
+
+/// Find the first post-CPI stale sink of a `Snapshot` value reachable from
+/// `cpi.after_bb`.
+fn find_stale_snapshot_use<'tcx>(
+	tcx: TyCtxt<'tcx>,
+	body: &'tcx mir::Body<'tcx>,
+	cpi: &TokenCpiEvent,
+	dest: &AccountIdentity,
+	reads: &[AmountReadEvent],
+) -> Option<Span> {
+	let dominators = body.basic_blocks.dominators();
+	let reachable = mir_analysis::reachable_blocks(body, cpi.after_bb);
+
+	let mut pre_read_bbs = HashMap::new();
+	let mut post_read_bbs = HashMap::new();
+	for read in reads {
+		if read.account.as_ref().is_some_and(|k| &k.id == dest) {
+			if read.bb != cpi.bb && dominators.dominates(cpi.after_bb, read.bb) {
+				post_read_bbs.insert(read.bb, read.dest);
+			} else {
+				pre_read_bbs.insert(read.bb, read.dest);
+			}
+		}
+	}
+	if pre_read_bbs.is_empty() {
+		return None;
+	}
+
+	let transfer = SnapshotTransfer {
+		tcx,
+		body,
+		pre_read_bbs,
+		post_read_bbs,
 	};
-	let has_before = calls[..invocation]
-		.iter()
-		.rposition(reads_amount)
-		.is_some_and(|before| {
-			!calls[before + 1..invocation]
-				.iter()
-				.any(|call| is_cpi_method(&call.method))
-		});
-	let has_after = calls[invocation + 1..]
-		.iter()
-		.position(reads_amount)
-		.is_some_and(|offset| {
-			!calls[invocation + 1..invocation + 1 + offset]
-				.iter()
-				.any(|call| is_cpi_method(&call.method))
-		});
+	let entry_states = mir_analysis::solve_forward(body, &transfer);
 
-	has_before && has_after
-}
+	let mut stale_spans: Vec<Span> = Vec::new();
 
-fn is_custody_account(identity: &str) -> bool {
-	let name = identity.to_ascii_lowercase();
-	["vault", "custody", "reserve", "pool"]
-		.iter()
-		.any(|part| name.contains(part))
+	for (bb, data) in body.basic_blocks.iter_enumerated() {
+		if !reachable.contains(&bb) {
+			continue;
+		}
+		let Some(mut state) = entry_states[bb.as_usize()].clone() else {
+			continue;
+		};
+		for stmt in &data.statements {
+			if let StatementKind::Assign(assign) = &stmt.kind {
+				let (lhs, rvalue) = &**assign;
+				let span = mir_analysis::call_span(stmt.source_info.span);
+				match rvalue {
+					Rvalue::Aggregate(kind, ops) => {
+						let is_control_flow = matches!(**kind, AggregateKind::Adt(adt_did, ..)
+							if tcx.is_diagnostic_item(sym::ControlFlow, adt_did));
+						if !is_control_flow
+							&& ops
+								.iter()
+								.any(|op| state.operand_class(op) == ValClass::Snapshot)
+						{
+							stale_spans.push(span);
+						}
+					}
+					Rvalue::BinaryOp(op, operands) => {
+						let (left, right) = &**operands;
+						if let Some(name) = SnapshotTransfer::binop_name(*op)
+							&& is_comparison_name(name)
+							&& is_stale_comparison(
+								state.operand_class(left),
+								state.operand_class(right),
+							) {
+							stale_spans.push(span);
+						}
+					}
+					Rvalue::Use(op, _) | Rvalue::Cast(_, op, _)
+						if state.operand_class(op) == ValClass::Snapshot
+							&& (lhs.local == mir::RETURN_PLACE || !lhs.projection.is_empty()) =>
+					{
+						stale_spans.push(span);
+					}
+					_ => {}
+				}
+			}
+			transfer.transfer_statement(stmt, &mut state);
+		}
+
+		let term = data.terminator();
+		if let TerminatorKind::Call {
+			func,
+			args,
+			destination,
+			..
+		} = &term.kind
+		{
+			let has_snapshot_arg = args
+				.iter()
+				.any(|arg| state.operand_class(&arg.node) == ValClass::Snapshot);
+			if has_snapshot_arg {
+				let span = mir_analysis::call_span(term.source_info.span);
+				if let Some(callee) = mir_analysis::call_callee(tcx, body, func) {
+					let name = tcx.item_name(callee);
+					let name = name.as_str();
+					let is_safe_op = transfer.is_passthrough_call(callee)
+						|| (transfer.is_core_integer_call(callee, args)
+							&& !is_comparison_name(name));
+					if is_comparison_name(name)
+						&& let [left, right] = &args[..]
+					{
+						if is_stale_comparison(
+							state.operand_class(&left.node),
+							state.operand_class(&right.node),
+						) {
+							stale_spans.push(span);
+						}
+					} else if !is_safe_op {
+						stale_spans.push(span);
+					}
+					if destination.local == mir::RETURN_PLACE
+						&& is_safe_op && transfer.classify_call_result(callee, args, &state)
+						== ValClass::Snapshot
+					{
+						stale_spans.push(span);
+					}
+				} else {
+					stale_spans.push(span);
+				}
+			}
+		}
+	}
+
+	stale_spans.into_iter().min_by_key(|span| span.lo())
 }
 
 fn lint_custody_transfer(cx: &LateContext<'_>, invocation: Span, destination: &str) {
@@ -1570,118 +1381,106 @@ impl<'tcx> LateLintPass<'tcx> for RequirePostCpiBalanceReload {
 	fn check_fn(
 		&mut self,
 		cx: &LateContext<'tcx>,
-		_: FnKind<'tcx>,
+		kind: FnKind<'tcx>,
 		_: &'tcx rustc_hir::FnDecl<'tcx>,
-		body: &'tcx rustc_hir::Body<'tcx>,
+		_: &'tcx rustc_hir::Body<'tcx>,
 		_: Span,
 		def_id: rustc_hir::def_id::LocalDefId,
 	) {
-		let def_path = shared::cached_def_path_str(cx, def_id.to_def_id());
-		if shared::should_skip_def_path(&def_path)
-			|| !shared::def_path_matches(&def_path, &["process", "instruction"])
-		{
+		if matches!(kind, FnKind::Closure) || mir_analysis::should_skip_fn(cx, def_id) {
 			return;
 		}
-
-		let facts = shared::cached_function_facts(cx, body);
-		let mut analyzer = Analyzer {
-			cx,
-			let_initializers: HashMap::new(),
-			mut_bindings: HashMap::new(),
-			constructors: HashMap::new(),
-			invocations: HashMap::new(),
-			amount_reads: Vec::new(),
-			definitions: Vec::new(),
-			local_uses: Vec::new(),
-			closure_depth: 0,
+		let Some(body) = mir_analysis::mir_body(cx.tcx, def_id) else {
+			return;
 		};
-		analyzer.visit_body(body);
-		analyzer
-			.definitions
-			.sort_by_key(|definition| definition.span.source_callsite().lo());
+		let user_locals = mir_analysis::local_names(body);
+		let transfer = AccountFlowTransfer {
+			cx,
+			body,
+			user_locals: user_locals.clone(),
+		};
+		let entry_states = mir_analysis::solve_forward(body, &transfer);
 
-		let cpi_spans = facts
-			.calls
-			.iter()
-			.filter(|call| is_cpi_method(&call.method))
-			.map(|call| call.span)
-			.collect::<Vec<_>>();
-		let unknown_read_spans = analyzer
-			.amount_reads
-			.iter()
-			.filter(|read| read.account.is_none())
-			.map(|read| read.span)
-			.collect::<HashSet<_>>();
+		let mut reads = Vec::new();
+		let mut all_cpi_bbs = HashSet::new();
+		let mut token_cpis = Vec::new();
 
-		for (index, call) in facts.calls.iter().enumerate() {
-			let Some(constructor) = analyzer.constructors.get(&call.span) else {
+		for (bb, data) in body.basic_blocks.iter_enumerated() {
+			let Some(mut state) = entry_states[bb.as_usize()].clone() else {
 				continue;
 			};
-			let Some(offset) = facts.calls[index + 1..]
-				.iter()
-				.position(|next| invocation_matches(call, next))
+			for stmt in &data.statements {
+				transfer.transfer_statement(stmt, &mut state);
+			}
+			let term = data.terminator();
+			let TerminatorKind::Call {
+				func,
+				args,
+				destination,
+				target,
+				..
+			} = &term.kind
 			else {
-				// The builder was passed through an opaque wrapper. Avoid a
-				// deny-level guess when the actual invocation cannot be associated.
 				continue;
 			};
-			let invocation_index = index + 1 + offset;
-			let invocation_call = &facts.calls[invocation_index];
-			let Some(invocation) = analyzer.invocations.get(&invocation_call.span) else {
+			let Some(callee) = mir_analysis::call_callee(cx.tcx, body, func) else {
 				continue;
 			};
+			let method = cx.tcx.item_name(callee);
+			let method = method.as_str();
 
-			// A static `invoke()`/`invoke_signed()` whose receiver's full type is
-			// the legacy-program builder targets SPL Token, which cannot deduct a
-			// fee, so the requested amount is exactly what arrives. A wrapper's
-			// `invoke()`, or any expression that yields a Token-2022 builder,
-			// is not exempt.
-			let is_static_legacy_invoke =
-				matches!(invocation_call.method.as_str(), "invoke" | "invoke_signed")
-					&& invocation.receiver == Some(constructor.builder)
-					&& invocation.receiver_is_legacy_builder;
-			if is_static_legacy_invoke {
-				continue;
+			if method == "amount" && args.len() == 1 && destination.projection.is_empty() {
+				let account = state.resolve_operand(cx.tcx, body, &user_locals, &args[0].node);
+				reads.push(AmountReadEvent {
+					bb,
+					dest: destination.local,
+					account,
+				});
 			}
 
-			let written = call
-				.args
-				.get(constructor.destination_index)
-				.and_then(Option::as_deref);
-			let destination = constructor.destination.as_ref();
-			let is_custody = constructor.kind.is_transfer()
-				&& (is_custody_account(&constructor.display)
-					|| written.is_some_and(is_custody_account)
+			if is_cpi_method(method) {
+				all_cpi_bbs.insert(bb);
+				if let Some(after_bb) = *target
+					&& let Some(receiver) = args.first()
+					&& let Some(builder) = state.resolve_builder(&receiver.node)
+				{
+					let receiver_ty = receiver.node.ty(body, cx.tcx);
+					let receiver_adt = receiver_ty.peel_refs().ty_adt_def().map(|d| d.did());
+					let is_static_legacy = matches!(method, "invoke" | "invoke_signed")
+						&& receiver_adt == Some(builder.builder_adt)
+						&& is_legacy_builder(cx.tcx, receiver_ty);
+					if !is_static_legacy {
+						token_cpis.push(TokenCpiEvent {
+							bb,
+							after_bb,
+							span: mir_analysis::call_span(term.source_info.span),
+							builder,
+						});
+					}
+				}
+			}
+		}
+
+		for cpi in &token_cpis {
+			let destination = cpi.builder.destination.as_ref();
+			let is_custody = cpi.builder.kind.is_transfer()
+				&& (is_custody_account(&cpi.builder.display)
 					|| destination.is_some_and(|key| is_custody_account(&key.text)));
+
 			if is_custody {
-				let typed_unaccounted = destination.is_none_or(|key| {
-					analyzer.custody_transfer_is_unaccounted(
+				let unaccounted = destination.is_none_or(|key| {
+					custody_transfer_is_unaccounted(
+						cx.tcx,
+						body,
+						cpi.bb,
+						cpi.after_bb,
 						&key.id,
-						invocation_call.span,
-						&cpi_spans,
+						&reads,
+						&all_cpi_bbs,
 					)
 				});
-				// Where the typed identity is uncertain, defer to the verdict of the
-				// name-based check on `main`, so code it accepts is not newly
-				// rejected: the destination or a matching read names no account,
-				// or an identity passes through a `let` bound to a non-cursor
-				// `&mut self` result (an accessor or a hand-written cursor).
-				let identity_uncertain = destination.is_none_or(|key| key.through_mut_binding)
-					|| analyzer
-						.amount_reads
-						.iter()
-						.any(|read| read.through_mut_binding)
-					|| facts.calls.iter().any(|read| {
-						read.method == "amount"
-							&& read.receiver.as_deref() == written
-							&& unknown_read_spans.contains(&read.span)
-					});
-				let main_accepts = written.is_none_or(|written| {
-					!is_custody_account(written)
-						|| textual_custody_is_accounted(&facts.calls, invocation_index, written)
-				});
-				if typed_unaccounted && !(identity_uncertain && main_accepts) {
-					lint_custody_transfer(cx, invocation_call.span, &constructor.display);
+				if unaccounted {
+					lint_custody_transfer(cx, cpi.span, &cpi.builder.display);
 					continue;
 				}
 			}
@@ -1689,17 +1488,15 @@ impl<'tcx> LateLintPass<'tcx> for RequirePostCpiBalanceReload {
 			let Some(destination) = destination else {
 				continue;
 			};
-			if let Some(stale_use) = analyzer.stale_snapshot_use(
-				&destination.id,
-				invocation.hir_id,
-				invocation_call.span,
-			) {
+			if let Some(stale_use) =
+				find_stale_snapshot_use(cx.tcx, body, cpi, &destination.id, &reads)
+			{
 				lint_stale_snapshot(
 					cx,
-					invocation_call.span,
+					cpi.span,
 					stale_use,
-					constructor.kind,
-					&constructor.display,
+					cpi.builder.kind,
+					&cpi.builder.display,
 				);
 			}
 		}

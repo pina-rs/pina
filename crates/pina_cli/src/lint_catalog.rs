@@ -119,7 +119,7 @@ mod tests {
 	#[test]
 	fn catalog_has_exactly_one_entry_per_pina_lint() {
 		let catalog = LintCatalog::global();
-		assert_eq!(catalog.entries.len(), 27);
+		assert_eq!(catalog.entries.len(), 7);
 
 		let mut names = catalog.names();
 		names.sort_unstable();
@@ -137,20 +137,6 @@ mod tests {
 			.filter(|entry| entry.level == LintLevel::Warn)
 			.map(|entry| entry.name.as_str())
 			.collect::<Vec<_>>();
-		assert_eq!(
-			warns,
-			[
-				"deny_heap_allocations_in_onchain_instruction_handlers",
-				"deny_unused_account_borrow_guards",
-				"require_canonical_instruction_dispatch_for_idl",
-				"require_explicit_discriminators_and_seed_namespaces",
-				"require_guarded_full_balance_drain",
-				"require_idl_root_to_define_one_program_id",
-				"require_stack_height_for_sysvar_auth",
-				"warn_large_zc_stack_copy",
-				"warn_on_curve_signer_assumption",
-				"warn_unversioned_ec_signature_verify",
-			]
-		);
+		assert_eq!(warns, ["deny_unused_account_borrow_guards"]);
 	}
 }

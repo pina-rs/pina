@@ -34,3 +34,24 @@ impl TokenAccountRef {
 		0
 	}
 }
+
+pub struct AccountsCursor<'a> {
+	accounts: &'a [AccountView],
+	index: usize,
+}
+
+impl<'a> AccountsCursor<'a> {
+	pub fn new(accounts: &'a [AccountView]) -> Self {
+		Self { accounts, index: 0 }
+	}
+
+	pub fn next_account(&mut self) -> Result<&'a AccountView, ()> {
+		let account = self.accounts.get(self.index).ok_or(())?;
+		self.index += 1;
+		Ok(account)
+	}
+
+	pub fn current(&mut self) -> Result<&'a AccountView, ()> {
+		self.accounts.get(self.index).ok_or(())
+	}
+}

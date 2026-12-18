@@ -254,8 +254,8 @@ fn lint_forwards_configured_levels_to_the_driver() {
 	let fixture = Fixture::new(
 		"pina-lint-levels",
 		Some(
-			"require_writable_before_account_resize = \
-			 \"deny\"\ndeny_heap_allocations_in_onchain_instruction_handlers = \"warn\"\n",
+			"require_program_check_before_cpi = \
+			 \"deny\"\ndeny_unused_account_borrow_guards = \"warn\"\n",
 		),
 	);
 	let output = fixture
@@ -270,8 +270,8 @@ fn lint_forwards_configured_levels_to_the_driver() {
 	let log = fixture.log();
 	assert!(
 		log.contains(
-			"levels=deny_heap_allocations_in_onchain_instruction_handlers=warn,\
-			 require_writable_before_account_resize=deny"
+			"levels=deny_unused_account_borrow_guards=warn,\
+			 require_program_check_before_cpi=deny"
 		),
 		"log: {log}"
 	);
@@ -291,7 +291,7 @@ fn lint_rejects_unknown_lint_names() {
 		"stderr: {stderr}"
 	);
 	assert!(
-		stderr.contains("require_writable_before_account_resize"),
+		stderr.contains("require_program_check_before_cpi"),
 		"stderr: {stderr}"
 	);
 }
@@ -300,7 +300,7 @@ fn lint_rejects_unknown_lint_names() {
 fn lint_rejects_invalid_lint_levels() {
 	let fixture = Fixture::new(
 		"pina-lint-level",
-		Some("require_writable_before_account_resize = \"error\"\n"),
+		Some("require_program_check_before_cpi = \"error\"\n"),
 	);
 	let output = fixture
 		.command()
@@ -310,7 +310,7 @@ fn lint_rejects_invalid_lint_levels() {
 	let stderr = String::from_utf8_lossy(&output.stderr);
 	assert!(
 		stderr.contains(
-			"Invalid level `error` for lint `require_writable_before_account_resize` in [lints]"
+			"Invalid level `error` for lint `require_program_check_before_cpi` in [lints]"
 		),
 		"stderr: {stderr}"
 	);

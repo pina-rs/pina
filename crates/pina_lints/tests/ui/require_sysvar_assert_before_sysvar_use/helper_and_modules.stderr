@@ -1,0 +1,26 @@
+error: raw sysvar access should be preceded by `assert_sysvar()` on the same account
+  --> $DIR/helper_and_modules.rs:17:2
+   |
+LL |     clock_account.slot()
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use the sysvar type's checked `from_account_view()` or `try_from()` loader, or call `sysvar_account.assert_sysvar(&sysvar::ID)?` before borrowing raw data
+   = note: `#[deny(require_sysvar_assert_before_sysvar_use)]` on by default
+
+error: raw sysvar access should be preceded by `assert_sysvar()` on the same account
+  --> $DIR/helper_and_modules.rs:35:3
+   |
+LL |         clock_account.slot()
+   |         ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use the sysvar type's checked `from_account_view()` or `try_from()` loader, or call `sysvar_account.assert_sysvar(&sysvar::ID)?` before borrowing raw data
+
+error: raw sysvar access should be preceded by `assert_sysvar()` on the same account
+  --> $DIR/helper_and_modules.rs:58:3
+   |
+LL |         holder.clock.slot()
+   |         ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use the sysvar type's checked `from_account_view()` or `try_from()` loader, or call `sysvar_account.assert_sysvar(&sysvar::ID)?` before borrowing raw data
+
+error: aborting due to 3 previous errors

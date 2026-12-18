@@ -1,0 +1,106 @@
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:47:2
+   |
+LL |     cpi.invoke()
+   |     ^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+   = note: `#[deny(deny_account_borrows_across_cpi)]` on by default
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:53:2
+   |
+LL |     cpi.invoke_with_unverified_program()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:55:2
+   |
+LL |     cpi.invoke_signed_with_unverified_program()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:61:2
+   |
+LL |     pinocchio::cpi::invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:63:2
+   |
+LL |     pinocchio::cpi::invoke_signed()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:72:3
+   |
+LL |         cpi.invoke()
+   |         ^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:92:2
+   |
+LL |     cpi.invoke()
+   |     ^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:106:2
+   |
+LL |     cpi.invoke()
+   |     ^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:135:2
+   |
+LL |     cpi.invoke()
+   |     ^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:146:2
+   |
+LL |     cpi.invoke()
+   |     ^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:198:2
+   |
+LL |     pinocchio::invoke()?;
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:200:2
+   |
+LL |     tx.invoke()?;
+   |     ^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: CPI invoked while a mutable account-data borrow is still alive
+  --> $DIR/mir_control_flow.rs:202:2
+   |
+LL |     helper.invoke()
+   |     ^^^^^^^^^^^^^^^
+   |
+   = help: copy the required values, then call `drop(guard)` or end the borrow's scope before invoking another program
+
+error: aborting due to 13 previous errors

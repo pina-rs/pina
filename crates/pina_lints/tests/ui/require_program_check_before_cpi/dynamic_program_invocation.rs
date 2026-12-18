@@ -458,6 +458,25 @@ fn chainable_program_assertions_preserve_identity(
 	)
 }
 
+fn noop() {}
+
+fn else_branch_only_program_check_is_rejected(
+	token_program: &ProgramAccount,
+	condition: bool,
+) -> Result<(), ()> {
+	if condition {
+		noop();
+		noop();
+		noop();
+		noop();
+		noop();
+	} else {
+		token_program.assert_program(&TOKEN_PROGRAM_ID)?;
+	}
+	Instruction.invoke_with_unverified_program(token_program.address())
+	//~^ ERROR: `.invoke_with_unverified_program()` called without a preceding program address verification
+}
+
 fn main() {}
 
 // compile-fail
