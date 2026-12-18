@@ -17,8 +17,8 @@ use pina_abi::MANIFEST_PATH;
 use pina_abi::MigrationManifest;
 use pina_abi::MigrationVersionType;
 use pina_abi::PhysicalLayout;
+use pina_abi::embedded_document_schema;
 use pina_abi::parse_document_version;
-use pina_abi::render_document_schema;
 use serde::Serialize;
 
 use crate::project::Project;
@@ -99,7 +99,7 @@ pub fn render_schema(document: &str, version: Option<&str>) -> Result<String, St
 			));
 		}
 	}
-	render_document_schema(kind)
+	Ok(embedded_document_schema(kind).to_owned())
 }
 
 /// Run the command, writing the schema to stdout.

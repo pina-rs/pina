@@ -2872,6 +2872,19 @@ pub fn render_document_schema(kind: AbiDocument) -> Result<String, String> {
 	Ok(encoded)
 }
 
+/// Checked-in Draft 2020-12 JSON Schema for the current ABI version of `kind`.
+///
+/// Verified byte-for-byte against [`render_document_schema`] in tests, allowing
+/// consumers like `pina_cli` to serve the exact schema without compiling
+/// `schemars` into their release binary.
+#[must_use]
+pub const fn embedded_document_schema(kind: AbiDocument) -> &'static str {
+	match kind {
+		AbiDocument::Manifest => include_str!("../schemas/manifest.schema.json"),
+		AbiDocument::Publications => include_str!("../schemas/publications.schema.json"),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -4702,6 +4715,7 @@ mod tests {
 						.unwrap_or_else(|error| panic!("{}: {error}", schema_path.display()));
 					let generated = render_document_schema(kind)
 						.unwrap_or_else(|error| panic!("render: {error}"));
+					assert_eq!(embedded_document_schema(kind), generated);
 					assert_eq!(
 						frozen,
 						generated,
