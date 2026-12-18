@@ -302,6 +302,7 @@ fn quick_close_with_recipient_enforces_preconditions_and_conserves_lamports() {
 				u128::from(recipient_view.lamports()),
 				u128::from(source_before) + u128::from(recipient_before)
 			);
+			assert!(source.data.iter().all(|byte| *byte == 0));
 		}
 		Err(error) => {
 			if !source_writable {

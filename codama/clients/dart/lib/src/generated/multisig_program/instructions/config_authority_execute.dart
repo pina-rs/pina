@@ -116,7 +116,6 @@ Instruction getConfigAuthorityExecuteInstruction({
   required Address systemProgram,
   required Address clock,
   required Address rentCollector,
-  required Address spendingLimitAccounts,
   required int actionsLen,
   required Uint8List actions,
 }) {
@@ -134,7 +133,6 @@ Instruction getConfigAuthorityExecuteInstruction({
       AccountMeta(address: systemProgram, role: AccountRole.readonly),
       AccountMeta(address: clock, role: AccountRole.readonly),
       AccountMeta(address: rentCollector, role: AccountRole.writable),
-      AccountMeta(address: spendingLimitAccounts, role: AccountRole.writable),
     ],
     data: getConfigAuthorityExecuteInstructionDataEncoder().encode(
       instructionData,

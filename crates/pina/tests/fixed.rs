@@ -232,7 +232,12 @@ fn fixed_point_pods_are_the_pinapod_integer_pods() {
 mod compact {
 	use super::*;
 
-	#[account(crate = ::pina, discriminator = FixedKind, variant = State, compact)]
+	#[discriminator(crate = ::pina, primitive = u8, final)]
+	enum CompactFixedKind {
+		State = 7,
+	}
+
+	#[account(crate = ::pina, discriminator = CompactFixedKind, variant = State, compact)]
 	struct CompactPriceState {
 		pub price: FixedU64<U16>,
 		pub ratio: FixedI32<U24>,

@@ -29,17 +29,10 @@ pub struct MultisigCreate {
 	/// Treasury that collects the creation fee; pass the program's own
 	/// address as a filler when the fee is zero.
 	pub treasury: Option<solana_pubkey::Pubkey>,
-	/// The founding members, sorted by address; `member_permissions` indexes
-	/// into this list positionally.
-	pub member_accounts: solana_pubkey::Pubkey,
 }
 
 impl MultisigCreate {
-	pub fn new(
-		create_key: solana_pubkey::Pubkey,
-		rent_payer: solana_pubkey::Pubkey,
-		member_accounts: solana_pubkey::Pubkey,
-	) -> Self {
+	pub fn new(create_key: solana_pubkey::Pubkey, rent_payer: solana_pubkey::Pubkey) -> Self {
 		Self {
 			program_config: solana_pubkey::Pubkey::find_program_address(
 				&["multisig-program-config".as_bytes()],
@@ -55,7 +48,6 @@ impl MultisigCreate {
 			rent_payer,
 			system_program: solana_pubkey::pubkey!("11111111111111111111111111111111"),
 			treasury: None,
-			member_accounts,
 		}
 	}
 
@@ -72,7 +64,7 @@ impl MultisigCreate {
 		data: MultisigCreateInstructionData,
 		remaining_accounts: &[solana_instruction::AccountMeta],
 	) -> solana_instruction::Instruction {
-		let mut accounts = Vec::with_capacity(7 + remaining_accounts.len());
+		let mut accounts = Vec::with_capacity(6 + remaining_accounts.len());
 		accounts.push(solana_instruction::AccountMeta::new_readonly(
 			self.program_config,
 			false,
@@ -95,10 +87,6 @@ impl MultisigCreate {
 				false,
 			));
 		}
-		accounts.push(solana_instruction::AccountMeta::new_readonly(
-			self.member_accounts,
-			false,
-		));
 		accounts.extend_from_slice(remaining_accounts);
 		solana_instruction::Instruction {
 			program_id: crate::MULTISIG_PROGRAM_ID,

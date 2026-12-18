@@ -49,12 +49,6 @@ pub struct MultisigCreate<'account, 'argument> {
 	/// Pass `None` to use the target program ID as the account placeholder.
 	pub treasury: Option<&'account AccountView>,
 
-	/// CPI account `memberAccounts`.
-	/// The founding members, sorted by address; `member_permissions` indexes
-	/// into this list positionally.
-	/// Required privileges: read-only.
-	pub member_accounts: &'account AccountView,
-
 	/// Instruction arguments encoded and sent as CPI data for `multisig_create`.
 	pub ix: MultisigCreateIx<'argument>,
 }
@@ -123,7 +117,7 @@ impl<'account, 'argument> MultisigCreate<'account, 'argument> {
 		program: &ProgramAccount<'_>,
 		signers: &[Signer<'_, '_>],
 	) -> ProgramResult {
-		let accounts: [CpiHandle<'_>; 7] = [
+		let accounts: [CpiHandle<'_>; 6] = [
 			CpiHandle::readonly(self.program_config),
 			CpiHandle::readonly_signer(self.create_key),
 			CpiHandle::writable(self.multisig)?,
@@ -133,7 +127,6 @@ impl<'account, 'argument> MultisigCreate<'account, 'argument> {
 				Some(account) => CpiHandle::writable(account)?,
 				None => CpiHandle::readonly(program.account()),
 			},
-			CpiHandle::readonly(self.member_accounts),
 		];
 		let data = self.ix.to_bytes()?;
 		let context = CpiContext::new(*program, accounts);

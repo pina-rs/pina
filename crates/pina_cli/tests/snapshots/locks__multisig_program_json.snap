@@ -97,14 +97,6 @@ expression: report
       "seeds": []
     },
     {
-      "id": "caller:multisig_create.member_accounts",
-      "name": "member_accounts",
-      "class": "caller",
-      "address": null,
-      "pda": null,
-      "seeds": []
-    },
-    {
       "id": "caller:multisig_import.legacy_multisig",
       "name": "legacy_multisig",
       "class": "caller",
@@ -337,14 +329,6 @@ expression: report
       "seeds": []
     },
     {
-      "id": "caller:vault_execute.message_accounts",
-      "name": "message_accounts",
-      "class": "caller",
-      "address": null,
-      "pda": null,
-      "seeds": []
-    },
-    {
       "id": "caller:config_execute.member",
       "name": "member",
       "class": "caller",
@@ -377,14 +361,6 @@ expression: report
       "seeds": []
     },
     {
-      "id": "caller:config_execute.spending_limit_accounts",
-      "name": "spending_limit_accounts",
-      "class": "caller",
-      "address": null,
-      "pda": null,
-      "seeds": []
-    },
-    {
       "id": "caller:config_authority_execute.authority",
       "name": "authority",
       "class": "caller",
@@ -411,14 +387,6 @@ expression: report
     {
       "id": "caller:config_authority_execute.rent_collector",
       "name": "rent_collector",
-      "class": "caller",
-      "address": null,
-      "pda": null,
-      "seeds": []
-    },
-    {
-      "id": "caller:config_authority_execute.spending_limit_accounts",
-      "name": "spending_limit_accounts",
       "class": "caller",
       "address": null,
       "pda": null,
@@ -642,12 +610,6 @@ expression: report
         {
           "node": "address:11111111111111111111111111111111",
           "slot": "system_program",
-          "signer": false,
-          "optional": false
-        },
-        {
-          "node": "caller:multisig_create.member_accounts",
-          "slot": "member_accounts",
           "signer": false,
           "optional": false
         }
@@ -934,12 +896,6 @@ expression: report
           "slot": "clock",
           "signer": false,
           "optional": false
-        },
-        {
-          "node": "caller:vault_execute.message_accounts",
-          "slot": "message_accounts",
-          "signer": false,
-          "optional": false
         }
       ]
     },
@@ -967,12 +923,6 @@ expression: report
         {
           "node": "caller:config_execute.rent_collector",
           "slot": "rent_collector",
-          "signer": false,
-          "optional": false
-        },
-        {
-          "node": "caller:config_execute.spending_limit_accounts",
-          "slot": "spending_limit_accounts",
           "signer": false,
           "optional": false
         }
@@ -1016,12 +966,6 @@ expression: report
         {
           "node": "caller:config_authority_execute.rent_collector",
           "slot": "rent_collector",
-          "signer": false,
-          "optional": false
-        },
-        {
-          "node": "caller:config_authority_execute.spending_limit_accounts",
-          "slot": "spending_limit_accounts",
           "signer": false,
           "optional": false
         }

@@ -10,6 +10,7 @@ use crate::AsAccount;
 use crate::AsCompactAccount;
 #[cfg(feature = "token")]
 use crate::AsTokenAccount;
+use crate::ClosableAccount;
 use crate::CloseAccountWithRecipient;
 #[cfg(feature = "compact")]
 use crate::CompactAccountInfoValidation;
@@ -19,8 +20,12 @@ use crate::PinaAccount;
 use crate::PinaCompactAccount;
 use crate::PinaProgramError;
 use crate::ProgramError;
+use crate::ReadonlyAccount;
 use crate::Ref;
 use crate::RefMut;
+use crate::SignerAccount;
+use crate::WritableAccount;
+use crate::WritableSignerAccount;
 #[cfg(feature = "token")]
 use crate::log;
 use crate::log_caller;
@@ -55,7 +60,7 @@ macro_rules! log_restated_failure {
 // these private validators copies only that handle, never the account data.
 #[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
-fn validate_signer(account: AccountView) -> ProgramResult {
+pub(crate) fn validate_signer(account: AccountView) -> ProgramResult {
 	if pinocchio::hint::unlikely(!account.is_signer()) {
 		log_restated_failure!(
 			"account is missing a required signature",
@@ -588,13 +593,22 @@ fn validate_associated_token_address(
 	Err(ProgramError::InvalidSeeds)
 }
 
+macro_rules! account_view_of {
+	(raw, $this:ident) => {
+		*$this
+	};
+	(handle, $this:ident) => {
+		*$this.as_unchecked_account_view()
+	};
+}
+
 macro_rules! impl_account_info_validation {
-	($type:ty) => {
-		impl<'a> AccountInfoValidation for $type {
+	($mode:ident; $($lt:lifetime),+; $type:ty) => {
+		impl<$($lt),+> AccountInfoValidation for $type {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_signer(self) -> Result<Self, ProgramError> {
-				validate_signer(*self)?;
+				validate_signer(account_view_of!($mode, self))?;
 
 				Ok(self)
 			}
@@ -602,7 +616,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_writable(self) -> Result<Self, ProgramError> {
-				validate_writable(*self)?;
+				validate_writable(account_view_of!($mode, self))?;
 
 				Ok(self)
 			}
@@ -610,7 +624,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_executable(self) -> Result<Self, ProgramError> {
-				validate_executable(*self)?;
+				validate_executable(account_view_of!($mode, self))?;
 
 				Ok(self)
 			}
@@ -618,7 +632,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_data_len(self, len: usize) -> Result<Self, ProgramError> {
-				validate_data_len(*self, len)?;
+				validate_data_len(account_view_of!($mode, self), len)?;
 
 				Ok(self)
 			}
@@ -626,7 +640,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_empty(self) -> Result<Self, ProgramError> {
-				validate_empty(*self)?;
+				validate_empty(account_view_of!($mode, self))?;
 
 				Ok(self)
 			}
@@ -634,7 +648,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_not_empty(self) -> Result<Self, ProgramError> {
-				validate_not_empty(*self)?;
+				validate_not_empty(account_view_of!($mode, self))?;
 
 				Ok(self)
 			}
@@ -644,7 +658,7 @@ macro_rules! impl_account_info_validation {
 				self,
 				program_id: &Address,
 			) -> Result<Self, ProgramError> {
-				validate_type::<T>(*self, program_id)?;
+				validate_type::<T>(account_view_of!($mode, self), program_id)?;
 
 				Ok(self)
 			}
@@ -652,7 +666,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_program(self, program_id: &Address) -> Result<Self, ProgramError> {
-				validate_program(*self, program_id)?;
+				validate_program(account_view_of!($mode, self), program_id)?;
 
 				Ok(self)
 			}
@@ -660,7 +674,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_sysvar(self, sysvar_id: &Address) -> Result<Self, ProgramError> {
-				validate_sysvar(*self, sysvar_id)?;
+				validate_sysvar(account_view_of!($mode, self), sysvar_id)?;
 
 				Ok(self)
 			}
@@ -668,7 +682,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_address(self, address: &Address) -> Result<Self, ProgramError> {
-				validate_address(*self, address)?;
+				validate_address(account_view_of!($mode, self), address)?;
 
 				Ok(self)
 			}
@@ -676,14 +690,14 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_addresses(self, addresses: &[Address]) -> Result<Self, ProgramError> {
-				validate_addresses(*self, addresses)?;
+				validate_addresses(account_view_of!($mode, self), addresses)?;
 
 				Ok(self)
 			}
 
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_owner(self, owner: &Address) -> Result<Self, ProgramError> {
-				validate_owner(*self, owner)?;
+				validate_owner(account_view_of!($mode, self), owner)?;
 
 				Ok(self)
 			}
@@ -691,7 +705,7 @@ macro_rules! impl_account_info_validation {
 			#[inline(always)]
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_owners(self, owners: &[Address]) -> Result<Self, ProgramError> {
-				validate_owners(*self, owners)?;
+				validate_owners(account_view_of!($mode, self), owners)?;
 
 				Ok(self)
 			}
@@ -703,7 +717,7 @@ macro_rules! impl_account_info_validation {
 				seeds: &[&[u8]],
 				program_id: &Address,
 			) -> Result<Self, ProgramError> {
-				validate_seeds(*self, seeds, program_id)?;
+				validate_seeds(account_view_of!($mode, self), seeds, program_id)?;
 
 				Ok(self)
 			}
@@ -715,7 +729,7 @@ macro_rules! impl_account_info_validation {
 				seeds: &[&[u8]],
 				program_id: &Address,
 			) -> Result<Self, ProgramError> {
-				validate_seeds_with_bump(*self, seeds, program_id)?;
+				validate_seeds_with_bump(account_view_of!($mode, self), seeds, program_id)?;
 
 				Ok(self)
 			}
@@ -727,7 +741,7 @@ macro_rules! impl_account_info_validation {
 				seeds: &[&[u8]],
 				program_id: &Address,
 			) -> Result<u8, ProgramError> {
-				validate_canonical_bump(*self, seeds, program_id)
+				validate_canonical_bump(account_view_of!($mode, self), seeds, program_id)
 			}
 
 			#[cfg(feature = "token")]
@@ -739,20 +753,25 @@ macro_rules! impl_account_info_validation {
 				mint: &Address,
 				token_program: &Address,
 			) -> Result<Self, ProgramError> {
-				validate_associated_token_address(*self, wallet, mint, token_program)?;
+				validate_associated_token_address(
+					account_view_of!($mode, self),
+					wallet,
+					mint,
+					token_program,
+				)?;
 
 				Ok(self)
 			}
 		}
 
 		#[cfg(feature = "compact")]
-		impl<'a> CompactAccountInfoValidation for $type {
+		impl<$($lt),+> CompactAccountInfoValidation for $type {
 			#[cfg_attr(feature = "verbose-logs", track_caller)]
 			fn assert_compact_type<T: PinaCompactAccount>(
 				self,
 				program_id: &Address,
 			) -> Result<Self, ProgramError> {
-				validate_compact_type::<T>(*self, program_id)?;
+				validate_compact_type::<T>(account_view_of!($mode, self), program_id)?;
 
 				Ok(self)
 			}
@@ -760,8 +779,14 @@ macro_rules! impl_account_info_validation {
 	};
 }
 
-impl_account_info_validation!(&'a AccountView);
-impl_account_info_validation!(&'a mut AccountView);
+impl_account_info_validation!(raw; 'a; &'a AccountView);
+impl_account_info_validation!(raw; 'a; &'a mut AccountView);
+impl_account_info_validation!(handle; 'a, 'b; &'a ReadonlyAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a WritableAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a mut WritableAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a SignerAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a WritableSignerAccount<'b>);
+impl_account_info_validation!(handle; 'a, 'b; &'a mut WritableSignerAccount<'b>);
 
 impl AsAccount for AccountView {
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -1078,8 +1103,8 @@ impl AsTokenAccount for AccountView {
 	fn as_token_mint_for_program(
 		&self,
 		token_program: &Address,
-	) -> Result<crate::token::TokenMintRef<'_>, ProgramError> {
-		crate::token::TokenMintRef::from_account_view(self, token_program)
+	) -> Result<crate::token::UncheckedTokenMintRef<'_>, ProgramError> {
+		crate::token::UncheckedTokenMintRef::from_account_view(self, token_program)
 	}
 
 	#[inline]
@@ -1093,35 +1118,24 @@ impl AsTokenAccount for AccountView {
 	fn as_token_account_for_program(
 		&self,
 		token_program: &Address,
-	) -> Result<crate::token::TokenAccountRef<'_>, ProgramError> {
-		crate::token::TokenAccountRef::from_account_view(self, token_program)
+	) -> Result<crate::token::UncheckedTokenAccountRef<'_>, ProgramError> {
+		crate::token::UncheckedTokenAccountRef::from_account_view(self, token_program)
 	}
 
 	#[inline]
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
 	fn as_token_2022_mint(
 		&self,
-	) -> Result<
-		Ref<'_, crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>>,
-		ProgramError,
-	> {
-		crate::token_2022::state::StateWithExtensions::<crate::token_2022::state::Mint>::from_account_view(self)
+	) -> Result<crate::token::UncheckedToken2022MintRef<'_>, ProgramError> {
+		crate::token::UncheckedToken2022MintRef::from_account_view(self)
 	}
 
 	#[inline]
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
 	fn as_token_2022_account(
 		&self,
-	) -> Result<
-		Ref<
-			'_,
-			crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
-		>,
-		ProgramError,
-	> {
-		crate::token_2022::state::StateWithExtensions::<
-			crate::token_2022::state::TokenAccount,
-		>::from_account_view(self)
+	) -> Result<crate::token::UncheckedToken2022AccountRef<'_>, ProgramError> {
+		crate::token::UncheckedToken2022AccountRef::from_account_view(self)
 	}
 
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -1131,12 +1145,13 @@ impl AsTokenAccount for AccountView {
 		wallet: &Address,
 		mint: &Address,
 		token_program: &Address,
-	) -> Result<crate::token::TokenAccountRef<'_>, ProgramError> {
+	) -> Result<crate::token::UncheckedTokenAccountRef<'_>, ProgramError> {
 		self.assert_associated_token_address(wallet, mint, token_program)?;
-		let token_account = crate::token::TokenAccountRef::from_account_view(self, token_program)?;
+		let token_account =
+			crate::token::UncheckedTokenAccountRef::from_account_view(self, token_program)?;
 
 		if pinocchio::hint::unlikely(
-			token_account.owner() != wallet || token_account.mint() != mint,
+			token_account.inner_owner() != wallet || token_account.inner_mint() != mint,
 		) {
 			#[cfg(feature = "logs")]
 			log_invalid_ata_state();
@@ -1334,7 +1349,12 @@ impl CloseAccountWithRecipient for AccountView {
 		recipient: &mut AccountView,
 	) -> ProgramResult {
 		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
-		self.check_borrow_mut()?;
+
+		{
+			let mut data = self.try_borrow_mut()?;
+			data.fill(0);
+		}
+
 		recipient.set_lamports(new_balance);
 		self.close()
 	}
@@ -1346,10 +1366,36 @@ impl CloseAccountWithRecipient for AccountView {
 		program_id: &Address,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
+		self.close_with_recipient(program_id, recipient)
+	}
+
+	#[inline(always)]
+	#[cfg_attr(feature = "verbose-logs", track_caller)]
+	fn close_without_zeroing(
+		&mut self,
+		program_id: &Address,
+		recipient: &mut AccountView,
+	) -> ProgramResult {
+		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
+		self.check_borrow_mut()?;
+		recipient.set_lamports(new_balance);
+		self.close()
+	}
+
+	#[inline(always)]
+	#[cfg_attr(feature = "verbose-logs", track_caller)]
+	fn close_account_typed<T: ClosableAccount>(
+		&mut self,
+		program_id: &Address,
+		recipient: &mut AccountView,
+	) -> ProgramResult {
 		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
 
 		{
 			let mut data = self.try_borrow_mut()?;
+			if pinocchio::hint::unlikely(!T::matches_closable_data(&data)) {
+				return Err(ProgramError::InvalidAccountData);
+			}
 			data.fill(0);
 		}
 

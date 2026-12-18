@@ -188,7 +188,12 @@ fn the_fixed_crate_is_not_required_for_float_fields() {
 mod compact {
 	use super::*;
 
-	#[account(crate = ::pina, discriminator = FloatKind, variant = State, compact)]
+	#[discriminator(crate = ::pina, primitive = u8, final)]
+	enum CompactFloatKind {
+		State = 7,
+	}
+
+	#[account(crate = ::pina, discriminator = CompactFloatKind, variant = State, compact)]
 	struct CompactFloatState {
 		pub bias: f32,
 		pub maybe_gain: Option<f32>,

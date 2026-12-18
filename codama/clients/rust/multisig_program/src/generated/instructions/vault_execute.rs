@@ -25,9 +25,6 @@ pub struct VaultExecute {
 	pub proposal: solana_pubkey::Pubkey,
 	pub member: solana_pubkey::Pubkey,
 	pub clock: solana_pubkey::Pubkey,
-	/// The message's account keys, in message order. Accounts the message
-	/// marks writable must also be writable in this instruction.
-	pub message_accounts: solana_pubkey::Pubkey,
 }
 
 impl VaultExecute {
@@ -36,14 +33,12 @@ impl VaultExecute {
 		proposal: solana_pubkey::Pubkey,
 		member: solana_pubkey::Pubkey,
 		clock: solana_pubkey::Pubkey,
-		message_accounts: solana_pubkey::Pubkey,
 	) -> Self {
 		Self {
 			multisig,
 			proposal,
 			member,
 			clock,
-			message_accounts,
 		}
 	}
 
@@ -60,7 +55,7 @@ impl VaultExecute {
 		data: VaultExecuteInstructionData,
 		remaining_accounts: &[solana_instruction::AccountMeta],
 	) -> solana_instruction::Instruction {
-		let mut accounts = Vec::with_capacity(5 + remaining_accounts.len());
+		let mut accounts = Vec::with_capacity(4 + remaining_accounts.len());
 		accounts.push(solana_instruction::AccountMeta::new_readonly(
 			self.multisig,
 			false,
@@ -72,10 +67,6 @@ impl VaultExecute {
 		));
 		accounts.push(solana_instruction::AccountMeta::new_readonly(
 			self.clock, false,
-		));
-		accounts.push(solana_instruction::AccountMeta::new_readonly(
-			self.message_accounts,
-			false,
 		));
 		accounts.extend_from_slice(remaining_accounts);
 		solana_instruction::Instruction {

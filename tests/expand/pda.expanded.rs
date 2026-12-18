@@ -761,6 +761,19 @@ impl pina::HasDiscriminator for CounterState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::CounterState;
 }
+impl pina::__AccountDiscriminatorKey for CounterState {
+    const DISCRIMINATOR_WIDTH: usize = <PdaDisc as pina::IntoDiscriminator>::BYTES;
+    const DISCRIMINATOR_LE: [u8; 8] = ((PdaDisc::CounterState) as u64).to_le_bytes();
+}
+impl pina::ClosableAccount for CounterState {
+    #[inline(always)]
+    fn matches_closable_data(data: &[u8]) -> bool {
+        <Self as pina::PinaAccount>::validate_account_data(data).is_ok()
+    }
+}
+#[doc(hidden)]
+#[allow(dead_code, non_upper_case_globals)]
+const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_CounterState: () = ();
 impl pina::AccountValidation for CounterStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -1873,6 +1886,19 @@ impl pina::HasDiscriminator for AllSeedState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::AllSeedState;
 }
+impl pina::__AccountDiscriminatorKey for AllSeedState {
+    const DISCRIMINATOR_WIDTH: usize = <PdaDisc as pina::IntoDiscriminator>::BYTES;
+    const DISCRIMINATOR_LE: [u8; 8] = ((PdaDisc::AllSeedState) as u64).to_le_bytes();
+}
+impl pina::ClosableAccount for AllSeedState {
+    #[inline(always)]
+    fn matches_closable_data(data: &[u8]) -> bool {
+        <Self as pina::PinaAccount>::validate_account_data(data).is_ok()
+    }
+}
+#[doc(hidden)]
+#[allow(dead_code, non_upper_case_globals)]
+const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_AllSeedState: () = ();
 impl pina::AccountValidation for AllSeedStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -2718,6 +2744,19 @@ impl pina::HasDiscriminator for TodoState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::TodoState;
 }
+impl pina::__AccountDiscriminatorKey for TodoState {
+    const DISCRIMINATOR_WIDTH: usize = <PdaDisc as pina::IntoDiscriminator>::BYTES;
+    const DISCRIMINATOR_LE: [u8; 8] = ((PdaDisc::TodoState) as u64).to_le_bytes();
+}
+impl pina::ClosableAccount for TodoState {
+    #[inline(always)]
+    fn matches_closable_data(data: &[u8]) -> bool {
+        <Self as pina::PinaAccount>::validate_account_data(data).is_ok()
+    }
+}
+#[doc(hidden)]
+#[allow(dead_code, non_upper_case_globals)]
+const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_TodoState: () = ();
 impl pina::AccountValidation for TodoStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -4335,6 +4374,19 @@ impl pina::HasDiscriminator for CompactState {
     type Type = PdaDisc;
     const VALUE: Self::Type = PdaDisc::Compact;
 }
+impl pina::__AccountDiscriminatorKey for CompactState {
+    const DISCRIMINATOR_WIDTH: usize = <PdaDisc as pina::IntoDiscriminator>::BYTES;
+    const DISCRIMINATOR_LE: [u8; 8] = ((PdaDisc::Compact) as u64).to_le_bytes();
+}
+impl pina::ClosableAccount for CompactState {
+    #[inline(always)]
+    fn matches_closable_data(data: &[u8]) -> bool {
+        <Self as pina::PinaCompactAccount>::validate_account_data(data).is_ok()
+    }
+}
+#[doc(hidden)]
+#[allow(dead_code, non_upper_case_globals)]
+const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_Compact: () = ();
 impl pina::AccountValidation for CompactStateHeader {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where

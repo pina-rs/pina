@@ -92,13 +92,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for InitAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             true,
+            MUT_MASK,
         >(program_id, route)?;
         <InitAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
@@ -235,13 +236,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for TransferAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             false,
+            MUT_MASK,
         >(program_id, route)?;
         <TransferAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
@@ -368,13 +370,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for MutableTransferAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             false,
+            MUT_MASK,
         >(program_id, route)?;
         <MutableTransferAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
@@ -466,7 +469,7 @@ impl<'a> pina::ParseAccounts<'a> for DuplicateMutableRemainingAccounts<'a> {
         cursor: &mut pina::AccountsCursor<'a>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let authority = cursor.next()?;
-        let extra = cursor.remaining_mut()?;
+        let extra = cursor.__remaining_mut_unchecked()?;
         Ok(Self { authority, extra })
     }
     #[inline]
@@ -501,13 +504,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for DuplicateMutableRemainingAccounts<'a>
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             false,
+            MUT_MASK,
         >(program_id, route)?;
         <DuplicateMutableRemainingAccounts<
             'a,
@@ -621,13 +625,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for SingleAccount<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             true,
+            MUT_MASK,
         >(program_id, route)?;
         <SingleAccount<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
@@ -795,13 +800,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for EscrowAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             true,
+            MUT_MASK,
         >(program_id, route)?;
         <EscrowAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
@@ -941,13 +947,14 @@ impl<'a> ::pina::TryFromAccountInfos<'a> for DefaultCrateAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &::pina::Address,
-        route: ::pina::RouteAccounts<'a>,
+        route: ::pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, ::pina::ProgramError> {
         let parsed = ::pina::__parse_derived_route_prechecked::<
             Self,
             true,
+            MUT_MASK,
         >(program_id, route)?;
         <DefaultCrateAccounts<'a> as ::pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
@@ -1089,13 +1096,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for MakeAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             true,
+            MUT_MASK,
         >(program_id, route)?;
         <MakeAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)

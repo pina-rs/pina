@@ -50,11 +50,6 @@ final class MultisigCreateCommand extends Command<void> {
         'treasury',
         mandatory: true,
         help: "Treasury that collects the creation fee; pass the program's own",
-      )
-      ..addOption(
-        'member_accounts',
-        mandatory: true,
-        help: "The founding members, sorted by address; `member_permissions` indexes",
       );
   }
 
@@ -81,10 +76,6 @@ final class MultisigCreateCommand extends Command<void> {
           )).$1;
     final rentPayer = context.payerAddress;
     final treasury = pubkey('--treasury', results['treasury']! as String);
-    final memberAccounts = pubkey(
-      '--member-accounts',
-      results['member_accounts']! as String,
-    );
     final bumpValue = integer('--bump', results['bump']! as String);
     final thresholdValue = integer(
       '--threshold',
@@ -112,7 +103,6 @@ final class MultisigCreateCommand extends Command<void> {
       rentPayer: rentPayer,
       systemProgram: Address("11111111111111111111111111111111"),
       treasury: treasury,
-      memberAccounts: memberAccounts,
       bump: bumpValue,
       threshold: thresholdValue,
       timelock: timelockValue,

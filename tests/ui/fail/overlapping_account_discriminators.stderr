@@ -1,0 +1,7 @@
+error[E0080]: evaluation panicked: account schemas must have unique, prefix-free discriminators
+  --> tests/ui/fail/overlapping_account_discriminators.rs:23:1
+   |
+23 | pina::assert_unique_account_discriminators!(Vault, PqKey);
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here
+   |
+   = note: this error originates in the macro `$crate::panic::panic_2021` which comes from the expansion of the macro `pina::assert_unique_account_discriminators` (in Nightly builds, run with -Z macro-backtrace for more info)

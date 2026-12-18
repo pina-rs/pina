@@ -95,7 +95,6 @@ Instruction getConfigExecuteInstruction({
   required Address systemProgram,
   required Address clock,
   required Address rentCollector,
-  required Address spendingLimitAccounts,
 }) {
   final instructionData = ConfigExecuteInstructionData();
 
@@ -109,7 +108,6 @@ Instruction getConfigExecuteInstruction({
       AccountMeta(address: systemProgram, role: AccountRole.readonly),
       AccountMeta(address: clock, role: AccountRole.readonly),
       AccountMeta(address: rentCollector, role: AccountRole.writable),
-      AccountMeta(address: spendingLimitAccounts, role: AccountRole.writable),
     ],
     data: getConfigExecuteInstructionDataEncoder().encode(instructionData),
   );

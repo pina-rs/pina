@@ -1,0 +1,18 @@
+error[E0277]: the trait bound `WinternitzKey: ClosableAccount` is not satisfied
+  --> tests/ui/fail/non_closable_account_cannot_close_typed.rs:18:32
+   |
+18 |     account.close_account_typed::<WinternitzKey>(program_id, recipient)
+   |             -------------------   ^^^^^^^^^^^^^ unsatisfied trait bound
+   |             |
+   |             required by a bound introduced by this call
+   |
+help: the trait `ClosableAccount` is not implemented for `WinternitzKey`
+  --> tests/ui/fail/non_closable_account_cannot_close_typed.rs:9:1
+   |
+ 9 | pub struct WinternitzKey {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `pina::WritableAccount::<'a>::close_account_typed`
+  --> crates/pina/src/handles.rs
+   |
+   |     pub fn close_account_typed<T: ClosableAccount>(
+   |                                   ^^^^^^^^^^^^^^^ required by this bound in `WritableAccount::<'a>::close_account_typed`

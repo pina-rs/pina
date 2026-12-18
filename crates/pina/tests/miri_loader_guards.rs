@@ -548,7 +548,9 @@ fn as_token_account_for_program_supports_token_2022_under_miri() {
 	let mut shadow = account_views[0];
 	let token_account = account
 		.as_token_account_for_program(&token_2022::ID)
-		.unwrap_or_else(|e| panic!("token-program account load failed: {e:?}"));
+		.unwrap_or_else(|e| panic!("token-program account load failed: {e:?}"))
+		.assert_no_extensions()
+		.unwrap_or_else(|e| panic!("token-program account extension check failed: {e:?}"));
 	assert_eq!(token_account.amount(), 55);
 	assert_eq!(token_account.mint(), &mint);
 	assert_eq!(token_account.owner(), &owner);
@@ -587,7 +589,9 @@ fn as_associated_token_account_supports_token_2022_under_miri() {
 	let mut shadow = account_views[0];
 	let token_account = account
 		.as_associated_token_account(&wallet, &mint, &token_2022::ID)
-		.unwrap_or_else(|e| panic!("associated token account load failed: {e:?}"));
+		.unwrap_or_else(|e| panic!("associated token account load failed: {e:?}"))
+		.assert_ata_default_extensions()
+		.unwrap_or_else(|e| panic!("associated token account extension check failed: {e:?}"));
 	assert_eq!(token_account.amount(), 88);
 	assert_eq!(token_account.owner(), &wallet);
 

@@ -5,6 +5,7 @@ use pina::*;
 #[discriminator(crate = ::pina, primitive = u8, final)]
 enum SchemaKind {
 	SafeState = 9,
+	FixedCollections = 10,
 }
 
 #[account(crate = ::pina, discriminator = SchemaKind)]
@@ -19,7 +20,7 @@ struct SafeState {
 	pub pod_value: PodU32,
 }
 
-#[account(crate = ::pina, discriminator = SchemaKind, variant = SafeState)]
+#[account(crate = ::pina, discriminator = SchemaKind, variant = FixedCollections)]
 struct FixedCollectionsState {
 	pub title: String<4>,
 	pub values: Vec<u16, 2>,
@@ -173,7 +174,7 @@ fn fixed_collections_preserve_the_declared_wire_layout() {
 		.unwrap_or_else(|error| panic!("initialization failed: {error:?}"));
 	}
 
-	assert_eq!(bytes[0], SchemaKind::SafeState as u8);
+	assert_eq!(bytes[0], SchemaKind::FixedCollections as u8);
 	assert_eq!(
 		&bytes[TITLE_OFFSET..TITLE_OFFSET + 5],
 		&[4, b'p', b'i', b'n', b'a']

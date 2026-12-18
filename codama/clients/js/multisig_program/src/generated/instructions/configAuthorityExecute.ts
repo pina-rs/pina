@@ -65,7 +65,6 @@ export type ConfigAuthorityExecuteInstruction<
 		"11111111111111111111111111111111",
 	TAccountClock extends string | AccountMeta<string> = string,
 	TAccountRentCollector extends string | AccountMeta<string> = string,
-	TAccountSpendingLimitAccounts extends string | AccountMeta<string> = string,
 	TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > =
 	& Instruction<TProgram>
@@ -90,9 +89,6 @@ export type ConfigAuthorityExecuteInstruction<
 			TAccountRentCollector extends string
 				? WritableAccount<TAccountRentCollector>
 				: TAccountRentCollector,
-			TAccountSpendingLimitAccounts extends string
-				? WritableAccount<TAccountSpendingLimitAccounts>
-				: TAccountSpendingLimitAccounts,
 			...TRemainingAccounts,
 		]
 	>;
@@ -155,8 +151,6 @@ export type ConfigAuthorityExecuteInput<
 	TAccountClock extends InstructionAccountInput = InstructionAccountInput,
 	TAccountRentCollector extends InstructionAccountInput =
 		InstructionAccountInput,
-	TAccountSpendingLimitAccounts extends InstructionAccountInput =
-		InstructionAccountInput,
 > = {
 	multisig: TAccountMultisig;
 	authority: TAccountAuthority;
@@ -170,11 +164,6 @@ export type ConfigAuthorityExecuteInput<
 	 * and refunds fall back to `rent_payer`, which also funds any growth.
 	 */
 	rentCollector: TAccountRentCollector;
-	/**
-	 * Spending limit accounts referenced by add/remove spending-limit
-	 * actions, in any order.
-	 */
-	spendingLimitAccounts: TAccountSpendingLimitAccounts;
 	actionsLen: ConfigAuthorityExecuteInstructionDataArgs["actionsLen"];
 	actions: ConfigAuthorityExecuteInstructionDataArgs["actions"];
 };
@@ -186,7 +175,6 @@ export function getConfigAuthorityExecuteInstruction<
 	TAccountSystemProgram extends InstructionAccountInput,
 	TAccountClock extends InstructionAccountInput,
 	TAccountRentCollector extends InstructionAccountInput,
-	TAccountSpendingLimitAccounts extends InstructionAccountInput,
 	TProgramAddress extends Address = typeof MULTISIG_PROGRAM_PROGRAM_ADDRESS,
 >(
 	input: ConfigAuthorityExecuteInput<
@@ -195,8 +183,7 @@ export function getConfigAuthorityExecuteInstruction<
 		TAccountRentPayer,
 		TAccountSystemProgram,
 		TAccountClock,
-		TAccountRentCollector,
-		TAccountSpendingLimitAccounts
+		TAccountRentCollector
 	>,
 	config?: {
 		programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -226,10 +213,6 @@ export function getConfigAuthorityExecuteInstruction<
 	ResolvedInstructionAccountMeta<
 		TAccountRentCollector,
 		InstructionAccountInputAddress<TAccountRentCollector>
-	>,
-	ResolvedInstructionAccountMeta<
-		TAccountSpendingLimitAccounts,
-		InstructionAccountInputAddress<TAccountSpendingLimitAccounts>
 	>
 > {
 	// Program address.
@@ -270,11 +253,6 @@ export function getConfigAuthorityExecuteInstruction<
 			isSigner: false,
 			isWritable: true,
 		},
-		spendingLimitAccounts: {
-			value: input.spendingLimitAccounts ?? null,
-			isSigner: false,
-			isWritable: true,
-		},
 	};
 	const accounts = originalAccounts as Record<
 		keyof typeof originalAccounts,
@@ -300,7 +278,6 @@ export function getConfigAuthorityExecuteInstruction<
 			getAccountMeta("systemProgram", accounts.systemProgram),
 			getAccountMeta("clock", accounts.clock),
 			getAccountMeta("rentCollector", accounts.rentCollector),
-			getAccountMeta("spendingLimitAccounts", accounts.spendingLimitAccounts),
 		],
 		data: getConfigAuthorityExecuteInstructionDataEncoder().encode(
 			args as ConfigAuthorityExecuteInstructionDataArgs,
@@ -331,10 +308,6 @@ export function getConfigAuthorityExecuteInstruction<
 		ResolvedInstructionAccountMeta<
 			TAccountRentCollector,
 			InstructionAccountInputAddress<TAccountRentCollector>
-		>,
-		ResolvedInstructionAccountMeta<
-			TAccountSpendingLimitAccounts,
-			InstructionAccountInputAddress<TAccountSpendingLimitAccounts>
 		>
 	>);
 }
@@ -357,11 +330,6 @@ export type ParsedConfigAuthorityExecuteInstruction<
 		 * and refunds fall back to `rent_payer`, which also funds any growth.
 		 */
 		rentCollector: TAccountMetas[5];
-		/**
-		 * Spending limit accounts referenced by add/remove spending-limit
-		 * actions, in any order.
-		 */
-		spendingLimitAccounts: TAccountMetas[6];
 	};
 	data: ConfigAuthorityExecuteInstructionData;
 };
@@ -375,12 +343,12 @@ export function parseConfigAuthorityExecuteInstruction<
 		& InstructionWithAccounts<TAccountMetas>
 		& InstructionWithData<ReadonlyUint8Array>,
 ): ParsedConfigAuthorityExecuteInstruction<TProgram, TAccountMetas> {
-	if (instruction.accounts.length < 7) {
+	if (instruction.accounts.length < 6) {
 		throw new SolanaError(
 			SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
 			{
 				actualAccountMetas: instruction.accounts.length,
-				expectedAccountMetas: 7,
+				expectedAccountMetas: 6,
 			},
 		);
 	}
@@ -399,7 +367,6 @@ export function parseConfigAuthorityExecuteInstruction<
 			systemProgram: getNextAccount(),
 			clock: getNextAccount(),
 			rentCollector: getNextAccount(),
-			spendingLimitAccounts: getNextAccount(),
 		},
 		data: getConfigAuthorityExecuteInstructionDataDecoder().decode(
 			instruction.data,

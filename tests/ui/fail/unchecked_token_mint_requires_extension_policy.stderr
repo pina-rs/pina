@@ -1,0 +1,5 @@
+error[E0599]: no method named `decimals` found for struct `UncheckedTokenMintRef<'a>` in the current scope
+ --> tests/ui/fail/unchecked_token_mint_requires_extension_policy.rs:8:15
+  |
+8 |     Ok(unchecked.decimals())
+  |                  ^^^^^^^^ method not found in `UncheckedTokenMintRef<'_>`

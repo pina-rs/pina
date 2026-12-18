@@ -503,6 +503,7 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 		let vault_before = self
 			.stake_vault
 			.as_token_account_for_program(self.token_program.address())?
+			.allow_any_extensions()
 			.amount();
 
 		token::instructions::TransferChecked::new(
@@ -521,6 +522,7 @@ impl<'a> ProcessAccountInfos<'a> for DepositAccounts<'a> {
 		let vault_after = self
 			.stake_vault
 			.as_token_account_for_program(self.token_program.address())?
+			.allow_any_extensions()
 			.amount();
 		let received = vault_after
 			.checked_sub(vault_before)
@@ -873,6 +875,7 @@ impl<'a> ProcessAccountInfos<'a> for SetRewardIndexAccounts<'a> {
 		let vault_balance = u128::from(
 			self.reward_vault
 				.as_token_account_for_program(self.token_program.address())?
+				.allow_any_extensions()
 				.amount(),
 		);
 		if outstanding > vault_balance {

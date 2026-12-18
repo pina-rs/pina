@@ -292,9 +292,10 @@ The `pina::introspection` module provides allocation-free helpers for reading th
 
 <!-- {=pinaSecurityBestPractices} -->
 
-- **Always call `assert_signer()`** before trusting authority accounts
-- **Use Pina's token loaders directly** because they delegate canonical owner and layout validation to the corresponding checked upstream parser before returning typed state
-- **Use `as_associated_token_account()`** when reading a canonical ATA because it validates the runtime owner, derived address, stored current authority, and stored mint together; enforce state, delegate, close-authority, and extension policy (`assert_no_extensions()` / `assert_extensions_allowed()`) separately
+- **Use Pina's `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`)** in `#[derive(Accounts)]` so read-only, writable, and signer privileges are enforced at compile time with zero CU overhead
+- **Always call `assert_signer()`** (or use `SignerAccount` / `WritableSignerAccount`) before trusting authority accounts
+- **Use `TokenProgramHandle` and Pina's typestate token loaders** (`UncheckedTokenMintRef`, `UncheckedTokenAccountRef`, `UncheckedToken2022MintRef`, `UncheckedToken2022AccountRef`) so every Token-2022 load declares an explicit extension policy (`assert_no_extensions()`, `assert_ata_default_extensions()`, `assert_extensions_allowed(&[...])`, or `allow_any_extensions()`) before inspecting fields
+- **Use `as_associated_token_account()`** (or `TokenProgramHandle::load_associated_token_account`) when reading a canonical ATA because it validates the runtime owner, derived address, stored current authority, and stored mint together; enforce state, delegate, close-authority, and extension policy on the returned unchecked view
 - **Skip `assert_associated_token_address()` when the same account feeds an `associated_token_account::instructions::Create` or `CreateIdempotent` CPI**, because that program derives the identical seeds and returns `InvalidSeeds` on a mismatch; reserve the assertion for validation-only paths that never reach an ATA instruction
 - **Create accounts through the typed creation builders**, which reject targets whose storage is not zeroed with `AccountAlreadyInitialized`
 - **Use `invoke_with` or `invoke_signed_with`** when fixed-account creation must establish nonzero values before final PinaPod validation
@@ -306,13 +307,13 @@ The `pina::introspection` module provides allocation-free helpers for reading th
 - **Use `as_account::<T>()` or `as_account_mut::<T>()`** when a handler needs fixed-account fields; these guard-backed loaders check the owner, discriminator, exact size, and nested values
 - **Reserve `assert_type::<T>()` for validation-only paths** that do not need typed fields, and never treat it as proof for a later raw cast
 - **Use `send_owned(&ID, amount, recipient)`** for direct lamport debits; it verifies that the program owns the sender before mutation
-- **Use `close_account_zeroed(&ID, recipient)` or `CloseAccountZeroed { account, recipient, program_id: &ID }.invoke()`** when stale account bytes must be invalidated before close; when the close must stay separate, clear the whole buffer with `account.try_borrow_mut()?.fill(0);` before `close_with_recipient(&ID, recipient)`
-- **Pair every `Instructions`-sysvar authorization check with `pina::introspection::assert_top_level_instruction()`** so nested CPIs cannot spoof companion instructions
+- **Close accounts with `close_with_recipient(&ID, recipient)` or `close_account_typed::<T>(&ID, recipient)`** — both zero account data bytes before transferring lamports and closing, and `close_account_typed` statically rejects `#[account(..., non_closable)]` schemas at compile time
+- **Use `pina::introspection::InstructionsView::try_from_account` / `try_from_readonly`** for `Instructions`-sysvar authorization checks — it enforces `assert_top_level_instruction()` automatically so nested CPIs cannot spoof companion instructions
 - **Use `CreateProgramAccount` or `CreateCompactProgramAccount` for canonical PDA creation**; their explicit-bump variants also reject noncanonical bumps without separate seed assertions
 - **Reserve `CreateProgramAccountWithUncheckedBump` for seed namespaces that already bind uniqueness**; it checks the supplied bump derives the account's address but does not prove it canonical
 - **Keep `assert_seeds()` / `assert_canonical_bump()` for validation-only paths** that are not immediately followed by a checked creation builder
 - **Give each account type its own seed namespace** so PDAs cannot collide across account types
-- **Never close stateful post-quantum accounts** (Winternitz/XMSS): enforce monotonicity with `assert_monotonic_leaf` and guard against replay with `assert_stateful_account_non_closable`
+- **Mark stateful post-quantum accounts (Winternitz/XMSS) with `#[account(..., non_closable)]`**: enforce monotonicity with `assert_monotonic_leaf`, omit `ClosableAccount` at compile time, and guard against replay with `assert_stateful_account_non_closable`
 
 <!-- {/pinaSecurityBestPractices} -->
 
@@ -322,8 +323,8 @@ The `pina::introspection` module provides allocation-free helpers for reading th
 
 Closing accounts safely:
 
-- `close_with_recipient(&ID, recipient)` verifies that `ID` owns the account, transfers its lamports, and closes the account handle. It does not zero or resize account data.
-- When stale bytes must be invalidated, use `close_account_zeroed(&ID, recipient)` or `CloseAccountZeroed { account, recipient, program_id: &ID }.invoke()`. When the close must stay separate, clear the whole data buffer with `account.try_borrow_mut()?.fill(0);` before `close_with_recipient(&ID, recipient)`.
-- The `account-resize` feature only affects realloc helpers; it does not change close semantics.
+- `close_with_recipient(&ID, recipient)` (and `CloseAccount` / `CloseAccountZeroed` / `close_account_zeroed`) verifies that `ID` owns the account, zeroes the account data bytes in-place, transfers all remaining lamports to `recipient`, and closes the account handle.
+- Prefer `close_account_typed::<T>(&ID, recipient)` when closing a known Pina schema: it additionally checks the discriminator on-chain and enforces `T: ClosableAccount` at compile time, rejecting `#[account(..., non_closable)]` schemas before compilation succeeds.
+- Raw `AccountView::close_without_zeroing(&ID, recipient)` and the inherent `AccountView::close()` skip data zeroing. Neither is exposed on `WritableAccount` / `WritableSignerAccount`. `close_with_recipient` and `close_account_zeroed` zero the data first. The `account-resize` feature only affects realloc helpers; it does not change close semantics.
 
 <!-- {/pinaCloseAccountGuidance} -->

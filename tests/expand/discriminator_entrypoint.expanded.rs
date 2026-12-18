@@ -1759,13 +1759,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for InitializeAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             true,
+            MUT_MASK,
         >(program_id, route)?;
         <InitializeAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)
@@ -1887,13 +1888,14 @@ impl<'a> pina::TryFromAccountInfos<'a> for IncrementAccounts<'a> {
         Ok(parsed)
     }
     #[inline(always)]
-    fn __try_from_prechecked_route(
+    fn __try_from_prechecked_route<const MUT_MASK: u64>(
         program_id: &pina::Address,
-        route: pina::RouteAccounts<'a>,
+        route: pina::PrecheckedRouteAccounts<'a, MUT_MASK>,
     ) -> ::core::result::Result<Self, pina::ProgramError> {
         let parsed = pina::__parse_derived_route_prechecked::<
             Self,
             true,
+            MUT_MASK,
         >(program_id, route)?;
         <IncrementAccounts<'a> as pina::PinaValidate>::validate(&parsed)?;
         Ok(parsed)

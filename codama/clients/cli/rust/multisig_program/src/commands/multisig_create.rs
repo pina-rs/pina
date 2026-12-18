@@ -46,9 +46,6 @@ pub struct MultisigCreateArgs {
 	/// Treasury that collects the creation fee; pass the program's own address as a filler when the fee is zero
 	#[arg(long)]
 	treasury: String,
-	/// The founding members, sorted by address; `member_permissions` indexes into this list positionally
-	#[arg(long)]
-	member_accounts: String,
 }
 
 pub(crate) fn run(context: &CliContext, args: MultisigCreateArgs) -> Result<(), CliError> {
@@ -79,7 +76,6 @@ pub(crate) fn run(context: &CliContext, args: MultisigCreateArgs) -> Result<(), 
 	};
 	let rent_payer = context.payer_pubkey();
 	let treasury = CliContext::pubkey("--treasury", &args.treasury)?;
-	let member_accounts = CliContext::pubkey("--member_accounts", &args.member_accounts)?;
 	let data = MultisigCreateInstructionData::new(|data| {
 		data.bump = args.bump;
 		data.threshold.set(args.threshold);
@@ -102,7 +98,6 @@ pub(crate) fn run(context: &CliContext, args: MultisigCreateArgs) -> Result<(), 
 		rent_payer,
 		system_program: Pubkey::from_str_const("11111111111111111111111111111111"),
 		treasury: Some(treasury),
-		member_accounts,
 	};
 
 	context.send(

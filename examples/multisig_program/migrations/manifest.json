@@ -422,9 +422,6 @@
 								"name": "treasury",
 								"writable": true,
 								"optional": true
-							},
-							{
-								"name": "member_accounts"
 							}
 						]
 					}
@@ -773,9 +770,6 @@
 							},
 							{
 								"name": "clock"
-							},
-							{
-								"name": "message_accounts"
 							}
 						]
 					}
@@ -821,10 +815,6 @@
 							},
 							{
 								"name": "rent_collector",
-								"writable": true
-							},
-							{
-								"name": "spending_limit_accounts",
 								"writable": true
 							}
 						]
@@ -875,10 +865,6 @@
 							},
 							{
 								"name": "rent_collector",
-								"writable": true
-							},
-							{
-								"name": "spending_limit_accounts",
 								"writable": true
 							}
 						]

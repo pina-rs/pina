@@ -7,6 +7,7 @@ use pina::Address;
 use pina::AllocateAccount;
 use pina::AllocateAccountWithNonCanonicalBump;
 use pina::CloseAccount;
+use pina::CloseAccountWithRecipient;
 use pina::CloseAccountZeroed;
 use pina::CpiContext;
 use pina::CpiHandle;
@@ -47,6 +48,8 @@ use pinocchio::address::MAX_SEEDS;
 #[pina::discriminator(crate = ::pina)]
 enum BuilderAccountType {
 	BuilderState = 1,
+	CompactBuilderState = 2,
+	CompactBumpBuilderState = 3,
 }
 
 #[pina::account(crate = ::pina, discriminator = BuilderAccountType)]
@@ -56,7 +59,7 @@ struct BuilderState {
 }
 
 #[cfg(all(feature = "account-resize", feature = "compact"))]
-#[pina::account(crate = ::pina, discriminator = BuilderAccountType::BuilderState, compact)]
+#[pina::account(crate = ::pina, discriminator = BuilderAccountType::CompactBuilderState, compact)]
 struct CompactBuilderState {
 	value: u8,
 	items: pina::Vec<u64, 4>,
@@ -69,7 +72,7 @@ const SEED_COMPACT_BUMP_BUILDER: &[u8] = b"compact-bump-builder";
 /// A compact builder account that stores its own PDA bump, so the explicit
 /// bump creation path can verify the patch keeps the stored bump connected.
 #[cfg(all(feature = "account-resize", feature = "compact"))]
-#[pina::account(crate = ::pina, discriminator = BuilderAccountType::BuilderState, compact)]
+#[pina::account(crate = ::pina, discriminator = BuilderAccountType::CompactBumpBuilderState, compact)]
 #[pina::pda(crate = ::pina, seeds = [SEED_COMPACT_BUMP_BUILDER], bump = bump)]
 #[allow(dead_code)]
 struct CompactBumpBuilderState {
@@ -515,11 +518,23 @@ fn close_account_builders_transfer_lamports_and_optionally_clear_data() {
 	.invoke()
 	.unwrap_or_else(|error| panic!("close zeroed account: {error:?}"));
 
+	let mut stored_unzeroed =
+		TestAccount::<8>::new(Address::new_from_array([4u8; 32]), false, true);
+	stored_unzeroed.header.owner = program_id;
+	stored_unzeroed.header.lamports = 3;
+	stored_unzeroed.data.fill(5);
+	let mut unzeroed = stored_unzeroed.view();
+	unzeroed
+		.close_without_zeroing(&program_id, &mut recipient)
+		.unwrap_or_else(|error| panic!("close without zeroing: {error:?}"));
+
 	assert_eq!(plain.lamports(), 0);
 	assert_eq!(zeroed.lamports(), 0);
-	assert_eq!(recipient.lamports(), 35);
-	assert_eq!(stored_plain.data, [7; 8]);
+	assert_eq!(unzeroed.lamports(), 0);
+	assert_eq!(recipient.lamports(), 38);
+	assert_eq!(stored_plain.data, [0; 8]);
 	assert_eq!(stored_zeroed.data, [0; 8]);
+	assert_eq!(stored_unzeroed.data, [5; 8]);
 }
 
 #[test]

@@ -1,0 +1,64 @@
+error[E0599]: no associated function or constant named `Legacy` found for struct `TokenProgramHandle<'a>` in the current scope
+ --> tests/ui/fail/opaque_token_views_cannot_be_constructed.rs:6:30
+  |
+6 |     let _ = TokenProgramHandle::Legacy(account);
+  |                                 ^^^^^^ associated function or constant not found in `TokenProgramHandle<'_>`
+  |
+note: if you're trying to build a new `TokenProgramHandle<'_>` consider using one of the following associated functions:
+      TokenProgramHandle::<'a>::verify
+      TokenProgramHandle::<'a>::verify_any
+      TokenProgramHandle::<'a>::verify_legacy
+      TokenProgramHandle::<'a>::verify_token_2022
+      TokenProgramHandle::<'a>::verify_readonly
+ --> crates/pina/src/token.rs
+  |
+  | /     pub fn verify(
+  | |         account: &'a AccountView,
+  | |         allowed_programs: &[Address],
+  | |     ) -> Result<Self, ProgramError> {
+  | |___________________________________^
+...
+  |       pub fn verify_any(account: &'a AccountView) -> Result<Self, ProgramError> {
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  |       pub fn verify_legacy(account: &'a AccountView) -> Result<Self, ProgramError> {
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  |       pub fn verify_token_2022(account: &'a AccountView) -> Result<Self, ProgramError> {
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  | /     pub fn verify_readonly(
+  | |         account: &ReadonlyAccount<'a>,
+  | |         allowed_programs: &[Address],
+  | |     ) -> Result<Self, ProgramError> {
+  | |___________________________________^
+
+error[E0599]: no associated function or constant named `Token2022` found for struct `TokenMintRef<'a>` in the current scope
+ --> tests/ui/fail/opaque_token_views_cannot_be_constructed.rs:7:24
+  |
+7 |     let _ = TokenMintRef::Token2022;
+  |                           ^^^^^^^^^ associated function or constant not found in `TokenMintRef<'_>`
+  |
+help: there is a method `token_2022` with a similar name
+ --> crates/pina/src/token.rs
+  |
+  | /     pub fn token_2022(
+  | |         &self,
+  | |     ) -> Option<&crate::token_2022::state::StateWithExtensions<crate::token_2022::state::Mint>> {
+  | |_______________________________________________________________________________________________^
+
+error[E0599]: no associated function or constant named `Token2022` found for struct `TokenAccountRef<'a>` in the current scope
+ --> tests/ui/fail/opaque_token_views_cannot_be_constructed.rs:8:27
+  |
+8 |     let _ = TokenAccountRef::Token2022;
+  |                              ^^^^^^^^^ associated function or constant not found in `TokenAccountRef<'_>`
+  |
+help: there is a method `token_2022` with a similar name
+ --> crates/pina/src/token.rs
+  |
+  | /     pub fn token_2022(
+  | |         &self,
+  | |     ) -> Option<
+  | |         &crate::token_2022::state::StateWithExtensions<crate::token_2022::state::TokenAccount>,
+  | |     > {
+  | |_____^

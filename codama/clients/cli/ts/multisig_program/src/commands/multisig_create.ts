@@ -48,10 +48,6 @@ export const multisigCreateCommand = registerGlobals(
 		"--treasury <treasury>",
 		"Treasury that collects the creation fee; pass the program's own",
 	)
-	.requiredOption(
-		"--member-accounts <memberAccounts>",
-		"The founding members, sorted by address; `member_permissions` indexes",
-	)
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
@@ -74,7 +70,6 @@ export const multisigCreateCommand = registerGlobals(
 				: pubkey("--multisig", options.multisig),
 			rentPayer: context.payer,
 			treasury: pubkey("--treasury", options.treasury),
-			memberAccounts: pubkey("--member-accounts", options.memberAccounts),
 		};
 		const instruction = await getMultisigCreateInstructionAsync(
 			...[input],

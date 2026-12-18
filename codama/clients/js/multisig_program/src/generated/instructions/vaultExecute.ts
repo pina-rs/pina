@@ -52,7 +52,6 @@ export type VaultExecuteInstruction<
 	TAccountProposal extends string | AccountMeta<string> = string,
 	TAccountMember extends string | AccountMeta<string> = string,
 	TAccountClock extends string | AccountMeta<string> = string,
-	TAccountMessageAccounts extends string | AccountMeta<string> = string,
 	TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > =
 	& Instruction<TProgram>
@@ -69,9 +68,6 @@ export type VaultExecuteInstruction<
 				: TAccountMember,
 			TAccountClock extends string ? ReadonlyAccount<TAccountClock>
 				: TAccountClock,
-			TAccountMessageAccounts extends string
-				? ReadonlyAccount<TAccountMessageAccounts>
-				: TAccountMessageAccounts,
 			...TRemainingAccounts,
 		]
 	>;
@@ -113,18 +109,11 @@ export type VaultExecuteInput<
 	TAccountProposal extends InstructionAccountInput = InstructionAccountInput,
 	TAccountMember extends InstructionSignerInput = InstructionSignerInput,
 	TAccountClock extends InstructionAccountInput = InstructionAccountInput,
-	TAccountMessageAccounts extends InstructionAccountInput =
-		InstructionAccountInput,
 > = {
 	multisig: TAccountMultisig;
 	proposal: TAccountProposal;
 	member: TAccountMember;
 	clock: TAccountClock;
-	/**
-	 * The message's account keys, in message order. Accounts the message
-	 * marks writable must also be writable in this instruction.
-	 */
-	messageAccounts: TAccountMessageAccounts;
 };
 
 export function getVaultExecuteInstruction<
@@ -132,15 +121,13 @@ export function getVaultExecuteInstruction<
 	TAccountProposal extends InstructionAccountInput,
 	TAccountMember extends InstructionSignerInput,
 	TAccountClock extends InstructionAccountInput,
-	TAccountMessageAccounts extends InstructionAccountInput,
 	TProgramAddress extends Address = typeof MULTISIG_PROGRAM_PROGRAM_ADDRESS,
 >(
 	input: VaultExecuteInput<
 		TAccountMultisig,
 		TAccountProposal,
 		TAccountMember,
-		TAccountClock,
-		TAccountMessageAccounts
+		TAccountClock
 	>,
 	config?: {
 		programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -162,10 +149,6 @@ export function getVaultExecuteInstruction<
 	ResolvedInstructionAccountMeta<
 		TAccountClock,
 		InstructionAccountInputAddress<TAccountClock>
-	>,
-	ResolvedInstructionAccountMeta<
-		TAccountMessageAccounts,
-		InstructionAccountInputAddress<TAccountMessageAccounts>
 	>
 > {
 	// Program address.
@@ -192,11 +175,6 @@ export function getVaultExecuteInstruction<
 		},
 		member: { value: input.member ?? null, isSigner: true, isWritable: false },
 		clock: { value: input.clock ?? null, isSigner: false, isWritable: false },
-		messageAccounts: {
-			value: input.messageAccounts ?? null,
-			isSigner: false,
-			isWritable: false,
-		},
 	};
 	const accounts = originalAccounts as Record<
 		keyof typeof originalAccounts,
@@ -209,7 +187,6 @@ export function getVaultExecuteInstruction<
 			getAccountMeta("proposal", accounts.proposal),
 			getAccountMeta("member", accounts.member),
 			getAccountMeta("clock", accounts.clock),
-			getAccountMeta("messageAccounts", accounts.messageAccounts),
 		],
 		data: getVaultExecuteInstructionDataEncoder().encode({}),
 		programAddress,
@@ -230,10 +207,6 @@ export function getVaultExecuteInstruction<
 		ResolvedInstructionAccountMeta<
 			TAccountClock,
 			InstructionAccountInputAddress<TAccountClock>
-		>,
-		ResolvedInstructionAccountMeta<
-			TAccountMessageAccounts,
-			InstructionAccountInputAddress<TAccountMessageAccounts>
 		>
 	>);
 }
@@ -248,11 +221,6 @@ export type ParsedVaultExecuteInstruction<
 		proposal: TAccountMetas[1];
 		member: TAccountMetas[2];
 		clock: TAccountMetas[3];
-		/**
-		 * The message's account keys, in message order. Accounts the message
-		 * marks writable must also be writable in this instruction.
-		 */
-		messageAccounts: TAccountMetas[4];
 	};
 	data: VaultExecuteInstructionData;
 };
@@ -266,12 +234,12 @@ export function parseVaultExecuteInstruction<
 		& InstructionWithAccounts<TAccountMetas>
 		& InstructionWithData<ReadonlyUint8Array>,
 ): ParsedVaultExecuteInstruction<TProgram, TAccountMetas> {
-	if (instruction.accounts.length < 5) {
+	if (instruction.accounts.length < 4) {
 		throw new SolanaError(
 			SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
 			{
 				actualAccountMetas: instruction.accounts.length,
-				expectedAccountMetas: 5,
+				expectedAccountMetas: 4,
 			},
 		);
 	}
@@ -288,7 +256,6 @@ export function parseVaultExecuteInstruction<
 			proposal: getNextAccount(),
 			member: getNextAccount(),
 			clock: getNextAccount(),
-			messageAccounts: getNextAccount(),
 		},
 		data: getVaultExecuteInstructionDataDecoder().decode(instruction.data),
 	};

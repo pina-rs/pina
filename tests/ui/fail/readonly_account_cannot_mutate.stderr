@@ -1,0 +1,35 @@
+error[E0599]: no method named `try_borrow_mut` found for struct `pina::ReadonlyAccount<'a>` in the current scope
+ --> tests/ui/fail/readonly_account_cannot_mutate.rs:6:13
+  |
+6 |     let _ = ro.try_borrow_mut();
+  |                ^^^^^^^^^^^^^^
+  |
+help: there is a method `borrow_mut` with a similar name
+  |
+6 -     let _ = ro.try_borrow_mut();
+6 +     let _ = ro.borrow_mut();
+  |
+
+error[E0599]: no method named `set_lamports` found for struct `pina::ReadonlyAccount<'a>` in the current scope
+ --> tests/ui/fail/readonly_account_cannot_mutate.rs:7:5
+  |
+7 |     ro.set_lamports(0);
+  |        ^^^^^^^^^^^^
+  |
+help: there is a method `lamports` with a similar name, but with different arguments
+ --> crates/pina/src/handles.rs
+  |
+  |     pub fn lamports(&self) -> u64 {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `resize` found for struct `pina::ReadonlyAccount<'a>` in the current scope
+ --> tests/ui/fail/readonly_account_cannot_mutate.rs:8:13
+  |
+8 |     let _ = ro.resize(0);
+  |                ^^^^^^ method not found in `pina::ReadonlyAccount<'_>`
+
+error[E0599]: no method named `close_with_recipient` found for struct `pina::ReadonlyAccount<'a>` in the current scope
+ --> tests/ui/fail/readonly_account_cannot_mutate.rs:9:13
+  |
+9 |     let _ = ro.close_with_recipient(&system::ID, recipient);
+  |                ^^^^^^^^^^^^^^^^^^^^ method not found in `pina::ReadonlyAccount<'_>`

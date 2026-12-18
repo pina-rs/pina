@@ -195,7 +195,10 @@ impl<'a> ProcessAccountInfos<'a> for MakeAccounts<'a> {
 							self.mint_a.address(),
 							&token_program,
 						)
-						.is_ok_and(|vault| vault.amount() == 0 && vault.delegate().is_none());
+						.is_ok_and(|vault| {
+							let vault = vault.allow_any_extensions();
+							vault.amount() == 0 && vault.delegate().is_none()
+						});
 				if !tolerated {
 					return Err(rejected);
 				}
@@ -256,6 +259,7 @@ if create_vault {
 let vault_before = self
 	.vault
 	.as_token_account_for_program(&token_program)?
+	.allow_any_extensions()
 	.amount();
 
 token::instructions::TransferChecked::new(
@@ -271,6 +275,7 @@ token::instructions::TransferChecked::new(
 let vault_after = self
 	.vault
 	.as_token_account_for_program(&token_program)?
+	.allow_any_extensions()
 	.amount();
 let received = vault_after
 	.checked_sub(vault_before)
@@ -360,7 +365,7 @@ impl<'a> ProcessAccountInfos<'a> for TakeAccounts<'a> {
 }
 ```
 
-`close_account_zeroed` verifies that `ID` owns the escrow, zeroes its data, transfers the remaining lamports to the maker, and closes the account. Calling `close_with_recipient` directly without clearing the buffer fails the `require_zeroed_before_close` lint.
+`close_account_zeroed` (and `close_with_recipient`) verifies that `ID` owns the escrow, zeroes its data in-place, transfers the remaining lamports to the maker, and closes the account. Use `close_account_typed::<EscrowState>(&ID, self.maker)` to additionally enforce at compile time that the schema is closable (not marked `non_closable`).
 
 ## Cancel: aborting an open offer
 

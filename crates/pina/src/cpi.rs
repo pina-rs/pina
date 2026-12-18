@@ -2900,7 +2900,8 @@ pub struct CloseAccount<'account, 'recipient, 'address> {
 }
 
 impl CloseAccount<'_, '_, '_> {
-	/// Transfers the account's lamports to the recipient and closes it.
+	/// Zeroes the account data, transfers its lamports to the recipient, and
+	/// closes it.
 	#[inline(always)]
 	pub fn invoke(&mut self) -> ProgramResult {
 		self.account
@@ -3038,6 +3039,17 @@ impl<'a> CpiHandle<'a> {
 			writable: true,
 			signer: true,
 		})
+	}
+
+	/// Construct a writable handle for an account whose writability has
+	/// already been verified (for example via [`crate::WritableAccount`]).
+	#[inline(always)]
+	pub(crate) const fn from_verified_writable(view: &'a AccountView, signer: bool) -> Self {
+		Self {
+			view,
+			writable: true,
+			signer,
+		}
 	}
 
 	/// Return the account address with the original borrow lifetime.

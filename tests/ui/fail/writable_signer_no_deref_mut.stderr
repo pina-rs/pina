@@ -1,0 +1,23 @@
+error[E0308]: mismatched types
+ --> tests/ui/fail/writable_signer_no_deref_mut.rs:4:12
+  |
+4 |     *signer = non_signer;
+  |     -------   ^^^^^^^^^^ expected `WritableSignerAccount<'_>`, found `WritableAccount<'_>`
+  |     |
+  |     expected due to the type of this binding
+
+error[E0061]: this method takes 1 argument but 0 arguments were supplied
+ --> tests/ui/fail/writable_signer_no_deref_mut.rs:8:10
+  |
+8 |     *handle.writable_view_mut() = replacement;
+  |             ^^^^^^^^^^^^^^^^^-- argument #1 of type `pina::handles::sealed_writable_target::WritableTargetToken` is missing
+  |
+note: method defined here
+ --> crates/pina/src/handles.rs
+  |
+  |         fn writable_view_mut(&mut self, token: WritableTargetToken) -> &mut AccountView;
+  |            ^^^^^^^^^^^^^^^^^
+help: provide the argument
+  |
+8 |     *handle.writable_view_mut(/* WritableTargetToken */) = replacement;
+  |                               +++++++++++++++++++++++++

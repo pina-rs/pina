@@ -164,13 +164,22 @@ function buildTokenLoaderProgram(
 	const generated = join(output, ".token-loader-cu-program");
 	rmSync(generated, { force: true, recursive: true });
 	mkdirSync(join(generated, "src"), { recursive: true });
+	const workspaceFixture = join(
+		workspace,
+		"tests",
+		"fixtures",
+		"token_loader_cu_program",
+	);
+	const fixtureDir = existsSync(join(workspaceFixture, "src", "lib.rs"))
+		? workspaceFixture
+		: TOKEN_LOADER_FIXTURE;
 	cpSync(
-		join(TOKEN_LOADER_FIXTURE, "src", "lib.rs"),
+		join(fixtureDir, "src", "lib.rs"),
 		join(generated, "src", "lib.rs"),
 	);
 
 	const manifest = readFileSync(
-		join(TOKEN_LOADER_FIXTURE, "Cargo.template.toml"),
+		join(fixtureDir, "Cargo.template.toml"),
 		"utf8",
 	).replace(
 		"__PINA_PATH__",

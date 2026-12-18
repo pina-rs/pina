@@ -2291,7 +2291,10 @@ impl<'a> ProcessAccountInfos<'a> for RegisterAssetAccounts<'a> {
 				.mint
 				.as_token_mint_for_program(token_program)?
 				.assert_no_extensions()?;
-			let vault_ta = self.vault_token_account.as_token_2022_account()?;
+			let vault_ta = self
+				.vault_token_account
+				.as_token_2022_account()?
+				.allow_any_extensions();
 			if vault_ta.base.mint() != self.mint.address()
 				|| vault_ta.base.owner() != self.asset_vault.address()
 			{
@@ -2351,6 +2354,7 @@ impl<'a> ProcessAccountInfos<'a> for DepositTokenAccounts<'a> {
 		let vault_before = self
 			.vault_token_account
 			.as_token_account_for_program(&token_program)?
+			.allow_any_extensions()
 			.amount();
 
 		token::instructions::TransferChecked::new(
@@ -2366,6 +2370,7 @@ impl<'a> ProcessAccountInfos<'a> for DepositTokenAccounts<'a> {
 		let vault_after = self
 			.vault_token_account
 			.as_token_account_for_program(&token_program)?
+			.allow_any_extensions()
 			.amount();
 		let received = vault_after
 			.checked_sub(vault_before)

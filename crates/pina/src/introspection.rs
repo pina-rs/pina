@@ -322,6 +322,160 @@ pub fn assert_top_level_instruction() -> ProgramResult {
 	Ok(())
 }
 
+/// Zero-copy view over the Solana Instructions sysvar that enforces top-level
+/// execution (`stack_height == 1`) by default.
+///
+/// Use [`Self::try_from_account`] (or [`Self::try_from_readonly`]) for every
+/// authorization check against companion instructions (Ed25519, Secp256r1, or
+/// post-quantum verifiers). Because the Instructions sysvar records only
+/// transaction-level instructions and not CPI depth, checking stack height on
+/// construction prevents nested or self-CPI callers from spoofing top-level
+/// instructions.
+///
+/// Only use [`Self::try_from_account_allowing_cpi`] for non-authorization
+/// telemetry when a handler intentionally runs under CPI.
+pub struct InstructionsView<'a> {
+	inner: Instructions<Ref<'a, [u8]>>,
+}
+
+impl<'a> InstructionsView<'a> {
+	/// Enforce top-level transaction execution (`assert_top_level_instruction`)
+	/// and open a zero-copy view over the Instructions sysvar account.
+	///
+	/// # Errors
+	///
+	/// - Returns `ProgramError::InvalidAccountData` if invoked inside a CPI.
+	/// - Returns `ProgramError::UnsupportedSysvar` if `account` is not the
+	///   Instructions sysvar.
+	/// - Returns `ProgramError::AccountBorrowFailed` if `account` is mutably
+	///   borrowed.
+	#[inline]
+	pub fn try_from_account(account: &'a AccountView) -> Result<Self, ProgramError> {
+		assert_top_level_instruction()?;
+		Self::try_from_account_allowing_cpi(account)
+	}
+
+	/// Enforce top-level transaction execution and open a view from a
+	/// [`crate::ReadonlyAccount`] capability handle.
+	#[inline]
+	pub fn try_from_readonly(account: &crate::ReadonlyAccount<'a>) -> Result<Self, ProgramError> {
+		Self::try_from_account(account.as_unchecked_account_view())
+	}
+
+	/// Explicit opt-in constructor that opens the Instructions sysvar without
+	/// requiring top-level transaction execution.
+	///
+	/// Never use this constructor to authorize state mutations against
+	/// companion instructions unless you separately enforce CPI depth.
+	#[inline]
+	pub fn try_from_account_allowing_cpi(account: &'a AccountView) -> Result<Self, ProgramError> {
+		let inner = Instructions::try_from(account)?;
+
+		Ok(Self { inner })
+	}
+
+	/// Explicit opt-in constructor accepting a [`crate::ReadonlyAccount`]
+	/// without requiring top-level execution.
+	#[inline]
+	pub fn try_from_readonly_allowing_cpi(
+		account: &crate::ReadonlyAccount<'a>,
+	) -> Result<Self, ProgramError> {
+		Self::try_from_account_allowing_cpi(account.as_unchecked_account_view())
+	}
+
+	/// Return the total number of top-level instructions in the transaction.
+	#[inline]
+	#[must_use]
+	pub fn num_instructions(&self) -> usize {
+		self.inner.num_instructions()
+	}
+
+	/// Return the index of the currently executing top-level instruction.
+	#[inline]
+	#[must_use]
+	pub fn current_index(&self) -> u16 {
+		self.inner.load_current_index()
+	}
+
+	/// Load the instruction at `index` zero-copy.
+	#[inline]
+	pub fn load_instruction_at(
+		&self,
+		index: usize,
+	) -> Result<IntrospectedInstruction<'_>, ProgramError> {
+		self.inner.load_instruction_at(index)
+	}
+
+	/// Load the currently executing top-level instruction zero-copy.
+	#[inline]
+	pub fn load_current_instruction(&self) -> Result<IntrospectedInstruction<'_>, ProgramError> {
+		self.inner
+			.load_instruction_at(usize::from(self.inner.load_current_index()))
+	}
+
+	/// Load the instruction immediately preceding the current instruction
+	/// zero-copy.
+	#[inline]
+	pub fn load_preceding_instruction(&self) -> Result<IntrospectedInstruction<'_>, ProgramError> {
+		let current_index = usize::from(self.inner.load_current_index());
+		let preceding_index = current_index
+			.checked_sub(1)
+			.ok_or(ProgramError::InvalidInstructionData)?;
+		self.inner.load_instruction_at(preceding_index)
+	}
+
+	/// Verify that the currently executing top-level instruction targets
+	/// `program_id`.
+	#[inline]
+	pub fn assert_current_program_id(&self, program_id: &Address) -> ProgramResult {
+		let current = self.load_current_instruction()?;
+		if current.get_program_id() != program_id {
+			return Err(ProgramError::InvalidAccountData);
+		}
+
+		Ok(())
+	}
+
+	/// Verify that the instruction immediately preceding the current
+	/// instruction targets `expected_program_id`.
+	#[inline]
+	pub fn assert_preceding_program_id(&self, expected_program_id: &Address) -> ProgramResult {
+		let preceding = self.load_preceding_instruction()?;
+		if preceding.get_program_id() != expected_program_id {
+			return Err(ProgramError::InvalidAccountData);
+		}
+
+		Ok(())
+	}
+
+	/// Return `true` when any earlier transaction instruction targets
+	/// `program_id`.
+	pub fn has_instruction_before(&self, program_id: &Address) -> Result<bool, ProgramError> {
+		let current_index = usize::from(self.inner.load_current_index());
+		for i in 0..current_index {
+			if self.inner.load_instruction_at(i)?.get_program_id() == program_id {
+				return Ok(true);
+			}
+		}
+
+		Ok(false)
+	}
+
+	/// Return `true` when any later transaction instruction targets
+	/// `program_id`.
+	pub fn has_instruction_after(&self, program_id: &Address) -> Result<bool, ProgramError> {
+		let current_index = usize::from(self.inner.load_current_index());
+		let total = self.inner.num_instructions();
+		for i in current_index.saturating_add(1)..total {
+			if self.inner.load_instruction_at(i)?.get_program_id() == program_id {
+				return Ok(true);
+			}
+		}
+
+		Ok(false)
+	}
+}
+
 /// Verifies that the instruction immediately preceding the current instruction
 /// in the transaction targets `expected_program_id`.
 ///
@@ -606,17 +760,161 @@ pub fn hash_instructions_sysvar_excluding_current_ix_data(
 
 #[cfg(all(test, not(any(target_os = "solana", target_arch = "bpf"))))]
 mod tests {
+	extern crate alloc;
+
+	use alloc::vec::Vec;
 	use core::sync::atomic::Ordering;
+
+	use pinocchio::account::NOT_BORROWED;
+	use pinocchio::account::RuntimeAccount;
 
 	use super::*;
 
+	#[repr(C)]
+	struct SysvarAccount<const N: usize> {
+		header: RuntimeAccount,
+		data: [u8; N],
+	}
+
+	impl<const N: usize> SysvarAccount<N> {
+		fn new(address: Address, bytes: &[u8]) -> Self {
+			assert!(bytes.len() <= N);
+			let mut data = [0u8; N];
+			data[..bytes.len()].copy_from_slice(bytes);
+			Self {
+				header: RuntimeAccount {
+					borrow_state: NOT_BORROWED,
+					is_signer: 0,
+					is_writable: 0,
+					executable: 0,
+					padding: [0; 4],
+					address,
+					owner: Address::new_from_array([9u8; 32]),
+					lamports: 1,
+					data_len: bytes.len() as u64,
+				},
+				data,
+			}
+		}
+
+		#[allow(unsafe_code)]
+		fn view(&mut self) -> AccountView {
+			// SAFETY: `SysvarAccount<N>` is `#[repr(C)]` with `data`
+			// immediately following `header` and `data_len <= N`.
+			unsafe { AccountView::new_unchecked(core::ptr::addr_of_mut!(self.header)) }
+		}
+	}
+
+	fn encode_instructions_sysvar(programs: &[Address], current_index: u16) -> Vec<u8> {
+		let count = programs.len() as u16;
+		let mut buf = Vec::new();
+		buf.extend_from_slice(&count.to_le_bytes());
+		let table_start = buf.len();
+		for _ in 0..count {
+			buf.extend_from_slice(&0u16.to_le_bytes());
+		}
+		for (i, program) in programs.iter().enumerate() {
+			let offset = buf.len() as u16;
+			buf[table_start + i * 2..table_start + i * 2 + 2]
+				.copy_from_slice(&offset.to_le_bytes());
+			buf.extend_from_slice(&0u16.to_le_bytes()); // 0 accounts
+			buf.extend_from_slice(program.as_ref());
+			buf.extend_from_slice(&1u16.to_le_bytes()); // 1 data byte
+			buf.push(i as u8);
+		}
+		buf.extend_from_slice(&current_index.to_le_bytes());
+		buf
+	}
+
 	#[test]
-	fn stack_height_guards_accept_top_level_and_reject_nested_cpi() {
+	fn stack_height_guards_and_instructions_view_enforce_top_level_by_default() {
+		let prog_a = Address::new_from_array([1u8; 32]);
+		let prog_b = Address::new_from_array([2u8; 32]);
+		let prog_c = Address::new_from_array([3u8; 32]);
+		let prog_other = Address::new_from_array([4u8; 32]);
+
+		let bytes_mid = encode_instructions_sysvar(&[prog_a, prog_b, prog_c], 1);
+		let mut sysvar_mid = SysvarAccount::<256>::new(INSTRUCTIONS_ID, &bytes_mid);
+		let view_mid = sysvar_mid.view();
+		let ro_mid = crate::ReadonlyAccount::new(&view_mid);
+
+		let bytes_first = encode_instructions_sysvar(&[prog_a, prog_b], 0);
+		let mut sysvar_first = SysvarAccount::<256>::new(INSTRUCTIONS_ID, &bytes_first);
+		let view_first = sysvar_first.view();
+
+		let mut wrong_addr = SysvarAccount::<256>::new(prog_other, &bytes_mid);
+		let wrong_view = wrong_addr.view();
+
+		// Top-level execution (stack_height == 1): accepted.
 		MOCK_STACK_HEIGHT.store(TRANSACTION_LEVEL_STACK_HEIGHT, Ordering::Relaxed);
 		assert_eq!(get_stack_height(), TRANSACTION_LEVEL_STACK_HEIGHT);
 		assert!(is_top_level_instruction());
 		assert_eq!(assert_top_level_instruction(), Ok(()));
 
+		assert_eq!(
+			InstructionsView::try_from_account(&wrong_view).err(),
+			Some(ProgramError::UnsupportedSysvar)
+		);
+
+		{
+			let iv = InstructionsView::try_from_account(&view_mid).unwrap();
+			assert_eq!(iv.num_instructions(), 3);
+			assert_eq!(iv.current_index(), 1);
+			assert_eq!(iv.load_instruction_at(0).unwrap().get_program_id(), &prog_a);
+			assert_eq!(iv.load_instruction_at(2).unwrap().get_program_id(), &prog_c);
+			assert!(iv.load_instruction_at(3).is_err());
+			assert_eq!(
+				iv.load_current_instruction().unwrap().get_program_id(),
+				&prog_b
+			);
+			assert_eq!(
+				iv.load_preceding_instruction().unwrap().get_program_id(),
+				&prog_a
+			);
+			assert_eq!(iv.assert_current_program_id(&prog_b), Ok(()));
+			assert_eq!(
+				iv.assert_current_program_id(&prog_a),
+				Err(ProgramError::InvalidAccountData)
+			);
+			assert_eq!(iv.assert_preceding_program_id(&prog_a), Ok(()));
+			assert_eq!(
+				iv.assert_preceding_program_id(&prog_c),
+				Err(ProgramError::InvalidAccountData)
+			);
+			assert_eq!(iv.has_instruction_before(&prog_a), Ok(true));
+			assert_eq!(iv.has_instruction_before(&prog_b), Ok(false));
+			assert_eq!(iv.has_instruction_before(&prog_c), Ok(false));
+			assert_eq!(iv.has_instruction_after(&prog_c), Ok(true));
+			assert_eq!(iv.has_instruction_after(&prog_b), Ok(false));
+			assert_eq!(iv.has_instruction_after(&prog_a), Ok(false));
+			assert_eq!(iv.has_instruction_after(&prog_other), Ok(false));
+		}
+
+		// ReadonlyAccount constructor at top-level.
+		{
+			let iv = InstructionsView::try_from_readonly(&ro_mid).unwrap();
+			assert_eq!(iv.num_instructions(), 3);
+			assert_eq!(iv.current_index(), 1);
+		}
+
+		// At index 0, preceding instruction must fail and has_instruction_before is false.
+		{
+			let iv = InstructionsView::try_from_account(&view_first).unwrap();
+			assert_eq!(iv.current_index(), 0);
+			assert_eq!(
+				iv.load_preceding_instruction().err(),
+				Some(ProgramError::InvalidInstructionData)
+			);
+			assert_eq!(
+				iv.assert_preceding_program_id(&prog_a),
+				Err(ProgramError::InvalidInstructionData)
+			);
+			assert_eq!(iv.has_instruction_before(&prog_a), Ok(false));
+			assert_eq!(iv.has_instruction_after(&prog_b), Ok(true));
+			assert_eq!(iv.has_instruction_after(&prog_a), Ok(false));
+		}
+
+		// Nested CPI (stack_height == 2): default constructors reject, allowing_cpi accepts.
 		MOCK_STACK_HEIGHT.store(TRANSACTION_LEVEL_STACK_HEIGHT + 1, Ordering::Relaxed);
 		assert_eq!(get_stack_height(), 2);
 		assert!(!is_top_level_instruction());
@@ -624,6 +922,22 @@ mod tests {
 			assert_top_level_instruction(),
 			Err(ProgramError::InvalidAccountData)
 		);
+		assert_eq!(
+			InstructionsView::try_from_account(&view_mid).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			InstructionsView::try_from_readonly(&ro_mid).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		{
+			let iv = InstructionsView::try_from_account_allowing_cpi(&view_mid).unwrap();
+			assert_eq!(iv.current_index(), 1);
+		}
+		{
+			let iv = InstructionsView::try_from_readonly_allowing_cpi(&ro_mid).unwrap();
+			assert_eq!(iv.num_instructions(), 3);
+		}
 
 		MOCK_STACK_HEIGHT.store(TRANSACTION_LEVEL_STACK_HEIGHT, Ordering::Relaxed);
 	}

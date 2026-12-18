@@ -1,0 +1,11 @@
+error[E0428]: the name `__PINA_ACCOUNT_DISCRIMINATOR_SLOT_SharedKind_Slot` is defined multiple times
+  --> tests/ui/fail/duplicate_account_discriminator.rs:13:1
+   |
+ 8 | #[account(discriminator = SharedKind::Slot)]
+   | -------------------------------------------- previous definition of the value `__PINA_ACCOUNT_DISCRIMINATOR_SLOT_SharedKind_Slot` here
+...
+13 | #[account(discriminator = SharedKind::Slot)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `__PINA_ACCOUNT_DISCRIMINATOR_SLOT_SharedKind_Slot` redefined here
+   |
+   = note: `__PINA_ACCOUNT_DISCRIMINATOR_SLOT_SharedKind_Slot` must be defined only once in the value namespace of this module
+   = note: this error originates in the attribute macro `account` (in Nightly builds, run with -Z macro-backtrace for more info)

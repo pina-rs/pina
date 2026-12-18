@@ -202,6 +202,7 @@ pub struct UniqueMutWithImmutableRemainingAccounts<'a> {
 pub struct UniqueMutWithPassthroughRemainingAccounts<'a> {
 	#[pina(unique)]
 	pub target: &'a mut AccountView,
+	/// Duplicate writable accounts are permitted here to test passthrough remaining aliasing.
 	#[pina(remaining, distinct = false)]
 	pub rest: &'a mut [AccountView],
 }

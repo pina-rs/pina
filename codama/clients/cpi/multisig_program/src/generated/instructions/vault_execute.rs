@@ -37,12 +37,6 @@ pub struct VaultExecute<'account> {
 	/// Required privileges: read-only.
 	pub clock: &'account AccountView,
 
-	/// CPI account `messageAccounts`.
-	/// The message's account keys, in message order. Accounts the message
-	/// marks writable must also be writable in this instruction.
-	/// Required privileges: read-only.
-	pub message_accounts: &'account AccountView,
-
 	/// Instruction arguments encoded and sent as CPI data for `vault_execute`.
 	pub ix: VaultExecuteIx,
 }
@@ -79,12 +73,11 @@ impl<'account> VaultExecute<'account> {
 		program: &ProgramAccount<'_>,
 		signers: &[Signer<'_, '_>],
 	) -> ProgramResult {
-		let accounts: [CpiHandle<'_>; 5] = [
+		let accounts: [CpiHandle<'_>; 4] = [
 			CpiHandle::readonly(self.multisig),
 			CpiHandle::writable(self.proposal)?,
 			CpiHandle::readonly_signer(self.member),
 			CpiHandle::readonly(self.clock),
-			CpiHandle::readonly(self.message_accounts),
 		];
 		let data = self.ix.to_bytes()?;
 		let context = CpiContext::new(*program, accounts);
