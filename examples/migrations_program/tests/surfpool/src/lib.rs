@@ -476,16 +476,15 @@ fn reserved_migrate_instruction_shares_one_lamport_budget_across_slots() {
 				.expect("install historical state");
 		}
 
-		// Each v0 state is rent-exempt at 42 bytes and grows two bytes in its
-		// first step (10,160 lamports at the mainnet rent Surfpool applies),
-		// so two accounts need 20,320 lamports — above the 18,000-lamport cap,
-		// which the cap must exceed for `ManualState`'s three-byte ladder
-		// (15,240 lamports). The
-		// cumulative budget crosses the cap on the second account's second
-		// step, after its first effect has landed, so the executor aborts the
-		// instruction with the post-effect panic instead of a typed error —
-		// the exact fail-closed shape the sweep's N1 finding documents. The
-		// failure is still atomic.
+		// Each v0 state is rent-exempt at 42 bytes and collapses `v0 -> v1 -> v2`
+		// into a single two-byte growth (10,160 lamports at the mainnet rent
+		// Surfpool applies), so two accounts need 20,320 lamports — above the
+		// 18,000-lamport cap (which exceeds `ManualState`'s three-byte ladder at
+		// 15,240 lamports). Because the second account's collapsed `v0 -> v2`
+		// transition exceeds the remaining budget in preflight before any effect
+		// lands on `state_b`, the executor fails closed with the typed
+		// `MigrationLamportBudgetExceeded` error and the transaction rolls back
+		// atomically.
 		let rejection = program.send(
 			&[MIGRATE_DISCRIMINATOR],
 			vec![
@@ -502,9 +501,11 @@ fn reserved_migrate_instruction_shares_one_lamport_budget_across_slots() {
 			error.transaction_error(),
 			Some(pina_test::TransactionError::InstructionError(
 				0,
-				pina_test::InstructionError::ProgramFailedToComplete
+				pina_test::InstructionError::Custom(
+					pina::PinaProgramError::MigrationLamportBudgetExceeded as u32
+				)
 			)),
-			"expected the post-effect budget abort, got: {}",
+			"expected MigrationLamportBudgetExceeded, got: {}",
 			error.message()
 		);
 		for state in [&state_a, &state_b] {
