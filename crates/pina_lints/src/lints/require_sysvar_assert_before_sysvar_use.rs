@@ -1,19 +1,36 @@
 extern crate rustc_hir;
+extern crate rustc_middle;
 extern crate rustc_span;
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 
 use rustc_hir::Expr;
 use rustc_hir::ExprKind;
-use rustc_hir::HirId;
 use rustc_hir::Node;
 use rustc_hir::def::DefKind;
 use rustc_hir::def::Res;
+use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::FnKind;
 use rustc_lint::LateContext;
 use rustc_lint::LateLintPass;
+use rustc_middle::mir;
+use rustc_middle::mir::BasicBlock;
+use rustc_middle::mir::Local;
+use rustc_middle::mir::Operand;
+use rustc_middle::mir::Statement;
+use rustc_middle::mir::Terminator;
+use rustc_middle::mir::TerminatorKind;
+use rustc_middle::ty::TyCtxt;
+use rustc_middle::ty::TypingEnv;
+use rustc_span::Span;
+use rustc_span::Symbol;
 
 use crate::diagnostics;
+use crate::lints::mir_analysis;
+use crate::lints::mir_analysis::ForwardTransfer;
+use crate::lints::mir_analysis::MirPlace;
+use crate::lints::mir_analysis::ProofState;
 use crate::shared;
 
 crate::declare_late_lint! {
@@ -34,18 +51,11 @@ crate::declare_late_lint! {
 	/// do not require a separate assertion. Known unchecked typed constructors
 	/// are rejected where they are called. Deliberate raw parsing needs a local,
 	/// reviewed lint allowance after `assert_sysvar()`.
-	///
-	/// ### Example
-	///
-	/// ```ignore
-	/// // See lints/readme.md for the preferred pattern.
-	/// ```
 	pub REQUIRE_SYSVAR_ASSERT_BEFORE_SYSVAR_USE,
 	Deny,
 	"raw sysvar access should be preceded by `assert_sysvar()` on the same account"
 }
 
-const TARGET_NEEDLES: &[&str] = &["process", "process_instruction", "instruction", "sysvar"];
 const KNOWN_SYSVAR_NAMES: &[&str] = &[
 	"clock",
 	"epoch_rewards",
@@ -60,6 +70,7 @@ const KNOWN_SYSVAR_NAMES: &[&str] = &[
 	"slot_history",
 	"stake_history",
 ];
+
 const TRUSTED_SYSVAR_TYPES: &[&str] = &[
 	"pinocchio::sysvars::clock::Clock",
 	"pinocchio::sysvars::instructions::Instructions",
@@ -95,56 +106,55 @@ fn is_sysvar_receiver(name: &str) -> bool {
 		|| terminal.ends_with("_instructions")
 }
 
-fn expression_definition(
-	cx: &LateContext<'_>,
-	expression: &Expr<'_>,
-) -> Option<rustc_hir::def_id::DefId> {
-	match &expression.kind {
-		ExprKind::Path(path) => {
-			let Res::Def(_, definition) = cx.qpath_res(path, expression.hir_id) else {
-				return None;
-			};
-			Some(definition)
-		}
-		ExprKind::Unary(_, inner)
-		| ExprKind::Use(inner, _)
-		| ExprKind::Type(inner, _)
-		| ExprKind::DropTemps(inner)
-		| ExprKind::AddrOf(_, _, inner) => expression_definition(cx, inner),
-		_ => None,
-	}
-}
-
-fn is_trusted_sysvar_definition(
-	cx: &LateContext<'_>,
-	definition: rustc_hir::def_id::DefId,
-) -> bool {
-	if cx.tcx.crate_name(definition.krate).as_str() != "pinocchio" {
+fn is_trusted_sysvar_definition(tcx: TyCtxt<'_>, definition: DefId) -> bool {
+	if tcx.crate_name(definition.krate).as_str() != "pinocchio" {
 		return false;
 	}
-	let path = shared::cached_def_path_str(cx, definition);
+	let path = shared::cached_def_path_str(tcx, definition);
 	TRUSTED_SYSVAR_TYPES
 		.iter()
 		.any(|trusted| path.starts_with(trusted))
 }
 
-fn canonical_sysvar_name(cx: &LateContext<'_>, expression: &Expr<'_>) -> Option<&'static str> {
-	let definition = expression_definition(cx, expression)?;
-	if cx.tcx.crate_name(definition.krate).as_str() != "pina_sdk_ids" {
+fn is_ignored_crate(tcx: TyCtxt<'_>, definition: DefId) -> bool {
+	matches!(
+		tcx.crate_name(definition.krate).as_str(),
+		"alloc" | "core" | "std"
+	)
+}
+
+fn canonical_sysvar_name_from_def(tcx: TyCtxt<'_>, definition: DefId) -> Option<&'static str> {
+	if tcx.crate_name(definition.krate).as_str() != "pina_sdk_ids" {
 		return None;
 	}
-
-	let path = shared::cached_def_path_str(cx, definition);
+	let path = shared::cached_def_path_str(tcx, definition);
 	let path = path.strip_prefix("pina_sdk_ids::sysvar::")?;
 	let (name, item) = path.rsplit_once("::")?;
 	if item != "ID" {
 		return None;
 	}
-
 	KNOWN_SYSVAR_NAMES
 		.iter()
 		.copied()
 		.find(|known| *known == name)
+}
+
+fn canonical_sysvar_name_from_operand<'tcx>(
+	tcx: TyCtxt<'tcx>,
+	state: &ProofState,
+	operand: &Operand<'tcx>,
+) -> Option<&'static str> {
+	let static_def = match operand {
+		Operand::Constant(constant) => mir_analysis::mir_const_static_def(tcx, &constant.const_)?,
+		Operand::Copy(place) | Operand::Move(place) => {
+			if !place.projection.is_empty() {
+				return None;
+			}
+			*state.direct_statics.get(&place.local)?
+		}
+		Operand::RuntimeChecks(_) => return None,
+	};
+	canonical_sysvar_name_from_def(tcx, static_def)
 }
 
 #[derive(Clone, Copy)]
@@ -166,8 +176,7 @@ fn unchecked_typed_constructor(
 	if cx.tcx.crate_name(definition.krate).as_str() != "pinocchio" {
 		return None;
 	}
-
-	let definition_path = shared::cached_def_path_str(cx, definition);
+	let definition_path = shared::cached_def_path_str(cx.tcx, definition);
 	let method = match cx.tcx.item_name(definition).as_str() {
 		"from_bytes" => "from_bytes",
 		"from_bytes_unchecked" => "from_bytes_unchecked",
@@ -186,11 +195,10 @@ fn unchecked_typed_constructor(
 		"SlotHashes" => matches!(method, "new" | "new_unchecked"),
 		_ => false,
 	};
-
 	is_unchecked.then_some(UncheckedTypedConstructor { method, type_name })
 }
 
-fn emit_unchecked_typed_constructor(cx: &LateContext<'_>, span: rustc_span::Span) {
+fn emit_unchecked_typed_constructor(cx: &LateContext<'_>, span: Span) {
 	diagnostics::emit(cx, REQUIRE_SYSVAR_ASSERT_BEFORE_SYSVAR_USE, |diag| {
 		diag.span(span);
 		diag.primary_message(
@@ -205,7 +213,7 @@ fn emit_unchecked_typed_constructor(cx: &LateContext<'_>, span: rustc_span::Span
 
 fn emit_unchecked_typed_constructor_value(
 	cx: &LateContext<'_>,
-	span: rustc_span::Span,
+	span: Span,
 	constructor: UncheckedTypedConstructor,
 ) {
 	diagnostics::emit(cx, REQUIRE_SYSVAR_ASSERT_BEFORE_SYSVAR_USE, |diag| {
@@ -221,7 +229,7 @@ fn emit_unchecked_typed_constructor_value(
 	});
 }
 
-fn emit_unchecked_sysvar(cx: &LateContext<'_>, span: rustc_span::Span) {
+fn emit_unchecked_sysvar(cx: &LateContext<'_>, span: Span) {
 	diagnostics::emit(cx, REQUIRE_SYSVAR_ASSERT_BEFORE_SYSVAR_USE, |diag| {
 		diag.span(span);
 		diag.primary_message(
@@ -234,396 +242,86 @@ fn emit_unchecked_sysvar(cx: &LateContext<'_>, span: rustc_span::Span) {
 	});
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-enum Place {
-	Local(HirId),
-	Field(Box<Self>, rustc_span::Symbol),
+fn receiver_name<'tcx>(
+	tcx: TyCtxt<'tcx>,
+	body: &mir::Body<'tcx>,
+	user_places: &HashMap<MirPlace, Symbol>,
+	proof: &ProofState,
+	place: &MirPlace,
+) -> Option<String> {
+	mir_analysis::place_display_name(tcx, body, user_places, place).or_else(|| {
+		let resolved = proof.resolve_place(place);
+		mir_analysis::place_display_name(tcx, body, user_places, &resolved)
+	})
 }
 
-impl Place {
-	fn is_same_or_descendant_of(&self, other: &Self) -> bool {
-		self == other
-			|| match self {
-				Self::Field(base, _) => base.is_same_or_descendant_of(other),
-				Self::Local(_) => false,
-			}
-	}
+struct SysvarTransfer<'tcx> {
+	tcx: TyCtxt<'tcx>,
+	body: &'tcx mir::Body<'tcx>,
+	typing_env: TypingEnv<'tcx>,
+	named_locals: HashSet<Local>,
+	user_places: HashMap<MirPlace, Symbol>,
 }
 
-#[derive(Clone, Debug, Default)]
-struct ValidationState {
-	places: HashSet<Place>,
-}
+impl<'tcx> ForwardTransfer<'tcx> for SysvarTransfer<'tcx> {
+	type State = ProofState;
 
-impl ValidationState {
-	fn contains(&self, place: &Place) -> bool {
-		self.places.contains(place)
+	fn join(&self, into: &mut Self::State, incoming: &Self::State) {
+		into.intersect_with(incoming);
 	}
 
-	fn insert(&mut self, place: Place) {
-		self.places.insert(place);
-	}
-}
-
-fn intersect_states(states: &[ValidationState]) -> ValidationState {
-	let Some(first) = states.first() else {
-		return ValidationState::default();
-	};
-	let mut intersection = first.clone();
-	intersection
-		.places
-		.retain(|place| states[1..].iter().all(|state| state.contains(place)));
-	intersection
-}
-
-struct Analyzer<'cx, 'tcx> {
-	cx: &'cx LateContext<'tcx>,
-}
-
-impl<'tcx> Analyzer<'_, 'tcx> {
-	fn place_identity(&self, expression: &Expr<'_>) -> Option<Place> {
-		match &expression.kind {
-			ExprKind::Field(base, identifier) => {
-				Some(Place::Field(
-					Box::new(self.place_identity(base)?),
-					identifier.name,
-				))
-			}
-			ExprKind::Path(rustc_hir::QPath::Resolved(_, path)) => {
-				let Res::Local(binding) = path.res else {
-					return None;
-				};
-				Some(Place::Local(binding))
-			}
-			ExprKind::MethodCall(_, receiver, ..)
-				if shared::is_pina_method(self.cx, expression, &["assert_sysvar"])
-					|| shared::is_result_method(
-						self.cx,
-						expression,
-						&["expect", "inspect_err", "map_err", "unwrap"],
-					) =>
-			{
-				self.place_identity(receiver)
-			}
-			ExprKind::Match(scrutinee, _, rustc_hir::MatchSource::TryDesugar(_)) => {
-				self.place_identity(scrutinee)
-			}
-			ExprKind::Call(..) => {
-				self.place_identity(shared::try_branch_argument(self.cx, expression)?)
-			}
-			ExprKind::Unary(_, inner)
-			| ExprKind::Use(inner, _)
-			| ExprKind::Type(inner, _)
-			| ExprKind::DropTemps(inner)
-			| ExprKind::AddrOf(_, _, inner) => self.place_identity(inner),
-			_ => None,
-		}
+	fn transfer_statement(&self, statement: &Statement<'tcx>, state: &mut Self::State) {
+		state.transfer_statement(self.tcx, self.typing_env, &self.named_locals, statement);
 	}
 
-	fn expression_can_continue(&self, expression: &Expr<'_>) -> bool {
-		!self.cx.typeck_results().expr_ty(expression).is_never()
-	}
-
-	fn method_mutably_borrows_receiver(&self, expression: &Expr<'_>) -> bool {
-		let Some(definition) = self
-			.cx
-			.typeck_results()
-			.type_dependent_def_id(expression.hir_id)
-		else {
-			return false;
-		};
-
-		self.cx
-			.tcx
-			.fn_sig(definition)
-			.instantiate_identity()
-			.skip_binder()
-			.inputs()
-			.first()
-			.and_then(|receiver| receiver.ref_mutability())
-			== Some(rustc_hir::Mutability::Mut)
-	}
-
-	fn invalidate(&self, state: &mut ValidationState, assigned: &Place) {
-		state
-			.places
-			.retain(|place| !place.is_same_or_descendant_of(assigned));
-	}
-
-	fn checked_sysvar_guard(
+	fn transfer_terminator(
 		&self,
-		expression: &Expr<'_>,
-		receiver: &Expr<'_>,
-		arguments: &[Expr<'_>],
-	) -> Option<Place> {
-		if !shared::is_pina_method(self.cx, expression, &["assert_sysvar"])
-			|| !shared::result_success_is_required(self.cx, expression)
+		_bb: BasicBlock,
+		terminator: &Terminator<'tcx>,
+		state: &Self::State,
+	) -> Vec<(BasicBlock, Self::State)> {
+		if let TerminatorKind::Call {
+			func,
+			args,
+			destination,
+			target: Some(target),
+			..
+		} = &terminator.kind
+			&& let Some(callee) = mir_analysis::call_callee(self.tcx, self.body, func)
+			&& mir_analysis::is_pina_method(self.tcx, callee, &["assert_sysvar"])
 		{
-			return None;
+			let mut next = state.clone();
+			if let Some(dest) = MirPlace::from_mir(*destination) {
+				next.invalidate(&dest);
+
+				if let Some(raw_receiver) = args
+					.first()
+					.and_then(|arg| mir_analysis::operand_place(&arg.node))
+					&& let Some(name) =
+						receiver_name(self.tcx, self.body, &self.user_places, state, &raw_receiver)
+					&& let Some(asserted) = args.get(1).and_then(|arg| {
+						canonical_sysvar_name_from_operand(self.tcx, state, &arg.node)
+					}) {
+					let receiver = state.resolve_place(&raw_receiver);
+					let matches_receiver = receiver_sysvar_name(&name).map_or_else(
+						|| is_sysvar_receiver(&name),
+						|expected| expected == asserted,
+					);
+					if matches_receiver {
+						next.pending_proofs.insert(dest, receiver);
+					}
+				}
+			}
+			return vec![(*target, next)];
 		}
 
-		// Security: matching source spelling would let a local method or ID
-		// constant forge a sysvar proof.
-		let receiver_name = shared::receiver_name(receiver)?;
-		let asserted = canonical_sysvar_name(self.cx, arguments.first()?)?;
-		let matches_receiver = receiver_sysvar_name(&receiver_name).map_or_else(
-			|| is_sysvar_receiver(&receiver_name),
-			|expected| expected == asserted,
-		);
-		matches_receiver
-			.then(|| self.place_identity(receiver))
-			.flatten()
+		state.transfer_terminator(self.tcx, self.body, terminator)
 	}
+}
 
-	fn method_is_trusted(&self, expression: &Expr<'_>) -> bool {
-		self.cx
-			.typeck_results()
-			.type_dependent_def_id(expression.hir_id)
-			.is_some_and(|definition| is_trusted_sysvar_definition(self.cx, definition))
-	}
-
-	fn definition_is_ignored(&self, definition: rustc_hir::def_id::DefId) -> bool {
-		matches!(
-			self.cx.tcx.crate_name(definition.krate).as_str(),
-			"alloc" | "core" | "std"
-		)
-	}
-
-	fn visit_block(&self, block: &'tcx rustc_hir::Block<'tcx>, state: &mut ValidationState) {
-		for statement in block.stmts {
-			match &statement.kind {
-				rustc_hir::StmtKind::Let(local) => {
-					if let Some(initializer) = local.init {
-						self.visit_expr(initializer, state);
-						if let rustc_hir::PatKind::Binding(_, binding, _, None) = local.pat.kind
-							&& self
-								.place_identity(initializer)
-								.is_some_and(|source| state.contains(&source))
-						{
-							state.insert(Place::Local(binding));
-						}
-					}
-					if let Some(else_block) = local.els {
-						let mut else_state = state.clone();
-						self.visit_block(else_block, &mut else_state);
-					}
-				}
-				rustc_hir::StmtKind::Expr(expression) | rustc_hir::StmtKind::Semi(expression) => {
-					self.visit_expr(expression, state)
-				}
-				_ => {}
-			}
-		}
-
-		if let Some(expression) = block.expr {
-			self.visit_expr(expression, state);
-		}
-	}
-
-	fn visit_expr(&self, expression: &'tcx Expr<'tcx>, state: &mut ValidationState) {
-		match &expression.kind {
-			ExprKind::MethodCall(segment, receiver, arguments, _) => {
-				self.visit_expr(receiver, state);
-				for argument in *arguments {
-					self.visit_expr(argument, state);
-				}
-				let mutably_borrows_receiver = self.method_mutably_borrows_receiver(expression);
-
-				let method = segment.ident.name.as_str();
-				if method == "assert_sysvar" {
-					if let Some(place) = self.checked_sysvar_guard(expression, receiver, arguments)
-					{
-						state.insert(place);
-					}
-					return;
-				}
-				if self.method_is_trusted(expression) {
-					if mutably_borrows_receiver && let Some(place) = self.place_identity(receiver) {
-						self.invalidate(state, &place);
-					}
-					return;
-				}
-				if self
-					.cx
-					.typeck_results()
-					.type_dependent_def_id(expression.hir_id)
-					.is_some_and(|definition| self.definition_is_ignored(definition))
-				{
-					if mutably_borrows_receiver && let Some(place) = self.place_identity(receiver) {
-						self.invalidate(state, &place);
-					}
-					return;
-				}
-
-				let Some(receiver_name) = shared::receiver_name(receiver) else {
-					return;
-				};
-				if is_sysvar_receiver(&receiver_name)
-					&& !self
-						.place_identity(receiver)
-						.is_some_and(|place| state.contains(&place))
-				{
-					emit_unchecked_sysvar(self.cx, expression.span);
-				}
-				if mutably_borrows_receiver && let Some(place) = self.place_identity(receiver) {
-					self.invalidate(state, &place);
-				}
-			}
-			ExprKind::Call(callee, arguments) => {
-				self.visit_expr(callee, state);
-				for argument in *arguments {
-					self.visit_expr(argument, state);
-				}
-
-				let Some(definition) = expression_definition(self.cx, callee) else {
-					return;
-				};
-				if is_trusted_sysvar_definition(self.cx, definition)
-					|| self.definition_is_ignored(definition)
-				{
-					return;
-				}
-				let method_name = self.cx.tcx.item_name(definition);
-				let method = method_name.as_str();
-				let looks_like_raw_access =
-					matches!(method, "load_current_index" | "load_instruction_at")
-						|| KNOWN_SYSVAR_NAMES.contains(&method)
-						|| method.ends_with("_sysvar")
-						|| method.ends_with("_instructions");
-				if looks_like_raw_access
-					&& !arguments
-						.first()
-						.and_then(|argument| self.place_identity(argument))
-						.is_some_and(|place| state.contains(&place))
-				{
-					emit_unchecked_sysvar(self.cx, expression.span);
-				}
-			}
-			ExprKind::Block(block, _) => self.visit_block(block, state),
-			ExprKind::Match(scrutinee, arms, _) => {
-				self.visit_expr(scrutinee, state);
-				let base = state.clone();
-				let mut branches = Vec::with_capacity(arms.len());
-				for arm in *arms {
-					let mut branch = base.clone();
-					if let Some(guard) = arm.guard {
-						self.visit_expr(guard, &mut branch);
-					}
-					self.visit_expr(arm.body, &mut branch);
-					if self.expression_can_continue(arm.body) {
-						branches.push(branch);
-					}
-				}
-				*state = if branches.is_empty() {
-					base
-				} else {
-					intersect_states(&branches)
-				};
-			}
-			ExprKind::If(condition, then, else_expression) => {
-				self.visit_expr(condition, state);
-				let base = state.clone();
-				let mut branches = Vec::with_capacity(2);
-				let mut then_state = base.clone();
-				self.visit_expr(then, &mut then_state);
-				if self.expression_can_continue(then) {
-					branches.push(then_state);
-				}
-
-				if let Some(else_expression) = else_expression {
-					let mut else_state = base;
-					self.visit_expr(else_expression, &mut else_state);
-					if self.expression_can_continue(else_expression) {
-						branches.push(else_state);
-					}
-				} else {
-					branches.push(base);
-				}
-
-				if !branches.is_empty() {
-					*state = intersect_states(&branches);
-				}
-			}
-			ExprKind::Loop(block, ..) => {
-				let entry = state.clone();
-				let mut body_state = entry.clone();
-				self.visit_block(block, &mut body_state);
-				*state = intersect_states(&[entry, body_state]);
-			}
-			ExprKind::Closure(closure) => {
-				// A closure can run after this point and replace a captured binding.
-				// Keep only proofs that survive both the no-call and called paths;
-				// proofs established inside the closure cannot escape either.
-				let entry = state.clone();
-				let mut body_state = entry.clone();
-				let body = self.cx.tcx.hir_body(closure.body);
-				self.visit_expr(body.value, &mut body_state);
-				*state = intersect_states(&[entry, body_state]);
-			}
-			ExprKind::Binary(operation, left, right) => {
-				self.visit_expr(left, state);
-				if matches!(
-					operation.node,
-					rustc_hir::BinOpKind::And | rustc_hir::BinOpKind::Or
-				) {
-					let base = state.clone();
-					let mut conditional = state.clone();
-					self.visit_expr(right, &mut conditional);
-					*state = intersect_states(&[base, conditional]);
-				} else {
-					self.visit_expr(right, state);
-				}
-			}
-			ExprKind::Assign(left, right, _) | ExprKind::AssignOp(_, left, right) => {
-				self.visit_expr(left, state);
-				self.visit_expr(right, state);
-				if let Some(place) = self.place_identity(left) {
-					self.invalidate(state, &place);
-				}
-			}
-			ExprKind::AddrOf(_, rustc_hir::Mutability::Mut, inner) => {
-				self.visit_expr(inner, state);
-				if let Some(place) = self.place_identity(inner) {
-					self.invalidate(state, &place);
-				}
-			}
-			ExprKind::Unary(_, inner)
-			| ExprKind::Use(inner, _)
-			| ExprKind::Cast(inner, _)
-			| ExprKind::Type(inner, _)
-			| ExprKind::DropTemps(inner)
-			| ExprKind::AddrOf(_, _, inner)
-			| ExprKind::Field(inner, _)
-			| ExprKind::Repeat(inner, _)
-			| ExprKind::Yield(inner, _)
-			| ExprKind::Become(inner)
-			| ExprKind::UnsafeBinderCast(_, inner, _) => self.visit_expr(inner, state),
-			ExprKind::Index(base, index, _) => {
-				self.visit_expr(base, state);
-				self.visit_expr(index, state);
-			}
-			ExprKind::Let(let_expression) => self.visit_expr(let_expression.init, state),
-			ExprKind::Tup(expressions) | ExprKind::Array(expressions) => {
-				for expression in *expressions {
-					self.visit_expr(expression, state);
-				}
-			}
-			ExprKind::Struct(_, fields, tail) => {
-				for field in *fields {
-					self.visit_expr(field.expr, state);
-				}
-				if let rustc_hir::StructTailExpr::Base(base) = tail {
-					self.visit_expr(base, state);
-				}
-			}
-			ExprKind::Break(_, value) | ExprKind::Ret(value) => {
-				if let Some(value) = value {
-					self.visit_expr(value, state);
-				}
-			}
-			_ => {}
-		}
-	}
+fn is_method_call(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+	tcx.opt_associated_item(def_id)
+		.is_some_and(|item| item.is_method())
 }
 
 impl<'tcx> LateLintPass<'tcx> for RequireSysvarAssertBeforeSysvarUse {
@@ -649,19 +347,87 @@ impl<'tcx> LateLintPass<'tcx> for RequireSysvarAssertBeforeSysvarUse {
 		cx: &LateContext<'tcx>,
 		_: FnKind<'tcx>,
 		_: &'tcx rustc_hir::FnDecl<'tcx>,
-		body: &'tcx rustc_hir::Body<'tcx>,
-		_: rustc_span::Span,
+		_: &'tcx rustc_hir::Body<'tcx>,
+		_: Span,
 		def_id: rustc_hir::def_id::LocalDefId,
 	) {
-		let def_path = shared::cached_def_path_str(cx, def_id.to_def_id());
-		if shared::should_skip_def_path(&def_path) {
+		if mir_analysis::should_skip_fn(cx, def_id) {
 			return;
 		}
-
-		if !shared::def_path_matches(&def_path, TARGET_NEEDLES) {
+		let Some(body) = mir_analysis::mir_body(cx.tcx, def_id) else {
 			return;
-		}
+		};
+		let user_places = mir_analysis::place_names(body);
+		let named_locals = user_places.keys().map(|place| place.local).collect();
+		let transfer = SysvarTransfer {
+			tcx: cx.tcx,
+			body,
+			typing_env: TypingEnv::post_analysis(cx.tcx, def_id.to_def_id()),
+			named_locals,
+			user_places: user_places.clone(),
+		};
+		let entry_states = mir_analysis::solve_forward(body, &transfer);
+		let mut emitted = HashSet::new();
 
-		Analyzer { cx }.visit_expr(body.value, &mut ValidationState::default());
+		for (bb, data) in body.basic_blocks.iter_enumerated() {
+			let Some(mut state) = entry_states[bb.as_usize()].clone() else {
+				continue;
+			};
+			for stmt in &data.statements {
+				transfer.transfer_statement(stmt, &mut state);
+			}
+			let term = data.terminator();
+			let TerminatorKind::Call { func, args, .. } = &term.kind else {
+				continue;
+			};
+			let Some(callee) = mir_analysis::call_callee(cx.tcx, body, func) else {
+				continue;
+			};
+			if is_trusted_sysvar_definition(cx.tcx, callee) || is_ignored_crate(cx.tcx, callee) {
+				continue;
+			}
+			let method_name = cx.tcx.item_name(callee);
+			let method = method_name.as_str();
+			if method == "assert_sysvar" {
+				continue;
+			}
+
+			if is_method_call(cx.tcx, callee) {
+				let Some(raw_receiver) = args
+					.first()
+					.and_then(|arg| mir_analysis::operand_place(&arg.node))
+				else {
+					continue;
+				};
+				let receiver = state.resolve_place(&raw_receiver);
+				let Some(name) = receiver_name(cx.tcx, body, &user_places, &state, &raw_receiver)
+				else {
+					continue;
+				};
+				if is_sysvar_receiver(&name) && !state.verified.contains(&receiver) {
+					let span = mir_analysis::call_span(term.source_info.span);
+					if emitted.insert(span) {
+						emit_unchecked_sysvar(cx, span);
+					}
+				}
+			} else {
+				let looks_like_raw_access =
+					matches!(method, "load_current_index" | "load_instruction_at")
+						|| KNOWN_SYSVAR_NAMES.contains(&method)
+						|| method.ends_with("_sysvar")
+						|| method.ends_with("_instructions");
+				if looks_like_raw_access
+					&& !args
+						.first()
+						.and_then(|arg| state.resolve_operand(&arg.node))
+						.is_some_and(|place| state.verified.contains(&place))
+				{
+					let span = mir_analysis::call_span(term.source_info.span);
+					if emitted.insert(span) {
+						emit_unchecked_sysvar(cx, span);
+					}
+				}
+			}
+		}
 	}
 }

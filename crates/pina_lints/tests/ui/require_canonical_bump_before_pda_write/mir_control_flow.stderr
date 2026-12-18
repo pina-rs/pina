@@ -1,0 +1,66 @@
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:19:2
+   |
+LL |     account.assert_seeds_with_bump(seeds, program)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+   = note: `#[deny(require_canonical_bump_before_pda_write)]` on by default
+
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:30:2
+   |
+LL |     account.assert_seeds_with_bump(seeds, program)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:44:2
+   |
+LL |     account.assert_seeds_with_bump(seeds, program)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:68:2
+   |
+LL |     account.assert_seeds_with_bump(seeds, program)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:97:2
+   |
+LL |     account.assert_seeds_with_bump(seeds, program)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:106:3
+   |
+LL |         account.assert_seeds_with_bump(seeds, program)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:146:2
+   |
+LL |     account.assert_seeds_with_bump(seeds, program)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+
+error: explicit PDA bump used without first proving the canonical address
+  --> $DIR/mir_control_flow.rs:161:2
+   |
+LL |     account.assert_seeds_with_bump(seeds, program)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: call `account.assert_canonical_bump(seeds, program_id)?` before using an explicit bump in validation-only code, use `assert_seeds()`, or let `CreateProgramAccountWithBump` validate the canonical bump; `CreateProgramAccountWithUncheckedBump` and `AllocateAccountWithNonCanonicalBump` skip that check on purpose
+
+error: aborting due to 8 previous errors

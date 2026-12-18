@@ -62,7 +62,7 @@ scaffold = true
 output = "onchain/cpi"
 
 [lints]
-require_canonical_instruction_dispatch_for_idl = "deny"
+deny_unused_account_borrow_guards = "deny"
 
 [locks]
 allow = ["program_config"]

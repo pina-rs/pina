@@ -47,14 +47,7 @@ crate::declare_late_lint! {
 /// like one. Type aliases retain the underlying ADT definition, so Pina's
 /// `LoadedAccount` aliases continue to work without special cases.
 fn is_account_borrow_guard(cx: &LateContext<'_>, pattern: &Pat<'_>) -> bool {
-	let ty = cx.typeck_results().pat_ty(pattern).peel_refs();
-	let Some(definition) = ty.ty_adt_def() else {
-		return false;
-	};
-	let definition = definition.did();
-
-	cx.tcx.crate_name(definition.krate).as_str() == "solana_account_view"
-		&& matches!(cx.tcx.item_name(definition).as_str(), "Ref" | "RefMut")
+	shared::is_account_borrow_guard_ty(cx.tcx, cx.typeck_results().pat_ty(pattern), false)
 }
 
 fn is_drop_callee(cx: &LateContext<'_>, callee: &Expr<'_>) -> bool {
@@ -66,12 +59,7 @@ fn is_drop_callee(cx: &LateContext<'_>, callee: &Expr<'_>) -> bool {
 	// A local or imported function named `drop` is an ordinary use of its
 	// argument, and removing it would delete the user's side effects.
 	match path.res {
-		rustc_hir::def::Res::Def(_, def_id) => {
-			matches!(
-				shared::cached_def_path_str(cx, def_id).as_ref(),
-				"std::mem::drop" | "core::mem::drop"
-			)
-		}
+		rustc_hir::def::Res::Def(_, def_id) => shared::is_drop_def(cx.tcx, def_id),
 		_ => false,
 	}
 }

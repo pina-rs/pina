@@ -42,7 +42,7 @@
 
 <!-- {@cratePinaLintsOverview} -->
 
-`pina_lints` implements Pina's 27 compiler security lints and the `pina_lint_driver` binary executed by `pina lint`. The driver links the complete catalog directly into one rustc wrapper so programs are audited at compile time for missing signer/owner checks, unsafe account closes, borrow-guard leaks across CPIs, unverified program/sysvar handles, post-quantum replay hazards, and IDL-extraction pitfalls.
+`pina_lints` implements Pina's 7 MIR-backed compiler security lints and the `pina_lint_driver` binary executed by `pina lint`. The driver links the catalog directly into one rustc wrapper to prove CFG- and dataflow-level invariants — borrow-guard leaks across CPIs, dynamic CPI target authentication, post-CPI balance reloads, bounded remaining accounts, canonical PDA bumps, and raw sysvar checks — complementing Pina's stable-Rust capability types and Clippy defaults.
 
 <!-- {/cratePinaLintsOverview} -->
 

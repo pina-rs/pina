@@ -2,18 +2,30 @@ extern crate rustc_hir;
 extern crate rustc_middle;
 extern crate rustc_span;
 
-use std::collections::HashMap;
+use std::collections::BTreeSet;
+use std::collections::HashSet;
 
-use rustc_hir::Expr;
-use rustc_hir::ExprKind;
-use rustc_hir::HirId;
-use rustc_hir::Pat;
+use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::FnKind;
-use rustc_hir::intravisit::Visitor;
 use rustc_lint::LateContext;
 use rustc_lint::LateLintPass;
+use rustc_middle::mir;
+use rustc_middle::mir::BasicBlock;
+use rustc_middle::mir::Local;
+use rustc_middle::mir::Operand;
+use rustc_middle::mir::PlaceElem;
+use rustc_middle::mir::Rvalue;
+use rustc_middle::mir::Statement;
+use rustc_middle::mir::StatementKind;
+use rustc_middle::mir::Terminator;
+use rustc_middle::mir::TerminatorKind;
+use rustc_middle::ty::Ty;
+use rustc_middle::ty::TyCtxt;
+use rustc_middle::ty::TyKind;
+use rustc_span::Span;
 
 use crate::diagnostics;
+use crate::lints::mir_analysis;
 use crate::shared;
 
 crate::declare_late_lint! {
@@ -36,269 +48,313 @@ const CPI_METHODS: &[&str] = &[
 	"invoke_signed",
 	"invoke_with_program",
 	"invoke_signed_with_program",
+	"invoke_with_unverified_program",
+	"invoke_signed_with_unverified_program",
+	"invoke_with_bounds",
+	"invoke_signed_with_bounds",
+	"slice_invoke",
+	"slice_invoke_signed",
 ];
 
-fn method_def_path(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<std::rc::Rc<str>> {
-	cx.typeck_results()
-		.type_dependent_def_id(expr.hir_id)
-		.map(|def_id| shared::cached_def_path_str(cx, def_id))
-}
-
-fn is_cpi_invocation(cx: &LateContext<'_>, expr: &Expr<'_>, method: &str) -> bool {
-	if !CPI_METHODS.contains(&method) {
+fn is_cpi_def(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+	let method = tcx.item_name(def_id);
+	if !CPI_METHODS.contains(&method.as_str()) {
 		return false;
 	}
+	let path = shared::cached_def_path_str(tcx, def_id).to_ascii_lowercase();
+	["pina::", "pinocchio::", "pinocchio_"]
+		.iter()
+		.any(|prefix| path.starts_with(prefix))
+		|| path.split("::").any(|segment| {
+			matches!(segment, "cpi" | "instructions")
+				|| segment.ends_with("instruction")
+				|| segment.starts_with("cpi")
+		})
+}
 
-	method_def_path(cx, expr).is_some_and(|path| {
-		let path = path.to_ascii_lowercase();
-		path.starts_with("pina::")
-			|| path.starts_with("pinocchio::")
-			|| path.starts_with("pinocchio_")
-			|| path.split("::").any(|segment| {
-				segment == "cpi"
-					|| segment == "instructions"
-					|| segment.ends_with("instruction")
-					|| segment.starts_with("cpi")
-			})
+fn is_forget_def(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+	matches!(
+		shared::cached_def_path_str(tcx, def_id).as_ref(),
+		"core::mem::forget"
+			| "std::mem::forget"
+			| "core::mem::manually_drop::ManuallyDrop::new"
+			| "std::mem::ManuallyDrop::new"
+	)
+}
+
+fn ty_contains_ref_mut<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+	ty.walk().any(|arg| {
+		arg.as_type()
+			.is_some_and(|inner| shared::is_account_borrow_guard_ty(tcx, inner, true))
 	})
 }
 
-fn is_mutable_account_borrow_guard(cx: &LateContext<'_>, ty: rustc_middle::ty::Ty<'_>) -> bool {
-	let Some(definition) = ty.peel_refs().ty_adt_def() else {
+fn is_fn_trait_call(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+	let Some(trait_id) = tcx.trait_of_assoc(def_id) else {
 		return false;
 	};
-	let definition = definition.did();
-
-	cx.tcx.crate_name(definition.krate).as_str() == "solana_account_view"
-		&& cx.tcx.item_name(definition).as_str() == "RefMut"
+	tcx.crate_name(trait_id.krate).as_str() == "core"
+		&& matches!(tcx.item_name(trait_id).as_str(), "Fn" | "FnMut" | "FnOnce")
 }
 
-struct GuardPatternCollector<'cx, 'tcx, 'bindings> {
-	cx: &'cx LateContext<'tcx>,
-	bindings: &'bindings mut Vec<HirId>,
-}
+/// Whether `callee` leaks its `arg_idx`-th parameter by passing it into
+/// `mem::forget` or `ManuallyDrop::new` (catching shadowed `drop` helpers).
+fn callee_leaks_arg(
+	tcx: TyCtxt<'_>,
+	callee: DefId,
+	arg_idx: usize,
+	visited: &mut HashSet<DefId>,
+) -> bool {
+	if is_forget_def(tcx, callee) {
+		return true;
+	}
+	if !visited.insert(callee) || !tcx.is_mir_available(callee) {
+		return false;
+	}
+	let body = tcx.optimized_mir(callee);
+	let mut tracked = HashSet::new();
+	tracked.insert(Local::from_usize(arg_idx + 1));
 
-impl<'tcx> Visitor<'tcx> for GuardPatternCollector<'_, 'tcx, '_> {
-	fn visit_pat(&mut self, pattern: &'tcx Pat<'tcx>) {
-		if let rustc_hir::PatKind::Binding(_, binding, ..) = pattern.kind
-			&& is_mutable_account_borrow_guard(self.cx, self.cx.typeck_results().pat_ty(pattern))
+	// Propagate simple copies/moves inside the helper body.
+	let mut changed = true;
+	while changed {
+		changed = false;
+		for data in body.basic_blocks.iter() {
+			for stmt in &data.statements {
+				if let StatementKind::Assign(assign) = &stmt.kind {
+					let (lhs, rvalue) = &**assign;
+					if lhs.projection.is_empty()
+						&& let Rvalue::Use(Operand::Copy(src) | Operand::Move(src), _) = rvalue
+						&& tracked.contains(&src.local)
+						&& tracked.insert(lhs.local)
+					{
+						changed = true;
+					}
+				}
+			}
+		}
+	}
+
+	for data in body.basic_blocks.iter() {
+		if let TerminatorKind::Call { func, args, .. } = &data.terminator().kind
+			&& let Some(nested) = mir_analysis::call_callee(tcx, body, func)
 		{
-			self.bindings.push(binding);
-		}
-
-		rustc_hir::intravisit::walk_pat(self, pattern);
-	}
-}
-
-fn local_binding(expr: &Expr<'_>) -> Option<HirId> {
-	let ExprKind::Path(rustc_hir::QPath::Resolved(_, path)) = &expr.kind else {
-		return None;
-	};
-	let rustc_hir::def::Res::Local(binding) = path.res else {
-		return None;
-	};
-
-	Some(binding)
-}
-
-fn is_drop_callee(cx: &LateContext<'_>, callee: &Expr<'_>) -> bool {
-	let ExprKind::Path(rustc_hir::QPath::Resolved(_, path)) = &callee.kind else {
-		return false;
-	};
-
-	match path.res {
-		rustc_hir::def::Res::Def(_, definition) => {
-			matches!(
-				shared::cached_def_path_str(cx, definition).as_ref(),
-				"std::mem::drop" | "core::mem::drop"
-			)
-		}
-		_ => false,
-	}
-}
-
-struct Analyzer<'cx, 'tcx> {
-	cx: &'cx LateContext<'tcx>,
-	closures: HashMap<HirId, &'tcx Expr<'tcx>>,
-}
-
-impl<'tcx> Analyzer<'_, 'tcx> {
-	fn closure_body(&self, expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
-		match &expr.kind {
-			ExprKind::Closure(closure) => Some(self.cx.tcx.hir_body(closure.body).value),
-			ExprKind::Path(_) => {
-				local_binding(expr).and_then(|binding| self.closures.get(&binding).copied())
+			for (idx, arg) in args.iter().enumerate() {
+				if let Operand::Copy(place) | Operand::Move(place) = &arg.node
+					&& tracked.contains(&place.local)
+					&& callee_leaks_arg(tcx, nested, idx, visited)
+				{
+					return true;
+				}
 			}
-			ExprKind::Block(block, _) => block.expr.and_then(|tail| self.closure_body(tail)),
-			_ => None,
+		}
+	}
+	false
+}
+
+/// Collect CPI call spans reachable inside a closure body (and any nested
+/// closures it invokes).
+fn closure_cpi_spans(tcx: TyCtxt<'_>, closure_def: DefId, spans: &mut Vec<Span>) {
+	if !tcx.is_mir_available(closure_def) {
+		return;
+	}
+	let body = tcx.optimized_mir(closure_def);
+	for data in body.basic_blocks.iter() {
+		let term = data.terminator();
+		if let TerminatorKind::Call { func, args, .. } = &term.kind
+			&& let Some(callee) = mir_analysis::call_callee(tcx, body, func)
+		{
+			if is_cpi_def(tcx, callee) {
+				spans.push(mir_analysis::call_span(term.source_info.span));
+			} else if is_fn_trait_call(tcx, callee)
+				&& let Some(receiver) = args.first()
+				&& let TyKind::Closure(nested_did, _) =
+					receiver.node.ty(body, tcx).peel_refs().kind()
+			{
+				closure_cpi_spans(tcx, *nested_did, spans);
+			}
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum LiveBorrow {
+	Local(Local),
+	Leaked(Local),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BorrowState {
+	live: BTreeSet<LiveBorrow>,
+}
+
+struct BorrowTransfer<'tcx> {
+	tcx: TyCtxt<'tcx>,
+	body: &'tcx mir::Body<'tcx>,
+}
+
+impl<'tcx> BorrowTransfer<'tcx> {
+	fn local_is_guard(&self, local: Local) -> bool {
+		ty_contains_ref_mut(self.tcx, self.body.local_decls[local].ty)
+	}
+
+	fn place_moves_last_guard(&self, place: mir::Place<'tcx>) -> bool {
+		if !self.local_is_guard(place.local) {
+			return false;
+		}
+		if place.projection.is_empty() {
+			return true;
+		}
+		// Moving out of `(branch as Continue).0` or the sole RefMut field of a
+		// tuple transfers ownership of the borrow guard to the destination.
+		let has_downcast = place
+			.projection
+			.iter()
+			.any(|elem| matches!(elem, PlaceElem::Downcast(..)));
+		if has_downcast {
+			return true;
+		}
+		if let [PlaceElem::Field(moved_idx, _)] = place.projection.as_slice() {
+			let base_ty = self.body.local_decls[place.local].ty;
+			if let TyKind::Tuple(elems) = base_ty.kind() {
+				return elems.iter().enumerate().all(|(idx, ty)| {
+					idx == moved_idx.as_usize() || !ty_contains_ref_mut(self.tcx, ty)
+				});
+			}
+		}
+		false
+	}
+
+	fn consume_moved_operand(&self, operand: &Operand<'tcx>, state: &mut BorrowState) {
+		if let Operand::Move(place) = operand
+			&& self.place_moves_last_guard(*place)
+		{
+			state.live.remove(&LiveBorrow::Local(place.local));
 		}
 	}
 
-	fn visit_block(
-		&mut self,
-		block: &'tcx rustc_hir::Block<'tcx>,
-		active: &mut HashMap<HirId, rustc_span::Span>,
-	) {
-		let mut block_bindings = Vec::new();
-		let mut block_closures = Vec::new();
+	fn initial_state(&self) -> BorrowState {
+		let mut state = BorrowState::default();
+		for arg in self.body.args_iter() {
+			if self.local_is_guard(arg) {
+				state.live.insert(LiveBorrow::Local(arg));
+			}
+		}
+		state
+	}
+}
 
-		for statement in block.stmts {
-			match &statement.kind {
-				rustc_hir::StmtKind::Let(local) => {
-					if let Some(initializer) = local.init {
-						self.visit_expr(initializer, active);
-						let mut bindings = Vec::new();
-						GuardPatternCollector {
-							cx: self.cx,
-							bindings: &mut bindings,
-						}
-						.visit_pat(local.pat);
-						for binding in bindings {
-							active.insert(binding, initializer.span);
-							block_bindings.push(binding);
-						}
+impl<'tcx> mir_analysis::ForwardTransfer<'tcx> for BorrowTransfer<'tcx> {
+	type State = BorrowState;
 
-						if let rustc_hir::PatKind::Binding(_, binding, ..) = local.pat.kind
-							&& let Some(body) = self.closure_body(initializer)
+	fn join(&self, into: &mut Self::State, incoming: &Self::State) {
+		// May-analysis: if a RefMut is alive on ANY incoming path, it may still
+		// be alive at a subsequent CPI.
+		into.live.extend(incoming.live.iter().copied());
+	}
+
+	fn transfer_statement(&self, statement: &Statement<'tcx>, state: &mut Self::State) {
+		match &statement.kind {
+			StatementKind::StorageDead(local) => {
+				state.live.remove(&LiveBorrow::Local(*local));
+			}
+			StatementKind::Assign(assign) => {
+				let (lhs, rvalue) = &**assign;
+				let mut produces_guard = self.local_is_guard(lhs.local);
+				match rvalue {
+					Rvalue::Use(op, _) => {
+						if let Operand::Copy(p) | Operand::Move(p) = op
+							&& self.local_is_guard(p.local)
+							&& !state.live.contains(&LiveBorrow::Local(p.local))
 						{
-							self.closures.insert(binding, body);
-							block_closures.push(binding);
+							produces_guard = false;
+						}
+						self.consume_moved_operand(op, state);
+					}
+					Rvalue::Aggregate(_, ops) => {
+						produces_guard = ops.iter().any(|op| {
+							matches!(
+								op,
+								Operand::Copy(p) | Operand::Move(p)
+									if state.live.contains(&LiveBorrow::Local(p.local))
+							)
+						});
+						for op in ops {
+							self.consume_moved_operand(op, state);
 						}
 					}
+					_ => {}
 				}
-				rustc_hir::StmtKind::Expr(expr) | rustc_hir::StmtKind::Semi(expr) => {
-					self.visit_expr(expr, active);
+				if lhs.projection.is_empty() && produces_guard {
+					state.live.insert(LiveBorrow::Local(lhs.local));
 				}
-				_ => {}
-			}
-		}
-
-		if let Some(expr) = block.expr {
-			self.visit_expr(expr, active);
-		}
-
-		for binding in block_bindings {
-			active.remove(&binding);
-		}
-		for binding in block_closures {
-			self.closures.remove(&binding);
-		}
-	}
-
-	fn visit_expr(
-		&mut self,
-		expr: &'tcx Expr<'tcx>,
-		active: &mut HashMap<HirId, rustc_span::Span>,
-	) {
-		match &expr.kind {
-			ExprKind::MethodCall(segment, receiver, args, _) => {
-				self.visit_expr(receiver, active);
-				for argument in *args {
-					self.visit_expr(argument, active);
-				}
-
-				let method = segment.ident.name.as_str();
-				if is_cpi_invocation(self.cx, expr, method) && !active.is_empty() {
-					diagnostics::emit(self.cx, DENY_ACCOUNT_BORROWS_ACROSS_CPI, |diag| {
-						diag.span(expr.span);
-						diag.primary_message(
-							"CPI invoked while a mutable account-data borrow is still alive",
-						);
-						diag.help(
-							"copy the required values, then call `drop(guard)` or end the \
-							 borrow's scope before invoking another program",
-						);
-					});
-				}
-			}
-			ExprKind::Call(callee, args) => {
-				let closure_body = self.closure_body(callee);
-				self.visit_expr(callee, active);
-				for argument in *args {
-					self.visit_expr(argument, active);
-				}
-
-				if is_drop_callee(self.cx, callee)
-					&& let Some(binding) = args.first().and_then(|argument| local_binding(argument))
-				{
-					active.remove(&binding);
-				} else if let Some(body) = closure_body {
-					self.visit_expr(body, active);
-				}
-			}
-			ExprKind::Block(block, _) => self.visit_block(block, active),
-			ExprKind::Match(scrutinee, arms, _) => {
-				self.visit_expr(scrutinee, active);
-				for arm in *arms {
-					let mut branch = active.clone();
-					if let Some(guard) = arm.guard {
-						self.visit_expr(guard, &mut branch);
-					}
-					self.visit_expr(arm.body, &mut branch);
-				}
-			}
-			// A closure body runs when the closure is called, not when its value is
-			// created. Local closure calls are handled by `ExprKind::Call` above.
-			ExprKind::Closure(_) => {}
-			ExprKind::If(condition, then, otherwise) => {
-				self.visit_expr(condition, active);
-				let mut branch = active.clone();
-				self.visit_expr(then, &mut branch);
-				if let Some(otherwise) = otherwise {
-					let mut branch = active.clone();
-					self.visit_expr(otherwise, &mut branch);
-				}
-			}
-			ExprKind::Loop(block, ..) => self.visit_block(block, active),
-			ExprKind::Unary(_, inner)
-			| ExprKind::Use(inner, _)
-			| ExprKind::Cast(inner, _)
-			| ExprKind::Type(inner, _)
-			| ExprKind::DropTemps(inner)
-			| ExprKind::AddrOf(_, _, inner)
-			| ExprKind::Field(inner, _)
-			| ExprKind::Repeat(inner, _)
-			| ExprKind::Yield(inner, _)
-			| ExprKind::Become(inner)
-			| ExprKind::UnsafeBinderCast(_, inner, _) => self.visit_expr(inner, active),
-			ExprKind::Binary(_, left, right) | ExprKind::AssignOp(_, left, right) => {
-				self.visit_expr(left, active);
-				self.visit_expr(right, active);
-			}
-			ExprKind::Assign(left, right, _) => {
-				let closure_body = self.closure_body(right);
-				self.visit_expr(left, active);
-				self.visit_expr(right, active);
-				if let Some(binding) = local_binding(left)
-					&& let Some(body) = closure_body
-				{
-					self.closures.insert(binding, body);
-				}
-			}
-			ExprKind::Index(base, index, _) => {
-				self.visit_expr(base, active);
-				self.visit_expr(index, active);
-			}
-			ExprKind::Let(let_expr) => self.visit_expr(let_expr.init, active),
-			ExprKind::Tup(expressions) | ExprKind::Array(expressions) => {
-				for expression in *expressions {
-					self.visit_expr(expression, active);
-				}
-			}
-			ExprKind::Struct(_, fields, tail) => {
-				for field in *fields {
-					self.visit_expr(field.expr, active);
-				}
-				if let rustc_hir::StructTailExpr::Base(base) = tail {
-					self.visit_expr(base, active);
-				}
-			}
-			ExprKind::Ret(Some(inner)) | ExprKind::Break(_, Some(inner)) => {
-				self.visit_expr(inner, active);
 			}
 			_ => {}
 		}
 	}
+
+	fn transfer_terminator(
+		&self,
+		_bb: BasicBlock,
+		terminator: &Terminator<'tcx>,
+		state: &Self::State,
+	) -> Vec<(BasicBlock, Self::State)> {
+		match &terminator.kind {
+			TerminatorKind::Drop { place, target, .. } => {
+				let mut next = state.clone();
+				if self.place_moves_last_guard(*place) {
+					next.live.remove(&LiveBorrow::Local(place.local));
+				}
+				vec![(*target, next)]
+			}
+			TerminatorKind::Call {
+				func,
+				args,
+				destination,
+				target,
+				..
+			} => {
+				let Some(target) = *target else {
+					return Vec::new();
+				};
+				let mut next = state.clone();
+				let callee = mir_analysis::call_callee(self.tcx, self.body, func);
+				for (idx, arg) in args.iter().enumerate() {
+					if let Operand::Move(place) = &arg.node
+						&& self.place_moves_last_guard(*place)
+					{
+						next.live.remove(&LiveBorrow::Local(place.local));
+						if callee.is_some_and(|def_id| {
+							callee_leaks_arg(self.tcx, def_id, idx, &mut HashSet::new())
+						}) {
+							next.live.insert(LiveBorrow::Leaked(place.local));
+						}
+					}
+				}
+				if destination.projection.is_empty() && self.local_is_guard(destination.local) {
+					next.live.insert(LiveBorrow::Local(destination.local));
+				}
+				vec![(target, next)]
+			}
+			_ => {
+				mir_analysis::normal_successors(terminator)
+					.into_iter()
+					.map(|target| (target, state.clone()))
+					.collect()
+			}
+		}
+	}
+}
+
+fn emit_borrow_across_cpi(cx: &LateContext<'_>, span: Span) {
+	diagnostics::emit(cx, DENY_ACCOUNT_BORROWS_ACROSS_CPI, |diag| {
+		diag.span(span);
+		diag.primary_message("CPI invoked while a mutable account-data borrow is still alive");
+		diag.help(
+			"copy the required values, then call `drop(guard)` or end the borrow's scope before \
+			 invoking another program",
+		);
+	});
 }
 
 impl<'tcx> LateLintPass<'tcx> for DenyAccountBorrowsAcrossCpi {
@@ -307,14 +363,56 @@ impl<'tcx> LateLintPass<'tcx> for DenyAccountBorrowsAcrossCpi {
 		cx: &LateContext<'tcx>,
 		_: FnKind<'tcx>,
 		_: &'tcx rustc_hir::FnDecl<'tcx>,
-		body: &'tcx rustc_hir::Body<'tcx>,
-		_: rustc_span::Span,
-		_: rustc_hir::def_id::LocalDefId,
+		_: &'tcx rustc_hir::Body<'tcx>,
+		_: Span,
+		def_id: rustc_hir::def_id::LocalDefId,
 	) {
-		Analyzer {
-			cx,
-			closures: HashMap::new(),
+		if mir_analysis::should_skip_fn(cx, def_id) {
+			return;
 		}
-		.visit_expr(body.value, &mut HashMap::new());
+		let Some(body) = mir_analysis::mir_body(cx.tcx, def_id) else {
+			return;
+		};
+		let transfer = BorrowTransfer { tcx: cx.tcx, body };
+		let entry_states =
+			mir_analysis::solve_forward_with_entry(body, &transfer, transfer.initial_state());
+		let mut emitted = HashSet::new();
+
+		for (bb, data) in body.basic_blocks.iter_enumerated() {
+			let Some(mut state) = entry_states[bb.as_usize()].clone() else {
+				continue;
+			};
+			for stmt in &data.statements {
+				mir_analysis::ForwardTransfer::transfer_statement(&transfer, stmt, &mut state);
+			}
+			if state.live.is_empty() {
+				continue;
+			}
+			let term = data.terminator();
+			let TerminatorKind::Call { func, args, .. } = &term.kind else {
+				continue;
+			};
+			let Some(callee) = mir_analysis::call_callee(cx.tcx, body, func) else {
+				continue;
+			};
+			if is_cpi_def(cx.tcx, callee) {
+				let span = mir_analysis::call_span(term.source_info.span);
+				if emitted.insert(span) {
+					emit_borrow_across_cpi(cx, span);
+				}
+			} else if is_fn_trait_call(cx.tcx, callee)
+				&& let Some(receiver) = args.first()
+				&& let TyKind::Closure(closure_did, _) =
+					receiver.node.ty(body, cx.tcx).peel_refs().kind()
+			{
+				let mut spans = Vec::new();
+				closure_cpi_spans(cx.tcx, *closure_did, &mut spans);
+				for span in spans {
+					if emitted.insert(span) {
+						emit_borrow_across_cpi(cx, span);
+					}
+				}
+			}
+		}
 	}
 }

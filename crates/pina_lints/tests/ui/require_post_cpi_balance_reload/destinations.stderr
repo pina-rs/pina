@@ -23,7 +23,7 @@ note: the pre-CPI balance snapshot is used here
   --> $DIR/destinations.rs:214:5
    |
 LL |     if treasury_balance.checked_add(10).is_none() {
-   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: mint into `fee_receiver` makes an earlier read of its balance stale
@@ -33,10 +33,10 @@ LL |     MintTo::new(mint, fee_receiver, authority, 10).invoke_with_program(auth
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:228:5
+  --> $DIR/destinations.rs:228:2
    |
 LL |     Ok(fees)
-   |        ^^^^
+   |     ^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_stake_ata` makes an earlier read of its balance stale
@@ -46,10 +46,10 @@ LL |     StakeDeposit::new(source, mint, user_stake_ata, owner, 10, 0).invoke_wi
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:296:5
+  --> $DIR/destinations.rs:296:2
    |
 LL |     Ok(before)
-   |        ^^^^^^
+   |     ^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_stake_ata` makes an earlier read of its balance stale
@@ -60,10 +60,10 @@ LL | |         .invoke_with_unverified_program(owner)?;
    | |______________________________________________^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:309:5
+  --> $DIR/destinations.rs:309:2
    |
 LL |     Ok(before)
-   |        ^^^^^^
+   |     ^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_stake_ata` makes an earlier read of its balance stale
@@ -73,10 +73,10 @@ LL |     TransferChecked::new(source, mint, user_stake_ata, owner, 10, 0).invoke
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:321:20
+  --> $DIR/destinations.rs:321:17
    |
 LL |     let expected = || before + 10;
-   |                       ^^^^^^^^^^^
+   |                    ^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -230,10 +230,10 @@ LL |     TransferChecked::new(source, mint, &ctx.user_ata, owner, 10, 0).invoke_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:587:5
+  --> $DIR/destinations.rs:587:2
    |
 LL |     Ok(before + 10 + fee)
-   |        ^^^^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `ctx.user_ata` makes an earlier read of its balance stale
@@ -243,10 +243,10 @@ LL |     TransferChecked::new(source, mint, ctx.user_ata, owner, 10, 0).invoke_w
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:600:5
+  --> $DIR/destinations.rs:600:2
    |
 LL |     Ok(before + 10 + fee)
-   |        ^^^^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `accounts.get(2).ok_or(())?` makes an earlier read of its balance stale
@@ -257,10 +257,10 @@ LL | |         .invoke_with_program(owner)?;
    | |___________________________________^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:625:5
+  --> $DIR/destinations.rs:625:2
    |
 LL |     Ok(before + other)
-   |        ^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -270,10 +270,10 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:676:5
+  --> $DIR/destinations.rs:676:2
    |
 LL |     Ok(before + 10)
-   |        ^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `treasury` makes an earlier read of its balance stale
@@ -286,10 +286,10 @@ LL | |     .invoke()?;
    | |_____________^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:716:5
+  --> $DIR/destinations.rs:716:2
    |
 LL |     Ok(before + 10)
-   |        ^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `destination` makes an earlier read of its balance stale
@@ -312,10 +312,10 @@ LL |     TransferChecked::new(source, mint, user, owner, 10, 0).invoke_with_prog
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:750:5
+  --> $DIR/destinations.rs:750:2
    |
 LL |     Ok(other + before)
-   |        ^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -325,10 +325,10 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:762:5
+  --> $DIR/destinations.rs:762:2
    |
 LL |     Ok(before + 10)
-   |        ^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -338,10 +338,10 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:775:25
+  --> $DIR/destinations.rs:775:17
    |
 LL |     let credited = (after, before + 10).1;
-   |                            ^^^^^^^^^^^
+   |                    ^^^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -351,10 +351,14 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:791:13
+  --> $DIR/destinations.rs:789:5
    |
-LL |         credited: before + 10,
-   |                   ^^^^^^^^^^^
+LL |       Ok(Receipt {
+   |  ________^
+LL | |         observed: after,
+LL | |         credited: before + 10,
+LL | |     })
+   | |_____^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -364,10 +368,10 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:804:25
+  --> $DIR/destinations.rs:804:2
    |
 LL |     Ok((user_ata.amount(), before + 10).1)
-   |                            ^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `treasury` makes an earlier read of its balance stale
@@ -381,10 +385,10 @@ LL | |     .invoke()?;
    | |_____________^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:847:5
+  --> $DIR/destinations.rs:847:2
    |
 LL |     Ok(before + 10)
-   |        ^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `ctx.user_ata_mut()` makes an earlier read of its balance stale
@@ -395,10 +399,10 @@ LL | |         .invoke_with_program(owner)?;
    | |___________________________________^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:860:5
+  --> $DIR/destinations.rs:860:2
    |
 LL |     Ok(before + 10)
-   |        ^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -408,10 +412,10 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:873:5
+  --> $DIR/destinations.rs:873:2
    |
 LL |     Ok(before + after * 0 + 10)
-   |        ^^^^^^^^^^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -421,10 +425,10 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:886:5
+  --> $DIR/destinations.rs:886:2
    |
 LL |     Ok(before.wrapping_add(after - after).wrapping_add(10))
-   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: transfer into `user_ata` makes an earlier read of its balance stale
@@ -489,10 +493,10 @@ LL |     TransferChecked::new(source, mint, user_ata, owner, 10, 0).invoke_with_
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 note: the pre-CPI balance snapshot is used here
-  --> $DIR/destinations.rs:1112:5
+  --> $DIR/destinations.rs:1112:2
    |
 LL |     Ok(before + 10)
-   |        ^^^^^^^^^^^
+   |     ^^^^^^^^^^^^^^^
    = help: reload the destination amount after the CPI and account from `after.checked_sub(before)` instead of trusting the snapshot
 
 error: aborting due to 37 previous errors

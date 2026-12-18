@@ -20,7 +20,7 @@ mode = "auto" # destination lifecycle policy
 scaffold = true # initialize missing manifests and entrypoints
 
 [lints] # optional per-lint level overrides
-require_canonical_instruction_dispatch_for_idl = "deny"
+deny_unused_account_borrow_guards = "deny"
 
 [locks] # optional intentional write-lock hotspots for `pina locks`
 allow = ["program_config"]
@@ -286,7 +286,7 @@ rename = ["value:points"]
 assume_removed = []
 
 [lints]
-require_canonical_instruction_dispatch_for_idl = "deny"
+deny_unused_account_borrow_guards = "deny"
 ```
 
 ## Command-line overrides

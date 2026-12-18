@@ -23,7 +23,7 @@ pina lint [OPTIONS]
 pina lint
 pina lint --fix
 pina lint --project ./programs/counter
-pina lint --explain require_zeroed_before_close
+pina lint --explain require_program_check_before_cpi
 pina lint --build-driver
 ```
 
@@ -98,8 +98,8 @@ Lint levels are configured in the project's `pina.toml` under the `[lints]` tabl
 
 ```toml
 [lints]
-deny_heap_allocations_in_onchain_instruction_handlers = "deny"
-require_explicit_discriminators_and_seed_namespaces = "allow"
+deny_unused_account_borrow_guards = "deny"
+require_bounded_remaining_accounts = "allow"
 ```
 
 Unknown lint names are rejected with the list of known lints. Deny-level security lints should not be disabled at crate scope; when a finding is a false positive, scope an `#[allow(...)]` to the smallest item and document the invariant.

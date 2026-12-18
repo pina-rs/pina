@@ -18,7 +18,7 @@ use pina_cli::GenerationMode;
 	version,
 	about = "Build, test, inspect, and generate artifacts for Pina Solana programs",
 	long_about = "Build, test, inspect, and generate artifacts for Pina Solana programs.\n\nUse \
-	              'pina init' to start a program, 'pina lint' for the 27-rule security lint set, \
+	              'pina init' to start a program, 'pina lint' for the 7-rule MIR security lint set, \
 	              'pina locks' and 'pina map' to inspect account locking and program topology, \
 	              'pina spec' to scaffold formal-verification specs (Kani, qedsvm, CVLR), 'pina \
 	              migrations' and 'pina abi' for versioned on-chain account migrations, 'pina \
@@ -198,7 +198,7 @@ pub(crate) enum Commands {
 	/// machine-applicable suggestions; review every resulting source change.
 	#[command(
 		after_help = "Examples:\n  pina lint\n  pina lint --fix\n  pina lint --project \
-		              ./programs/counter\n  pina lint --explain require_zeroed_before_close\n  \
+		              ./programs/counter\n  pina lint --explain require_program_check_before_cpi\n  \
 		              pina lint --build-driver\n\nTooling:\n  A lint driver only loads against \
 		              the exact compiler revision it was built with, so `pina lint` resolves one \
 		              for the toolchain the project activates: the bundled driver when it \

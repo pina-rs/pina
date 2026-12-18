@@ -43,6 +43,7 @@ const SCAFFOLD_FILES: &[&str] = &[
 	"README.md",
 	".gitignore",
 	".cargo/config.toml",
+	"clippy.toml",
 	"src/lib.rs",
 	"src/entrypoint.rs",
 	"tests/integration.rs",
@@ -141,12 +142,13 @@ pub fn init_project_with_options(
 	write(2, &readme_template(package_name, options.sbpf_linker))?;
 	write(3, &gitignore_template())?;
 	write(4, &cargo_config_template(options.sbpf_linker))?;
-	write(5, &lib_template(package_name, &program_title))?;
-	write(6, &entrypoint_template())?;
-	write(7, &integration_test_template(package_name, &program_title))?;
-	write(8, &rust_toolchain_template())?;
-	write(9, &surfpool_cargo_toml_template(package_name))?;
-	write(10, &surfpool_test_template())?;
+	write(5, &clippy_toml_template())?;
+	write(6, &lib_template(package_name, &program_title))?;
+	write(7, &entrypoint_template())?;
+	write(8, &integration_test_template(package_name, &program_title))?;
+	write(9, &rust_toolchain_template())?;
+	write(10, &surfpool_cargo_toml_template(package_name))?;
+	write(11, &surfpool_test_template())?;
 
 	Ok(())
 }
@@ -458,7 +460,7 @@ fn cargo_toml_template(package_name: &str) -> String {
 	// Package metadata rather than `[workspace.metadata]`: any `[workspace]`
 	// table makes the program a workspace root, which breaks an enclosing
 	// workspace that lists it as a member ("multiple workspace roots").
-	format!(
+	let mut manifest = format!(
 		r#"[package]
 name = "{package_name}"
 version = "0.1.0"
@@ -487,20 +489,26 @@ bpf-entrypoint = []
 # `#[discriminator(entrypoint)]` generates, which is how a scaffolded program
 # serves migrations.
 pina = {{ version = "{pina_version}", features = ["account-resize", "logs", "derive"] }}
+"#
+	);
+	manifest.push_str(CARGO_TOML_PROFILE_AND_LINTS);
+	manifest
+}
 
+const CARGO_TOML_PROFILE_AND_LINTS: &str = r#"
 # Production profile for the deployed program. Every setting here either
 # shrinks the deployed binary or keeps the build honest about it.
 #
-# `overflow-checks` is opt-in: leaving it off turns arithmetic overflow from a
-# panic into a wrap, which is cheaper but loses a real class of bug detection.
-# Set it to `true` while the program is young even though it costs bytes.
+# `overflow-checks` is enabled by default so arithmetic overflow traps instead
+# of wrapping silently. Performance-critical crates that audit every arithmetic
+# operation with `checked_*` can opt out explicitly.
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
-overflow-checks = false
+overflow-checks = true
 
 # Build scripts and proc macros do not ship in the deployed program, so they
 # should not be built at the program's opt-level or serialized behind its
@@ -513,8 +521,41 @@ level = "warn"
 check-cfg = [
 	'cfg(target_os, values("solana"))',
 ]
+
+# Stable Clippy security defaults paired with `clippy.toml`. These enforce
+# checked arithmetic, Solana's 4 KiB SBF stack frame budget, and block raw
+# zero-copy / unchecked sysvar / curve-membership escape hatches across every
+# function on stable Rust.
+[lints.clippy]
+arithmetic_side_effects = "deny"
+large_stack_arrays = "deny"
+large_stack_frames = "deny"
+disallowed_methods = "deny"
+"#;
+
+fn clippy_toml_template() -> String {
+	r#"# Solana SBF stack frames are capped at 4,096 bytes. Keep single local arrays
+# and stack frames well below that limit to avoid silent SBF stack overflow.
+stack-size-threshold = 768
+
+disallowed-methods = [
+	{ path = "bytemuck::from_bytes", reason = "Use Pina's typed `as_account()` / `try_from_bytes()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::from_bytes_mut", reason = "Use Pina's typed `as_account_mut()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::try_from_bytes", reason = "Use Pina's typed `as_account()` / `try_from_bytes()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::try_from_bytes_mut", reason = "Use Pina's typed `as_account_mut()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::pod_read_unaligned", reason = "Use Pina's typed `as_account()` / `try_from_bytes()` loaders instead of raw unaligned byte casts." },
+	{ path = "bytemuck::cast_slice", reason = "Use Pina's typed account/slice loaders instead of raw byte casts." },
+	{ path = "bytemuck::cast_slice_mut", reason = "Use Pina's typed account/slice loaders instead of raw byte casts." },
+	{ path = "solana_address::Address::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `assert_signer()`." },
+	{ path = "solana_pubkey::Pubkey::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `assert_signer()`." },
+	{ path = "pinocchio::pubkey::bytes_are_curve_point", reason = "Do not gate signers on Ed25519 curve membership; use `assert_signer()`.", allow-invalid = true },
+	{ path = "pinocchio::sysvars::clock::Clock::from_bytes", reason = "Use `Clock::from_account_view()` or `assert_sysvar(&sysvar::clock::ID)?` instead of unchecked raw byte parsing." },
+	{ path = "pinocchio::sysvars::rent::Rent::from_bytes", reason = "Use `Rent::from_account_view()` or `assert_sysvar(&sysvar::rent::ID)?` instead of unchecked raw byte parsing." },
+	{ path = "pinocchio::sysvars::instructions::Instructions::new_unchecked", reason = "Use `pina::introspection::InstructionsView::try_from_account()` so sysvar identity and top-level stack height are verified." },
+	{ path = "pinocchio::sysvars::slot_hashes::SlotHashes::new_unchecked", reason = "Use `SlotHashes::from_account_view()` or `assert_sysvar(&sysvar::slot_hashes::ID)?` instead of unchecked construction." },
+]
 "#
-	)
+	.to_owned()
 }
 
 fn readme_template(package_name: &str, sbpf_linker: bool) -> String {
@@ -677,6 +718,19 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {{
 	}}
 }}
 
+pub fn process_instruction(
+	program_id: &Address,
+	accounts: &mut [AccountView],
+	data: &[u8],
+) -> ProgramResult {{
+	let instruction: {program_title}Instruction = parse_instruction(program_id, &ID, data)?;
+	match instruction {{
+		{program_title}Instruction::Initialize => {{
+			InitializeAccounts::try_from((program_id, accounts))?.process(data)
+		}}
+	}}
+}}
+
 // Unit tests live here, next to the code they cover, so `cargo test --lib`
 // measures the real program source. The crate is `cdylib` only for LTO, and
 // Cargo still builds this test harness from `src/lib.rs`.
@@ -712,19 +766,6 @@ mod tests {{
 		let result = parse_instruction::<{program_title}Instruction>(&wrong_id, &ID, &data);
 
 		assert!(matches!(result, Err(ProgramError::IncorrectProgramId)));
-	}}
-}}
-
-pub fn process_instruction(
-	program_id: &Address,
-	accounts: &mut [AccountView],
-	data: &[u8],
-) -> ProgramResult {{
-	let instruction: {program_title}Instruction = parse_instruction(program_id, &ID, data)?;
-	match instruction {{
-		{program_title}Instruction::Initialize => {{
-			InitializeAccounts::try_from((program_id, accounts))?.process(data)
-		}}
 	}}
 }}
 "#
@@ -918,6 +959,24 @@ mod tests {
 		assert!(!cargo.contains("[workspace.metadata.dylint]"));
 		assert!(!cargo.contains("dylint_lib"));
 		assert!(!cargo.contains("mollusk-svm"));
+
+		assert!(cargo.contains("overflow-checks = true"));
+		assert!(cargo.contains("[lints.clippy]"));
+		assert!(cargo.contains("arithmetic_side_effects = \"deny\""));
+		assert!(cargo.contains("large_stack_arrays = \"deny\""));
+		assert!(cargo.contains("large_stack_frames = \"deny\""));
+		assert!(cargo.contains("disallowed_methods = \"deny\""));
+
+		let clippy_toml = fs::read_to_string(dir.path.join("clippy.toml")).unwrap_or_default();
+		let parsed_clippy: Option<toml::Value> = toml::from_str(&clippy_toml).ok();
+		let threshold = parsed_clippy
+			.as_ref()
+			.and_then(|table| table.get("stack-size-threshold"))
+			.and_then(toml::Value::as_integer);
+		assert_eq!(threshold, Some(768));
+		assert!(clippy_toml.contains("bytemuck::from_bytes"));
+		assert!(clippy_toml.contains("solana_address::Address::is_on_curve"));
+		assert!(clippy_toml.contains("Instructions::new_unchecked"));
 
 		let config = fs::read_to_string(dir.path.join("pina.toml"))
 			.unwrap_or_else(|err| panic!("expected pina.toml to be readable: {err}"));

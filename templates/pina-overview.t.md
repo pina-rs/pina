@@ -48,7 +48,7 @@
 
 <!-- {@pinaProjectDescription} -->
 
-A `no_std`, allocation-free Solana program framework built on [pinocchio](https://github.com/anza-xyz/pinocchio): smallest deployed binaries of any Solana framework, hand-written compute costs, validated zero-copy accounts, 27 compiler security lints, and framework-managed ABI migrations.
+A `no_std`, allocation-free Solana program framework built on [pinocchio](https://github.com/anza-xyz/pinocchio): smallest deployed binaries of any Solana framework, hand-written compute costs, validated zero-copy accounts, type-enforced capability handles, 7 MIR compiler security lints, and framework-managed ABI migrations.
 
 <!-- {/pinaProjectDescription} -->
 
@@ -129,7 +129,7 @@ Each Pod integer type provides `ZERO`, `MIN`, and `MAX` constants and `From` con
 | `pina_codama_renderer`         | `crates/pina_codama_renderer` | Codama Rust client renderer matching Pina's discriminator-first PinaPod layouts.        |
 | `pina_cpi_renderer`            | `crates/pina_cpi_renderer`    | Standalone Codama renderer generating `no_std` Pina CPI client crates.                  |
 | `pina_cli_renderer`            | `crates/pina_cli_renderer`    | Codama renderer generating clap-based Rust CLI applications from program IDLs.          |
-| `pina_lints`                   | `crates/pina_lints`           | 27 Solana security lints and the rustc driver behind `pina lint`.                       |
+| `pina_lints`                   | `crates/pina_lints`           | 7 MIR Solana security lints and the rustc driver behind `pina lint`.                    |
 | `pina_test`                    | `crates/pina_test`            | Surfpool-backed program test harness with Transaction v1 and historical fixture helpers. |
 | `pina_profile`                 | `crates/pina_profile`         | Static `.so` CU estimator, baseline differ, and DWARF/Mollusk trace-driven CU profiler. |
 | `pina_sdk_ids`                 | `crates/pina_sdk_ids`         | `no_std` typed constants for well-known Solana program and sysvar IDs.                  |
@@ -149,7 +149,7 @@ Each Pod integer type provides `ZERO`, `MIN`, and `MAX` constants and `From` con
 - **Framework-managed ABI migrations**: version envelopes, generated transitions, cost previews, and a publication ledger evolve account, instruction, and event schemas without breaking deployed programs or clients.
 - **Validated zero-copy accounts**: PinaPod validates every discriminator, boolean, UTF-8 string, prefix, and nested field before Pina exposes a borrow-guarded in-place view — for both fixed and variable-length compact schemas.
 - **One-byte discriminators & declarative validation**: explicit `u8`–`u64` discriminators, composable `AccountView` assertion chains, and opt-in allocation-free `#[pina(validate(...))]` rules.
-- **Full-lifecycle CLI & 27 security lints**: scaffold, lint (`pina lint`), detect write-lock hotspots (`pina locks` / `pina map`), generate formal specs (`pina spec`), profile per-line CU (`pina profile trace`), rehearse upgrades against live traffic (`pina rehearse`), and verify deployments (`pina verify`) from one binary.
+- **Full-lifecycle CLI & 7 MIR security lints**: scaffold, lint (`pina lint`), detect write-lock hotspots (`pina locks` / `pina map`), generate formal specs (`pina spec`), profile per-line CU (`pina profile trace`), rehearse upgrades against live traffic (`pina rehearse`), and verify deployments (`pina verify`) from one binary.
 - **Multi-language clients & post-quantum crypto**: generate Rust, Solana Kit (`rust-kit`), TypeScript, Dart, CPI crates, and full CLIs from source; opt into in-program Ed25519 (`pina::ed25519`), native SHA-512 (`pina::sha512`), and post-quantum verifiers (`pina::quantum`).
 
 <!-- {/pinaFeatureHighlights} -->
@@ -203,7 +203,7 @@ cargo test --workspace --all-features
 <!-- {@pinaCliCommands} -->
 
 - `pina init <name>`: scaffold a `no_std` Pina program with tests, `pina.toml`, and toolchain pin
-- `pina lint [--fix|--explain <LINT>]`: run Pina's 27 compiler security lints on program source
+- `pina lint [--fix|--explain <LINT>]`: run Pina's 7 MIR compiler security lints on program source
 - `pina locks [--json|--deny-hotspots]`: detect write-lock hotspots and instruction conflicts
 - `pina map [--output <FILE>|--json]`: render an interactive HTML (or JSON) lock and conflict map
 - `pina spec [--format markdown|kani|qedoverlay|cvlr|json]`: generate Spec Cards and formal verifier skeletons

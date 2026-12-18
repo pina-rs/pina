@@ -23,7 +23,7 @@ Spec cards for the core invariants defined in [Security Model](../security-model
 - **Verification matrix:**
   - Kani: `quick_guard_*` iff harnesses in `crates/pina/src/verification/guards.rs`
   - Unit & adversarial tests: `crates/pina/tests/integration.rs`, `crates/pina/tests/adversarial_invariants.rs`
-  - Security lints: `pina_lints` (`require_program_check_before_cpi`, `require_sysvar_assert_before_sysvar_use`, `require_writable_before_account_resize`)
+  - Security lints & types: `pina_lints` (`require_program_check_before_cpi`, `require_sysvar_assert_before_sysvar_use`) and `WritableAccount` capability handles
 - **TCB / assumed:** Pinocchio `RuntimeAccount` header layout populated by the Solana loader.
 
 ---
@@ -39,7 +39,7 @@ Spec cards for the core invariants defined in [Security Model](../security-model
   - Kani: `crates/pina/src/verification/zero_copy.rs`, `crates/pina/src/verification/compact.rs`, and `pinapod` Kani proofs
   - Miri: `crates/pina/tests/miri_loader_guards.rs`, `crates/pina/tests/schema_boundary.rs`
   - Fuzz: `crates/pina_fuzz/fuzz/fuzz_targets/account_deserialize.rs`
-  - Security lints: `require_type_assert_before_zero_copy_cast`, `deny_unused_account_borrow_guards`, `deny_account_borrows_across_cpi`, `deny_colliding_account_discriminators`
+  - Security lints & compile-time checks: `deny_unused_account_borrow_guards`, `deny_account_borrows_across_cpi`, `UniqueAccountSlot` coherence check, `clippy::disallowed_methods` on `bytemuck::*`, and `pina_cli` cross-width discriminator collision checks
 - **TCB / assumed:** Rust compiler + `pinapod` macro codegen; post-mutation application invariants remain the caller's responsibility until re-validated.
 
 ---
@@ -54,7 +54,7 @@ Spec cards for the core invariants defined in [Security Model](../security-model
 - **Verification matrix:**
   - Kani: `quick_pda_*` seed-limit harnesses in `crates/pina/src/verification/guards.rs`
   - Unit & adversarial tests: `crates/pina/tests/pda_functions.rs`, `crates/pina/tests/pda_macro.rs`, `crates/pina/tests/adversarial_pda_and_rent.rs`
-  - Security lints: `require_canonical_bump_before_pda_write`, `require_explicit_discriminators_and_seed_namespaces`
+  - Security lints & CLI validation: `require_canonical_bump_before_pda_write` and `pina_cli` IDL discriminator/seed validation
   - Surfpool runtime test: `examples/counter_program` on-curve bump rejection test
 - **TCB / assumed:** SHA-256 collision resistance (`sol_sha256` / `solana-sha256-hasher`) and Ed25519 curve validation (`sol_curve_validate_point` / `is_on_curve_const`).
 
@@ -78,21 +78,21 @@ Spec cards for the core invariants defined in [Security Model](../security-model
 
 ---
 
-## `SPEC-CLOSE-01` — Account Closure Conserves Lamports and Optionally Zeroes Data
+## `SPEC-CLOSE-01` — Account Closure Conserves Lamports and Zeroes Data by Default
 
-- **Code surface:** `CloseAccountWithRecipient::close_with_recipient`, `CloseAccountWithRecipient::close_account_zeroed`, `checked_close_recipient_balance`, and `checked_close_balance` in `crates/pina/src/impls.rs`.
+- **Code surface:** `CloseAccountWithRecipient::close_with_recipient`, `CloseAccountWithRecipient::close_account_zeroed`, `CloseAccountWithRecipient::close_without_zeroing`, `checked_close_recipient_balance`, and `checked_close_balance` in `crates/pina/src/impls.rs`.
 - **Guarantees:**
   - Both helpers succeed **iff** `account.is_writable()`, `account.owned_by(program_id)`, `recipient.is_writable()`, `account.address() != recipient.address()`, `recipient.lamports().checked_add(account.lamports()).is_some()`, and `account` has no active borrow preventing closure.
   - On `Ok(())`:
     - `account.lamports() == 0`
     - `account.data_len() == 0`
     - `u128::from(recipient_after) == u128::from(account_before) + u128::from(recipient_before)`
-    - For `close_account_zeroed`, every byte of the source account's data buffer is overwritten with `0` before the account handle is closed.
+    - For `close_with_recipient` and `close_account_zeroed`, every byte of the source account's data buffer is overwritten with `0` before the account handle is closed.
   - On any `Err(_)`: neither lamport balance nor data bytes are modified.
 - **Verification matrix:**
   - Kani: `quick_checked_close_conserves_lamports_or_rejects_overflow`, `quick_close_to_self_is_rejected_without_mutation`, `quick_close_with_recipient_enforces_preconditions_and_conserves_lamports`, and `quick_close_account_zeroed_enforces_preconditions_conserves_lamports_and_zeroes_data`
   - Unit & adversarial tests: `crates/pina/tests/adversarial_invariants.rs`, `crates/pina/tests/integration.rs`
-  - Security lint: `require_zeroed_before_close`
+  - Compile-time guarantees: `close_with_recipient` zeroes by default; `NonClosableAccount` prevents closing stateful PQ accounts; `WritableAccount` enforces writability
 - **TCB / assumed:** Pinocchio `AccountView::close()` zeroing runtime metadata (lamports, data length, owner reassignment to System Program).
 
 ---

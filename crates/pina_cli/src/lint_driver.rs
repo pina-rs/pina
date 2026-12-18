@@ -1204,10 +1204,10 @@ mod tests {
 	fn formats_lint_levels_for_the_driver_environment() {
 		assert_eq!(
 			format_lint_levels([
-				("require_writable_before_account_resize", "deny"),
+				("require_program_check_before_cpi", "deny"),
 				("other", "allow")
 			]),
-			"require_writable_before_account_resize=deny,other=allow"
+			"require_program_check_before_cpi=deny,other=allow"
 		);
 		assert_eq!(format_lint_levels(std::iter::empty::<(&str, &str)>()), "");
 	}

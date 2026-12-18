@@ -337,7 +337,7 @@ For growth, call `invoke` before writing the longer representation. For shrinkag
 
 <!-- {/reallocCompactAccountExample} -->
 
-Close builders expose only `.invoke()` (checked direct mutation, no CPI). Prefer `CloseAccountZeroed` (or `close_account_zeroed`) whenever stale data must not remain observable within the transaction (`require_zeroed_before_close` enforces this). Use `send_owned(&ID, amount, recipient)` for direct lamport transfers so program ownership is always verified before debiting.
+Close builders expose only `.invoke()` (checked direct mutation, no CPI). Both `CloseAccountZeroed` (`close_account_zeroed`) and `close_with_recipient` zero account data before closing so stale bytes cannot remain observable within the transaction (use `close_without_zeroing` only when deliberately skipping zeroing). Use `send_owned(&ID, amount, recipient)` for direct lamport transfers so program ownership is always verified before debiting.
 
 Generated CPI crates follow the same struct-builder contract:
 
@@ -377,9 +377,9 @@ Enable `token` for `pina::token`, `pina::token_2022`, and `pina::associated_toke
 - Enable `quantum` plus only the verifier sub-features needed (`quantum-winternitz`, `quantum-xmss`, `quantum-falcon`, `quantum-mldsa`) for:
   - Domain-separated identity commitments (`SignatureScheme`, `hash_identity`, `assert_identity_commitment`, `domain_digest`, `verify_by_scheme`, `PqVerifier`).
   - Staged `> 10 KiB` prepared verifying-key accounts (`CreateStagedProgramAccount`, `GrowStagedProgramAccount`, `write_staged_chunk`, `aligned_offset`, `aligned_subslice` / `aligned_subslice_mut`, `assert_staged_ready`, `StagedAccountStatus`).
-  - Stateful one-time/XMSS replay protection (`assert_monotonic_leaf`, `assert_stateful_account_non_closable`). Never close stateful Winternitz or XMSS accounts.
+  - Stateful one-time/XMSS replay protection (`assert_monotonic_leaf`, `assert_stateful_account_non_closable`, and `#[account(non_closable)]`). Never close stateful Winternitz or XMSS accounts.
   - Native permutation helpers (`keccak_p1600`, `keccak_f1600`).
-- `pina lint` enforces post-quantum safety via `require_stack_height_for_sysvar_auth`, `deny_closing_stateful_pq_account`, `warn_large_zc_stack_copy`, `warn_on_curve_signer_assumption`, and `warn_unversioned_ec_signature_verify` (see `security/13-quantum-key-exposure/`, `examples/quantum_vault_program/`, and `examples/falcon_vault_program/`).
+- Post-quantum and sysvar safety is enforced directly on stable Rust via `InstructionsView::try_from_account` (top-level stack height by default), `#[account(non_closable)]`, and `pina init`'s `clippy.toml` defaults (`large_stack_arrays`/`large_stack_frames` at 768 B and `disallowed_methods` for `is_on_curve` and unchecked sysvar constructors); see `security/13-quantum-key-exposure/`, `examples/quantum_vault_program/`, and `examples/falcon_vault_program/`.
 
 ## Compatibility review
 

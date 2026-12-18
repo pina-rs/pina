@@ -1,0 +1,50 @@
+error: remaining accounts are processed without an explicit bound
+  --> $DIR/mir_control_flow.rs:35:2
+   |
+LL |     for _acc in remaining {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: reject `remaining.len() > MAX_REMAINING_ACCOUNTS` before the loop, or iterate with `remaining.iter().take(MAX_REMAINING_ACCOUNTS)`
+   = note: `#[deny(require_bounded_remaining_accounts)]` on by default
+
+error: remaining accounts are processed without an explicit bound
+  --> $DIR/mir_control_flow.rs:51:3
+   |
+LL |         for _acc in remaining {}
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: reject `remaining.len() > MAX_REMAINING_ACCOUNTS` before the loop, or iterate with `remaining.iter().take(MAX_REMAINING_ACCOUNTS)`
+
+error: remaining accounts are processed without an explicit bound
+  --> $DIR/mir_control_flow.rs:55:3
+   |
+LL |         for _acc in remaining {}
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: reject `remaining.len() > MAX_REMAINING_ACCOUNTS` before the loop, or iterate with `remaining.iter().take(MAX_REMAINING_ACCOUNTS)`
+
+error: remaining accounts are processed without an explicit bound
+  --> $DIR/mir_control_flow.rs:107:3
+   |
+LL |         for _acc in remaining {}
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: reject `remaining.len() > MAX_REMAINING_ACCOUNTS` before the loop, or iterate with `remaining.iter().take(MAX_REMAINING_ACCOUNTS)`
+
+error: remaining accounts are processed without an explicit bound
+  --> $DIR/mir_control_flow.rs:119:2
+   |
+LL |     for _acc in remaining {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: reject `remaining.len() > MAX_REMAINING_ACCOUNTS` before the loop, or iterate with `remaining.iter().take(MAX_REMAINING_ACCOUNTS)`
+
+error: remaining accounts are processed without an explicit bound
+  --> $DIR/mir_control_flow.rs:129:2
+   |
+LL |     for _acc in remaining {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: reject `remaining.len() > MAX_REMAINING_ACCOUNTS` before the loop, or iterate with `remaining.iter().take(MAX_REMAINING_ACCOUNTS)`
+
+error: aborting due to 6 previous errors

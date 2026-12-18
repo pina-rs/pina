@@ -39,7 +39,7 @@ Examples:
   pina lint
   pina lint --fix
   pina lint --project ./programs/counter
-  pina lint --explain require_zeroed_before_close
+  pina lint --explain require_program_check_before_cpi
   pina lint --build-driver
 
 Tooling:
