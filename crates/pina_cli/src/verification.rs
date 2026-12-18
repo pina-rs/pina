@@ -72,6 +72,21 @@ impl Cluster {
 	pub(crate) const fn is_loopback(&self) -> bool {
 		self.loopback
 	}
+
+	/// Parse a cluster alias or in-process HTTP(S) JSON-RPC URL, permitting
+	/// paths and query parameters (such as Helius, Alchemy, `QuickNode`, or
+	/// Triton API-key URLs) while redacting them from [`Self::display_name`].
+	///
+	/// Control characters, URL userinfo credentials, fragments, and
+	/// non-loopback plaintext HTTP remain rejected.
+	///
+	/// # Errors
+	///
+	/// Returns [`VerifyError::InvalidCluster`] if `value` is not a known alias
+	/// or a safe HTTP(S) RPC URL.
+	pub fn from_rpc_target(value: &str) -> Result<Self, VerifyError> {
+		parse_cluster(value, true)
+	}
 }
 
 impl fmt::Debug for Cluster {
@@ -88,37 +103,46 @@ impl FromStr for Cluster {
 	type Err = VerifyError;
 
 	fn from_str(value: &str) -> Result<Self, Self::Err> {
-		let (rpc, name, mainnet_risk, loopback) = match value {
-			"mainnet" | "mainnet-beta" => (MAINNET_RPC, "mainnet", true, false),
-			"devnet" => (DEVNET_RPC, "devnet", false, false),
-			"testnet" => (TESTNET_RPC, "testnet", false, false),
-			"localnet" | "localhost" => (LOCALNET_RPC, "localnet", false, true),
-			_ => return parse_custom_rpc(value),
-		};
-
-		Ok(Self {
-			rpc: rpc.to_owned(),
-			name: name.to_owned(),
-			mainnet_risk,
-			loopback,
-		})
+		parse_cluster(value, false)
 	}
 }
 
-fn parse_custom_rpc(value: &str) -> Result<Cluster, VerifyError> {
+fn parse_cluster(value: &str, allow_path_and_query: bool) -> Result<Cluster, VerifyError> {
+	let (rpc, name, mainnet_risk, loopback) = match value {
+		"mainnet" | "mainnet-beta" => (MAINNET_RPC, "mainnet", true, false),
+		"devnet" => (DEVNET_RPC, "devnet", false, false),
+		"testnet" => (TESTNET_RPC, "testnet", false, false),
+		"localnet" | "localhost" => (LOCALNET_RPC, "localnet", false, true),
+		_ => return parse_custom_rpc(value, allow_path_and_query),
+	};
+
+	Ok(Cluster {
+		rpc: rpc.to_owned(),
+		name: name.to_owned(),
+		mainnet_risk,
+		loopback,
+	})
+}
+
+fn parse_custom_rpc(value: &str, allow_path_and_query: bool) -> Result<Cluster, VerifyError> {
+	if value.chars().any(char::is_control) {
+		return Err(VerifyError::InvalidCluster);
+	}
 	let url = Url::parse(value).map_err(|_| VerifyError::InvalidCluster)?;
 	let loopback = matches!(url.host(), Some(Host::Domain("localhost")))
 		|| matches!(url.host(), Some(Host::Ipv4(address)) if address.is_loopback())
 		|| matches!(url.host(), Some(Host::Ipv6(address)) if address.is_loopback());
+
+	let forbidden_path_or_query =
+		!allow_path_and_query && (url.query().is_some() || !matches!(url.path(), "" | "/"));
 
 	if !matches!(url.scheme(), "http" | "https")
 		|| (url.scheme() != "https" && !loopback)
 		|| url.host().is_none()
 		|| !url.username().is_empty()
 		|| url.password().is_some()
-		|| url.query().is_some()
 		|| url.fragment().is_some()
-		|| !matches!(url.path(), "" | "/")
+		|| forbidden_path_or_query
 	{
 		return Err(VerifyError::InvalidCluster);
 	}
@@ -1988,11 +2012,40 @@ mod tests {
 		assert!(!custom.is_loopback());
 		assert!(!format!("{custom:?}").contains("token"));
 		assert!(Cluster::from_str("https://user:pass@example.com/rpc?token=secret").is_err());
+		assert!(Cluster::from_str("https://:secret@rpc.example.com").is_err());
+		assert!(Cluster::from_rpc_target("https://:secret@rpc.example.com/v2").is_err());
 		assert!(Cluster::from_str("http://rpc.example.com").is_err());
 		assert!(Cluster::from_str("file:///tmp/rpc").is_err());
 		let ipv6_local = Cluster::from_str("http://[::1]:8899").unwrap();
 		assert_eq!(ipv6_local.display_name(), "http://[::1]:8899");
 		assert!(ipv6_local.is_loopback());
+
+		// Strict FromStr rejects path & query, while from_rpc_target accepts them and redacts them.
+		assert!(Cluster::from_str("https://mainnet.helius-rpc.com/?api-key=secret").is_err());
+		assert!(Cluster::from_str("https://solana-mainnet.g.alchemy.com/v2/secret").is_err());
+		let helius =
+			Cluster::from_rpc_target("https://mainnet.helius-rpc.com/?api-key=secret").unwrap();
+		assert_eq!(
+			helius.rpc(),
+			"https://mainnet.helius-rpc.com/?api-key=secret"
+		);
+		assert_eq!(helius.display_name(), "https://mainnet.helius-rpc.com");
+		assert!(!format!("{helius:?}").contains("secret"));
+		assert!(helius.requires_mainnet_acknowledgement());
+		let alchemy =
+			Cluster::from_rpc_target("https://solana-mainnet.g.alchemy.com/v2/token123").unwrap();
+		assert_eq!(
+			alchemy.display_name(),
+			"https://solana-mainnet.g.alchemy.com"
+		);
+		assert_eq!(
+			Cluster::from_rpc_target("devnet").unwrap().rpc(),
+			DEVNET_RPC
+		);
+		assert!(Cluster::from_rpc_target("https://user:pass@rpc.example.com/v2").is_err());
+		assert!(Cluster::from_rpc_target("https://rpc.example.com/v2#frag").is_err());
+		assert!(Cluster::from_rpc_target("https://rpc.example.com/\nsecret").is_err());
+		assert!(Cluster::from_rpc_target("http://rpc.example.com/v2").is_err());
 	}
 
 	#[test]
