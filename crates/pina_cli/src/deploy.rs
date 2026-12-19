@@ -473,30 +473,42 @@ fn validate_snapshot_matches_plan(
 	Ok(())
 }
 
-#[allow(clippy::struct_excessive_bools)]
-#[derive(Serialize)]
-struct SerializableDeploymentPlan<'a> {
-	project_root: &'a str,
-	program: &'a str,
-	program_keypair: Option<&'a str>,
-	upgrade_authority: &'a str,
-	#[serde(skip_serializing_if = "std::ops::Not::not")]
-	buffer_only: bool,
-	#[serde(skip_serializing_if = "std::ops::Not::not")]
-	immutable: bool,
-	payer: &'a str,
-	program_id: &'a str,
-	cluster: &'a str,
-	rpc_url: &'a str,
-	is_local: bool,
-	requires_mainnet_acknowledgement: bool,
-	commands: Vec<CommandPlan>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	handoff_command: Option<CommandPlan>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	upgrade_proposal: Option<UpgradeProposalPlan>,
-	#[serde(skip_serializing_if = "<[String]>::is_empty")]
-	warnings: &'a [String],
+impl DeploymentPlan {
+	fn serialize_fields<S: serde::ser::SerializeStruct>(
+		&self,
+		state: &mut S,
+	) -> Result<(), S::Error> {
+		state.serialize_field("project_root", self.project_root())?;
+		state.serialize_field("program", self.program())?;
+		state.serialize_field("program_keypair", &self.program_keypair())?;
+		state.serialize_field("upgrade_authority", self.upgrade_authority())?;
+		if self.buffer_only() {
+			state.serialize_field("buffer_only", &true)?;
+		}
+		if self.immutable() {
+			state.serialize_field("immutable", &true)?;
+		}
+		state.serialize_field("payer", self.payer())?;
+		state.serialize_field("program_id", self.program_id())?;
+		state.serialize_field("cluster", self.cluster())?;
+		state.serialize_field("rpc_url", self.rpc_url())?;
+		state.serialize_field("is_local", &self.is_local())?;
+		state.serialize_field(
+			"requires_mainnet_acknowledgement",
+			&self.requires_mainnet_acknowledgement(),
+		)?;
+		state.serialize_field("commands", &self.commands())?;
+		if let Some(handoff) = self.handoff_command() {
+			state.serialize_field("handoff_command", &handoff)?;
+		}
+		if let Some(proposal) = self.upgrade_proposal() {
+			state.serialize_field("upgrade_proposal", &proposal)?;
+		}
+		if !self.warnings.is_empty() {
+			state.serialize_field("warnings", &self.warnings)?;
+		}
+		Ok(())
+	}
 }
 
 impl Serialize for DeploymentPlan {
@@ -504,7 +516,11 @@ impl Serialize for DeploymentPlan {
 	where
 		S: Serializer,
 	{
-		self.serializable().serialize(serializer)
+		use serde::ser::SerializeStruct as _;
+
+		let mut state = serializer.serialize_struct("DeploymentPlan", 16)?;
+		self.serialize_fields(&mut state)?;
+		state.end()
 	}
 }
 
@@ -730,27 +746,6 @@ impl DeploymentPlan {
 	/// exists on the selected cluster. Failure leaves publication pending.
 	pub fn verify_publication(&self) -> Result<(), DeployError> {
 		publication::verify(self)
-	}
-
-	fn serializable(&self) -> SerializableDeploymentPlan<'_> {
-		SerializableDeploymentPlan {
-			project_root: self.project_root(),
-			program: self.program(),
-			program_keypair: self.program_keypair(),
-			upgrade_authority: self.upgrade_authority(),
-			buffer_only: self.buffer_only(),
-			immutable: self.immutable(),
-			payer: self.payer(),
-			program_id: self.program_id(),
-			cluster: self.cluster(),
-			rpc_url: self.rpc_url(),
-			is_local: self.is_local(),
-			requires_mainnet_acknowledgement: self.requires_mainnet_acknowledgement(),
-			commands: self.commands(),
-			handoff_command: self.handoff_command(),
-			upgrade_proposal: self.upgrade_proposal(),
-			warnings: &self.warnings,
-		}
 	}
 
 	fn revalidate(&self) -> Result<(), DeployError> {
@@ -1227,11 +1222,40 @@ pub fn rehearse_deployment(
 /// `pina deploy --dry-run --json --rehearse` prints. The plan's own keys are
 /// unchanged, and `rehearsal` is the complete `pina rehearse --json` report
 /// (`schemaVersion` 1).
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct RehearsedDeploymentPlan<'a> {
-	#[serde(flatten)]
 	pub plan: &'a DeploymentPlan,
 	pub rehearsal: &'a RehearsalReport,
+}
+
+impl Serialize for RehearsedDeploymentPlan<'_> {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: Serializer,
+	{
+		use serde::ser::SerializeStruct as _;
+
+		let mut state = serializer.serialize_struct("RehearsedDeploymentPlan", 17)?;
+		self.plan.serialize_fields(&mut state)?;
+		state.serialize_field("rehearsal", self.rehearsal)?;
+		state.end()
+	}
+}
+
+impl RehearsedDeploymentPlan<'_> {
+	/// Render this rehearsed deployment plan as pretty-printed JSON.
+	#[inline(never)]
+	pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+		serde_json::to_string_pretty(self)
+	}
+}
+
+impl DeploymentPlan {
+	/// Render this deployment plan as pretty-printed JSON.
+	#[inline(never)]
+	pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+		serde_json::to_string_pretty(self)
+	}
 }
 
 /// Resolve and validate an inspectable deployment plan without executing it.
@@ -1488,12 +1512,21 @@ fn set_buffer_authority_handoff_command(
 	payer: &str,
 	rpc_url: &str,
 ) -> CommandPlan {
+	buffer_authority_handoff_command("<BUFFER_PUBKEY>", upgrade_authority, payer, rpc_url)
+}
+
+pub(crate) fn buffer_authority_handoff_command(
+	buffer: &str,
+	upgrade_authority: &str,
+	payer: &str,
+	rpc_url: &str,
+) -> CommandPlan {
 	CommandPlan {
 		program: "solana".to_owned(),
 		args: vec![
 			"program".to_owned(),
 			"set-buffer-authority".to_owned(),
-			"<BUFFER_PUBKEY>".to_owned(),
+			buffer.to_owned(),
 			"--new-buffer-authority".to_owned(),
 			upgrade_authority.to_owned(),
 			"--buffer-authority".to_owned(),
@@ -2119,7 +2152,7 @@ fn read_keypair_with_digest(
 	validate_keypair_permissions(path, kind, &metadata)?;
 
 	let bytes = read_keypair_content(file, path, kind)?;
-	let keypair = serde_json::from_slice::<Vec<u8>>(&bytes).map_err(|_| {
+	let keypair = crate::json_from_slice::<Vec<u8>>(&bytes).map_err(|_| {
 		DeployError::InvalidKeypair {
 			kind,
 			path: path.to_path_buf(),
@@ -2571,6 +2604,33 @@ mod tests {
 		request.program_address = ProgramAddress::DeclaredId;
 		let plan = prepare_deployment(&request).expect("prepare upgrade");
 		let json = serde_json::to_value(&plan).expect("serialize upgrade plan");
+		let plan_pretty = plan.to_json_pretty().expect("pretty plan");
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&plan_pretty).expect("parse pretty plan"),
+			json
+		);
+		let rehearsal = RehearsalReport {
+			schema_version: 1,
+			cluster: "devnet".to_owned(),
+			program_id: plan.program_id().to_owned(),
+			deployed_sha256: "a".repeat(64),
+			candidate_sha256: "b".repeat(64),
+			slot: 1,
+			summary: crate::rehearse::RehearsalSummary::default(),
+			instructions: Vec::new(),
+			transactions: Vec::new(),
+		};
+		let rehearsed_pretty = RehearsedDeploymentPlan {
+			plan: &plan,
+			rehearsal: &rehearsal,
+		}
+		.to_json_pretty()
+		.expect("pretty rehearsed plan");
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&rehearsed_pretty).expect("parse")["rehearsal"]
+				["cluster"],
+			"devnet"
+		);
 
 		assert_eq!(plan.program_keypair(), None);
 		assert_eq!(json["program_keypair"], serde_json::Value::Null);

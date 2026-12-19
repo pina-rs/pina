@@ -460,7 +460,7 @@ fn scratch_write_error(path: PathBuf) -> impl FnOnce(std::io::Error) -> ImportEr
 /// Anchor IDL and converted with the pinned converter, matching `pina cpi`.
 fn normalize_to_codama(bytes: &[u8], npx: &str) -> Result<Value, ImportError> {
 	let value: Value =
-		serde_json::from_slice(bytes).map_err(|source| ImportError::InvalidJson { source })?;
+		crate::json_from_slice(bytes).map_err(|source| ImportError::InvalidJson { source })?;
 
 	let parsed_codama =
 		std::str::from_utf8(bytes).is_ok_and(|text| crate::parse_codama_root(text).is_ok());

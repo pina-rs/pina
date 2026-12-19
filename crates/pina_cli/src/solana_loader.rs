@@ -20,6 +20,7 @@ use solana_address::Address;
 use crate::rehearse::rpc::JsonRpc;
 use crate::rehearse::rpc::RpcError;
 use crate::rehearse::rpc::parse_account_info;
+use crate::rehearse::rpc::parse_accounts;
 
 /// Legacy non-upgradeable BPF loader v2 program ID.
 pub const BPF_LOADER_V2: &str = "BPFLoader2111111111111111111111111111111111";
@@ -380,6 +381,136 @@ pub fn fetch_deployed_program(
 		});
 	}
 
+	if account.owner == BPF_LOADER_UPGRADEABLE {
+		if !account.executable {
+			return Err(LoaderError::InvalidAccountState {
+				reason: "Upgradeable BPF program account is not executable (pass --buffer for a \
+				         buffer account)",
+			});
+		}
+
+		let programdata_address = parse_upgradeable_program_account(&account.data)?;
+		let programdata_str = programdata_address.to_string();
+		let programdata_account = fetch_account_required(client, &programdata_str)?;
+		return parse_upgradeable_programdata_binary(
+			programdata_address,
+			&programdata_account,
+			None,
+		);
+	}
+
+	parse_non_upgradeable_program(&address_str, &account)
+}
+
+/// Fetch and parse a deployed Solana program from a single `finalized` bank.
+///
+/// For Upgradeable BPF Loader v3 programs, both the `Program` and canonical
+/// `ProgramData` accounts are read atomically via `getMultipleAccounts` at
+/// `finalized` commitment, matching [`crate::deploy::DeploymentPlan::verify_publication`].
+///
+/// # Errors
+///
+/// Returns [`LoaderError`] when RPC fails, the account is missing, its loader
+/// state or bank slot is inconsistent, or the ELF payload is malformed.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn fetch_finalized_program(
+	client: &JsonRpc,
+	address: &Address,
+) -> Result<DeployedProgramBinary, LoaderError> {
+	let address_str = address.to_string();
+	let loader = Address::from_str_const(BPF_LOADER_UPGRADEABLE);
+	let (programdata_pda, _) = Address::find_program_address(&[address.as_ref()], &loader);
+	let response = client
+		.call(
+			"getMultipleAccounts",
+			&json!([
+				[&address_str, programdata_pda.to_string()],
+				{ "encoding": "base64", "commitment": "finalized" }
+			]),
+		)
+		.map_err(|source| {
+			LoaderError::Rpc {
+				method: "getMultipleAccounts",
+				source,
+			}
+		})?;
+	let (slot, accounts) = parse_accounts(&response).map_err(|source| {
+		LoaderError::Rpc {
+			method: "getMultipleAccounts",
+			source,
+		}
+	})?;
+	let [Some(program_account), programdata_opt] = accounts.as_slice() else {
+		return Err(LoaderError::AccountNotFound {
+			address: address_str,
+		});
+	};
+
+	if program_account.owner == BPF_LOADER_UPGRADEABLE {
+		if !program_account.executable {
+			return Err(LoaderError::InvalidAccountState {
+				reason: "Upgradeable BPF program account is not executable",
+			});
+		}
+		let programdata_address = parse_upgradeable_program_account(&program_account.data)?;
+		let programdata_account = programdata_opt
+			.as_ref()
+			.filter(|_| programdata_address == programdata_pda)
+			.ok_or_else(|| {
+				LoaderError::AccountNotFound {
+					address: programdata_address.to_string(),
+				}
+			})?;
+		return parse_upgradeable_programdata_binary(
+			programdata_address,
+			programdata_account,
+			Some(slot),
+		);
+	}
+
+	parse_non_upgradeable_program(&address_str, program_account)
+}
+
+fn parse_upgradeable_programdata_binary(
+	programdata_address: Address,
+	programdata_account: &crate::rehearse::report::AccountImage,
+	finalized_slot: Option<u64>,
+) -> Result<DeployedProgramBinary, LoaderError> {
+	if programdata_account.owner != BPF_LOADER_UPGRADEABLE {
+		return Err(LoaderError::UnsupportedLoader {
+			address: programdata_address.to_string(),
+			owner: programdata_account.owner.clone(),
+		});
+	}
+	if programdata_account.executable {
+		return Err(LoaderError::InvalidAccountState {
+			reason: "ProgramData account must not be marked executable",
+		});
+	}
+	let (deployed_slot, upgrade_authority, elf_bytes) =
+		parse_upgradeable_programdata_account(&programdata_account.data)?;
+	if finalized_slot.is_some_and(|slot| deployed_slot > slot) {
+		return Err(LoaderError::InvalidAccountState {
+			reason: "ProgramData deployment slot is newer than finalized bank slot",
+		});
+	}
+	let elf = inspect_sbf_elf(elf_bytes)?;
+	let executable_hash = executable_hash_bytes(elf_bytes);
+	Ok(DeployedProgramBinary {
+		loader: ProgramLoaderKind::BpfLoaderUpgradeable,
+		programdata_address: Some(programdata_address),
+		deployed_slot: Some(deployed_slot),
+		upgrade_authority,
+		mutable: upgrade_authority.is_some(),
+		executable_hash,
+		elf,
+	})
+}
+
+fn parse_non_upgradeable_program(
+	address_str: &str,
+	account: &crate::rehearse::report::AccountImage,
+) -> Result<DeployedProgramBinary, LoaderError> {
 	match account.owner.as_str() {
 		BPF_LOADER_V2 => {
 			if !account.executable {
@@ -397,46 +528,6 @@ pub fn fetch_deployed_program(
 				deployed_slot: None,
 				upgrade_authority: None,
 				mutable: false,
-				executable_hash,
-				elf,
-			})
-		}
-		BPF_LOADER_UPGRADEABLE => {
-			if !account.executable {
-				return Err(LoaderError::InvalidAccountState {
-					reason: "Upgradeable BPF program account is not executable (pass --buffer for \
-					         a buffer account)",
-				});
-			}
-
-			let programdata_address = parse_upgradeable_program_account(&account.data)?;
-			let programdata_str = programdata_address.to_string();
-			let programdata_account = fetch_account_required(client, &programdata_str)?;
-
-			if programdata_account.owner != BPF_LOADER_UPGRADEABLE {
-				return Err(LoaderError::UnsupportedLoader {
-					address: programdata_str,
-					owner: programdata_account.owner,
-				});
-			}
-
-			if programdata_account.executable {
-				return Err(LoaderError::InvalidAccountState {
-					reason: "ProgramData account must not be marked executable",
-				});
-			}
-
-			let (deployed_slot, upgrade_authority, elf_bytes) =
-				parse_upgradeable_programdata_account(&programdata_account.data)?;
-			let elf = inspect_sbf_elf(elf_bytes)?;
-			let executable_hash = executable_hash_bytes(elf_bytes);
-
-			Ok(DeployedProgramBinary {
-				loader: ProgramLoaderKind::BpfLoaderUpgradeable,
-				programdata_address: Some(programdata_address),
-				deployed_slot: Some(deployed_slot),
-				upgrade_authority,
-				mutable: upgrade_authority.is_some(),
 				executable_hash,
 				elf,
 			})
@@ -466,8 +557,8 @@ pub fn fetch_deployed_program(
 		}
 		_ => {
 			Err(LoaderError::UnsupportedLoader {
-				address: address_str,
-				owner: account.owner,
+				address: address_str.to_owned(),
+				owner: account.owner.clone(),
 			})
 		}
 	}
@@ -1015,6 +1106,150 @@ mod tests {
 		let closed_client = JsonRpc::new("http://127.0.0.1:1", Duration::from_millis(200), true);
 		assert!(matches!(
 			fetch_deployed_program(&closed_client, &program_addr, false),
+			Err(LoaderError::Rpc { .. })
+		));
+	}
+
+	#[test]
+	fn fetch_finalized_program_handles_upgradeable_non_upgradeable_and_errors() {
+		let elf = minimal_sbf_elf(3, EM_SBF);
+		let expected_hash = executable_hash_bytes(&elf);
+		let program_addr = Address::new_from_array([0x41; 32]);
+		let loader = Address::from_str_const(BPF_LOADER_UPGRADEABLE);
+		let (pd_addr, _) = Address::find_program_address(&[program_addr.as_ref()], &loader);
+		let auth_addr = Address::new_from_array([0x42; 32]);
+
+		let mut prog_data = vec![0_u8; 36];
+		prog_data[0..4].copy_from_slice(&2_u32.to_le_bytes());
+		prog_data[4..36].copy_from_slice(pd_addr.as_ref());
+
+		let make_pd = |slot: u64| {
+			let mut pd_data = vec![0_u8; 45 + elf.len()];
+			pd_data[0..4].copy_from_slice(&3_u32.to_le_bytes());
+			pd_data[4..12].copy_from_slice(&slot.to_le_bytes());
+			pd_data[12] = 1;
+			pd_data[13..45].copy_from_slice(auth_addr.as_ref());
+			pd_data[45..].copy_from_slice(&elf);
+			pd_data
+		};
+		let multi_json = |slot: u64, values: serde_json::Value| {
+			json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":slot},"value":values}})
+				.to_string()
+		};
+		let acct = |owner: &str, executable: bool, data: &[u8]| {
+			json!({
+				"lamports": 1_000_000,
+				"owner": owner,
+				"executable": executable,
+				"data": [base64::engine::general_purpose::STANDARD.encode(data), "base64"]
+			})
+		};
+
+		// 1) Valid finalized Upgradeable program (deployed_slot <= bank slot).
+		let pd_ok = make_pd(50);
+		let (url, handle) = serve_rpc(vec![multi_json(
+			50,
+			json!([
+				acct(BPF_LOADER_UPGRADEABLE, true, &prog_data),
+				acct(BPF_LOADER_UPGRADEABLE, false, &pd_ok)
+			]),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let bin = fetch_finalized_program(&client, &program_addr).expect("finalized upgradeable");
+		assert_eq!(bin.loader, ProgramLoaderKind::BpfLoaderUpgradeable);
+		assert_eq!(bin.programdata_address, Some(pd_addr));
+		assert_eq!(bin.deployed_slot, Some(50));
+		assert_eq!(bin.executable_hash, expected_hash);
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		// 2) Deployed slot newer than finalized bank slot fails closed!
+		let pd_future = make_pd(51);
+		let (url, handle) = serve_rpc(vec![multi_json(
+			50,
+			json!([
+				acct(BPF_LOADER_UPGRADEABLE, true, &prog_data),
+				acct(BPF_LOADER_UPGRADEABLE, false, &pd_future)
+			]),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			fetch_finalized_program(&client, &program_addr),
+			Err(LoaderError::InvalidAccountState { .. })
+		));
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		// 3) Missing program account, non-executable upgradeable program, missing ProgramData, and mismatched ProgramData address.
+		let (url, handle) = serve_rpc(vec![multi_json(50, json!([null, null]))]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			fetch_finalized_program(&client, &program_addr),
+			Err(LoaderError::AccountNotFound { .. })
+		));
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		let (url, handle) = serve_rpc(vec![multi_json(
+			50,
+			json!([acct(BPF_LOADER_UPGRADEABLE, false, &prog_data), null]),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			fetch_finalized_program(&client, &program_addr),
+			Err(LoaderError::InvalidAccountState { .. })
+		));
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		let (url, handle) = serve_rpc(vec![multi_json(
+			50,
+			json!([acct(BPF_LOADER_UPGRADEABLE, true, &prog_data), null]),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			fetch_finalized_program(&client, &program_addr),
+			Err(LoaderError::AccountNotFound { .. })
+		));
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		let mut wrong_pd_prog = prog_data.clone();
+		wrong_pd_prog[4..36].copy_from_slice(&[0xee; 32]);
+		let (url, handle) = serve_rpc(vec![multi_json(
+			50,
+			json!([
+				acct(BPF_LOADER_UPGRADEABLE, true, &wrong_pd_prog),
+				acct(BPF_LOADER_UPGRADEABLE, false, &pd_ok)
+			]),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			fetch_finalized_program(&client, &program_addr),
+			Err(LoaderError::AccountNotFound { .. })
+		));
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		// 4) Non-upgradeable BPF Loader v2 program fallback at finalized commitment.
+		let (url, handle) = serve_rpc(vec![multi_json(
+			50,
+			json!([acct(BPF_LOADER_V2, true, &elf), null]),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let v2_bin = fetch_finalized_program(&client, &program_addr).expect("finalized v2");
+		assert_eq!(v2_bin.loader, ProgramLoaderKind::BpfLoaderV2);
+		assert_eq!(v2_bin.executable_hash, expected_hash);
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		// 5) Malformed getMultipleAccounts response & unreachable RPC.
+		let (url, handle) = serve_rpc(vec![
+			"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}".to_owned(),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			fetch_finalized_program(&client, &program_addr),
+			Err(LoaderError::Rpc { .. })
+		));
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		let closed_client = JsonRpc::new("http://127.0.0.1:1", Duration::from_millis(200), true);
+		assert!(matches!(
+			fetch_finalized_program(&closed_client, &program_addr),
 			Err(LoaderError::Rpc { .. })
 		));
 	}

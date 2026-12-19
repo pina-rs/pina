@@ -48,3 +48,23 @@ fn text_spellings_match_the_json_document() {
 		assert_eq!(json(reason), reason.as_str());
 	}
 }
+
+#[test]
+fn report_to_json_pretty_matches_serialize() {
+	let report = RehearsalReport {
+		schema_version: REPORT_SCHEMA_VERSION,
+		cluster: "devnet".to_owned(),
+		program_id: "11111111111111111111111111111111".to_owned(),
+		deployed_sha256: "a".repeat(64),
+		candidate_sha256: "b".repeat(64),
+		slot: 7,
+		summary: RehearsalSummary::default(),
+		instructions: Vec::new(),
+		transactions: Vec::new(),
+	};
+	let pretty = report.to_json_pretty().expect("pretty report");
+	assert_eq!(
+		serde_json::from_str::<serde_json::Value>(&pretty).expect("parse"),
+		serde_json::to_value(&report).expect("value")
+	);
+}

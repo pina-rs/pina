@@ -130,16 +130,27 @@ pub fn begin_publication_attempt_with_options(
 		}
 		// The ledger belongs to the manifest's program, so a pending record
 		// only ever names that program.
+		let can_attach_buffer =
+			existing.buffer_address.is_none() && options.buffer_address.is_some();
 		if manifest.program_id == program_id
 			&& existing.cluster == cluster
 			&& existing.rpc_url == rpc_url
 			&& existing.executable_sha256 == hex_digest(artifact_digest)
 			&& existing.freezes == options.freezes
-			&& existing.buffer_address == options.buffer_address
+			&& (existing.buffer_address == options.buffer_address || can_attach_buffer)
 			&& existing.environment == options.environment
 		{
+			let pending = if can_attach_buffer {
+				let mut updated = existing.clone();
+				updated.buffer_address.clone_from(&options.buffer_address);
+				ledger.pending = Some(updated.clone());
+				write_json_atomic(&publication_path, &ledger)?;
+				updated
+			} else {
+				existing.clone()
+			};
 			return Ok(Some(PublicationAttempt {
-				pending: existing.clone(),
+				pending,
 				fresh: false,
 			}));
 		}
@@ -289,6 +300,36 @@ pub fn finalize_pending_publication(
 	deployed_program_id: &str,
 	expected_executable_sha256: &str,
 ) -> Result<Option<PublicationReceipt>, MigrationError> {
+	finalize_pending_inner(start, None, deployed_program_id, expected_executable_sha256)
+}
+
+/// Promote a pending publication into an immutable receipt only when its
+/// recorded `cluster`, `rpc_url`, `environment`, `program_id`, and
+/// `executable_sha256` all match the verified on-chain target.
+///
+/// Returns `Ok(None)` when the project has no pending publication recorded.
+pub fn finalize_pending_publication_for_target(
+	start: &Path,
+	cluster: &str,
+	rpc_url: &str,
+	environment: Option<&str>,
+	deployed_program_id: &str,
+	expected_executable_sha256: &str,
+) -> Result<Option<PublicationReceipt>, MigrationError> {
+	finalize_pending_inner(
+		start,
+		Some((cluster, rpc_url, environment)),
+		deployed_program_id,
+		expected_executable_sha256,
+	)
+}
+
+fn finalize_pending_inner(
+	start: &Path,
+	expected_target: Option<(&str, &str, Option<&str>)>,
+	deployed_program_id: &str,
+	expected_executable_sha256: &str,
+) -> Result<Option<PublicationReceipt>, MigrationError> {
 	let project = Project::discover(start)?;
 	let _lock = acquire_migration_lock(&project.program_dir)?;
 	let publication_path = project.program_dir.join(PUBLICATIONS_PATH);
@@ -310,6 +351,13 @@ pub fn finalize_pending_publication(
 	}
 	validate_ledger_for_manifest(&ledger, &manifest)?;
 	if pending.executable_sha256 != expected_executable_sha256 {
+		return Err(MigrationError::MissingPendingPublication);
+	}
+	if let Some((cluster, rpc_url, environment)) = expected_target
+		&& (pending.cluster != cluster
+			|| pending.rpc_url != rpc_url
+			|| pending.environment.as_deref() != environment)
+	{
 		return Err(MigrationError::MissingPendingPublication);
 	}
 	let receipt = commit_pending_into_ledger(&mut ledger, pending, false);

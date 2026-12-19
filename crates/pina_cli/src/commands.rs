@@ -1433,7 +1433,7 @@ fn run_verify_program(
 	let exit_code = pina_cli::verify_program::verdict_exit_code(&verdict);
 
 	if json {
-		let rendered = serde_json::to_string_pretty(&verdict).unwrap_or_default();
+		let rendered = verdict.to_json_pretty().unwrap_or_default();
 		println!("{rendered}");
 	} else {
 		print!(
@@ -1674,7 +1674,7 @@ fn run_verify_audit_build(project: &Path, json: bool) {
 	});
 
 	if json {
-		let encoded = serde_json::to_string_pretty(&report).unwrap_or_default();
+		let encoded = report.to_json_pretty().unwrap_or_default();
 		println!("{encoded}");
 		return;
 	}
@@ -2304,7 +2304,7 @@ fn finish_rehearse_report(
 	allow_changes: bool,
 ) {
 	if json {
-		print_json(report);
+		println!("{}", unwrap_or_exit(report.to_json_pretty()));
 	} else {
 		print!("{}", report.render_text());
 	}
@@ -2411,12 +2411,13 @@ fn run_deploy(
 	if json {
 		let output = match &report {
 			Some(rehearsal) => {
-				serde_json::to_string_pretty(&pina_cli::deploy::RehearsedDeploymentPlan {
+				pina_cli::deploy::RehearsedDeploymentPlan {
 					plan: &plan,
 					rehearsal,
-				})
+				}
+				.to_json_pretty()
 			}
-			None => serde_json::to_string_pretty(&plan),
+			None => plan.to_json_pretty(),
 		};
 		#[rustfmt::skip]
 		let output = output.unwrap_or_else(|error| panic!("deployment plans contain only JSON-compatible values: {error}"));

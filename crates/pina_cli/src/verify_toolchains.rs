@@ -348,11 +348,11 @@ pub fn load_toolchain_catalog(
 	}
 
 	let raw_value: serde_json::Value =
-		serde_json::from_slice(&bytes).map_err(|source| parse_catalog_json_err(path, source))?;
+		crate::json_from_slice(&bytes).map_err(|source| parse_catalog_json_err(path, source))?;
 	validate_json_schema_header(VerifySchemaKind::ToolchainCatalog, &raw_value)?;
 
 	let catalog: ToolchainCatalog =
-		serde_json::from_slice(&bytes).map_err(|source| parse_catalog_json_err(path, source))?;
+		crate::json_from_slice(&bytes).map_err(|source| parse_catalog_json_err(path, source))?;
 	validate_catalog(&catalog)?;
 	Ok(catalog)
 }

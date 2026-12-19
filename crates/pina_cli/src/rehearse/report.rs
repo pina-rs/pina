@@ -522,6 +522,12 @@ impl RehearsalReport {
 		self.summary.total - self.summary.skipped
 	}
 
+	/// Render this rehearsal report as pretty-printed JSON.
+	#[inline(never)]
+	pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+		serde_json::to_string_pretty(self)
+	}
+
 	/// The process exit code:
 	///
 	/// - 2 when behaviour changed, unless `allow_changes` accepts it (then 0);

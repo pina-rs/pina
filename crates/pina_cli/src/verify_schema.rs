@@ -415,6 +415,14 @@ pub struct TrustVerdict {
 	pub diagnostics: Vec<String>,
 }
 
+impl TrustVerdict {
+	/// Render this trust verdict as pretty-printed JSON.
+	#[inline(never)]
+	pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+		serde_json::to_string_pretty(self)
+	}
+}
+
 /// Aggregate verdict outcome across all six dimensions.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -903,6 +911,11 @@ mod tests {
 		};
 
 		let json_value = serde_json::to_value(&verdict).unwrap();
+		let pretty = verdict.to_json_pretty().unwrap();
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&pretty).unwrap(),
+			json_value
+		);
 		assert_eq!(
 			validate_json_schema_header(VerifySchemaKind::Verdict, &json_value).unwrap(),
 			SchemaCompatibility::Exact(Version::new(1, 0, 0))

@@ -847,7 +847,7 @@ pub fn parse_pmp_witness_account(
 ) -> Result<ParsedPmpWitness, AnchorError> {
 	let parsed =
 		parse_pmp_metadata_bytes(pda, data, &PINA_VERIFY_SEED, MAX_WITNESS_DECOMPRESSED_BYTES)?;
-	let value: Value = serde_json::from_slice(&parsed.data).map_err(|error| {
+	let value: Value = crate::json_from_slice(&parsed.data).map_err(|error| {
 		AnchorError::WitnessCodec {
 			reason: error.to_string(),
 		}

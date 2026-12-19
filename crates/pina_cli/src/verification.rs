@@ -1245,7 +1245,7 @@ fn read_keypair(path: &Path) -> Result<ValidatedKeypair, VerifyError> {
 	let opened_metadata = map_keypair_io(path, file.metadata())?;
 	validate_keypair_metadata(path, &initial_metadata, &opened_metadata)?;
 	let contents = read_keypair_contents(path, &mut file)?;
-	let bytes = serde_json::from_slice::<Vec<u8>>(&contents)
+	let bytes = crate::json_from_slice::<Vec<u8>>(&contents)
 		.map_err(|_| VerifyError::InvalidKeypair(path.to_path_buf()))?;
 	let keypair: [u8; 64] = bytes
 		.try_into()
