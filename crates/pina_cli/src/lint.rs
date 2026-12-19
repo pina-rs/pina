@@ -193,7 +193,7 @@ fn manifest_has_feature(manifest_path: &std::path::Path, feature: &str) -> bool 
 	let Ok(contents) = std::fs::read_to_string(manifest_path) else {
 		return false;
 	};
-	let Ok(parsed) = contents.parse::<toml::Table>() else {
+	let Ok(parsed) = crate::parse_toml_value(&contents) else {
 		return false;
 	};
 	parsed

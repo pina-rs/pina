@@ -46,6 +46,13 @@ pub const PMP_PROGRAM_ID: &str = "ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S";
 /// Fixed 16-byte Program Metadata Program seed for Pina verification witnesses.
 pub const PINA_VERIFY_SEED: [u8; 16] = *b"pina-verify\0\0\0\0\0";
 
+/// Fixed 16-byte Program Metadata Program seed for canonical program IDLs.
+pub const PMP_IDL_SEED: [u8; 16] = *b"idl\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+/// Fixed 16-byte Program Metadata Program seed for non-canonical staging buffers.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const PMP_STAGING_SEED: [u8; 16] = *b"pina-staging\0\0\0\0";
+
 /// Legacy `otter-verify` on-chain program ID (used for compatibility reading/writing).
 pub const OTTER_VERIFY_PROGRAM_ID: &str = "verifycLy8mB96wd9wqq3WDXQwM4oU6r42Th37Db9fC";
 
@@ -76,18 +83,36 @@ const MAX_SOLANA_TX_BYTES: usize = 1_232;
 /// Maximum HTTP response body read from a remote verification API (1 MiB).
 const MAX_REMOTE_HTTP_BYTES: u64 = 1_048_576;
 
+/// Maximum bytes a single Solana transaction may reallocate (`MAX_PERMITTED_DATA_INCREASE`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const PMP_REALLOC_LIMIT: usize = 10_240;
+
+/// Payload bytes written per chunked `Write` transaction (comfortably under the 1,232-byte MTU).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const PMP_WRITE_CHUNK_BYTES: usize = 800;
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const PMP_ACCOUNT_DISCRIMINATOR_BUFFER: u8 = 1;
 const PMP_ACCOUNT_DISCRIMINATOR_METADATA: u8 = 2;
+#[cfg_attr(not(test), allow(dead_code))]
+const PMP_IX_WRITE: u8 = 0;
 const PMP_IX_INITIALIZE: u8 = 1;
 const PMP_IX_SET_DATA: u8 = 3;
+#[cfg_attr(not(test), allow(dead_code))]
+const PMP_IX_CLOSE: u8 = 6;
+#[cfg_attr(not(test), allow(dead_code))]
+const PMP_IX_ALLOCATE: u8 = 7;
+#[cfg_attr(not(test), allow(dead_code))]
+const PMP_IX_EXTEND: u8 = 8;
 const PMP_ENCODING_UTF8: u8 = 1;
 const PMP_COMPRESSION_NONE: u8 = 0;
 const PMP_COMPRESSION_ZLIB: u8 = 2;
 const PMP_FORMAT_JSON: u8 = 1;
 const PMP_DATA_SOURCE_DIRECT: u8 = 0;
 
-const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_CONFIRM_ATTEMPTS: usize = 20;
-const DEFAULT_CONFIRM_POLL_INTERVAL: Duration = Duration::from_millis(500);
+pub(crate) const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_CONFIRM_ATTEMPTS: usize = 20;
+pub(crate) const DEFAULT_CONFIRM_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// On-chain verification anchor protocol backend.
 #[non_exhaustive]
@@ -374,6 +399,26 @@ pub struct RemoteVerifyStatusResponse {
 	pub raw: Value,
 }
 
+/// Derive a Program Metadata Program PDA for an arbitrary 16-byte `seed`.
+///
+/// Pass `authority = None` for the canonical PDA (`[program_id, seed]`) or
+/// `authority = Some(&pubkey)` for a non-canonical PDA
+/// (`[program_id, authority, seed]`).
+#[must_use]
+pub fn derive_pmp_pda_with_seed(
+	program_id: &Address,
+	authority: Option<&Address>,
+	seed: &[u8; 16],
+) -> (Address, u8) {
+	let pmp = pmp_program_id();
+	match authority {
+		None => Address::find_program_address(&[program_id.as_ref(), seed], &pmp),
+		Some(auth) => {
+			Address::find_program_address(&[program_id.as_ref(), auth.as_ref(), seed], &pmp)
+		}
+	}
+}
+
 /// Derive a Program Metadata Program PDA for `pina-verify`.
 ///
 /// Pass `authority = None` for the canonical PDA (`[program_id, seed]`) or
@@ -381,16 +426,7 @@ pub struct RemoteVerifyStatusResponse {
 /// (`[program_id, authority, seed]`).
 #[must_use]
 pub fn derive_pmp_pda(program_id: &Address, authority: Option<&Address>) -> (Address, u8) {
-	let pmp = pmp_program_id();
-	match authority {
-		None => Address::find_program_address(&[program_id.as_ref(), &PINA_VERIFY_SEED], &pmp),
-		Some(auth) => {
-			Address::find_program_address(
-				&[program_id.as_ref(), auth.as_ref(), &PINA_VERIFY_SEED],
-				&pmp,
-			)
-		}
-	}
+	derive_pmp_pda_with_seed(program_id, authority, &PINA_VERIFY_SEED)
 }
 
 /// Derive a legacy `otter-verify` PDA (`["otter_verify", authority, program_id]`).
@@ -626,6 +662,19 @@ pub fn build_compute_budget_price_ix(micro_lamports: u64) -> CompiledInstruction
 	}
 }
 
+/// Build a `ComputeBudget::SetComputeUnitLimit` instruction (`tag = 2`).
+#[must_use]
+fn build_compute_budget_limit_ix(units: u32) -> CompiledInstruction {
+	let mut data = Vec::with_capacity(5);
+	data.push(2);
+	data.extend_from_slice(&units.to_le_bytes());
+	CompiledInstruction {
+		program_id: Address::from_str_const(COMPUTE_BUDGET_PROGRAM_ID),
+		accounts: Vec::new(),
+		data,
+	}
+}
+
 /// Build a `SystemProgram::Transfer` instruction (`tag = 2u32 LE`).
 #[must_use]
 pub fn build_system_transfer_ix(from: Address, to: Address, lamports: u64) -> CompiledInstruction {
@@ -650,29 +699,67 @@ pub fn build_system_transfer_ix(from: Address, to: Address, lamports: u64) -> Co
 	}
 }
 
+/// Zlib-compress arbitrary bytes for Program Metadata Program storage.
+#[must_use]
+pub(crate) fn compress_zlib(bytes: &[u8]) -> Vec<u8> {
+	let mut encoder = ZlibEncoder::new(Vec::new(), ZlibLevel::default());
+	let _ = encoder.write_all(bytes);
+	encoder.finish().unwrap_or_default()
+}
+
+/// Encode raw wire transaction bytes as base64 or base58.
+#[must_use]
+pub(crate) fn encode_wire_transaction(wire: &[u8], encoding: ExportEncoding) -> String {
+	match encoding {
+		ExportEncoding::Base64 => base64::engine::general_purpose::STANDARD.encode(wire),
+		ExportEncoding::Base58 => bs58::encode(wire).into_string(),
+	}
+}
+
 /// Serialize and zlib-compress an [`OnChainVerifyWitness`] for PMP storage.
 #[must_use]
 pub fn encode_pmp_witness(witness: &OnChainVerifyWitness) -> Vec<u8> {
 	let json_bytes = serde_json::to_vec(witness).unwrap_or_default();
-	let mut encoder = ZlibEncoder::new(Vec::new(), ZlibLevel::default());
-	let _ = encoder.write_all(&json_bytes);
-	encoder.finish().unwrap_or_default()
+	compress_zlib(&json_bytes)
 }
 
-/// Parse and validate a raw Program Metadata Program account carrying a
-/// `pina-verify` witness payload.
-///
-/// Enforces the exact 96-byte PMP `Header` layout, seed equality, direct UTF-8
-/// JSON format, and bounded zlib decompression (`64 KiB` cap).
-///
-/// # Errors
-///
-/// Returns [`AnchorError::InvalidPmpAccount`] or [`AnchorError::WitnessCodec`]
-/// when the account header, compression, or JSON payload is malformed.
-pub fn parse_pmp_witness_account(
+/// Serialize and zlib-compress an [`OnChainVerifyWitness`] after enforcing the
+/// reader's [`MAX_WITNESS_DECOMPRESSED_BYTES`] cap so oversized witnesses fail
+/// closed before submission or export.
+fn encode_checked_pmp_witness(witness: &OnChainVerifyWitness) -> Result<Vec<u8>, AnchorError> {
+	let json_bytes = serde_json::to_vec(witness).unwrap_or_default();
+	if json_bytes.len() as u64 > MAX_WITNESS_DECOMPRESSED_BYTES {
+		return Err(AnchorError::WitnessCodec {
+			reason: format!(
+				"witness JSON is {} bytes, exceeding the {MAX_WITNESS_DECOMPRESSED_BYTES}-byte \
+				 limit",
+				json_bytes.len()
+			),
+		});
+	}
+	Ok(compress_zlib(&json_bytes))
+}
+
+/// Decoded header and decompressed direct UTF-8 JSON bytes from any PMP
+/// Metadata account (`discriminator == 2`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ParsedPmpMetadata {
+	pub(crate) pda: Address,
+	pub(crate) program: Address,
+	pub(crate) authority: Option<Address>,
+	pub(crate) canonical: bool,
+	pub(crate) mutable: bool,
+	pub(crate) data: Vec<u8>,
+}
+
+/// Parse and validate a raw Program Metadata Program account carrying direct
+/// UTF-8 JSON under `expected_seed`, enforcing a `max_decompressed_bytes` cap.
+pub(crate) fn parse_pmp_metadata_bytes(
 	pda: Address,
 	data: &[u8],
-) -> Result<ParsedPmpWitness, AnchorError> {
+	expected_seed: &[u8; 16],
+	max_decompressed_bytes: u64,
+) -> Result<ParsedPmpMetadata, AnchorError> {
 	if data.len() < PMP_HEADER_BYTES {
 		return Err(AnchorError::InvalidPmpAccount {
 			reason: "account data is shorter than 96-byte Program Metadata header",
@@ -697,9 +784,9 @@ pub fn parse_pmp_witness_account(
 	let mutable = data[65] != 0;
 	let canonical = data[66] != 0;
 
-	if data[67..83] != PINA_VERIFY_SEED {
+	if data[67..83] != *expected_seed {
 		return Err(AnchorError::InvalidPmpAccount {
-			reason: "Program Metadata seed does not match `pina-verify`",
+			reason: "Program Metadata seed does not match expected seed",
 		});
 	}
 
@@ -708,7 +795,7 @@ pub fn parse_pmp_witness_account(
 		|| data[86] != PMP_DATA_SOURCE_DIRECT
 	{
 		return Err(AnchorError::InvalidPmpAccount {
-			reason: "Program Metadata witness must be direct UTF-8 JSON",
+			reason: "Program Metadata account must be direct UTF-8 JSON",
 		});
 	}
 
@@ -725,9 +812,16 @@ pub fn parse_pmp_witness_account(
 		.ok_or(AnchorError::InvalidPmpAccount {
 			reason: "declared metadata payload length exceeds account data",
 		})?;
-	let json_bytes = match compression {
-		PMP_COMPRESSION_NONE => raw_payload.to_vec(),
-		PMP_COMPRESSION_ZLIB => decompress_bounded_zlib(raw_payload)?,
+	let payload = match compression {
+		PMP_COMPRESSION_NONE => {
+			if raw_payload.len() as u64 > max_decompressed_bytes {
+				return Err(AnchorError::InvalidPmpAccount {
+					reason: "metadata payload exceeds safety limit",
+				});
+			}
+			raw_payload.to_vec()
+		}
+		PMP_COMPRESSION_ZLIB => decompress_bounded_zlib(raw_payload, max_decompressed_bytes)?,
 		_ => {
 			return Err(AnchorError::InvalidPmpAccount {
 				reason: "unsupported compression codec (expected none or zlib)",
@@ -735,47 +829,153 @@ pub fn parse_pmp_witness_account(
 		}
 	};
 
-	let witness: OnChainVerifyWitness = serde_json::from_slice(&json_bytes).map_err(|error| {
+	Ok(ParsedPmpMetadata {
+		pda,
+		program,
+		authority,
+		canonical,
+		mutable,
+		data: payload,
+	})
+}
+
+/// Parse and validate a raw Program Metadata Program account carrying a
+/// `pina-verify` witness payload.
+///
+/// Enforces the exact 96-byte PMP `Header` layout, seed equality, direct UTF-8
+/// JSON format, and bounded zlib decompression (`64 KiB` cap).
+///
+/// # Errors
+///
+/// Returns [`AnchorError::InvalidPmpAccount`] or [`AnchorError::WitnessCodec`]
+/// when the account header, compression, or JSON payload is malformed.
+pub fn parse_pmp_witness_account(
+	pda: Address,
+	data: &[u8],
+) -> Result<ParsedPmpWitness, AnchorError> {
+	let parsed =
+		parse_pmp_metadata_bytes(pda, data, &PINA_VERIFY_SEED, MAX_WITNESS_DECOMPRESSED_BYTES)?;
+	let value: Value = serde_json::from_slice(&parsed.data).map_err(|error| {
 		AnchorError::WitnessCodec {
 			reason: error.to_string(),
 		}
 	})?;
+	let witness = parse_on_chain_verify_witness(&value)?;
 	let witness_program = parse_solana_address(&witness.program_id).map_err(|_| {
 		AnchorError::InvalidPmpAccount {
 			reason: "witness JSON programId is not a valid Solana address",
 		}
 	})?;
-	if witness_program != program {
+	if witness_program != parsed.program {
 		return Err(AnchorError::InvalidPmpAccount {
 			reason: "witness JSON programId does not match Program Metadata header program",
 		});
 	}
 
 	Ok(ParsedPmpWitness {
-		pda,
-		program,
-		authority,
-		canonical,
-		mutable,
+		pda: parsed.pda,
+		program: parsed.program,
+		authority: parsed.authority,
+		canonical: parsed.canonical,
+		mutable: parsed.mutable,
 		witness,
 	})
 }
 
-fn decompress_bounded_zlib(compressed: &[u8]) -> Result<Vec<u8>, AnchorError> {
+fn parse_on_chain_verify_witness(value: &Value) -> Result<OnChainVerifyWitness, AnchorError> {
+	let obj = value.as_object().ok_or_else(|| {
+		AnchorError::WitnessCodec {
+			reason: "witness JSON must be an object".to_owned(),
+		}
+	})?;
+	let req_str = |key: &str| -> Result<String, AnchorError> {
+		obj.get(key)
+			.and_then(Value::as_str)
+			.map(str::to_owned)
+			.ok_or_else(|| {
+				AnchorError::WitnessCodec {
+					reason: format!("missing or invalid string field `{key}`"),
+				}
+			})
+	};
+	let opt_str = |key: &str| -> Result<Option<String>, AnchorError> {
+		match obj.get(key) {
+			None | Some(Value::Null) => Ok(None),
+			Some(Value::String(s)) => Ok(Some(s.clone())),
+			Some(_) => {
+				Err(AnchorError::WitnessCodec {
+					reason: format!("invalid string field `{key}`"),
+				})
+			}
+		}
+	};
+	let features = obj
+		.get("features")
+		.and_then(Value::as_array)
+		.ok_or_else(|| {
+			AnchorError::WitnessCodec {
+				reason: "missing or invalid array field `features`".to_owned(),
+			}
+		})?
+		.iter()
+		.map(|item| {
+			item.as_str().map(str::to_owned).ok_or_else(|| {
+				AnchorError::WitnessCodec {
+					reason: "invalid string entry in `features`".to_owned(),
+				}
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	let default_features = obj
+		.get("defaultFeatures")
+		.and_then(Value::as_bool)
+		.ok_or_else(|| {
+			AnchorError::WitnessCodec {
+				reason: "missing or invalid boolean field `defaultFeatures`".to_owned(),
+			}
+		})?;
+
+	Ok(OnChainVerifyWitness {
+		schema_version: req_str("schemaVersion")?,
+		program_id: req_str("programId")?,
+		executable_sha256: req_str("executableSha256")?,
+		repository: req_str("repository")?,
+		revision: req_str("revision")?,
+		source_tree_sha256: opt_str("sourceTreeSha256")?,
+		cargo_lock_sha256: req_str("cargoLockSha256")?,
+		driver: req_str("driver")?,
+		driver_version: opt_str("driverVersion")?,
+		agave_version: opt_str("agaveVersion")?,
+		platform_tools_version: opt_str("platformToolsVersion")?,
+		platform_tools_sha256: opt_str("platformToolsSha256")?,
+		sbpf_arch: req_str("sbpfArch")?,
+		builder_image: opt_str("builderImage")?,
+		library_name: req_str("libraryName")?,
+		workspace_path: req_str("workspacePath")?,
+		program_path: req_str("programPath")?,
+		features,
+		default_features,
+	})
+}
+
+fn decompress_bounded_zlib(
+	compressed: &[u8],
+	max_decompressed_bytes: u64,
+) -> Result<Vec<u8>, AnchorError> {
 	let mut decoder = ZlibDecoder::new(compressed);
 	let mut out = Vec::new();
 	decoder
 		.by_ref()
-		.take(MAX_WITNESS_DECOMPRESSED_BYTES + 1)
+		.take(max_decompressed_bytes.saturating_add(1))
 		.read_to_end(&mut out)
 		.map_err(|error| {
 			AnchorError::WitnessCodec {
 				reason: error.to_string(),
 			}
 		})?;
-	if out.len() as u64 > MAX_WITNESS_DECOMPRESSED_BYTES {
+	if out.len() as u64 > max_decompressed_bytes {
 		return Err(AnchorError::InvalidPmpAccount {
-			reason: "decompressed witness exceeds 64 KiB safety cap",
+			reason: "decompressed payload exceeds safety limit",
 		});
 	}
 	Ok(out)
@@ -790,6 +990,33 @@ pub fn build_pmp_write_ix(
 	authority: Address,
 	program_id: Address,
 	program_data: Option<Address>,
+	compressed_payload: &[u8],
+) -> CompiledInstruction {
+	build_pmp_write_ix_with_seed(
+		is_update,
+		&PINA_VERIFY_SEED,
+		metadata_pda,
+		authority,
+		program_id,
+		program_data,
+		None,
+		compressed_payload,
+	)
+}
+
+/// Build a Program Metadata Program `Initialize` (tag `1`) or `SetData` (tag `3`)
+/// instruction for an arbitrary 16-byte `seed`, supporting both inline payloads
+/// and buffer-backed updates (`buffer_account = Some(...)`, empty payload).
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(crate) fn build_pmp_write_ix_with_seed(
+	is_update: bool,
+	seed: &[u8; 16],
+	metadata_pda: Address,
+	authority: Address,
+	program_id: Address,
+	program_data: Option<Address>,
+	buffer_account: Option<Address>,
 	compressed_payload: &[u8],
 ) -> CompiledInstruction {
 	let pmp = pmp_program_id();
@@ -816,9 +1043,9 @@ pub fn build_pmp_write_ix(
 					is_signer: true,
 					is_writable: false,
 				},
-				// Buffer account placeholder = PMP program ID (inline instruction data).
+				// Buffer account or PMP program ID placeholder when passing inline data.
 				AccountMeta {
-					pubkey: pmp,
+					pubkey: buffer_account.unwrap_or(pmp),
 					is_signer: false,
 					is_writable: false,
 				},
@@ -838,7 +1065,7 @@ pub fn build_pmp_write_ix(
 	} else {
 		let mut data = Vec::with_capacity(21 + compressed_payload.len());
 		data.push(PMP_IX_INITIALIZE);
-		data.extend_from_slice(&PINA_VERIFY_SEED);
+		data.extend_from_slice(seed);
 		data.push(PMP_ENCODING_UTF8);
 		data.push(PMP_COMPRESSION_ZLIB);
 		data.push(PMP_FORMAT_JSON);
@@ -876,6 +1103,538 @@ pub fn build_pmp_write_ix(
 			data,
 		}
 	}
+}
+
+/// Build a Program Metadata Program `Allocate` (tag `7`) instruction creating a PDA buffer.
+#[cfg_attr(not(test), allow(dead_code))]
+#[must_use]
+pub(crate) fn build_pmp_allocate_ix(
+	buffer: Address,
+	authority: Address,
+	program_id: Address,
+	program_data: Option<Address>,
+	seed: &[u8; 16],
+) -> CompiledInstruction {
+	let pmp = pmp_program_id();
+	let mut data = Vec::with_capacity(17);
+	data.push(PMP_IX_ALLOCATE);
+	data.extend_from_slice(seed);
+	CompiledInstruction {
+		program_id: pmp,
+		accounts: vec![
+			AccountMeta {
+				pubkey: buffer,
+				is_signer: false,
+				is_writable: true,
+			},
+			AccountMeta {
+				pubkey: authority,
+				is_signer: true,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: program_id,
+				is_signer: false,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: program_data.unwrap_or(pmp),
+				is_signer: false,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: Address::from_str_const(SYSTEM_PROGRAM_ID),
+				is_signer: false,
+				is_writable: false,
+			},
+		],
+		data,
+	}
+}
+
+/// Build a Program Metadata Program `Write` (tag `0`) instruction appending a chunk at `offset`.
+#[cfg_attr(not(test), allow(dead_code))]
+#[must_use]
+pub(crate) fn build_pmp_buffer_write_ix(
+	buffer: Address,
+	authority: Address,
+	offset: u32,
+	chunk: &[u8],
+) -> CompiledInstruction {
+	let pmp = pmp_program_id();
+	let mut data = Vec::with_capacity(5 + chunk.len());
+	data.push(PMP_IX_WRITE);
+	data.extend_from_slice(&offset.to_le_bytes());
+	data.extend_from_slice(chunk);
+	CompiledInstruction {
+		program_id: pmp,
+		accounts: vec![
+			AccountMeta {
+				pubkey: buffer,
+				is_signer: false,
+				is_writable: true,
+			},
+			AccountMeta {
+				pubkey: authority,
+				is_signer: true,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: pmp,
+				is_signer: false,
+				is_writable: false,
+			},
+		],
+		data,
+	}
+}
+
+/// Build a Program Metadata Program `Extend` (tag `8`) instruction growing an account by `extra_length`.
+#[cfg_attr(not(test), allow(dead_code))]
+#[must_use]
+pub(crate) fn build_pmp_extend_ix(
+	account: Address,
+	authority: Address,
+	program_id: Address,
+	program_data: Option<Address>,
+	extra_length: u16,
+) -> CompiledInstruction {
+	let pmp = pmp_program_id();
+	let mut data = Vec::with_capacity(3);
+	data.push(PMP_IX_EXTEND);
+	data.extend_from_slice(&extra_length.to_le_bytes());
+	CompiledInstruction {
+		program_id: pmp,
+		accounts: vec![
+			AccountMeta {
+				pubkey: account,
+				is_signer: false,
+				is_writable: true,
+			},
+			AccountMeta {
+				pubkey: authority,
+				is_signer: true,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: program_id,
+				is_signer: false,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: program_data.unwrap_or(pmp),
+				is_signer: false,
+				is_writable: false,
+			},
+		],
+		data,
+	}
+}
+
+/// Build a Program Metadata Program `Close` (tag `6`) instruction reclaiming rent to `destination`.
+#[cfg_attr(not(test), allow(dead_code))]
+#[must_use]
+pub(crate) fn build_pmp_close_ix(
+	account: Address,
+	authority: Address,
+	program_id: Address,
+	program_data: Option<Address>,
+	destination: Address,
+) -> CompiledInstruction {
+	let pmp = pmp_program_id();
+	CompiledInstruction {
+		program_id: pmp,
+		accounts: vec![
+			AccountMeta {
+				pubkey: account,
+				is_signer: false,
+				is_writable: true,
+			},
+			AccountMeta {
+				pubkey: authority,
+				is_signer: true,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: program_id,
+				is_signer: false,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: program_data.unwrap_or(pmp),
+				is_signer: false,
+				is_writable: false,
+			},
+			AccountMeta {
+				pubkey: destination,
+				is_signer: false,
+				is_writable: true,
+			},
+		],
+		data: vec![PMP_IX_CLOSE],
+	}
+}
+
+/// Parameters for planning an inline or chunked Program Metadata Program write.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct PmpWriteRequest<'a> {
+	pub(crate) program_id: Address,
+	pub(crate) program_data: Option<Address>,
+	pub(crate) authority: Address,
+	pub(crate) payer: Address,
+	pub(crate) seed: [u8; 16],
+	pub(crate) compressed_payload: &'a [u8],
+	pub(crate) priority_fee: u64,
+	pub(crate) blockhash: [u8; 32],
+}
+
+/// Ordered sequence of transactions that writes a PMP metadata payload on-chain.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct PmpWritePlan {
+	pub(crate) metadata_pda: Address,
+	pub(crate) is_update: bool,
+	pub(crate) transactions: Vec<Vec<CompiledInstruction>>,
+}
+
+/// Export unsigned verification anchor transaction(s) for a staged multisig/Squads
+/// upgrade before the upgraded bytecode is live on-chain.
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_unsigned_verify_txs_for_upgrade(
+	target: &Cluster,
+	program_id: Address,
+	authority: Address,
+	payer: Address,
+	backend: AnchorBackend,
+	witness: &OnChainVerifyWitness,
+	priority_fee: u64,
+	encoding: ExportEncoding,
+	timeout: Duration,
+) -> Result<(Address, Vec<String>), AnchorError> {
+	let client = JsonRpc::new(target.rpc(), timeout, target.is_loopback());
+	let blockhash = fetch_latest_blockhash(&client)?;
+
+	match backend {
+		AnchorBackend::Pmp => {
+			let loader = Address::from_str_const(crate::solana_loader::BPF_LOADER_UPGRADEABLE);
+			let (program_data, _) = Address::find_program_address(&[program_id.as_ref()], &loader);
+			let compressed = encode_checked_pmp_witness(witness)?;
+			let plan = plan_pmp_metadata_write(
+				&client,
+				&PmpWriteRequest {
+					program_id,
+					program_data: Some(program_data),
+					authority,
+					payer,
+					seed: PINA_VERIFY_SEED,
+					compressed_payload: &compressed,
+					priority_fee,
+					blockhash,
+				},
+			)?;
+			let mut encoded = Vec::with_capacity(plan.transactions.len());
+			for instructions in &plan.transactions {
+				let (message, signers) = compile_legacy_message(&payer, blockhash, instructions)?;
+				let wire = unsigned_legacy_transaction(&message, signers.len())?;
+				encoded.push(encode_wire_transaction(&wire, encoding));
+			}
+			Ok((plan.metadata_pda, encoded))
+		}
+		AnchorBackend::OtterVerify => {
+			if payer != authority {
+				return Err(AnchorError::SeparatePayerUnsupported);
+			}
+			let (pda, _) = derive_otter_verify_pda(&program_id, &authority);
+			let existing = fetch_optional_account(&client, &pda)?;
+			let is_update = existing.is_some_and(|account| {
+				account.owner == OTTER_VERIFY_PROGRAM_ID && !account.data.is_empty()
+			});
+			let mut ixs = Vec::with_capacity(2);
+			if priority_fee > 0 {
+				ixs.push(build_compute_budget_price_ix(priority_fee));
+			}
+			ixs.push(build_otter_verify_ix(
+				is_update, pda, authority, program_id, witness, 0,
+			));
+			let (message, signers) = compile_legacy_message(&payer, blockhash, &ixs)?;
+			let wire = unsigned_legacy_transaction(&message, signers.len())?;
+			Ok((pda, vec![encode_wire_transaction(&wire, encoding)]))
+		}
+	}
+}
+
+/// Plan an inline (1-tx) or chunked buffer (multi-tx) Program Metadata Program
+/// write for arbitrary zlib-compressed UTF-8 JSON payloads.
+///
+/// Uses deterministic non-canonical PDA buffers for large updates so both direct
+/// signing and unsigned Squads/multisig export require zero ephemeral keypairs.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn plan_pmp_metadata_write(
+	client: &JsonRpc,
+	req: &PmpWriteRequest<'_>,
+) -> Result<PmpWritePlan, AnchorError> {
+	let pda_authority = req.program_data.is_none().then_some(&req.authority);
+	let (metadata_pda, _) = derive_pmp_pda_with_seed(&req.program_id, pda_authority, &req.seed);
+	let existing = fetch_optional_account(client, &metadata_pda)?;
+	let (existing_disc, existing_space, existing_lamports) = match existing.as_ref() {
+		None => (None, 0, 0),
+		Some(account) if account.owner == SYSTEM_PROGRAM_ID && account.data.is_empty() => {
+			(None, 0, account.lamports)
+		}
+		Some(account)
+			if account.owner == PMP_PROGRAM_ID
+				&& account.data.first() == Some(&PMP_ACCOUNT_DISCRIMINATOR_BUFFER) =>
+		{
+			(
+				Some(PMP_ACCOUNT_DISCRIMINATOR_BUFFER),
+				account.data.len(),
+				account.lamports,
+			)
+		}
+		Some(account)
+			if account.owner == PMP_PROGRAM_ID
+				&& account.data.len() >= PMP_HEADER_BYTES
+				&& account.data[0] == PMP_ACCOUNT_DISCRIMINATOR_METADATA =>
+		{
+			(
+				Some(PMP_ACCOUNT_DISCRIMINATOR_METADATA),
+				account.data.len(),
+				account.lamports,
+			)
+		}
+		Some(_) => {
+			return Err(AnchorError::InvalidPmpAccount {
+				reason: "target Program Metadata PDA has unexpected owner or uninitialized data",
+			});
+		}
+	};
+
+	let is_update = existing_disc == Some(PMP_ACCOUNT_DISCRIMINATOR_METADATA);
+	let required_space = PMP_HEADER_BYTES + req.compressed_payload.len();
+	let required_lamports = fetch_min_rent(client, required_space)?;
+	let metadata_top_up = required_lamports.saturating_sub(existing_lamports);
+
+	let wrap_priority = |mut ixs: Vec<CompiledInstruction>| -> Vec<CompiledInstruction> {
+		if req.priority_fee > 0 {
+			ixs.insert(0, build_compute_budget_price_ix(req.priority_fee));
+		}
+		ixs
+	};
+
+	// Fast path: inline single transaction when the payload fits inside Solana's
+	// 1,232-byte legacy MTU (which is always well under the 10 KiB realloc limit).
+	if existing_disc != Some(PMP_ACCOUNT_DISCRIMINATOR_BUFFER)
+		&& req.compressed_payload.len() <= MAX_SOLANA_TX_BYTES
+	{
+		let mut inline_ixs = Vec::with_capacity(3);
+		if metadata_top_up > 0 {
+			inline_ixs.push(build_system_transfer_ix(
+				req.payer,
+				metadata_pda,
+				metadata_top_up,
+			));
+		}
+		inline_ixs.push(build_pmp_write_ix_with_seed(
+			is_update,
+			&req.seed,
+			metadata_pda,
+			req.authority,
+			req.program_id,
+			req.program_data,
+			None,
+			req.compressed_payload,
+		));
+		let inline_ixs = wrap_priority(inline_ixs);
+		let (message, signers) = compile_legacy_message(&req.payer, req.blockhash, &inline_ixs)?;
+		if 1 + signers.len() * 64 + message.len() <= MAX_SOLANA_TX_BYTES {
+			return Ok(PmpWritePlan {
+				metadata_pda,
+				is_update,
+				transactions: vec![inline_ixs],
+			});
+		}
+	}
+
+	let mut transactions = Vec::new();
+
+	if is_update {
+		// Chunked update via a deterministic non-canonical staging PDA buffer.
+		let (staging_pda, _) =
+			derive_pmp_pda_with_seed(&req.program_id, Some(&req.authority), &PMP_STAGING_SEED);
+		let staging_existing = fetch_optional_account(client, &staging_pda)?;
+		let (staging_allocated, staging_lamports) = match staging_existing.as_ref() {
+			None => (false, 0),
+			Some(account) if account.owner == SYSTEM_PROGRAM_ID && account.data.is_empty() => {
+				(false, account.lamports)
+			}
+			Some(account)
+				if account.owner == PMP_PROGRAM_ID
+					&& account.data.first() == Some(&PMP_ACCOUNT_DISCRIMINATOR_BUFFER) =>
+			{
+				(true, account.lamports)
+			}
+			Some(_) => {
+				return Err(AnchorError::InvalidPmpAccount {
+					reason: "staging buffer PDA has unexpected owner or account type",
+				});
+			}
+		};
+
+		let staging_top_up = required_lamports.saturating_sub(staging_lamports);
+		if !staging_allocated {
+			let mut alloc_ixs = Vec::with_capacity(2);
+			if staging_top_up > 0 {
+				alloc_ixs.push(build_system_transfer_ix(
+					req.payer,
+					staging_pda,
+					staging_top_up,
+				));
+			}
+			alloc_ixs.push(build_pmp_allocate_ix(
+				staging_pda,
+				req.authority,
+				req.program_id,
+				None,
+				&PMP_STAGING_SEED,
+			));
+			transactions.push(wrap_priority(alloc_ixs));
+		} else if staging_top_up > 0 {
+			transactions.push(wrap_priority(vec![build_system_transfer_ix(
+				req.payer,
+				staging_pda,
+				staging_top_up,
+			)]));
+		}
+
+		for (index, chunk) in req
+			.compressed_payload
+			.chunks(PMP_WRITE_CHUNK_BYTES)
+			.enumerate()
+		{
+			let offset = (index * PMP_WRITE_CHUNK_BYTES) as u32;
+			transactions.push(wrap_priority(vec![build_pmp_buffer_write_ix(
+				staging_pda,
+				req.authority,
+				offset,
+				chunk,
+			)]));
+		}
+
+		let mut remaining_top_up = metadata_top_up;
+		let extend_steps = required_space
+			.saturating_sub(existing_space)
+			.div_ceil(PMP_REALLOC_LIMIT)
+			.saturating_sub(1);
+		for step in 0..extend_steps {
+			let delta = PMP_REALLOC_LIMIT as u16;
+			let mut extend_ixs = Vec::with_capacity(3);
+			if step > 0 {
+				extend_ixs.push(build_compute_budget_limit_ix(
+					200_000_u32.saturating_add(step as u32),
+				));
+			}
+			if remaining_top_up > 0 {
+				extend_ixs.push(build_system_transfer_ix(
+					req.payer,
+					metadata_pda,
+					remaining_top_up,
+				));
+				remaining_top_up = 0;
+			}
+			extend_ixs.push(build_pmp_extend_ix(
+				metadata_pda,
+				req.authority,
+				req.program_id,
+				req.program_data,
+				delta,
+			));
+			transactions.push(wrap_priority(extend_ixs));
+		}
+
+		let mut finish_ixs = Vec::with_capacity(3);
+		if remaining_top_up > 0 {
+			finish_ixs.push(build_system_transfer_ix(
+				req.payer,
+				metadata_pda,
+				remaining_top_up,
+			));
+		}
+		finish_ixs.push(build_pmp_write_ix_with_seed(
+			true,
+			&req.seed,
+			metadata_pda,
+			req.authority,
+			req.program_id,
+			req.program_data,
+			Some(staging_pda),
+			&[],
+		));
+		finish_ixs.push(build_pmp_close_ix(
+			staging_pda,
+			req.authority,
+			req.program_id,
+			None,
+			req.payer,
+		));
+		transactions.push(wrap_priority(finish_ixs));
+	} else {
+		// Chunked create (or resuming a previously allocated PDA buffer).
+		if existing_disc.is_none() {
+			let mut alloc_ixs = Vec::with_capacity(2);
+			if metadata_top_up > 0 {
+				alloc_ixs.push(build_system_transfer_ix(
+					req.payer,
+					metadata_pda,
+					metadata_top_up,
+				));
+			}
+			alloc_ixs.push(build_pmp_allocate_ix(
+				metadata_pda,
+				req.authority,
+				req.program_id,
+				req.program_data,
+				&req.seed,
+			));
+			transactions.push(wrap_priority(alloc_ixs));
+		} else if metadata_top_up > 0 {
+			transactions.push(wrap_priority(vec![build_system_transfer_ix(
+				req.payer,
+				metadata_pda,
+				metadata_top_up,
+			)]));
+		}
+
+		for (index, chunk) in req
+			.compressed_payload
+			.chunks(PMP_WRITE_CHUNK_BYTES)
+			.enumerate()
+		{
+			let offset = (index * PMP_WRITE_CHUNK_BYTES) as u32;
+			transactions.push(wrap_priority(vec![build_pmp_buffer_write_ix(
+				metadata_pda,
+				req.authority,
+				offset,
+				chunk,
+			)]));
+		}
+
+		transactions.push(wrap_priority(vec![build_pmp_write_ix_with_seed(
+			false,
+			&req.seed,
+			metadata_pda,
+			req.authority,
+			req.program_id,
+			req.program_data,
+			None,
+			&[],
+		)]));
+	}
+
+	Ok(PmpWritePlan {
+		metadata_pda,
+		is_update,
+		transactions,
+	})
 }
 
 /// Build an `otter-verify` Anchor `initialize` or `update` instruction.
@@ -1060,7 +1819,7 @@ pub fn fetch_pmp_witness(
 	program_id: &Address,
 	authority: Option<&Address>,
 ) -> Result<Option<ParsedPmpWitness>, AnchorError> {
-	let target = Cluster::from_str(cluster)?;
+	let target = Cluster::from_rpc_target(cluster)?;
 	let client = JsonRpc::new(target.rpc(), DEFAULT_RPC_TIMEOUT, target.is_loopback());
 	fetch_pmp_witness_with_client(&client, program_id, authority)
 }
@@ -1095,7 +1854,7 @@ pub fn fetch_otter_verify_pda(
 	program_id: &Address,
 	authority: &Address,
 ) -> Result<Option<OtterVerifyParams>, AnchorError> {
-	let target = Cluster::from_str(cluster)?;
+	let target = Cluster::from_rpc_target(cluster)?;
 	let client = JsonRpc::new(target.rpc(), DEFAULT_RPC_TIMEOUT, target.is_loopback());
 	fetch_otter_verify_pda_with_client(&client, program_id, authority)
 }
@@ -1342,7 +2101,7 @@ pub(crate) fn execute_native_record_with_config(
 					});
 				}
 			};
-			let compressed = encode_pmp_witness(&plan.witness);
+			let compressed = encode_checked_pmp_witness(&plan.witness)?;
 			let required_space = PMP_HEADER_BYTES + compressed.len();
 			let required_lamports = fetch_min_rent(&client, required_space)?;
 			let existing_lamports = existing.as_ref().map_or(0, |acc| acc.lamports);
@@ -1398,10 +2157,7 @@ pub(crate) fn execute_native_record_with_config(
 	match &plan.signers {
 		ResolvedSigners::Export { output, .. } => {
 			let wire = unsigned_legacy_transaction(&message, required_signers.len())?;
-			let encoded = match plan.export_encoding {
-				ExportEncoding::Base64 => base64::engine::general_purpose::STANDARD.encode(&wire),
-				ExportEncoding::Base58 => bs58::encode(&wire).into_string(),
-			};
+			let encoded = encode_wire_transaction(&wire, plan.export_encoding);
 			write_export(output, encoded.as_bytes())?;
 			Ok(NativeRecordOutcome {
 				backend: plan.backend.as_str().to_owned(),
@@ -1875,7 +2631,7 @@ fn resolve_signers(options: &NativeRecordOptions) -> Result<ResolvedSigners, Anc
 	})
 }
 
-fn fetch_optional_account(
+pub(crate) fn fetch_optional_account(
 	client: &JsonRpc,
 	address: &Address,
 ) -> Result<Option<crate::rehearse::report::AccountImage>, AnchorError> {
@@ -1898,7 +2654,7 @@ fn fetch_optional_account(
 	})
 }
 
-fn fetch_min_rent(client: &JsonRpc, data_len: usize) -> Result<u64, AnchorError> {
+pub(crate) fn fetch_min_rent(client: &JsonRpc, data_len: usize) -> Result<u64, AnchorError> {
 	let result = client
 		.call("getMinimumBalanceForRentExemption", &json!([data_len]))
 		.map_err(|error| {
@@ -1915,7 +2671,7 @@ fn fetch_min_rent(client: &JsonRpc, data_len: usize) -> Result<u64, AnchorError>
 	})
 }
 
-fn fetch_latest_blockhash(client: &JsonRpc) -> Result<[u8; 32], AnchorError> {
+pub(crate) fn fetch_latest_blockhash(client: &JsonRpc) -> Result<[u8; 32], AnchorError> {
 	let result = client
 		.call(
 			"getLatestBlockhash",
@@ -1947,7 +2703,7 @@ fn fetch_latest_blockhash(client: &JsonRpc) -> Result<[u8; 32], AnchorError> {
 	})
 }
 
-fn send_and_confirm_transaction(
+pub(crate) fn send_and_confirm_transaction(
 	client: &JsonRpc,
 	wire: &[u8],
 	max_attempts: usize,
@@ -2535,7 +3291,9 @@ mod tests {
 			.unwrap();
 		let exact_zlib = exact_enc.finish().unwrap();
 		assert_eq!(
-			decompress_bounded_zlib(&exact_zlib).unwrap().len(),
+			decompress_bounded_zlib(&exact_zlib, MAX_WITNESS_DECOMPRESSED_BYTES)
+				.unwrap()
+				.len(),
 			MAX_WITNESS_DECOMPRESSED_BYTES as usize
 		);
 		let mut bomb_enc = ZlibEncoder::new(Vec::new(), ZlibLevel::fast());
@@ -3992,5 +4750,1001 @@ mod tests {
 				+ 32],
 			1
 		);
+	}
+
+	#[test]
+	fn pmp_metadata_parser_and_chunked_write_planner_cover_all_paths() {
+		let prog = Address::new_from_array([7_u8; 32]);
+		let program_data = Address::new_from_array([8_u8; 32]);
+		let auth = Address::new_from_array([9_u8; 32]);
+		let payer = Address::new_from_array([10_u8; 32]);
+		let blockhash = [11_u8; 32];
+
+		// 1. parse_pmp_metadata_bytes handles arbitrary seeds and uncompressed cap.
+		let (idl_pda, _) = derive_pmp_pda_with_seed(&prog, None, &PMP_IDL_SEED);
+		let raw_json = br#"{"ok":true}"#;
+		let mut idl_acc = vec![0_u8; PMP_HEADER_BYTES + raw_json.len()];
+		idl_acc[0] = PMP_ACCOUNT_DISCRIMINATOR_METADATA;
+		idl_acc[1..33].copy_from_slice(prog.as_ref());
+		idl_acc[65] = 1;
+		idl_acc[66] = 1;
+		idl_acc[67..83].copy_from_slice(&PMP_IDL_SEED);
+		idl_acc[83] = PMP_ENCODING_UTF8;
+		idl_acc[84] = PMP_COMPRESSION_NONE;
+		idl_acc[85] = PMP_FORMAT_JSON;
+		idl_acc[86] = PMP_DATA_SOURCE_DIRECT;
+		idl_acc[87..91].copy_from_slice(&(raw_json.len() as u32).to_le_bytes());
+		idl_acc[PMP_HEADER_BYTES..].copy_from_slice(raw_json);
+		let parsed = parse_pmp_metadata_bytes(idl_pda, &idl_acc, &PMP_IDL_SEED, 32).unwrap();
+		assert_eq!(parsed.data, raw_json);
+		assert!(parsed.canonical && parsed.mutable);
+		assert!(parse_pmp_metadata_bytes(idl_pda, &idl_acc, &PMP_IDL_SEED, 4).is_err());
+
+		let acc_resp = |id: u64, value: Value| {
+			(
+				200,
+				json!({"jsonrpc": "2.0", "id": id, "result": {"context": {"slot": 1}, "value": value}})
+					.to_string(),
+			)
+		};
+		let rent_resp = |id: u64, lamports: u64| {
+			(
+				200,
+				json!({"jsonrpc": "2.0", "id": id, "result": lamports}).to_string(),
+			)
+		};
+		let pmp_buf_val = |lamports: u64| {
+			let mut buf = vec![0_u8; PMP_HEADER_BYTES];
+			buf[0] = PMP_ACCOUNT_DISCRIMINATOR_BUFFER;
+			json!({
+				"lamports": lamports,
+				"owner": PMP_PROGRAM_ID,
+				"executable": false,
+				"data": [base64::engine::general_purpose::STANDARD.encode(&buf), "base64"]
+			})
+		};
+		let pmp_meta_val = |lamports: u64, len: usize| {
+			let mut buf = vec![0_u8; len];
+			buf[0] = PMP_ACCOUNT_DISCRIMINATOR_METADATA;
+			json!({
+				"lamports": lamports,
+				"owner": PMP_PROGRAM_ID,
+				"executable": false,
+				"data": [base64::engine::general_purpose::STANDARD.encode(&buf), "base64"]
+			})
+		};
+		let empty_sys_val = |lamports: u64| {
+			json!({
+				"lamports": lamports,
+				"owner": SYSTEM_PROGRAM_ID,
+				"executable": false,
+				"data": ["", "base64"]
+			})
+		};
+
+		// 2. Inline create (small payload) -> 1 transaction with priority + transfer + Initialize.
+		let (url, handle) =
+			spawn_mock_http_server(vec![acc_resp(1, empty_sys_val(100)), rent_resp(2, 500_000)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let small_payload = vec![0x78_u8; 64];
+		let plan = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &small_payload,
+				priority_fee: 1_000,
+				blockhash,
+			},
+		)
+		.unwrap();
+		handle.join().unwrap();
+		assert_eq!(plan.metadata_pda, idl_pda);
+		assert!(!plan.is_update);
+		assert_eq!(plan.transactions.len(), 1);
+		assert_eq!(plan.transactions[0].len(), 3);
+		assert_eq!(plan.transactions[0][2].data[0], PMP_IX_INITIALIZE);
+
+		// 3. Chunked create from scratch (1,700 bytes = 3 chunks of 800/800/100) ->
+		//    Allocate + 3 Writes + Initialize = 5 transactions.
+		let (url, handle) =
+			spawn_mock_http_server(vec![acc_resp(1, Value::Null), rent_resp(2, 2_000_000)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let medium_payload = vec![0xAB_u8; 1_700];
+		let plan = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &medium_payload,
+				priority_fee: 0,
+				blockhash,
+			},
+		)
+		.unwrap();
+		handle.join().unwrap();
+		assert!(!plan.is_update);
+		assert_eq!(plan.transactions.len(), 5);
+		assert_eq!(plan.transactions[0].len(), 2); // transfer + Allocate
+		assert_eq!(plan.transactions[0][1].data[0], PMP_IX_ALLOCATE);
+		assert_eq!(&plan.transactions[0][1].data[1..17], &PMP_IDL_SEED);
+		// Verify Write offsets 0, 800, 1600.
+		for (idx, expected_offset) in [0_u32, 800, 1600].into_iter().enumerate() {
+			let ix = &plan.transactions[1 + idx][0];
+			assert_eq!(ix.data[0], PMP_IX_WRITE);
+			assert_eq!(&ix.data[1..5], &expected_offset.to_le_bytes());
+		}
+		assert_eq!(plan.transactions[4][0].data[0], PMP_IX_INITIALIZE);
+		assert_eq!(plan.transactions[4][0].data.len(), 21); // header only, empty inline bytes
+
+		// 4. Chunked create resuming an underfunded PMP Buffer PDA -> transfer + Writes + Initialize.
+		let (url, handle) =
+			spawn_mock_http_server(vec![acc_resp(1, pmp_buf_val(500)), rent_resp(2, 2_000_000)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let plan = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &small_payload,
+				priority_fee: 0,
+				blockhash,
+			},
+		)
+		.unwrap();
+		handle.join().unwrap();
+		assert_eq!(plan.transactions.len(), 3); // top-up transfer + 1 Write + Initialize
+		assert_eq!(
+			plan.transactions[0][0].program_id,
+			Address::from_str_const(SYSTEM_PROGRAM_ID)
+		);
+
+		// 5. Chunked update growing metadata by > 2 * PMP_REALLOC_LIMIT (22,000 bytes) ->
+		//    Allocate staging + 28 Writes + 2 Extends (10,240 each) + SetData&Close!
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(100_000, PMP_HEADER_BYTES + 100)),
+			rent_resp(2, 5_000_000),
+			acc_resp(3, Value::Null), // staging PDA does not exist yet
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let huge_payload = vec![0xCD_u8; 22_000];
+		let plan = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &huge_payload,
+				priority_fee: 500,
+				blockhash,
+			},
+		)
+		.unwrap();
+		handle.join().unwrap();
+		assert!(plan.is_update);
+		// 1 alloc + 28 writes (22000/800 = 27.5 -> 28) + 2 extends + 1 finish = 32 txs
+		assert_eq!(plan.transactions.len(), 32);
+		// Extend txs at indices 29 and 30; first extend carries top-up, second carries a distinct ComputeBudgetLimit.
+		assert_eq!(plan.transactions[29].len(), 3);
+		assert_eq!(plan.transactions[29][2].data[0], PMP_IX_EXTEND);
+		assert_eq!(
+			&plan.transactions[29][2].data[1..3],
+			&(PMP_REALLOC_LIMIT as u16).to_le_bytes()
+		);
+		assert_eq!(plan.transactions[30].len(), 3);
+		assert_eq!(
+			plan.transactions[30][1],
+			build_compute_budget_limit_ix(200_001)
+		);
+		assert_eq!(plan.transactions[30][2].data[0], PMP_IX_EXTEND);
+		// Final tx: ComputeBudget + SetData(buffer) + Close(staging -> payer).
+		let finish = &plan.transactions[31];
+		assert_eq!(finish.len(), 3);
+		assert_eq!(finish[1].data[0], PMP_IX_SET_DATA);
+		let (expected_staging, _) = derive_pmp_pda_with_seed(&prog, Some(&auth), &PMP_STAGING_SEED);
+		assert_eq!(finish[1].accounts[2].pubkey, expected_staging);
+		assert_eq!(finish[2].data, vec![PMP_IX_CLOSE]);
+		assert_eq!(finish[2].accounts[4].pubkey, payer);
+
+		// 6. Chunked update with resumed staging buffer + small growth (no Extend, top-up in finish tx).
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(100_000, PMP_HEADER_BYTES + 200)),
+			rent_resp(2, 2_000_000),
+			acc_resp(3, pmp_buf_val(50_000)),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let plan = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &medium_payload,
+				priority_fee: 0,
+				blockhash,
+			},
+		)
+		.unwrap();
+		handle.join().unwrap();
+		// 1 staging top-up + 3 writes + 1 finish (transfer + SetData + Close) = 5 txs.
+		assert_eq!(plan.transactions.len(), 5);
+		assert_eq!(plan.transactions[4].len(), 3);
+		assert_eq!(plan.transactions[4][1].data[0], PMP_IX_SET_DATA);
+		assert_eq!(plan.transactions[4][2].data, vec![PMP_IX_CLOSE]);
+
+		// 7. Chunked update with empty system staging account & unexpected owner/type errors.
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(5_000_000, PMP_HEADER_BYTES + 200)),
+			rent_resp(2, 2_000_000),
+			acc_resp(3, empty_sys_val(5_000_000)),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let plan = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &medium_payload,
+				priority_fee: 0,
+				blockhash,
+			},
+		)
+		.unwrap();
+		handle.join().unwrap();
+		assert_eq!(plan.transactions[0].len(), 1); // Allocate only (pre-funded)
+		assert_eq!(plan.transactions[4].len(), 2); // SetData + Close only (pre-funded)
+
+		// Invalid target PDA owner.
+		let (url, handle) = spawn_mock_http_server(vec![acc_resp(
+			1,
+			json!({"lamports": 1, "owner": OTTER_VERIFY_PROGRAM_ID, "executable": false, "data": ["AA==", "base64"]}),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			plan_pmp_metadata_write(
+				&client,
+				&PmpWriteRequest {
+					program_id: prog,
+					program_data: Some(program_data),
+					authority: auth,
+					payer,
+					seed: PMP_IDL_SEED,
+					compressed_payload: &small_payload,
+					priority_fee: 0,
+					blockhash,
+				},
+			),
+			Err(AnchorError::InvalidPmpAccount { .. })
+		));
+		handle.join().unwrap();
+
+		// Invalid staging PDA type (Metadata instead of Buffer).
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(5_000_000, PMP_HEADER_BYTES + 200)),
+			rent_resp(2, 2_000_000),
+			acc_resp(3, pmp_meta_val(5_000_000, PMP_HEADER_BYTES + 10)),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			plan_pmp_metadata_write(
+				&client,
+				&PmpWriteRequest {
+					program_id: prog,
+					program_data: Some(program_data),
+					authority: auth,
+					payer,
+					seed: PMP_IDL_SEED,
+					compressed_payload: &medium_payload,
+					priority_fee: 0,
+					blockhash,
+				},
+			),
+			Err(AnchorError::InvalidPmpAccount { .. })
+		));
+		handle.join().unwrap();
+
+		// Verify every planned transaction compiles and passes wire validation.
+		for txs in &plan.transactions {
+			let (msg, signers) = compile_legacy_message(&payer, blockhash, txs).unwrap();
+			let wire = unsigned_legacy_transaction(&msg, signers.len()).unwrap();
+			assert!(wire.len() <= MAX_SOLANA_TX_BYTES);
+		}
+	}
+
+	#[test]
+	fn witness_parser_error_cases_and_otter_upgrade_export_coverage() {
+		// Witness parser error branches.
+		assert!(parse_on_chain_verify_witness(&json!(123)).is_err());
+		assert!(parse_on_chain_verify_witness(&json!({})).is_err());
+		assert!(
+			parse_on_chain_verify_witness(&json!({"features": [], "defaultFeatures": true}))
+				.is_err()
+		);
+		assert!(
+			parse_on_chain_verify_witness(&json!({
+				"features": "not-an-array",
+				"defaultFeatures": true
+			}))
+			.is_err()
+		);
+		assert!(
+			parse_on_chain_verify_witness(&json!({
+				"features": [123],
+				"defaultFeatures": true
+			}))
+			.is_err()
+		);
+		assert!(
+			parse_on_chain_verify_witness(&json!({
+				"features": [],
+				"defaultFeatures": "yes"
+			}))
+			.is_err()
+		);
+		assert!(
+			parse_on_chain_verify_witness(&json!({
+				"schemaVersion": "1",
+				"programId": "11111111111111111111111111111111",
+				"executableSha256": "a".repeat(64),
+				"repository": "https://example.com/repo",
+				"revision": "b".repeat(40),
+				"sourceTreeSha256": 42,
+				"cargoLockSha256": "c".repeat(64),
+				"driver": "cargo-build-sbf",
+				"sbpfArch": "v3",
+				"libraryName": "demo",
+				"workspacePath": ".",
+				"programPath": ".",
+				"features": [],
+				"defaultFeatures": true
+			}))
+			.is_err()
+		);
+		let parsed_minimal = parse_on_chain_verify_witness(&json!({
+			"schemaVersion": "1",
+			"programId": "11111111111111111111111111111111",
+			"executableSha256": "a".repeat(64),
+			"repository": "https://example.com/repo",
+			"revision": "b".repeat(40),
+			"sourceTreeSha256": Value::Null,
+			"cargoLockSha256": "c".repeat(64),
+			"driver": "cargo-build-sbf",
+			"sbpfArch": "v3",
+			"libraryName": "demo",
+			"workspacePath": ".",
+			"programPath": ".",
+			"features": [],
+			"defaultFeatures": true
+		}))
+		.unwrap();
+		assert!(parsed_minimal.source_tree_sha256.is_none());
+		assert!(parsed_minimal.builder_image.is_none());
+
+		// export_unsigned_verify_txs_for_upgrade with OtterVerify: separate payer error + existing update account.
+		let prog = Address::new_from_array([0x51u8; 32]);
+		let auth = Address::new_from_array([0x52u8; 32]);
+		let other_payer = Address::new_from_array([0x53u8; 32]);
+		let blockhash = bs58::encode([0x54u8; 32]).into_string();
+		let witness = sample_witness(&prog, &"a".repeat(64));
+
+		let (url, handle) = spawn_mock_http_server(vec![(
+			200,
+			json!({"jsonrpc":"2.0","id":1,"result":{"value":{"blockhash":blockhash}}}).to_string(),
+		)]);
+		let cluster = Cluster::from_rpc_target(&url).unwrap();
+		assert!(matches!(
+			export_unsigned_verify_txs_for_upgrade(
+				&cluster,
+				prog,
+				auth,
+				other_payer,
+				AnchorBackend::OtterVerify,
+				&witness,
+				0,
+				ExportEncoding::Base64,
+				Duration::from_secs(5),
+			),
+			Err(AnchorError::SeparatePayerUnsupported)
+		));
+		handle.join().unwrap();
+
+		// Exact max_decompressed_bytes boundary for uncompressed PMP payload (kills > vs >=).
+		let exact_limit_data = {
+			let mut buf = vec![0u8; PMP_HEADER_BYTES + 16];
+			buf[0] = PMP_ACCOUNT_DISCRIMINATOR_METADATA;
+			buf[1..33].copy_from_slice(prog.as_ref());
+			buf[65] = 1;
+			buf[66] = 1;
+			buf[67..83].copy_from_slice(&PMP_IDL_SEED);
+			buf[83] = PMP_ENCODING_UTF8;
+			buf[84] = PMP_COMPRESSION_NONE;
+			buf[85] = PMP_FORMAT_JSON;
+			buf[86] = PMP_DATA_SOURCE_DIRECT;
+			buf[87..91].copy_from_slice(&16u32.to_le_bytes());
+			buf[PMP_HEADER_BYTES..].copy_from_slice(b"{\"hello\":\"1234\"}");
+			buf
+		};
+		let parsed_exact = parse_pmp_metadata_bytes(prog, &exact_limit_data, &PMP_IDL_SEED, 16)
+			.expect("exact max_decompressed_bytes must succeed");
+		assert_eq!(parsed_exact.data, b"{\"hello\":\"1234\"}");
+		assert!(parse_pmp_metadata_bytes(prog, &exact_limit_data, &PMP_IDL_SEED, 15).is_err());
+
+		let update_disc = anchor_discriminator("global", "update");
+		let init_disc = anchor_discriminator("global", "initialize");
+		let cb_prog = Address::from_str_const(COMPUTE_BUDGET_PROGRAM_ID);
+
+		// OtterVerify update with priority_fee = 500 -> Update discriminator + ComputeBudget present.
+		let existing_otter = base64::engine::general_purpose::STANDARD.encode([1u8; 16]);
+		let (url, handle) = spawn_mock_http_server(vec![
+			(
+				200,
+				json!({"jsonrpc":"2.0","id":1,"result":{"value":{"blockhash":blockhash}}})
+					.to_string(),
+			),
+			(
+				200,
+				json!({
+					"jsonrpc":"2.0","id":2,
+					"result":{"context":{"slot":1},"value":{
+						"lamports": 1_000_000,
+						"owner": OTTER_VERIFY_PROGRAM_ID.to_string(),
+						"data": [existing_otter, "base64"],
+						"executable": false,
+						"rentEpoch": 0
+					}}
+				})
+				.to_string(),
+			),
+		]);
+		let cluster = Cluster::from_rpc_target(&url).unwrap();
+		let (_, txs) = export_unsigned_verify_txs_for_upgrade(
+			&cluster,
+			prog,
+			auth,
+			auth,
+			AnchorBackend::OtterVerify,
+			&witness,
+			500,
+			ExportEncoding::Base58,
+			Duration::from_secs(5),
+		)
+		.unwrap();
+		assert_eq!(txs.len(), 1);
+		let raw_update_tx = bs58::decode(&txs[0]).into_vec().unwrap();
+		assert!(raw_update_tx.windows(8).any(|w| w == update_disc));
+		assert!(raw_update_tx.windows(32).any(|w| w == cb_prog.as_ref()));
+		handle.join().unwrap();
+
+		// OtterVerify with Otter-owned empty data AND foreign-owned non-empty data, priority_fee = 0
+		// -> Initialize discriminator and NO ComputeBudget program.
+		for (owner, data_b64) in [
+			(OTTER_VERIFY_PROGRAM_ID, ""),
+			(
+				SYSTEM_PROGRAM_ID,
+				&base64::engine::general_purpose::STANDARD.encode([1u8; 16]),
+			),
+		] {
+			let (url, handle) = spawn_mock_http_server(vec![
+				(
+					200,
+					json!({"jsonrpc":"2.0","id":1,"result":{"value":{"blockhash":blockhash}}})
+						.to_string(),
+				),
+				(
+					200,
+					json!({
+						"jsonrpc":"2.0","id":2,
+						"result":{"context":{"slot":1},"value":{
+							"lamports": 1_000_000,
+							"owner": owner,
+							"data": [data_b64, "base64"],
+							"executable": false,
+							"rentEpoch": 0
+						}}
+					})
+					.to_string(),
+				),
+			]);
+			let cluster = Cluster::from_rpc_target(&url).unwrap();
+			let (_, txs) = export_unsigned_verify_txs_for_upgrade(
+				&cluster,
+				prog,
+				auth,
+				auth,
+				AnchorBackend::OtterVerify,
+				&witness,
+				0,
+				ExportEncoding::Base64,
+				Duration::from_secs(5),
+			)
+			.unwrap();
+			assert_eq!(txs.len(), 1);
+			let raw_init_tx = base64::engine::general_purpose::STANDARD
+				.decode(&txs[0])
+				.unwrap();
+			assert!(raw_init_tx.windows(8).any(|w| w == init_disc));
+			assert!(!raw_init_tx.windows(32).any(|w| w == cb_prog.as_ref()));
+			handle.join().unwrap();
+		}
+
+		// AnchorBackend::Pmp export returns canonical PDA and unsigned legacy wire tx.
+		{
+			let (url, handle) = spawn_mock_http_server(vec![
+				(
+					200,
+					json!({"jsonrpc":"2.0","id":1,"result":{"value":{"blockhash":blockhash}}})
+						.to_string(),
+				),
+				(
+					200,
+					json!({"jsonrpc":"2.0","id":2,"result":{"context":{"slot":1},"value":null}})
+						.to_string(),
+				),
+				(
+					200,
+					json!({"jsonrpc":"2.0","id":3,"result":2_000_000}).to_string(),
+				),
+			]);
+			let cluster = Cluster::from_rpc_target(&url).unwrap();
+			let other_payer = Address::new_from_array([0x77u8; 32]);
+			let (pda, txs) = export_unsigned_verify_txs_for_upgrade(
+				&cluster,
+				prog,
+				auth,
+				other_payer,
+				AnchorBackend::Pmp,
+				&witness,
+				250,
+				ExportEncoding::Base64,
+				Duration::from_secs(5),
+			)
+			.unwrap();
+			assert_eq!(pda, derive_pmp_pda(&prog, None).0);
+			assert_eq!(txs.len(), 1);
+			let raw_pmp_tx = base64::engine::general_purpose::STANDARD
+				.decode(&txs[0])
+				.unwrap();
+			assert!(
+				raw_pmp_tx
+					.windows(32)
+					.any(|w| w == pmp_program_id().as_ref())
+			);
+			assert!(raw_pmp_tx.windows(16).any(|w| w == PINA_VERIFY_SEED));
+			assert!(raw_pmp_tx.windows(32).any(|w| w == cb_prog.as_ref()));
+			handle.join().unwrap();
+		}
+
+		// Exercise chunked PMP create/update boundary checks, zero-top-up assertions, and invalid account guards.
+		let program_data = Address::new_from_array([0x55u8; 32]);
+		let acc_resp = |id: u64, val: Value| {
+			(
+				200,
+				json!({"jsonrpc":"2.0","id":id,"result":{"context":{"slot":1},"value":val}})
+					.to_string(),
+			)
+		};
+		let rent_resp = |id: u64, lamports: u64| {
+			(
+				200,
+				json!({"jsonrpc":"2.0","id":id,"result":lamports}).to_string(),
+			)
+		};
+		let pmp_buf_val = |lamports: u64, len: usize| {
+			let mut bytes = vec![0u8; len];
+			bytes[0] = PMP_ACCOUNT_DISCRIMINATOR_BUFFER;
+			json!({
+				"lamports": lamports,
+				"owner": PMP_PROGRAM_ID.to_string(),
+				"data": [base64::engine::general_purpose::STANDARD.encode(&bytes), "base64"],
+				"executable": false,
+				"rentEpoch": 0
+			})
+		};
+		let pmp_meta_val = |lamports: u64, len: usize| {
+			let mut bytes = vec![0u8; len];
+			bytes[0] = PMP_ACCOUNT_DISCRIMINATOR_METADATA;
+			json!({
+				"lamports": lamports,
+				"owner": PMP_PROGRAM_ID.to_string(),
+				"data": [base64::engine::general_purpose::STANDARD.encode(&bytes), "base64"],
+				"executable": false,
+				"rentEpoch": 0
+			})
+		};
+		let foreign_owner = Address::new_from_array([0x77u8; 32]).to_string();
+
+		// Invalid target PDA shapes (foreign empty, system non-empty, foreign metadata-sized, short PMP, bad disc PMP).
+		let mut foreign_meta_bytes = vec![0u8; PMP_HEADER_BYTES + 10];
+		foreign_meta_bytes[0] = PMP_ACCOUNT_DISCRIMINATOR_METADATA;
+		let mut short_pmp_bytes = vec![0u8; 16];
+		short_pmp_bytes[0] = PMP_ACCOUNT_DISCRIMINATOR_METADATA;
+		let mut bad_disc_pmp_bytes = vec![0u8; PMP_HEADER_BYTES + 10];
+		bad_disc_pmp_bytes[0] = 99;
+		for bad_acc in [
+			json!({"lamports": 1, "owner": foreign_owner, "data": ["", "base64"], "executable": false, "rentEpoch": 0}),
+			json!({"lamports": 1, "owner": SYSTEM_PROGRAM_ID, "data": [base64::engine::general_purpose::STANDARD.encode([1u8]), "base64"], "executable": false, "rentEpoch": 0}),
+			json!({"lamports": 1, "owner": foreign_owner, "data": [base64::engine::general_purpose::STANDARD.encode(&foreign_meta_bytes), "base64"], "executable": false, "rentEpoch": 0}),
+			json!({"lamports": 1, "owner": PMP_PROGRAM_ID, "data": [base64::engine::general_purpose::STANDARD.encode(&short_pmp_bytes), "base64"], "executable": false, "rentEpoch": 0}),
+			json!({"lamports": 1, "owner": PMP_PROGRAM_ID, "data": [base64::engine::general_purpose::STANDARD.encode(&bad_disc_pmp_bytes), "base64"], "executable": false, "rentEpoch": 0}),
+		] {
+			let (url, handle) = spawn_mock_http_server(vec![acc_resp(1, bad_acc)]);
+			let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+			assert!(matches!(
+				plan_pmp_metadata_write(
+					&client,
+					&PmpWriteRequest {
+						program_id: prog,
+						program_data: Some(program_data),
+						authority: auth,
+						payer: auth,
+						seed: PMP_IDL_SEED,
+						compressed_payload: &[7u8; 20],
+						priority_fee: 0,
+						blockhash: [0x54u8; 32],
+					},
+				),
+				Err(AnchorError::InvalidPmpAccount { .. })
+			));
+			handle.join().unwrap();
+		}
+
+		// 1. Inline write with zero top-up -> 1 tx containing ONLY 1 ix (no 0-lamport Transfer).
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(9_000_000, PMP_HEADER_BYTES + 100)),
+			rent_resp(2, 1_000_000),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: auth,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &[7u8; 20],
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		assert_eq!(p.transactions.len(), 1);
+		assert_eq!(p.transactions[0].len(), 1);
+		handle.join().unwrap();
+
+		// 2. Exact 1,232 vs 1,233-byte MTU wire-size boundary with 2 signers (payer != authority)
+		//    kills all arithmetic mutations in `1 + signers.len() * 64 + message.len() <= MAX_SOLANA_TX_BYTES`!
+		let (meta_pda, _) = derive_pmp_pda_with_seed(&prog, None, &PMP_IDL_SEED);
+		let probe_ix = build_pmp_write_ix_with_seed(
+			false,
+			&PMP_IDL_SEED,
+			meta_pda,
+			auth,
+			prog,
+			Some(program_data),
+			None,
+			&[9u8; 10],
+		);
+		let (probe_msg, probe_signers) =
+			compile_legacy_message(&other_payer, [0x54u8; 32], &[probe_ix]).unwrap();
+		assert_eq!(probe_signers.len(), 2);
+		// Note compact-u16 length encoding grows by +1 byte once ix data len crosses 128!
+		let exact_fit = MAX_SOLANA_TX_BYTES - (1 + 2 * 64 + probe_msg.len()) + 10 - 1;
+		let test_ix = build_pmp_write_ix_with_seed(
+			false,
+			&PMP_IDL_SEED,
+			meta_pda,
+			auth,
+			prog,
+			Some(program_data),
+			None,
+			&vec![9u8; exact_fit],
+		);
+		let (m, s) = compile_legacy_message(&other_payer, [0x54u8; 32], &[test_ix]).unwrap();
+		assert_eq!(1 + s.len() * 64 + m.len(), MAX_SOLANA_TX_BYTES);
+		// Exact 1,232 bytes -> inline (1 tx).
+		let fit_payload = vec![9u8; exact_fit];
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(
+				1,
+				json!({"lamports": 9_000_000, "owner": SYSTEM_PROGRAM_ID, "data": ["", "base64"], "executable": false, "rentEpoch": 0}),
+			),
+			rent_resp(2, 1_000_000),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p_fit = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: other_payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &fit_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		assert_eq!(p_fit.transactions.len(), 1);
+		handle.join().unwrap();
+
+		// 1,233 bytes -> chunked create with pre-funded System account (`metadata_top_up == 0` -> Allocate only, 1 ix!).
+		let over_payload = vec![9u8; exact_fit + 1];
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(
+				1,
+				json!({"lamports": 9_000_000, "owner": SYSTEM_PROGRAM_ID, "data": ["", "base64"], "executable": false, "rentEpoch": 0}),
+			),
+			rent_resp(2, 1_000_000),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p_over = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: other_payer,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &over_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		assert!(p_over.transactions.len() > 1);
+		assert_eq!(p_over.transactions[0].len(), 1);
+		assert_eq!(p_over.transactions[0][0].data[0], PMP_IX_ALLOCATE);
+		handle.join().unwrap();
+
+		// 3. Invalid staging buffer accounts (foreign empty & system non-empty) rejected during chunked update.
+		let multi_chunk_payload = vec![9u8; 1_700];
+		for bad_staging in [
+			json!({"lamports": 1, "owner": foreign_owner, "data": ["", "base64"], "executable": false, "rentEpoch": 0}),
+			json!({"lamports": 1, "owner": SYSTEM_PROGRAM_ID, "data": [base64::engine::general_purpose::STANDARD.encode([1u8]), "base64"], "executable": false, "rentEpoch": 0}),
+		] {
+			let (url, handle) = spawn_mock_http_server(vec![
+				acc_resp(1, pmp_meta_val(9_000_000, PMP_HEADER_BYTES + 200)),
+				rent_resp(2, 1_000_000),
+				acc_resp(3, bad_staging),
+			]);
+			let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+			assert!(matches!(
+				plan_pmp_metadata_write(
+					&client,
+					&PmpWriteRequest {
+						program_id: prog,
+						program_data: Some(program_data),
+						authority: auth,
+						payer: auth,
+						seed: PMP_IDL_SEED,
+						compressed_payload: &multi_chunk_payload,
+						priority_fee: 0,
+						blockhash: [0x54u8; 32],
+					},
+				),
+				Err(AnchorError::InvalidPmpAccount { .. })
+			));
+			handle.join().unwrap();
+		}
+
+		// 4. Chunked update with already-allocated, already-funded staging buffer (`staging_top_up == 0`)
+		//    -> first tx is Write (offset 0), followed by offsets 800 & 1600, NO Transfer tx!
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(9_000_000, PMP_HEADER_BYTES + 200)),
+			rent_resp(2, 1_000_000),
+			acc_resp(3, pmp_buf_val(9_000_000, PMP_HEADER_BYTES + 10)),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: auth,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &multi_chunk_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		assert!(p.is_update);
+		// 3 Write txs + 1 finish tx = 4 txs total (no Allocate, no Transfer).
+		assert_eq!(p.transactions.len(), 4);
+		let offsets: Vec<u32> = p.transactions[0..3]
+			.iter()
+			.map(|tx| {
+				assert_eq!(tx[0].data[0], PMP_IX_WRITE);
+				u32::from_le_bytes(tx[0].data[1..5].try_into().unwrap())
+			})
+			.collect();
+		assert_eq!(offsets, vec![0, 800, 1_600]);
+		handle.join().unwrap();
+
+		// 5. Chunked update with pre-funded unallocated System staging account (`staging_top_up == 0`)
+		//    -> first tx is Allocate ONLY (1 ix), plus exact PMP_REALLOC_LIMIT (0 extends) vs +1 (1 extend).
+		let exact_realloc_payload = vec![5u8; PMP_REALLOC_LIMIT];
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(9_000_000, PMP_HEADER_BYTES)),
+			rent_resp(2, 1_000_000),
+			acc_resp(
+				3,
+				json!({"lamports": 9_000_000, "owner": SYSTEM_PROGRAM_ID, "data": ["", "base64"], "executable": false, "rentEpoch": 0}),
+			),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p_exact_realloc = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: auth,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &exact_realloc_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		assert_eq!(p_exact_realloc.transactions[0].len(), 1);
+		assert_eq!(p_exact_realloc.transactions[0][0].data[0], PMP_IX_ALLOCATE);
+		let extend_count = p_exact_realloc
+			.transactions
+			.iter()
+			.filter(|tx| tx.iter().any(|ix| ix.data.first() == Some(&PMP_IX_EXTEND)))
+			.count();
+		assert_eq!(extend_count, 0);
+		handle.join().unwrap();
+
+		// Deficit == PMP_REALLOC_LIMIT + 1 -> exactly 1 Extend tx!
+		let over_realloc_payload = vec![5u8; PMP_REALLOC_LIMIT + 1];
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(9_000_000, PMP_HEADER_BYTES)),
+			rent_resp(2, 1_000_000),
+			acc_resp(3, Value::Null),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p_over_realloc = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: auth,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &over_realloc_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		// Unfunded staging -> Transfer + Allocate (2 ixs).
+		assert_eq!(p_over_realloc.transactions[0].len(), 2);
+		let extend_count = p_over_realloc
+			.transactions
+			.iter()
+			.filter(|tx| tx.iter().any(|ix| ix.data.first() == Some(&PMP_IX_EXTEND)))
+			.count();
+		assert_eq!(extend_count, 1);
+		handle.join().unwrap();
+
+		// 6. Chunked create resuming already-allocated, already-funded buffer (`metadata_top_up == 0`)
+		//    -> first tx is Write (NO Transfer tx) and offsets are [0, 800, 1600].
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_buf_val(9_000_000, PMP_HEADER_BYTES + 10)),
+			rent_resp(2, 1_000_000),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: auth,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &multi_chunk_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		assert!(!p.is_update);
+		assert_eq!(p.transactions.len(), 4);
+		assert_eq!(p.transactions[0][0].data[0], PMP_IX_WRITE);
+		handle.join().unwrap();
+
+		// 7. decompress_bounded_zlib handles u64::MAX without overflow.
+		let ok_zlib = compress_zlib(b"ok");
+		assert_eq!(decompress_bounded_zlib(&ok_zlib, u64::MAX).unwrap(), b"ok");
+
+		// 8. encode_checked_pmp_witness enforces exact MAX_WITNESS_DECOMPRESSED_BYTES cap.
+		let mut exact_witness = sample_witness(&prog, &"a".repeat(64));
+		let base_len = serde_json::to_vec(&exact_witness).unwrap().len();
+		let pad = (MAX_WITNESS_DECOMPRESSED_BYTES as usize) - base_len;
+		exact_witness.repository.push_str(&"a".repeat(pad));
+		assert_eq!(
+			serde_json::to_vec(&exact_witness).unwrap().len() as u64,
+			MAX_WITNESS_DECOMPRESSED_BYTES
+		);
+		let encoded_exact = encode_checked_pmp_witness(&exact_witness).unwrap();
+		assert_eq!(
+			decompress_bounded_zlib(&encoded_exact, MAX_WITNESS_DECOMPRESSED_BYTES)
+				.unwrap()
+				.len() as u64,
+			MAX_WITNESS_DECOMPRESSED_BYTES
+		);
+		let mut oversized_witness = exact_witness;
+		oversized_witness.repository.push('a');
+		assert!(matches!(
+			encode_checked_pmp_witness(&oversized_witness),
+			Err(AnchorError::WitnessCodec { .. })
+		));
+
+		// 9. Multi-Extend update on an already-funded PDA produces pairwise-distinct
+		//    legacy wire transactions via per-step ComputeBudget::SetComputeUnitLimit.
+		let multi_extend_payload = vec![6u8; 10 + 3 * PMP_REALLOC_LIMIT + 1];
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(90_000_000, PMP_HEADER_BYTES + 10)),
+			rent_resp(2, 1_000_000),
+			acc_resp(3, pmp_buf_val(90_000_000, PMP_HEADER_BYTES + 10)),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p_multi_extend = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: auth,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &multi_extend_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		let extend_txs: Vec<&Vec<CompiledInstruction>> = p_multi_extend
+			.transactions
+			.iter()
+			.filter(|tx| tx.iter().any(|ix| ix.data.first() == Some(&PMP_IX_EXTEND)))
+			.collect();
+		assert_eq!(extend_txs.len(), 3);
+		assert_eq!(extend_txs[0].len(), 1);
+		assert_eq!(extend_txs[1].len(), 2);
+		assert_eq!(extend_txs[1][0], build_compute_budget_limit_ix(200_001));
+		assert_eq!(extend_txs[2].len(), 2);
+		assert_eq!(extend_txs[2][0], build_compute_budget_limit_ix(200_002));
+		let wire_extends: Vec<Vec<u8>> = extend_txs
+			.iter()
+			.map(|ixs| {
+				let (msg, signers) = compile_legacy_message(&auth, [0x54u8; 32], ixs).unwrap();
+				unsigned_legacy_transaction(&msg, signers.len()).unwrap()
+			})
+			.collect();
+		assert_ne!(wire_extends[0], wire_extends[1]);
+		assert_ne!(wire_extends[1], wire_extends[2]);
+		assert_ne!(wire_extends[0], wire_extends[2]);
+		handle.join().unwrap();
 	}
 }
