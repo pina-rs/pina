@@ -143,23 +143,182 @@ pub struct Project {
 	pub sbpf_linker: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Default)]
 struct ProjectConfig {
-	#[serde(default)]
 	project: ProgramConfig,
-	#[serde(default)]
 	clients: ClientsConfig,
-	#[serde(default)]
 	migrations: MigrationsConfig,
-	#[serde(default)]
 	lints: LintsConfig,
-	#[serde(default, alias = "compute-units")]
 	compute_units: ComputeUnitsConfig,
-	#[serde(default)]
 	locks: LocksConfig,
-	#[serde(default)]
 	verify: VerifyConfig,
+	environments: BTreeMap<String, EnvironmentConfig>,
+	release: ReleaseConfig,
+}
+
+/// How a release or deployment delivers program bytecode to the target cluster.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeployMode {
+	/// Deploy directly with a local upgrade-authority keypair.
+	#[default]
+	Direct,
+	/// Stage a program buffer and export an unsigned governance/multisig bundle.
+	Buffer,
+	/// Stage a program buffer and export a Squads-ready multisig transaction bundle.
+	Squads,
+}
+
+impl DeployMode {
+	/// Return the stable kebab-case identifier.
+	#[must_use]
+	pub const fn as_str(self) -> &'static str {
+		match self {
+			Self::Direct => "direct",
+			Self::Buffer => "buffer",
+			Self::Squads => "squads",
+		}
+	}
+
+	/// Return whether this mode stages a buffer instead of running a direct deploy.
+	#[must_use]
+	pub const fn uses_buffer(self) -> bool {
+		matches!(self, Self::Buffer | Self::Squads)
+	}
+}
+
+/// Named environment policy from `[environments.<name>]` in `pina.toml`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EnvironmentConfig {
+	/// Solana cluster alias (`localnet`, `devnet`, `testnet`, `mainnet`, `mainnet-beta`)
+	/// or explicit HTTPS/loopback RPC URL.
+	pub cluster: Option<String>,
+	/// Environment variable holding a secret RPC URL (including API-key path/query).
+	#[serde(alias = "rpc-env")]
+	pub rpc_env: Option<String>,
+	/// Expected deployed program address (base58 Solana public key).
+	#[serde(alias = "program-id")]
+	pub program_id: Option<String>,
+	/// Upgrade authority keypair path or bare base58 multisig/PDA address.
+	#[serde(alias = "upgrade-authority", alias = "authority")]
+	pub upgrade_authority: Option<String>,
+	/// Fee-payer keypair path.
+	pub payer: Option<String>,
+	/// Delivery mode (`direct`, `buffer`, or `squads`).
+	#[serde(alias = "deploy-mode")]
+	pub deploy_mode: DeployMode,
+	/// Whether deployments freeze migration versions in `migrations/publications.json`.
+	/// When omitted, `devnet`, `testnet`, and `localnet` default to `false` while
+	/// `mainnet` and custom remote endpoints default to `true`.
+	#[serde(alias = "freeze-migrations")]
+	pub freeze_migrations: Option<bool>,
+	/// Require a hermetic `pina build --verify` artifact when preparing releases.
+	pub verifiable: bool,
+	/// Publish canonical Program Metadata IDL alongside the release.
+	#[serde(alias = "publish-idl")]
+	pub publish_idl: bool,
+	/// On-chain verification anchor backends (`"pmp"`, `"otter-verify"`).
+	#[serde(alias = "anchor-verify")]
+	pub anchor_verify: Vec<String>,
+}
+
+impl EnvironmentConfig {
+	/// Resolve the cluster target string, preferring `rpc_env` over `cluster`.
+	///
+	/// # Errors
+	///
+	/// Returns [`ProjectError::InvalidEnvironment`] if `rpc_env` is unset/empty
+	/// or neither `rpc_env` nor `cluster` is configured.
+	pub fn resolve_cluster_target(&self, env_name: &str) -> Result<String, ProjectError> {
+		self.resolve_cluster_target_with(env_name, |var| std::env::var(var).ok())
+	}
+
+	pub(crate) fn resolve_cluster_target_with(
+		&self,
+		env_name: &str,
+		lookup: impl Fn(&str) -> Option<String>,
+	) -> Result<String, ProjectError> {
+		if let Some(var_name) = &self.rpc_env {
+			let value = lookup(var_name).ok_or_else(|| {
+				ProjectError::InvalidEnvironment {
+					name: env_name.to_owned(),
+					reason: format!(
+						"environment variable `{var_name}` referenced by `rpc_env` is not set"
+					),
+				}
+			})?;
+			if value.trim().is_empty() {
+				return Err(ProjectError::InvalidEnvironment {
+					name: env_name.to_owned(),
+					reason: format!(
+						"environment variable `{var_name}` referenced by `rpc_env` is empty"
+					),
+				});
+			}
+			return Ok(value);
+		}
+		self.cluster.clone().ok_or_else(|| {
+			ProjectError::InvalidEnvironment {
+				name: env_name.to_owned(),
+				reason: "must configure `cluster` or `rpc_env`".to_owned(),
+			}
+		})
+	}
+
+	/// Return whether deployments to this environment freeze migration history.
+	#[must_use]
+	pub fn freezes_migrations(&self) -> bool {
+		if let Some(explicit) = self.freeze_migrations {
+			return explicit;
+		}
+		!matches!(
+			self.cluster.as_deref(),
+			Some("devnet" | "testnet" | "localnet" | "localhost")
+		)
+	}
+}
+
+/// Release pipeline settings from `[release]` in `pina.toml`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ReleaseConfig {
+	/// Output directory for content-addressed release bundles (default: `target/pina/releases`).
+	#[serde(alias = "output-dir")]
+	pub output_dir: Option<String>,
+	/// Default environment name used when `--env` is omitted.
+	#[serde(alias = "default-env")]
+	pub default_env: Option<String>,
+	/// Run write-lock hotspot checks during `pina release prepare`.
+	#[serde(alias = "require-locks")]
+	pub require_locks: bool,
+	/// Run migration manifest checks during `pina release prepare`.
+	#[serde(alias = "require-migrations-check")]
+	pub require_migrations_check: bool,
+}
+
+impl Default for ReleaseConfig {
+	fn default() -> Self {
+		Self {
+			output_dir: None,
+			default_env: None,
+			require_locks: true,
+			require_migrations_check: true,
+		}
+	}
+}
+
+/// Expand a leading `~/` against `HOME` (or `USERPROFILE` on Windows).
+#[must_use]
+pub fn expand_user_path(raw: &str) -> PathBuf {
+	if let Some(rest) = raw.strip_prefix("~/")
+		&& let Some(home) = current_user_home()
+	{
+		return home.join(rest);
+	}
+	PathBuf::from(raw)
 }
 
 /// Verified-build toolchain settings from the `[verify]` table in `pina.toml`.
@@ -207,12 +366,10 @@ pub struct LocksConfig {
 
 /// How recorded compute unit measurements become the limits clients request,
 /// configured through the `[compute_units]` table.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ComputeUnitsConfig {
 	/// Percentage added to each measurement before rounding, so a limit
 	/// absorbs inputs more expensive than the recorded fixtures.
-	#[serde(alias = "margin-percent")]
 	pub(crate) margin_percent: u32,
 }
 
@@ -228,19 +385,17 @@ impl Default for ComputeUnitsConfig {
 ///
 /// Keys are Pina lint names; values are `allow`, `warn`, or `deny`. Lints
 /// that are not listed keep their built-in default level.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default)]
 struct LintsConfig(BTreeMap<String, String>);
 
 /// Program-wide migration settings.
 ///
 /// The version envelope width and the auto policy are recorded only in
 /// `migrations/manifest.json`, the one source macros read.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Default)]
 struct MigrationsConfig {
 	/// Persisted disambiguation answers consulted before `pina migrations
 	/// make` prompts; command-line flags override these per field.
-	#[serde(default)]
 	answers: MigrationsAnswersConfig,
 }
 
@@ -256,8 +411,7 @@ pub struct MigrationsAnswersConfig {
 	pub manual: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 struct ProgramConfig {
 	program: String,
 	idl_dir: Option<String>,
@@ -265,7 +419,6 @@ struct ProgramConfig {
 	/// `bpfel-unknown-none` instead of the `cargo-build-sbf` driver. `pina
 	/// init --sbpf-linker` records this; removing the key reverts every
 	/// `pina build` to cargo-build-sbf.
-	#[serde(default, alias = "sbpf-linker")]
 	sbpf_linker: bool,
 	/// Named path anchors declared as `[project.paths]`, usable as
 	/// `{{ name }}` in any configured path. Values may only reference the
@@ -284,8 +437,7 @@ impl Default for ProgramConfig {
 	}
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 struct ClientsConfig {
 	output: String,
 	languages: Vec<ClientLanguage>,
@@ -320,8 +472,7 @@ impl Default for ClientsConfig {
 	}
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Default)]
 struct ClientGenerationOverride {
 	output: Option<String>,
 	mode: Option<GenerationMode>,
@@ -451,6 +602,12 @@ pub enum ProjectError {
 		"Invalid level `{level}` for lint `{name}` in [lints]; expected `allow`, `warn`, or `deny`"
 	)]
 	InvalidLintLevel { name: String, level: String },
+
+	#[error("Invalid `[environments.{name}]` configuration: {reason}")]
+	InvalidEnvironment { name: String, reason: String },
+
+	#[error("Unknown environment `{name}`; configured environments: {known}")]
+	UnknownEnvironment { name: String, known: String },
 }
 
 impl Project {
@@ -525,6 +682,66 @@ impl Project {
 		}
 
 		Ok(read_project_config(&config_path)?.verify)
+	}
+
+	/// Read all `[environments.<name>]` tables from `pina.toml`.
+	///
+	/// # Errors
+	///
+	/// Returns an error when `pina.toml` cannot be read, parsed, or validated.
+	pub fn environments_config(&self) -> Result<BTreeMap<String, EnvironmentConfig>, ProjectError> {
+		let config_path = self.root.join(CONFIG_FILE_NAME);
+		if !config_path.is_file() {
+			return Ok(BTreeMap::new());
+		}
+
+		Ok(read_project_config(&config_path)?.environments)
+	}
+
+	/// Read the `[release]` table from `pina.toml`.
+	///
+	/// # Errors
+	///
+	/// Returns an error when `pina.toml` cannot be read, parsed, or validated.
+	pub fn release_config(&self) -> Result<ReleaseConfig, ProjectError> {
+		let config_path = self.root.join(CONFIG_FILE_NAME);
+		if !config_path.is_file() {
+			return Ok(ReleaseConfig::default());
+		}
+
+		Ok(read_project_config(&config_path)?.release)
+	}
+
+	/// Resolve a named environment (or `[release].default_env` when `name` is `None`).
+	///
+	/// # Errors
+	///
+	/// Returns [`ProjectError::UnknownEnvironment`] if the environment is not
+	/// configured or no default environment is set.
+	pub fn resolve_environment(
+		&self,
+		name: Option<&str>,
+	) -> Result<(String, EnvironmentConfig), ProjectError> {
+		let config_path = self.root.join(CONFIG_FILE_NAME);
+		let (environments, default_env) = if config_path.is_file() {
+			let config = read_project_config(&config_path)?;
+			(config.environments, config.release.default_env)
+		} else {
+			(BTreeMap::new(), None)
+		};
+		let target_name = name.map(str::to_owned).or(default_env).ok_or_else(|| {
+			ProjectError::UnknownEnvironment {
+				name: "<none>".to_owned(),
+				known: format_known_environments(&environments),
+			}
+		})?;
+		let env_config = environments.get(&target_name).cloned().ok_or_else(|| {
+			ProjectError::UnknownEnvironment {
+				name: target_name.clone(),
+				known: format_known_environments(&environments),
+			}
+		})?;
+		Ok((target_name, env_config))
 	}
 
 	fn from_config(config_path: &Path) -> Result<(Self, PathBuf), ProjectError> {
@@ -1208,45 +1425,11 @@ struct FastPackageMetadata {
 	target_directory: PathBuf,
 }
 
-#[derive(Deserialize)]
-struct FastManifest {
-	package: Option<FastPackage>,
-	lib: Option<FastLib>,
-	workspace: Option<FastWorkspace>,
-}
-
-#[derive(Deserialize)]
-struct FastPackage {
-	name: String,
-	workspace: Option<toml::Value>,
-	autolib: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct FastLib {
-	name: Option<String>,
-	path: Option<String>,
-	#[serde(rename = "crate-type", alias = "crate_type")]
-	crate_type: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-struct FastWorkspaceManifest {
-	package: Option<FastWorkspacePackage>,
-	workspace: Option<FastWorkspace>,
-}
-
-#[derive(Deserialize)]
-struct FastWorkspacePackage {
-	workspace: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct FastWorkspace {
-	#[serde(default)]
-	members: Vec<String>,
-	#[serde(default)]
-	exclude: Vec<String>,
+fn toml_str_list(val: &toml::Value) -> Option<Vec<String>> {
+	val.as_array()?
+		.iter()
+		.map(|item| item.as_str().map(str::to_owned))
+		.collect()
 }
 
 fn find_ancestor_manifest(start: &Path) -> Option<PathBuf> {
@@ -1288,28 +1471,75 @@ fn try_discover_package_fast(
 	let Ok(raw) = std::fs::read_to_string(manifest_path) else {
 		return Ok(None);
 	};
-	let Ok(manifest) = toml::from_str::<FastManifest>(&raw) else {
+	let Ok(toml::Value::Table(root)) = crate::parse_toml_value(&raw) else {
 		return Ok(None);
 	};
-	let Some(package) = manifest.package else {
+	let Some(package) = root.get("package").and_then(toml::Value::as_table) else {
 		return Ok(None);
 	};
-	if package.workspace.is_some() || (manifest.lib.is_none() && package.autolib == Some(false)) {
+	let Some(package_name) = package
+		.get("name")
+		.and_then(toml::Value::as_str)
+		.map(str::to_owned)
+	else {
+		return Ok(None);
+	};
+	let lib = match root.get("lib") {
+		None => None,
+		Some(v) => {
+			let Some(table) = v.as_table() else {
+				return Ok(None);
+			};
+			Some(table)
+		}
+	};
+	let autolib = match package.get("autolib") {
+		None => None,
+		Some(v) => {
+			match v.as_bool() {
+				Some(b) => Some(b),
+				None => return Ok(None),
+			}
+		}
+	};
+	if package.contains_key("workspace") || (lib.is_none() && autolib == Some(false)) {
 		return Ok(None);
 	}
 
-	let default_lib_name = || package.name.replace('-', "_");
-	let (library_name, library_source, library_crate_types) = match manifest.lib {
+	let default_lib_name = || package_name.replace('-', "_");
+	let (library_name, library_source, library_crate_types) = match lib {
 		Some(lib) => {
-			let crate_types = lib.crate_type.unwrap_or_else(|| vec!["lib".to_owned()]);
+			let crate_types = match lib.get("crate-type").or_else(|| lib.get("crate_type")) {
+				None => vec!["lib".to_owned()],
+				Some(v) => {
+					match toml_str_list(v) {
+						Some(list) => list,
+						None => return Ok(None),
+					}
+				}
+			};
 			if !crate_types.iter().any(|t| t == "lib" || t == "cdylib") {
 				return Ok(None);
 			}
-			(
-				lib.name.unwrap_or_else(default_lib_name),
-				program_dir.join(lib.path.as_deref().unwrap_or("src/lib.rs")),
-				crate_types,
-			)
+			let name = match lib.get("name") {
+				None => default_lib_name(),
+				Some(v) => {
+					match v.as_str() {
+						Some(s) => s.to_owned(),
+						None => return Ok(None),
+					}
+				}
+			};
+			let path = match lib.get("path") {
+				None => "src/lib.rs",
+				Some(v) => {
+					match v.as_str() {
+						Some(s) => s,
+						None => return Ok(None),
+					}
+				}
+			};
+			(name, program_dir.join(path), crate_types)
 		}
 		None => {
 			(
@@ -1325,9 +1555,12 @@ fn try_discover_package_fast(
 	}
 	validate_library_name(&library_name)?;
 
-	let Some(workspace_root) =
-		discover_workspace_root_from_flag(program_dir, manifest.workspace.is_some())
-	else {
+	let has_workspace = match root.get("workspace") {
+		None => false,
+		Some(v) if v.is_table() => true,
+		Some(_) => return Ok(None),
+	};
+	let Some(workspace_root) = discover_workspace_root_from_flag(program_dir, has_workspace) else {
 		return Ok(None);
 	};
 	if has_cargo_config_target_dir(start_dir) {
@@ -1341,7 +1574,7 @@ fn try_discover_package_fast(
 
 	Ok(Some(FastPackageMetadata {
 		program_dir: program_dir.to_path_buf(),
-		package_name: package.name,
+		package_name,
 		library_name,
 		library_source,
 		library_crate_types,
@@ -1376,16 +1609,17 @@ fn discover_workspace_root_from_manifest(
 		return None;
 	}
 	let raw = std::fs::read_to_string(manifest_path).ok()?;
-	let manifest = toml::from_str::<FastWorkspaceManifest>(&raw).ok()?;
-	if manifest
-		.package
-		.as_ref()
-		.and_then(|pkg| pkg.workspace.as_deref())
-		.is_some()
+	let parsed = crate::parse_toml_value(&raw).ok()?;
+	let root = parsed.as_table()?;
+	if root
+		.get("package")
+		.and_then(toml::Value::as_table)
+		.is_some_and(|pkg| pkg.contains_key("workspace"))
 	{
 		return None;
 	}
-	discover_workspace_root_from_flag(program_dir, manifest.workspace.is_some())
+	let has_workspace = root.get("workspace").is_some_and(toml::Value::is_table);
+	discover_workspace_root_from_flag(program_dir, has_workspace)
 }
 
 fn discover_workspace_root_from_flag(
@@ -1401,22 +1635,30 @@ fn discover_workspace_root_from_flag(
 		let candidate = dir.join("Cargo.toml");
 		if candidate.is_file() {
 			let raw = std::fs::read_to_string(&candidate).ok()?;
-			let parsed = toml::from_str::<FastWorkspaceManifest>(&raw).ok()?;
-			if let Some(ws) = parsed.workspace {
+			let parsed = crate::parse_toml_value(&raw).ok()?;
+			if let Some(ws) = parsed.get("workspace").and_then(toml::Value::as_table) {
+				let members = match ws.get("members") {
+					None => Vec::new(),
+					Some(v) => toml_str_list(v)?,
+				};
+				let exclude = match ws.get("exclude") {
+					None => Vec::new(),
+					Some(v) => toml_str_list(v)?,
+				};
 				let rel = program_dir.strip_prefix(dir).ok()?;
 				let rel_posix = rel
 					.components()
 					.map(|c| c.as_os_str().to_string_lossy())
 					.collect::<Vec<_>>()
 					.join("/");
-				for pat in &ws.exclude {
+				for pat in &exclude {
 					match workspace_pattern_matches(pat, &rel_posix) {
 						Some(true) => return Some(program_dir.to_path_buf()),
 						Some(false) => {}
 						None => return None,
 					}
 				}
-				for pat in &ws.members {
+				for pat in &members {
 					if workspace_pattern_matches(pat, &rel_posix) == Some(true) {
 						return Some(dir.to_path_buf());
 					}
@@ -2109,6 +2351,265 @@ fn cargo_metadata(start: &Path, manifest_path: Option<&Path>) -> Result<Metadata
 	})
 }
 
+fn toml_err(message: impl std::fmt::Display) -> toml::de::Error {
+	serde::de::Error::custom(message)
+}
+
+fn expect_table<'a>(key: &str, val: &'a toml::Value) -> Result<&'a toml::Table, toml::de::Error> {
+	val.as_table()
+		.ok_or_else(|| toml_err(format!("expected table for `{key}`")))
+}
+
+fn expect_str(key: &str, val: &toml::Value) -> Result<String, toml::de::Error> {
+	val.as_str()
+		.map(str::to_owned)
+		.ok_or_else(|| toml_err(format!("expected string for `{key}`")))
+}
+
+fn expect_bool(key: &str, val: &toml::Value) -> Result<bool, toml::de::Error> {
+	val.as_bool()
+		.ok_or_else(|| toml_err(format!("expected boolean for `{key}`")))
+}
+
+fn expect_str_vec(key: &str, val: &toml::Value) -> Result<Vec<String>, toml::de::Error> {
+	let arr = val
+		.as_array()
+		.ok_or_else(|| toml_err(format!("expected array for `{key}`")))?;
+	arr.iter().map(|item| expect_str(key, item)).collect()
+}
+
+fn expect_str_map(
+	key: &str,
+	val: &toml::Value,
+) -> Result<BTreeMap<String, String>, toml::de::Error> {
+	let table = expect_table(key, val)?;
+	let mut map = BTreeMap::new();
+	for (k, v) in table {
+		map.insert(k.clone(), expect_str(k, v)?);
+	}
+	Ok(map)
+}
+
+fn parse_client_language(raw: &str) -> Result<ClientLanguage, toml::de::Error> {
+	match raw {
+		"cpi" => Ok(ClientLanguage::Cpi),
+		"rust" => Ok(ClientLanguage::Rust),
+		"rust-kit" => Ok(ClientLanguage::RustKit),
+		"typescript" => Ok(ClientLanguage::Typescript),
+		"dart" => Ok(ClientLanguage::Dart),
+		"cli-rust" => Ok(ClientLanguage::CliRust),
+		"cli-ts" => Ok(ClientLanguage::CliTs),
+		"cli-dart" => Ok(ClientLanguage::CliDart),
+		other => Err(toml_err(format!("unknown client language `{other}`"))),
+	}
+}
+
+fn parse_generation_mode(raw: &str) -> Result<GenerationMode, toml::de::Error> {
+	match raw {
+		"auto" => Ok(GenerationMode::Auto),
+		"create" => Ok(GenerationMode::Create),
+		"update" => Ok(GenerationMode::Update),
+		"overwrite" => Ok(GenerationMode::Overwrite),
+		other => Err(toml_err(format!("unknown generation mode `{other}`"))),
+	}
+}
+
+fn parse_deploy_mode(raw: &str) -> Result<DeployMode, toml::de::Error> {
+	match raw {
+		"direct" => Ok(DeployMode::Direct),
+		"buffer" => Ok(DeployMode::Buffer),
+		"squads" => Ok(DeployMode::Squads),
+		other => Err(toml_err(format!("unknown deploy_mode `{other}`"))),
+	}
+}
+
+fn parse_client_override(val: &toml::Value) -> Result<ClientGenerationOverride, toml::de::Error> {
+	let mut cfg = ClientGenerationOverride::default();
+	for (k, v) in expect_table("clients.<target>", val)? {
+		match k.as_str() {
+			"output" => cfg.output = Some(expect_str(k, v)?),
+			"mode" => cfg.mode = Some(parse_generation_mode(&expect_str(k, v)?)?),
+			"scaffold" => cfg.scaffold = Some(expect_bool(k, v)?),
+			_ => return Err(toml_err(format!("unknown field `{k}`"))),
+		}
+	}
+	Ok(cfg)
+}
+
+fn parse_environment_config(val: &toml::Value) -> Result<EnvironmentConfig, toml::de::Error> {
+	let mut env = EnvironmentConfig::default();
+	for (k, v) in expect_table("environments.<name>", val)? {
+		match k.as_str() {
+			"cluster" => env.cluster = Some(expect_str(k, v)?),
+			"rpc_env" | "rpc-env" | "rpc_url_env" | "rpc-url-env" => {
+				env.rpc_env = Some(expect_str(k, v)?);
+			}
+			"program_id" | "program-id" => env.program_id = Some(expect_str(k, v)?),
+			"upgrade_authority" | "upgrade-authority" | "authority" => {
+				env.upgrade_authority = Some(expect_str(k, v)?);
+			}
+			"payer" => env.payer = Some(expect_str(k, v)?),
+			"deploy_mode" | "deploy-mode" => {
+				env.deploy_mode = parse_deploy_mode(&expect_str(k, v)?)?;
+			}
+			"freeze_migrations" | "freeze-migrations" => {
+				env.freeze_migrations = Some(expect_bool(k, v)?);
+			}
+			"verifiable" => env.verifiable = expect_bool(k, v)?,
+			"publish_idl" | "publish-idl" => env.publish_idl = expect_bool(k, v)?,
+			"anchor_verify" | "anchor-verify" => env.anchor_verify = expect_str_vec(k, v)?,
+			_ => return Err(toml_err(format!("unknown field `{k}`"))),
+		}
+	}
+	Ok(env)
+}
+
+#[inline(never)]
+fn parse_project_config(root: &toml::Table) -> Result<ProjectConfig, toml::de::Error> {
+	let mut config = ProjectConfig::default();
+	for (section, val) in root {
+		match section.as_str() {
+			"project" => {
+				for (k, v) in expect_table(section, val)? {
+					match k.as_str() {
+						"program" => config.project.program = expect_str(k, v)?,
+						"idl_dir" => config.project.idl_dir = Some(expect_str(k, v)?),
+						"sbpf_linker" | "sbpf-linker" => {
+							config.project.sbpf_linker = expect_bool(k, v)?;
+						}
+						"paths" => config.project.paths = expect_str_map(k, v)?,
+						_ => return Err(toml_err(format!("unknown field `{k}`"))),
+					}
+				}
+			}
+			"clients" => {
+				for (k, v) in expect_table(section, val)? {
+					match k.as_str() {
+						"output" => config.clients.output = expect_str(k, v)?,
+						"languages" => {
+							let arr = v
+								.as_array()
+								.ok_or_else(|| toml_err("expected array for `languages`"))?;
+							config.clients.languages = arr
+								.iter()
+								.map(|item| parse_client_language(&expect_str("languages", item)?))
+								.collect::<Result<Vec<_>, _>>()?;
+						}
+						"mode" => config.clients.mode = parse_generation_mode(&expect_str(k, v)?)?,
+						"scaffold" => config.clients.scaffold = expect_bool(k, v)?,
+						"cpi" => config.clients.cpi = parse_client_override(v)?,
+						"rust" => config.clients.rust = parse_client_override(v)?,
+						"rust_kit" => config.clients.rust_kit = parse_client_override(v)?,
+						"typescript" => config.clients.typescript = parse_client_override(v)?,
+						"dart" => config.clients.dart = parse_client_override(v)?,
+						"cli_rust" => config.clients.cli_rust = parse_client_override(v)?,
+						"cli_ts" => config.clients.cli_ts = parse_client_override(v)?,
+						"cli_dart" => config.clients.cli_dart = parse_client_override(v)?,
+						_ => return Err(toml_err(format!("unknown field `{k}`"))),
+					}
+				}
+			}
+			"migrations" => {
+				for (k, v) in expect_table(section, val)? {
+					if k != "answers" {
+						return Err(toml_err(format!("unknown field `{k}`")));
+					}
+					for (ak, av) in expect_table(k, v)? {
+						match ak.as_str() {
+							"rename" => config.migrations.answers.rename = expect_str_vec(ak, av)?,
+							"assume_removed" => {
+								config.migrations.answers.assume_removed = expect_str_vec(ak, av)?;
+							}
+							"manual" => config.migrations.answers.manual = expect_str_vec(ak, av)?,
+							_ => return Err(toml_err(format!("unknown field `{ak}`"))),
+						}
+					}
+				}
+			}
+			"lints" => config.lints = LintsConfig(expect_str_map(section, val)?),
+			"compute_units" | "compute-units" => {
+				for (k, v) in expect_table(section, val)? {
+					match k.as_str() {
+						"margin_percent" | "margin-percent" => {
+							let raw = v
+								.as_integer()
+								.and_then(|n| u32::try_from(n).ok())
+								.ok_or_else(|| {
+									toml_err(format!("expected non-negative integer for `{k}`"))
+								})?;
+							config.compute_units.margin_percent = raw;
+						}
+						_ => return Err(toml_err(format!("unknown field `{k}`"))),
+					}
+				}
+			}
+			"locks" => {
+				for (k, v) in expect_table(section, val)? {
+					if k != "allow" {
+						return Err(toml_err(format!("unknown field `{k}`")));
+					}
+					config.locks.allow = expect_str_vec(k, v)?;
+				}
+			}
+			"verify" => {
+				for (k, v) in expect_table(section, val)? {
+					match k.as_str() {
+						"agave" => config.verify.agave = Some(expect_str(k, v)?),
+						"driver" => config.verify.driver = Some(expect_str(k, v)?),
+						"driver_version" | "driver-version" => {
+							config.verify.driver_version = Some(expect_str(k, v)?);
+						}
+						"platform_tools" | "platform-tools" => {
+							config.verify.platform_tools = Some(expect_str(k, v)?);
+						}
+						"platform_tools_sha256" | "platform-tools-sha256" => {
+							config.verify.platform_tools_sha256 = Some(expect_str(k, v)?);
+						}
+						"sbpf_arch" | "sbpf-arch" => {
+							config.verify.sbpf_arch = Some(expect_str(k, v)?);
+						}
+						"rust_version" | "rust-version" => {
+							config.verify.rust_version = Some(expect_str(k, v)?);
+						}
+						"builder_image" | "builder-image" => {
+							config.verify.builder_image = Some(expect_str(k, v)?);
+						}
+						_ => return Err(toml_err(format!("unknown field `{k}`"))),
+					}
+				}
+			}
+			"environments" => {
+				for (name, env_val) in expect_table(section, val)? {
+					config
+						.environments
+						.insert(name.clone(), parse_environment_config(env_val)?);
+				}
+			}
+			"release" => {
+				for (k, v) in expect_table(section, val)? {
+					match k.as_str() {
+						"output_dir" | "output-dir" => {
+							config.release.output_dir = Some(expect_str(k, v)?);
+						}
+						"default_env" | "default-env" => {
+							config.release.default_env = Some(expect_str(k, v)?);
+						}
+						"require_locks" | "require-locks" => {
+							config.release.require_locks = expect_bool(k, v)?;
+						}
+						"require_migrations_check" | "require-migrations-check" => {
+							config.release.require_migrations_check = expect_bool(k, v)?;
+						}
+						_ => return Err(toml_err(format!("unknown field `{k}`"))),
+					}
+				}
+			}
+			_ => return Err(toml_err(format!("unknown field `{section}`"))),
+		}
+	}
+	Ok(config)
+}
+
 fn read_project_config(config_path: &Path) -> Result<ProjectConfig, ProjectError> {
 	let source = std::fs::read_to_string(config_path).map_err(|source| {
 		ProjectError::ReadFile {
@@ -2117,12 +2618,87 @@ fn read_project_config(config_path: &Path) -> Result<ProjectConfig, ProjectError
 		}
 	})?;
 
-	toml::from_str(&source).map_err(|source| {
+	let parsed = crate::parse_toml_value(&source).map_err(|source| {
 		ProjectError::ParseToml {
 			path: config_path.to_path_buf(),
 			source,
 		}
-	})
+	})?;
+	let table = parsed.as_table().expect("TOML documents parse as tables");
+	let config = parse_project_config(table).map_err(|source| {
+		ProjectError::ParseToml {
+			path: config_path.to_path_buf(),
+			source,
+		}
+	})?;
+	validate_environments_and_release(&config)?;
+	Ok(config)
+}
+
+fn format_known_environments(environments: &BTreeMap<String, EnvironmentConfig>) -> String {
+	if environments.is_empty() {
+		return "none (add `[environments.<name>]` to pina.toml)".to_owned();
+	}
+	environments
+		.keys()
+		.map(|key| format!("`{key}`"))
+		.collect::<Vec<_>>()
+		.join(", ")
+}
+
+fn validate_environments_and_release(config: &ProjectConfig) -> Result<(), ProjectError> {
+	for (name, env) in &config.environments {
+		if !is_valid_anchor_name(name) {
+			return Err(ProjectError::InvalidEnvironment {
+				name: name.clone(),
+				reason: "environment names must match [A-Za-z_][A-Za-z0-9_-]*".to_owned(),
+			});
+		}
+		if let Some(var_name) = &env.rpc_env {
+			let valid = var_name
+				.bytes()
+				.next()
+				.is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+				&& var_name
+					.bytes()
+					.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+			if !valid {
+				return Err(ProjectError::InvalidEnvironment {
+					name: name.clone(),
+					reason: format!(
+						"`rpc_env` value `{var_name}` is not a valid environment variable name"
+					),
+				});
+			}
+		}
+		if let Some(program_id) = &env.program_id
+			&& program_id.parse::<solana_address::Address>().is_err()
+		{
+			return Err(ProjectError::InvalidEnvironment {
+				name: name.clone(),
+				reason: format!("`program_id` value `{program_id}` is not a valid Solana address"),
+			});
+		}
+		for backend in &env.anchor_verify {
+			if !matches!(backend.as_str(), "pmp" | "otter-verify") {
+				return Err(ProjectError::InvalidEnvironment {
+					name: name.clone(),
+					reason: format!(
+						"unsupported `anchor_verify` backend `{backend}`; expected `pmp` or `otter-verify`"
+					),
+				});
+			}
+		}
+	}
+	if let Some(default_env) = &config.release.default_env
+		&& !config.environments.contains_key(default_env)
+	{
+		return Err(ProjectError::UnknownEnvironment {
+			name: default_env.clone(),
+			known: format_known_environments(&config.environments),
+		});
+	}
+	Ok(())
 }
 
 /// Read the `[compute_units]` settings governing the program at `start`.
@@ -4162,6 +4738,10 @@ mode = "overwrite"
 			discover_workspace_root_from_manifest(&own_ws, &own_ws.join("Cargo.toml")),
 			Some(own_ws.clone())
 		);
+		let fast_own = try_discover_package_fast(&own_ws, &own_ws.join("Cargo.toml"))
+			.unwrap()
+			.expect("package with own [workspace] should use fast discovery");
+		assert_eq!(fast_own.workspace_root, own_ws);
 
 		// Ancestor workspace member, excluded crate, unlisted crate, and complex exclude pattern.
 		let ws_root = root.join("ws");
@@ -4463,5 +5043,419 @@ mode = "overwrite"
 		assert_eq!(verify_cfg.agave.as_deref(), Some("4.4.2"));
 		assert_eq!(verify_cfg.platform_tools.as_deref(), Some("v1.58"));
 		assert_eq!(verify_cfg.sbpf_arch.as_deref(), Some("v3"));
+	}
+
+	#[test]
+	fn environments_and_release_config_parse_resolve_and_validate() {
+		assert_eq!(DeployMode::Direct.as_str(), "direct");
+		assert_eq!(DeployMode::Buffer.as_str(), "buffer");
+		assert_eq!(DeployMode::Squads.as_str(), "squads");
+		assert!(!DeployMode::Direct.uses_buffer());
+		assert!(DeployMode::Buffer.uses_buffer());
+		assert!(DeployMode::Squads.uses_buffer());
+
+		// expand_user_path resolves ~/ against HOME and leaves relative/absolute paths intact.
+		assert_eq!(
+			expand_user_path("relative/key.json"),
+			PathBuf::from("relative/key.json")
+		);
+		assert_eq!(
+			expand_user_path("/abs/key.json"),
+			PathBuf::from("/abs/key.json")
+		);
+		let expanded = expand_user_path("~/.config/solana/id.json");
+		assert!(expanded.ends_with(".config/solana/id.json"));
+		assert!(!expanded.to_string_lossy().starts_with("~/"));
+
+		// EnvironmentConfig::freezes_migrations defaults and explicit overrides.
+		for non_freezing in ["devnet", "testnet", "localnet", "localhost"] {
+			let env = EnvironmentConfig {
+				cluster: Some(non_freezing.to_owned()),
+				..EnvironmentConfig::default()
+			};
+			assert!(
+				!env.freezes_migrations(),
+				"{non_freezing} should not freeze"
+			);
+		}
+		for freezing in [
+			Some("mainnet"),
+			Some("mainnet-beta"),
+			Some("https://rpc.example"),
+			None,
+		] {
+			let env = EnvironmentConfig {
+				cluster: freezing.map(str::to_owned),
+				..EnvironmentConfig::default()
+			};
+			assert!(env.freezes_migrations(), "{freezing:?} should freeze");
+		}
+		let forced_freeze = EnvironmentConfig {
+			cluster: Some("devnet".to_owned()),
+			freeze_migrations: Some(true),
+			..EnvironmentConfig::default()
+		};
+		assert!(forced_freeze.freezes_migrations());
+		let forced_no_freeze = EnvironmentConfig {
+			cluster: Some("mainnet".to_owned()),
+			freeze_migrations: Some(false),
+			..EnvironmentConfig::default()
+		};
+		assert!(!forced_no_freeze.freezes_migrations());
+
+		// EnvironmentConfig::resolve_cluster_target and resolve_cluster_target_with.
+		let env_with_rpc = EnvironmentConfig {
+			cluster: Some("mainnet".to_owned()),
+			rpc_env: Some("MY_RPC".to_owned()),
+			..EnvironmentConfig::default()
+		};
+		assert_eq!(
+			env_with_rpc
+				.resolve_cluster_target_with("mainnet", |name| {
+					(name == "MY_RPC").then(|| "https://rpc.example/v1?api-key=secret".to_owned())
+				})
+				.unwrap(),
+			"https://rpc.example/v1?api-key=secret"
+		);
+		let unset_err = env_with_rpc
+			.resolve_cluster_target_with("mainnet", |_| None)
+			.unwrap_err();
+		assert!(unset_err.to_string().contains("is not set"));
+		let empty_err = env_with_rpc
+			.resolve_cluster_target_with("mainnet", |_| Some("   ".to_owned()))
+			.unwrap_err();
+		assert!(empty_err.to_string().contains("is empty"));
+
+		// Also exercise std::env::var path in resolve_cluster_target directly.
+		let path_env = EnvironmentConfig {
+			rpc_env: Some("PATH".to_owned()),
+			..EnvironmentConfig::default()
+		};
+		assert!(!path_env.resolve_cluster_target("prod").unwrap().is_empty());
+		let missing_env = EnvironmentConfig {
+			rpc_env: Some("PINA_CLI_TEST_MISSING_RPC_URL_VAR".to_owned()),
+			..EnvironmentConfig::default()
+		};
+		assert!(missing_env.resolve_cluster_target("prod").is_err());
+
+		let cluster_only = EnvironmentConfig {
+			cluster: Some("devnet".to_owned()),
+			..EnvironmentConfig::default()
+		};
+		assert_eq!(
+			cluster_only.resolve_cluster_target("devnet").unwrap(),
+			"devnet"
+		);
+
+		let neither = EnvironmentConfig::default();
+		let neither_err = neither.resolve_cluster_target("empty").unwrap_err();
+		assert!(
+			neither_err
+				.to_string()
+				.contains("must configure `cluster` or `rpc_env`")
+		);
+
+		// Project without pina.toml returns empty environments & default ReleaseConfig.
+		let temp = TempDir::new().unwrap();
+		let plain_dir = temp.path().join("plain");
+		fs::create_dir_all(plain_dir.join("src")).unwrap();
+		fs::write(
+			plain_dir.join("Cargo.toml"),
+			"[package]\nname = \"plain_env_prog\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+		)
+		.unwrap();
+		fs::write(plain_dir.join("src/lib.rs"), "").unwrap();
+		let plain = Project::discover(&plain_dir).unwrap();
+		assert!(plain.environments_config().unwrap().is_empty());
+		let default_release = plain.release_config().unwrap();
+		assert_eq!(default_release, ReleaseConfig::default());
+		assert!(default_release.require_locks);
+		assert!(default_release.require_migrations_check);
+		let no_env_err = plain.resolve_environment(None).unwrap_err();
+		assert!(
+			no_env_err
+				.to_string()
+				.contains("none (add `[environments.<name>]`")
+		);
+
+		// Project with valid [environments] and [release] parses and resolves cleanly.
+		let cfg_dir = temp.path().join("configured");
+		fs::create_dir_all(cfg_dir.join("src")).unwrap();
+		fs::write(
+			cfg_dir.join("Cargo.toml"),
+			"[package]\nname = \"env_prog\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+		)
+		.unwrap();
+		fs::write(cfg_dir.join("src/lib.rs"), "").unwrap();
+		fs::write(
+			cfg_dir.join("pina.toml"),
+			concat!(
+				"[release]\n",
+				"output-dir = \"target/pina/custom-releases\"\n",
+				"default-env = \"devnet\"\n",
+				"require-locks = false\n",
+				"require-migrations-check = true\n\n",
+				"[environments.devnet]\n",
+				"cluster = \"devnet\"\n",
+				"program_id = \"11111111111111111111111111111111\"\n",
+				"upgrade_authority = \"~/.config/solana/devnet.json\"\n",
+				"payer = \"~/.config/solana/payer.json\"\n",
+				"freeze_migrations = false\n",
+				"verifiable = false\n\n",
+				"[environments.mainnet]\n",
+				"cluster = \"mainnet\"\n",
+				"rpc_env = \"_MAINNET_RPC_9\"\n",
+				"program_id = \"11111111111111111111111111111111\"\n",
+				"deploy_mode = \"squads\"\n",
+				"verifiable = true\n",
+				"publish_idl = true\n",
+				"anchor_verify = [\"pmp\", \"otter-verify\"]\n",
+			),
+		)
+		.unwrap();
+		let configured = Project::discover(&cfg_dir).unwrap();
+		assert_eq!(configured.environments_config().unwrap().len(), 2);
+		let rel = configured.release_config().unwrap();
+		assert_eq!(
+			rel.output_dir.as_deref(),
+			Some("target/pina/custom-releases")
+		);
+		assert_eq!(rel.default_env.as_deref(), Some("devnet"));
+		assert!(!rel.require_locks);
+		assert!(rel.require_migrations_check);
+
+		let (resolved_name, resolved_env) = configured.resolve_environment(None).unwrap();
+		assert_eq!(resolved_name, "devnet");
+		assert!(!resolved_env.freezes_migrations());
+		let (mainnet_name, mainnet_env) = configured.resolve_environment(Some("mainnet")).unwrap();
+		assert_eq!(mainnet_name, "mainnet");
+		assert_eq!(mainnet_env.deploy_mode, DeployMode::Squads);
+		assert!(mainnet_env.freezes_migrations());
+		assert!(mainnet_env.verifiable);
+		assert!(mainnet_env.publish_idl);
+		assert_eq!(mainnet_env.anchor_verify, vec!["pmp", "otter-verify"]);
+
+		let unknown_err = configured.resolve_environment(Some("staging")).unwrap_err();
+		let unknown_msg = unknown_err.to_string();
+		assert!(unknown_msg.contains("staging"));
+		assert!(unknown_msg.contains("`devnet`"));
+		assert!(unknown_msg.contains("`mainnet`"));
+
+		// Validation rejections in read_project_config.
+		let invalid_cases = [
+			(
+				"[environments.\"bad name\"]\ncluster = \"devnet\"\n",
+				"environment names must match",
+			),
+			(
+				"[environments.prod]\nrpc_env = \"\"\n",
+				"not a valid environment variable name",
+			),
+			(
+				"[environments.prod]\nrpc_env = \"9BAD\"\n",
+				"not a valid environment variable name",
+			),
+			(
+				"[environments.prod]\nrpc_env = \"BAD-VAR\"\n",
+				"not a valid environment variable name",
+			),
+			(
+				"[environments.prod]\nprogram_id = \"not-a-pubkey\"\n",
+				"not a valid Solana address",
+			),
+			(
+				"[environments.prod]\nanchor_verify = [\"unknown\"]\n",
+				"unsupported `anchor_verify` backend",
+			),
+			(
+				"[release]\ndefault_env = \"missing\"\n[environments.devnet]\ncluster = \"devnet\"\n",
+				"Unknown environment `missing`",
+			),
+		];
+		for (toml_text, expected_fragment) in invalid_cases {
+			let bad_path = temp.path().join("bad-pina.toml");
+			fs::write(&bad_path, toml_text).unwrap();
+			let err = read_project_config(&bad_path).unwrap_err();
+			assert!(
+				err.to_string().contains(expected_fragment),
+				"expected `{expected_fragment}` in `{err}` for:\n{toml_text}"
+			);
+		}
+	}
+
+	#[test]
+	fn fast_manifest_edge_cases_and_config_parser_errors_are_covered() {
+		let temp = TempDir::new().unwrap();
+		let p = temp.path();
+		fs::create_dir_all(p.join("src")).unwrap();
+		fs::write(p.join("src/lib.rs"), "").unwrap();
+
+		// Exercise FastManifest fallback None paths for malformed or non-table Cargo.toml fields.
+		let fast_none_cases = [
+			"[package]\nversion = \"0.1.0\"\n",
+			"lib = 1\n[package]\nname = \"demo\"\n",
+			"[package]\nname = \"demo\"\nautolib = \"yes\"\n",
+			"[package]\nname = \"demo\"\n[lib]\ncrate-type = \"lib\"\n",
+			"[package]\nname = \"demo\"\n[lib]\nname = 123\n",
+			"[package]\nname = \"demo\"\n[lib]\npath = 123\n",
+			"[package]\nname = \"demo\"\nworkspace = 123\n",
+			"workspace = 123\n[package]\nname = \"demo\"\n",
+		];
+		for manifest in fast_none_cases {
+			let dir = TempDir::new().unwrap();
+			fs::create_dir_all(dir.path().join("src")).unwrap();
+			fs::write(dir.path().join("src/lib.rs"), "").unwrap();
+			let manifest_path = dir.path().join("Cargo.toml");
+			fs::write(&manifest_path, manifest).unwrap();
+			assert!(
+				try_discover_package_fast(dir.path(), &manifest_path)
+					.unwrap()
+					.is_none(),
+				"expected fast fallback None for:\n{manifest}"
+			);
+		}
+
+		// Workspace manifest with no `exclude` field, and one with no `members` field.
+		let ws_dir = TempDir::new().unwrap();
+		let member = ws_dir.path().join("member");
+		fs::create_dir_all(member.join("src")).unwrap();
+		fs::write(
+			ws_dir.path().join("Cargo.toml"),
+			"[workspace]\nmembers = [\"member\"]\n",
+		)
+		.unwrap();
+		let member_manifest = member.join("Cargo.toml");
+		fs::write(
+			&member_manifest,
+			"[package]\nname = \"member\"\nversion = \"0.1.0\"\n",
+		)
+		.unwrap();
+		fs::write(member.join("src/lib.rs"), "").unwrap();
+		assert!(
+			try_discover_package_fast(&member, &member_manifest)
+				.unwrap()
+				.is_some()
+		);
+		fs::write(
+			ws_dir.path().join("Cargo.toml"),
+			"[workspace]\nexclude = [\"other\"]\n",
+		)
+		.unwrap();
+		assert!(
+			try_discover_package_fast(&member, &member_manifest)
+				.unwrap()
+				.is_none()
+		);
+
+		// Cover valid parse_project_config fields (DeployMode::Direct/Buffer, CLI client overrides, [lints], mode=create, migrations.answers.rename/manual, all [verify] keys).
+		let full_cfg_path = p.join("full-pina.toml");
+		fs::write(
+			&full_cfg_path,
+			r#"
+[project]
+sbpf_linker = true
+
+[clients]
+mode = "create"
+
+[clients.cli_rust]
+output = "clients/cli-rust"
+
+[clients.cli_ts]
+output = "clients/cli-ts"
+
+[clients.cli_dart]
+output = "clients/cli-dart"
+
+[lints]
+missing_signer = "deny"
+
+[migrations.answers]
+rename = ["Account::old=new"]
+manual = ["Account::field"]
+
+[verify]
+driver = "cargo-build-sbf"
+driver_version = "1.0.0"
+platform_tools_sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+rust_version = "1.90.0"
+builder_image = "ghcr.io/pina-rs/builder:latest"
+
+[environments.local]
+cluster = "localnet"
+deploy_mode = "direct"
+
+[environments.staging]
+cluster = "devnet"
+deploy_mode = "buffer"
+"#,
+		)
+		.unwrap();
+		let parsed = read_project_config(&full_cfg_path).unwrap();
+		assert!(parsed.project.sbpf_linker);
+		assert_eq!(parsed.clients.mode, GenerationMode::Create);
+		let auto_cfg_path = p.join("auto-pina.toml");
+		fs::write(&auto_cfg_path, "[clients]\nmode = \"auto\"\n").unwrap();
+		assert_eq!(
+			read_project_config(&auto_cfg_path).unwrap().clients.mode,
+			GenerationMode::Auto
+		);
+		assert_eq!(
+			parsed.clients.cli_rust.output.as_deref(),
+			Some("clients/cli-rust")
+		);
+		assert_eq!(
+			parsed.clients.cli_ts.output.as_deref(),
+			Some("clients/cli-ts")
+		);
+		assert_eq!(
+			parsed.clients.cli_dart.output.as_deref(),
+			Some("clients/cli-dart")
+		);
+		assert_eq!(
+			parsed.lints.0.get("missing_signer").map(String::as_str),
+			Some("deny")
+		);
+		assert_eq!(parsed.migrations.answers.rename, vec!["Account::old=new"]);
+		assert_eq!(parsed.migrations.answers.manual, vec!["Account::field"]);
+		assert_eq!(parsed.verify.driver.as_deref(), Some("cargo-build-sbf"));
+		assert_eq!(parsed.verify.driver_version.as_deref(), Some("1.0.0"));
+		assert!(parsed.verify.platform_tools_sha256.is_some());
+		assert_eq!(parsed.verify.rust_version.as_deref(), Some("1.90.0"));
+		assert!(parsed.verify.builder_image.is_some());
+		assert_eq!(parsed.environments["local"].deploy_mode, DeployMode::Direct);
+		assert_eq!(
+			parsed.environments["staging"].deploy_mode,
+			DeployMode::Buffer
+		);
+
+		// Cover all parse_project_config error arms.
+		let bad_configs = [
+			"not = [valid",
+			"project = 1\n",
+			"[project]\nprogram = 1\n",
+			"[clients]\nscaffold = \"yes\"\n",
+			"[clients]\nunknown_key = true\n",
+			"[clients]\nlanguages = [\"bogus\"]\n",
+			"[locks]\nallow = 1\n",
+			"[clients]\nmode = \"bogus\"\n",
+			"[clients]\nlanguages = 1\n",
+			"[clients.rust]\nunknown_key = true\n",
+			"[environments.dev]\ndeploy_mode = \"bogus\"\n",
+			"[environments.dev]\nunknown_key = true\n",
+			"[environments.\"../bad\"]\ncluster = \"devnet\"\n",
+			"[environments.\"\"]\ncluster = \"devnet\"\n",
+			"[verify]\nunknown_key = true\n",
+			"[release]\nunknown_key = true\n",
+			"unknown_top = true\n",
+		];
+		for bad in bad_configs {
+			let bad_path = p.join("err-pina.toml");
+			fs::write(&bad_path, bad).unwrap();
+			assert!(
+				read_project_config(&bad_path).is_err(),
+				"expected parse error for:\n{bad}"
+			);
+		}
 	}
 }

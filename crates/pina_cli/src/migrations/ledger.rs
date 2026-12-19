@@ -55,6 +55,27 @@ pub struct PublicationAttempt {
 	pub fresh: bool,
 }
 
+/// Options controlling how a pending publication is recorded in `publications.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicationOptions {
+	/// Whether this deployment freezes contract versions permanently.
+	pub freezes: bool,
+	/// Optional staged program buffer address (for multisig/Squads upgrades).
+	pub buffer_address: Option<String>,
+	/// Optional named environment from `pina.toml`.
+	pub environment: Option<String>,
+}
+
+impl Default for PublicationOptions {
+	fn default() -> Self {
+		Self {
+			freezes: true,
+			buffer_address: None,
+			environment: None,
+		}
+	}
+}
+
 /// Like [`begin_publication`], but also reports whether the pending record
 /// was written by this attempt.
 pub fn begin_publication_attempt(
@@ -64,6 +85,28 @@ pub fn begin_publication_attempt(
 	program_id: &str,
 	artifact: &Path,
 	expected_artifact_digest: [u8; 32],
+) -> Result<Option<PublicationAttempt>, MigrationError> {
+	begin_publication_attempt_with_options(
+		start,
+		cluster,
+		rpc_url,
+		program_id,
+		artifact,
+		expected_artifact_digest,
+		&PublicationOptions::default(),
+	)
+}
+
+/// Persist the exact ABI candidate with explicit freeze, buffer, and
+/// environment metadata before a deployment or buffer staging starts.
+pub fn begin_publication_attempt_with_options(
+	start: &Path,
+	cluster: &str,
+	rpc_url: &str,
+	program_id: &str,
+	artifact: &Path,
+	expected_artifact_digest: [u8; 32],
+	options: &PublicationOptions,
 ) -> Result<Option<PublicationAttempt>, MigrationError> {
 	let project = Project::discover(start)?;
 	let _lock = acquire_migration_lock(&project.program_dir)?;
@@ -91,6 +134,9 @@ pub fn begin_publication_attempt(
 			&& existing.cluster == cluster
 			&& existing.rpc_url == rpc_url
 			&& existing.executable_sha256 == hex_digest(artifact_digest)
+			&& existing.freezes == options.freezes
+			&& existing.buffer_address == options.buffer_address
+			&& existing.environment == options.environment
 		{
 			return Ok(Some(PublicationAttempt {
 				pending: existing.clone(),
@@ -132,13 +178,15 @@ pub fn begin_publication_attempt(
 		let latest = history
 			.current_version()
 			.expect("validated history always has a current version");
-		let history_pins: Vec<PublishedSchema> = history
-			.versions
-			.iter()
-			.map(|version| PublishedSchema::from_version(version, &manifest.defined_types))
-			.collect();
 		versions.insert(status.identity.clone(), latest);
-		pins.insert(status.identity, history_pins);
+		if options.freezes {
+			let history_pins: Vec<PublishedSchema> = history
+				.versions
+				.iter()
+				.map(|version| PublishedSchema::from_version(version, &manifest.defined_types))
+				.collect();
+			pins.insert(status.identity, history_pins);
+		}
 	}
 	let pending = PendingPublication {
 		cluster: cluster.to_owned(),
@@ -146,7 +194,9 @@ pub fn begin_publication_attempt(
 		executable_sha256: hex_digest(artifact_digest),
 		versions,
 		pins,
-		freezes: true,
+		freezes: options.freezes,
+		buffer_address: options.buffer_address.clone(),
+		environment: options.environment.clone(),
 	};
 	ledger.pending = Some(pending.clone());
 	validate_ledger_for_manifest(&ledger, &manifest)?;
@@ -230,6 +280,44 @@ pub fn record_publication(
 	Ok(Some(receipt))
 }
 
+/// Promote a pending publication (including a staged multisig buffer) into an
+/// immutable receipt once the target program hash is verified on-chain.
+///
+/// Returns `Ok(None)` when the project has no pending publication recorded.
+pub fn finalize_pending_publication(
+	start: &Path,
+	deployed_program_id: &str,
+	expected_executable_sha256: &str,
+) -> Result<Option<PublicationReceipt>, MigrationError> {
+	let project = Project::discover(start)?;
+	let _lock = acquire_migration_lock(&project.program_dir)?;
+	let publication_path = project.program_dir.join(PUBLICATIONS_PATH);
+	let mut ledger = load_publication_ledger(&publication_path)?;
+	let Some(pending) = ledger.pending.clone() else {
+		return Ok(None);
+	};
+	let manifest_path = project.program_dir.join(MANIFEST_PATH);
+	let manifest = load_manifest(&manifest_path)?.ok_or_else(|| {
+		MigrationError::InvalidHistory(
+			"migration manifest disappeared during publication".to_owned(),
+		)
+	})?;
+	if manifest.program_id != deployed_program_id {
+		return Err(MigrationError::PublicationProgramMismatch {
+			deployed: deployed_program_id.to_owned(),
+			manifest: manifest.program_id,
+		});
+	}
+	validate_ledger_for_manifest(&ledger, &manifest)?;
+	if pending.executable_sha256 != expected_executable_sha256 {
+		return Err(MigrationError::MissingPendingPublication);
+	}
+	let receipt = commit_pending_into_ledger(&mut ledger, pending, false);
+	validate_ledger_for_manifest(&ledger, &manifest)?;
+	write_json_atomic(&publication_path, &ledger)?;
+	Ok(Some(receipt))
+}
+
 fn commit_pending_into_ledger(
 	ledger: &mut PublicationLedger,
 	pending: PendingPublication,
@@ -246,6 +334,7 @@ fn commit_pending_into_ledger(
 		versions: pending.versions,
 		freezes: pending.freezes,
 		abandoned,
+		environment: pending.environment,
 	};
 	ledger.receipts.push(receipt.clone());
 	ledger.pending = None;
@@ -557,9 +646,12 @@ mod tests {
 			versions: BTreeMap::from([(key.clone(), 0)]),
 			pins: BTreeMap::new(),
 			freezes: false,
+			buffer_address: None,
+			environment: Some("devnet".to_owned()),
 		};
 		let receipt = commit_pending_into_ledger(&mut ledger, pending_non_freezing, false);
 		assert!(!receipt.freezes);
+		assert_eq!(receipt.environment.as_deref(), Some("devnet"));
 		assert!(ledger.frozen.is_empty());
 
 		// Build a manifest containing version_b so `pin_a` fails on process mismatch.
@@ -603,6 +695,8 @@ mod tests {
 				("instruction:1:01".to_owned(), vec![pin_a]),
 			]),
 			freezes: true,
+			buffer_address: None,
+			environment: None,
 		});
 		assert!(validate_frozen_contracts_in_manifest(&pending_ledger, &manifest).is_ok());
 	}
