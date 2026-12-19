@@ -144,6 +144,7 @@ pub fn begin_publication_attempt_with_options(
 				let mut updated = existing.clone();
 				updated.buffer_address.clone_from(&options.buffer_address);
 				ledger.pending = Some(updated.clone());
+				validate_ledger_for_manifest(&ledger, manifest)?;
 				write_json_atomic(&publication_path, &ledger)?;
 				updated
 			} else {

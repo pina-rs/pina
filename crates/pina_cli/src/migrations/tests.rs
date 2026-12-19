@@ -5914,6 +5914,36 @@ fn publication_options_support_non_freezing_devnet_and_staged_buffer_finalizatio
 	assert!(first.fresh);
 	assert!(first.pending.buffer_address.is_none());
 
+	// Invalid buffer addresses must be rejected before persisting and preserve the original reservation.
+	for invalid_buf in ["", "bad\nbuffer"] {
+		let bad_opts = PublicationOptions {
+			freezes: false,
+			buffer_address: Some(invalid_buf.to_owned()),
+			environment: Some("staging".to_owned()),
+		};
+		assert!(matches!(
+			begin_publication_attempt_with_options(
+				&fixture.root,
+				"devnet",
+				"devnet",
+				fixture.program_id,
+				&fixture.artifact,
+				digest,
+				&bad_opts,
+			),
+			Err(MigrationError::InvalidHistory(_))
+		));
+		let persisted =
+			load_publication_ledger(&fixture.root.join(PUBLICATIONS_PATH)).expect("ledger");
+		assert_eq!(
+			persisted
+				.pending
+				.as_ref()
+				.and_then(|pending| pending.buffer_address.as_deref()),
+			None
+		);
+	}
+
 	let attach_opts = PublicationOptions {
 		freezes: false,
 		buffer_address: Some(buffer_addr.clone()),

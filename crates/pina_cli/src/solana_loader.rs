@@ -468,7 +468,16 @@ pub fn fetch_finalized_program(
 		);
 	}
 
-	parse_non_upgradeable_program(&address_str, program_account)
+	let binary = parse_non_upgradeable_program(&address_str, program_account)?;
+	if binary
+		.deployed_slot
+		.is_some_and(|deployed_slot| deployed_slot > slot)
+	{
+		return Err(LoaderError::InvalidAccountState {
+			reason: "Program deployment slot is newer than finalized bank slot",
+		});
+	}
+	Ok(binary)
 }
 
 fn parse_upgradeable_programdata_binary(
@@ -1233,7 +1242,43 @@ mod tests {
 		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
 		let v2_bin = fetch_finalized_program(&client, &program_addr).expect("finalized v2");
 		assert_eq!(v2_bin.loader, ProgramLoaderKind::BpfLoaderV2);
+		assert_eq!(v2_bin.deployed_slot, None);
 		assert_eq!(v2_bin.executable_hash, expected_hash);
+		handle.join().unwrap_or_else(|_| panic!("server panicked"));
+
+		// 4b) LoaderV4 finalized bank slot consistency: < slot and == slot pass, > slot fails closed.
+		let make_v4 = |deployed_slot: u64| {
+			let mut v4 = Vec::new();
+			v4.extend_from_slice(&deployed_slot.to_le_bytes());
+			v4.extend_from_slice(&[0xbb; 32]);
+			v4.extend_from_slice(&LOADER_V4_STATUS_DEPLOYED.to_le_bytes());
+			v4.extend_from_slice(&elf);
+			v4
+		};
+		for valid_slot in [49_u64, 50_u64] {
+			let v4_data = make_v4(valid_slot);
+			let (url, handle) = serve_rpc(vec![multi_json(
+				50,
+				json!([acct(LOADER_V4, true, &v4_data), null]),
+			)]);
+			let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+			let v4_bin =
+				fetch_finalized_program(&client, &program_addr).expect("finalized v4 valid slot");
+			assert_eq!(v4_bin.loader, ProgramLoaderKind::LoaderV4);
+			assert_eq!(v4_bin.deployed_slot, Some(valid_slot));
+			assert_eq!(v4_bin.executable_hash, expected_hash);
+			handle.join().unwrap_or_else(|_| panic!("server panicked"));
+		}
+		let v4_future = make_v4(51);
+		let (url, handle) = serve_rpc(vec![multi_json(
+			50,
+			json!([acct(LOADER_V4, true, &v4_future), null]),
+		)]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		assert!(matches!(
+			fetch_finalized_program(&client, &program_addr),
+			Err(LoaderError::InvalidAccountState { .. })
+		));
 		handle.join().unwrap_or_else(|_| panic!("server panicked"));
 
 		// 5) Malformed getMultipleAccounts response & unreachable RPC.
