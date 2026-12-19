@@ -36,6 +36,7 @@ pub mod profile;
 pub mod profile_trace;
 pub mod project;
 pub mod rehearse;
+pub mod release;
 pub mod skill;
 pub(crate) mod solana_loader;
 pub mod spec;
@@ -359,6 +360,81 @@ pub(crate) fn compact_json(pretty: &str) -> String {
 	out
 }
 
+/// Shared single-monomorphization `syn::visit::Visit` adapter so the CLI binary
+/// instantiates the full `syn` AST visitor table once instead of once per caller.
+struct SharedAstVisitor<'a, 'ast> {
+	on_macro: Option<&'a mut dyn FnMut(&'ast syn::Macro)>,
+	on_call: Option<&'a mut dyn FnMut(&'ast syn::ExprCall)>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for SharedAstVisitor<'_, 'ast> {
+	fn visit_macro(&mut self, item: &'ast syn::Macro) {
+		if let Some(callback) = &mut self.on_macro {
+			callback(item);
+		}
+		syn::visit::visit_macro(self, item);
+	}
+
+	fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+		if let Some(callback) = &mut self.on_call {
+			callback(call);
+		}
+		syn::visit::visit_expr_call(self, call);
+	}
+
+	// Leaf and non-executable subtrees that cannot contain a `declare_id!` macro
+	// or `Accounts::try_from(...)` call.
+	fn visit_use_tree(&mut self, _: &'ast syn::UseTree) {}
+
+	fn visit_visibility(&mut self, _: &'ast syn::Visibility) {}
+
+	fn visit_ident(&mut self, _: &'ast syn::Ident) {}
+
+	fn visit_lit(&mut self, _: &'ast syn::Lit) {}
+
+	fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+	fn visit_generics(&mut self, _: &'ast syn::Generics) {}
+
+	fn visit_signature(&mut self, _: &'ast syn::Signature) {}
+
+	fn visit_item_struct(&mut self, _: &'ast syn::ItemStruct) {}
+
+	fn visit_item_enum(&mut self, _: &'ast syn::ItemEnum) {}
+
+	fn visit_item_union(&mut self, _: &'ast syn::ItemUnion) {}
+
+	fn visit_item_type(&mut self, _: &'ast syn::ItemType) {}
+
+	fn visit_item_trait_alias(&mut self, _: &'ast syn::ItemTraitAlias) {}
+}
+
+pub(crate) fn visit_file_macros<'ast>(
+	file: &'ast syn::File,
+	on_macro: &mut dyn FnMut(&'ast syn::Macro),
+) {
+	use syn::visit::Visit as _;
+
+	let mut visitor = SharedAstVisitor {
+		on_macro: Some(on_macro),
+		on_call: None,
+	};
+	visitor.visit_file(file);
+}
+
+pub(crate) fn visit_expr_calls<'ast>(
+	expr: &'ast syn::Expr,
+	on_call: &mut dyn FnMut(&'ast syn::ExprCall),
+) {
+	use syn::visit::Visit as _;
+
+	let mut visitor = SharedAstVisitor {
+		on_macro: None,
+		on_call: Some(on_call),
+	};
+	visitor.visit_expr(expr);
+}
+
 #[cfg(test)]
 mod codama_serde_tests {
 	use codama_nodes::ArrayTypeNode;
@@ -437,5 +513,47 @@ mod codama_serde_tests {
 		let parsed: serde_json::Value = json_from_slice(br#"{"ok":true}"#).expect("valid json");
 		assert_eq!(parsed["ok"], true);
 		assert!(json_from_slice::<serde_json::Value>(&[0xff, 0xfe]).is_err());
+	}
+
+	#[test]
+	fn shared_ast_visitor_traverses_nested_macros_and_calls() {
+		let file: syn::File = syn::parse_str(
+			r#"
+			#![allow(dead_code)]
+			use std::fmt;
+			pub struct S<T> where T: Copy { x: T }
+			pub enum E { A = 1 }
+			pub union U { a: u8 }
+			pub type Alias = u8;
+			pub trait TA = Copy;
+			impl<T> S<T> where T: Copy {}
+			#[allow(unused)]
+			pub fn wrapper<T: Copy>() where T: Copy {
+				let _x = helper(1);
+				declare_id!("11111111111111111111111111111111");
+			}
+			"#,
+		)
+		.expect("parse fixture file");
+		let mut macro_names = Vec::new();
+		visit_file_macros(&file, &mut |m| {
+			let name = m
+				.path
+				.segments
+				.iter()
+				.map(|seg| seg.ident.to_string())
+				.collect::<Vec<_>>()
+				.join("::");
+			macro_names.push(name);
+		});
+		assert_eq!(macro_names, vec!["declare_id"]);
+
+		let expr: syn::Expr = syn::parse_str(
+			"(|| { let _ = vec![1]; UpdateAccounts::try_from((program_id, accounts)) })()",
+		)
+		.expect("parse closure call");
+		let mut call_count = 0usize;
+		visit_expr_calls(&expr, &mut |_| call_count += 1);
+		assert_eq!(call_count, 2);
 	}
 }

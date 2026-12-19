@@ -226,6 +226,189 @@ impl BuildTimeAuditReport {
 	}
 }
 
+pub(crate) fn parse_build_time_audit_from_value<'a>(
+	value: &'a serde_json::Value,
+) -> Result<BuildTimeAuditReport, serde_json::Error> {
+	let json_de_err = |message: &str| <serde_json::Error as serde::de::Error>::custom(message);
+	let json_req_str = |obj: &serde_json::Map<String, serde_json::Value>,
+	                    key: &str|
+	 -> Result<String, serde_json::Error> {
+		obj.get(key)
+			.and_then(serde_json::Value::as_str)
+			.map(str::to_owned)
+			.ok_or_else(|| json_de_err(&format!("missing or invalid string field `{key}`")))
+	};
+	let json_opt_str = |obj: &serde_json::Map<String, serde_json::Value>,
+	                    key: &str|
+	 -> Result<Option<String>, serde_json::Error> {
+		match obj.get(key) {
+			None | Some(serde_json::Value::Null) => Ok(None),
+			Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+			Some(_) => {
+				Err(json_de_err(&format!(
+					"optional field `{key}` must be a string"
+				)))
+			}
+		}
+	};
+	let json_req_bool = |obj: &serde_json::Map<String, serde_json::Value>,
+	                     key: &str|
+	 -> Result<bool, serde_json::Error> {
+		obj.get(key)
+			.and_then(serde_json::Value::as_bool)
+			.ok_or_else(|| json_de_err(&format!("missing or invalid boolean field `{key}`")))
+	};
+	let json_req_arr = |obj: &'a serde_json::Map<String, serde_json::Value>, key: &str| {
+		obj.get(key)
+			.and_then(serde_json::Value::as_array)
+			.map(Vec::as_slice)
+			.ok_or_else(|| json_de_err(&format!("missing or invalid array field `{key}`")))
+	};
+	let parse_source_kind = |raw: &str| -> Result<DependencySourceKind, serde_json::Error> {
+		const KINDS: [(&str, DependencySourceKind); 4] = [
+			("registry", DependencySourceKind::Registry),
+			("git", DependencySourceKind::Git),
+			("path", DependencySourceKind::Path),
+			("unknown", DependencySourceKind::Unknown),
+		];
+		KINDS
+			.iter()
+			.find_map(|&(label, kind)| (label == raw).then_some(kind))
+			.ok_or_else(|| json_de_err("invalid dependency sourceKind"))
+	};
+
+	let obj = value
+		.as_object()
+		.ok_or_else(|| json_de_err("buildTimeAudit must be a JSON object"))?;
+	let total_packages = obj
+		.get("totalPackages")
+		.and_then(serde_json::Value::as_u64)
+		.and_then(|n| usize::try_from(n).ok())
+		.ok_or_else(|| json_de_err("missing or invalid `totalPackages`"))?;
+	const RISK_LEVELS: [(&str, BuildAuditRiskLevel); 3] = [
+		("clean", BuildAuditRiskLevel::Clean),
+		("review_recommended", BuildAuditRiskLevel::ReviewRecommended),
+		("elevated_risk", BuildAuditRiskLevel::ElevatedRisk),
+	];
+	let risk_raw = json_req_str(obj, "riskLevel")?;
+	let risk_level = RISK_LEVELS
+		.iter()
+		.find_map(|&(label, level)| (label == risk_raw).then_some(level))
+		.ok_or_else(|| json_de_err("invalid `riskLevel`"))?;
+	let build_scripts = json_req_arr(obj, "buildScripts")?
+		.iter()
+		.map(|item| {
+			let m = item
+				.as_object()
+				.ok_or_else(|| json_de_err("buildScript entry must be an object"))?;
+			Ok(BuildScriptEntry {
+				package: json_req_str(m, "package")?,
+				version: json_req_str(m, "version")?,
+				source_kind: parse_source_kind(&json_req_str(m, "sourceKind")?)?,
+				source: json_opt_str(m, "source")?,
+				script_path: json_req_str(m, "scriptPath")?,
+				sha256: json_opt_str(m, "sha256")?,
+				is_workspace_member: json_req_bool(m, "isWorkspaceMember")?,
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	let proc_macros = json_req_arr(obj, "procMacros")?
+		.iter()
+		.map(|item| {
+			let m = item
+				.as_object()
+				.ok_or_else(|| json_de_err("procMacro entry must be an object"))?;
+			Ok(ProcMacroEntry {
+				package: json_req_str(m, "package")?,
+				version: json_req_str(m, "version")?,
+				source_kind: parse_source_kind(&json_req_str(m, "sourceKind")?)?,
+				source: json_opt_str(m, "source")?,
+				is_workspace_member: json_req_bool(m, "isWorkspaceMember")?,
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	let build_dependencies = json_req_arr(obj, "buildDependencies")?
+		.iter()
+		.map(|item| {
+			let m = item
+				.as_object()
+				.ok_or_else(|| json_de_err("buildDependency entry must be an object"))?;
+			Ok(BuildDependencyEdge {
+				from_package: json_req_str(m, "fromPackage")?,
+				to_package: json_req_str(m, "toPackage")?,
+				to_version: json_req_str(m, "toVersion")?,
+				source_kind: parse_source_kind(&json_req_str(m, "sourceKind")?)?,
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	let non_registry_dependencies = json_req_arr(obj, "nonRegistryDependencies")?
+		.iter()
+		.map(|item| {
+			let m = item
+				.as_object()
+				.ok_or_else(|| json_de_err("nonRegistryDependency entry must be an object"))?;
+			Ok(NonRegistryDependency {
+				package: json_req_str(m, "package")?,
+				version: json_req_str(m, "version")?,
+				source_kind: parse_source_kind(&json_req_str(m, "sourceKind")?)?,
+				source: json_opt_str(m, "source")?,
+				in_workspace: json_req_bool(m, "inWorkspace")?,
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	let patches = json_req_arr(obj, "patches")?
+		.iter()
+		.map(|item| {
+			let m = item
+				.as_object()
+				.ok_or_else(|| json_de_err("patch entry must be an object"))?;
+			Ok(PatchOverrideEntry {
+				registry: json_req_str(m, "registry")?,
+				crate_name: json_req_str(m, "crateName")?,
+				detail: json_req_str(m, "detail")?,
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	const SEVERITIES: [(&str, AuditFindingSeverity); 3] = [
+		("info", AuditFindingSeverity::Info),
+		("warning", AuditFindingSeverity::Warning),
+		("high", AuditFindingSeverity::High),
+	];
+	let findings = json_req_arr(obj, "findings")?
+		.iter()
+		.map(|item| {
+			let m = item
+				.as_object()
+				.ok_or_else(|| json_de_err("finding entry must be an object"))?;
+			let severity_raw = json_req_str(m, "severity")?;
+			let severity = SEVERITIES
+				.iter()
+				.find_map(|&(label, sev)| (label == severity_raw).then_some(sev))
+				.ok_or_else(|| json_de_err("invalid finding `severity`"))?;
+			Ok(AuditFinding {
+				severity,
+				code: json_req_str(m, "code")?,
+				message: json_req_str(m, "message")?,
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+
+	Ok(BuildTimeAuditReport {
+		schema: json_req_str(obj, "$schema")?,
+		schema_version: json_req_str(obj, "schemaVersion")?,
+		package_name: json_req_str(obj, "packageName")?,
+		cargo_lock_sha256: json_opt_str(obj, "cargoLockSha256")?,
+		total_packages,
+		risk_level,
+		build_scripts,
+		proc_macros,
+		build_dependencies,
+		non_registry_dependencies,
+		patches,
+		findings,
+	})
+}
+
 /// Errors returned by [`audit_build_surface`].
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -1439,5 +1622,132 @@ mod tests {
 			json_val
 		);
 		validate_json_schema_header(VerifySchemaKind::BuildAudit, &json_val).unwrap();
+	}
+
+	#[test]
+	fn parse_build_time_audit_from_value_round_trips_and_validates() {
+		let full = BuildTimeAuditReport {
+			schema: "https://pina.rs/schemas/build-audit.v1.schema.json".to_owned(),
+			schema_version: "1.0.0".to_owned(),
+			package_name: "demo".to_owned(),
+			cargo_lock_sha256: Some("a".repeat(64)),
+			total_packages: 4,
+			risk_level: BuildAuditRiskLevel::ElevatedRisk,
+			build_scripts: vec![
+				BuildScriptEntry {
+					package: "a".to_owned(),
+					version: "1.0.0".to_owned(),
+					source_kind: DependencySourceKind::Registry,
+					source: Some("registry+https://x".to_owned()),
+					script_path: "build.rs".to_owned(),
+					sha256: Some("b".repeat(64)),
+					is_workspace_member: false,
+				},
+				BuildScriptEntry {
+					package: "b".to_owned(),
+					version: "1.0.0".to_owned(),
+					source_kind: DependencySourceKind::Git,
+					source: None,
+					script_path: "b/build.rs".to_owned(),
+					sha256: None,
+					is_workspace_member: false,
+				},
+			],
+			proc_macros: vec![ProcMacroEntry {
+				package: "pm".to_owned(),
+				version: "0.1.0".to_owned(),
+				source_kind: DependencySourceKind::Path,
+				source: None,
+				is_workspace_member: true,
+			}],
+			build_dependencies: vec![BuildDependencyEdge {
+				from_package: "a".to_owned(),
+				to_package: "u".to_owned(),
+				to_version: "0.2.0".to_owned(),
+				source_kind: DependencySourceKind::Unknown,
+			}],
+			non_registry_dependencies: vec![NonRegistryDependency {
+				package: "g".to_owned(),
+				version: "0.1.0".to_owned(),
+				source_kind: DependencySourceKind::Git,
+				source: Some("git+https://example.com".to_owned()),
+				in_workspace: false,
+			}],
+			patches: vec![PatchOverrideEntry {
+				registry: "crates-io".to_owned(),
+				crate_name: "foo".to_owned(),
+				detail: "path = \"../foo\"".to_owned(),
+			}],
+			findings: vec![
+				AuditFinding {
+					severity: AuditFindingSeverity::Info,
+					code: "info".to_owned(),
+					message: "i".to_owned(),
+				},
+				AuditFinding {
+					severity: AuditFindingSeverity::Warning,
+					code: "warn".to_owned(),
+					message: "w".to_owned(),
+				},
+				AuditFinding {
+					severity: AuditFindingSeverity::High,
+					code: "high".to_owned(),
+					message: "h".to_owned(),
+				},
+			],
+		};
+		let value = serde_json::to_value(&full).unwrap();
+		assert_eq!(parse_build_time_audit_from_value(&value).unwrap(), full);
+
+		for (risk, expected) in [
+			("clean", BuildAuditRiskLevel::Clean),
+			("review_recommended", BuildAuditRiskLevel::ReviewRecommended),
+		] {
+			let mut v = value.clone();
+			v["riskLevel"] = serde_json::json!(risk);
+			assert_eq!(
+				parse_build_time_audit_from_value(&v).unwrap().risk_level,
+				expected
+			);
+		}
+
+		// Error cases for every validation branch.
+		assert!(parse_build_time_audit_from_value(&serde_json::json!(123)).is_err());
+		let mut bad = value.clone();
+		bad["totalPackages"] = serde_json::json!("bad");
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		let mut bad = value.clone();
+		bad["riskLevel"] = serde_json::json!("unknown");
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		let mut bad = value.clone();
+		bad["buildScripts"][0]["sourceKind"] = serde_json::json!("bogus");
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		let mut bad = value.clone();
+		bad["findings"][0]["severity"] = serde_json::json!("bogus");
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		let mut bad = value.clone();
+		bad["packageName"] = serde_json::json!(123);
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		let mut bad = value.clone();
+		bad["cargoLockSha256"] = serde_json::json!(123);
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		let mut bad = value.clone();
+		bad["buildScripts"][0]["isWorkspaceMember"] = serde_json::json!("nope");
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		let mut bad = value.clone();
+		bad["buildScripts"] = serde_json::json!("not-array");
+		assert!(parse_build_time_audit_from_value(&bad).is_err());
+		for key in [
+			"buildScripts",
+			"procMacros",
+			"buildDependencies",
+			"nonRegistryDependencies",
+			"patches",
+			"findings",
+		] {
+			let mut bad = value.clone();
+			bad[key] = serde_json::json!([123]);
+			assert!(parse_build_time_audit_from_value(&bad).is_err());
+		}
 	}
 }

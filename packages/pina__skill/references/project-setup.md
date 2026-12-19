@@ -32,7 +32,7 @@ Package names must start with an ASCII letter or `_`, contain only ASCII letters
 - **Agave CLI 4.4+**: provides `cargo-build-sbf` (invoked with `--arch v3` by `pina build`) and `solana` (invoked by `pina deploy`).
 - **Surfpool**: required by `pina test`, `pina dev`, and `pina rehearse`. Install Pina's SHA-256-verified pinned binary into Pina's per-user cache with `pina tools install surfpool` (or `pina tools install --all`). Resolution order is `PINA_SURFPOOL`, Pina's managed cache, then `PATH` (with a warning). Pina never auto-downloads Surfpool during tests.
 - **Lint driver**: `pina lint` resolves a `pina_lint_driver` matching the project's pinned nightly toolchain (from `rust-toolchain.toml`). Use `pina lint --build-driver` (requires `rustc-dev` and `rust-src`) if using a custom nightly without a published driver.
-- **Node.js + `npx`**: required when generating `typescript`, `dart`, `rust-kit`, `cli-ts`, or `cli-dart` clients, or when normalizing raw Anchor IDLs via `pina cpi` / `pina import`, or when publishing/fetching on-chain IDLs via `pina idl`. Pure `rust`, `cpi`, and `cli-rust` generation from Codama IDLs requires no Node.js.
+- **Node.js + `npx`**: required only when generating `typescript`, `dart`, `rust-kit`, `cli-ts`, or `cli-dart` clients, or when normalizing raw Anchor IDLs via `pina cpi` / `pina import`. Pure `rust`, `cpi`, `cli-rust` generation, and all `pina idl` / `pina verify` / `pina release` on-chain operations run natively in Rust with zero Node.js dependency.
 - **Docker or Podman**: required only for air-gapped verifiable builds (`pina build --verify`) and hermetic rebuild verification (`pina verify program --mode rebuild`).
 
 ## Complete `pina.toml` configuration
@@ -81,10 +81,34 @@ driver = "cargo-build-sbf"
 driver_version = "4.6.0"
 platform_tools = "v1.58"
 sbpf_arch = "v3"
+
+[release]
+default_env = "devnet"
+require_migrations_check = true
+require_locks = true
+
+[environments.devnet]
+cluster = "devnet"
+program_id = "<DEVNET_PROGRAM_ID>"
+upgrade_authority = "~/.config/solana/devnet.json"
+freeze_migrations = false
+
+[environments.mainnet]
+cluster = "mainnet"
+rpc_env = "MAINNET_RPC_URL"
+program_id = "<MAINNET_PROGRAM_ID>"
+upgrade_authority = "<SQUADS_VAULT_PUBKEY>"
+payer = "~/.config/solana/payer.json"
+deploy_mode = "squads"
+freeze_migrations = true
+verifiable = true
+publish_idl = true
+anchor_verify = ["pmp", "otter-verify"]
 ```
 
 - Every client target (`cpi`, `rust`, `rust_kit`, `typescript`, `dart`, `cli_rust`, `cli_ts`, `cli_dart`) supports per-target `output`, `mode`, and `scaffold` overrides.
 - `pina.toml` holds no migration policy (`auto` and `versionType` live solely in `migrations/manifest.json`). `[migrations.answers]` replays rename/removal/manual decisions deterministically in CI.
+- Named `[environments.<name>]` profiles are shared across `pina release`, `pina deploy`, `pina rehearse`, `pina verify`, and `pina idl` (`[release].default_env` supplies a default only for `pina release`). Use `rpc_env` to keep endpoint URLs out of Git: native JSON-RPC operations (`verify`, `idl`, `release finalize`, pre-staged `--buffer` checks) accept query-key URLs, while child-process stages (`rehearse`, direct `ship`, automatic buffer staging) require a credential-free endpoint.
 
 ## Feature flags
 

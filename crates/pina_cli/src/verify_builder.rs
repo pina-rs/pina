@@ -573,6 +573,166 @@ fn encode_v2_record(record: &VerifiedBuildRecordV2) -> Result<Vec<u8>, VerifyBui
 	serde_json::to_vec_pretty(record).map_err(|source| VerifyBuildError::SerializeRecord { source })
 }
 
+/// Parse a [`VerifiedBuildRecordV2`] directly from an already-parsed JSON
+/// [`serde_json::Value`] so the CLI binary does not monomorphize `serde_derive`
+/// map/seq deserializers for the full provenance and audit object graphs.
+#[inline(never)]
+pub(crate) fn parse_v2_record_from_value<'a>(
+	raw: &'a serde_json::Value,
+) -> Result<VerifiedBuildRecordV2, serde_json::Error> {
+	let json_de_err = |message: &str| <serde_json::Error as serde::de::Error>::custom(message);
+	let json_req_str = |obj: &serde_json::Map<String, serde_json::Value>,
+	                    key: &str|
+	 -> Result<String, serde_json::Error> {
+		obj.get(key)
+			.and_then(serde_json::Value::as_str)
+			.map(str::to_owned)
+			.ok_or_else(|| json_de_err(&format!("missing or invalid string field `{key}`")))
+	};
+	let json_opt_str = |obj: &serde_json::Map<String, serde_json::Value>,
+	                    key: &str|
+	 -> Result<Option<String>, serde_json::Error> {
+		match obj.get(key) {
+			None | Some(serde_json::Value::Null) => Ok(None),
+			Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+			Some(_) => {
+				Err(json_de_err(&format!(
+					"optional field `{key}` must be a string"
+				)))
+			}
+		}
+	};
+	let json_req_bool = |obj: &serde_json::Map<String, serde_json::Value>,
+	                     key: &str|
+	 -> Result<bool, serde_json::Error> {
+		obj.get(key)
+			.and_then(serde_json::Value::as_bool)
+			.ok_or_else(|| json_de_err(&format!("missing or invalid boolean field `{key}`")))
+	};
+	let json_req_arr = |obj: &'a serde_json::Map<String, serde_json::Value>,
+	                    key: &str|
+	 -> Result<&'a [serde_json::Value], serde_json::Error> {
+		obj.get(key)
+			.and_then(serde_json::Value::as_array)
+			.map(Vec::as_slice)
+			.ok_or_else(|| json_de_err(&format!("missing or invalid array field `{key}`")))
+	};
+	let json_req_obj =
+		|obj: &'a serde_json::Map<String, serde_json::Value>,
+		 key: &str|
+		 -> Result<&'a serde_json::Map<String, serde_json::Value>, serde_json::Error> {
+			obj.get(key)
+				.and_then(serde_json::Value::as_object)
+				.ok_or_else(|| json_de_err(&format!("missing or invalid object field `{key}`")))
+		};
+	let json_req_str_vec = |obj: &'a serde_json::Map<String, serde_json::Value>,
+	                        key: &str|
+	 -> Result<Vec<String>, serde_json::Error> {
+		json_req_arr(obj, key)?
+			.iter()
+			.map(|v| {
+				v.as_str()
+					.map(str::to_owned)
+					.ok_or_else(|| json_de_err(&format!("expected string element in `{key}`")))
+			})
+			.collect()
+	};
+
+	let obj = raw
+		.as_object()
+		.ok_or_else(|| json_de_err("build record must be a JSON object"))?;
+	let subject = json_req_arr(obj, "subject")?
+		.iter()
+		.map(|entry| {
+			let s = entry
+				.as_object()
+				.ok_or_else(|| json_de_err("subject entry must be an object"))?;
+			let d = json_req_obj(s, "digest")?;
+			Ok(InTotoSubject {
+				name: json_req_str(s, "name")?,
+				digest: InTotoDigest {
+					sha256: json_req_str(d, "sha256")?,
+				},
+			})
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	let pred = json_req_obj(obj, "predicate")?;
+	let predicate = SbfProvenancePredicate {
+		build_type: json_req_str(pred, "buildType")?,
+		builder_id: json_req_str(pred, "builderId")?,
+		builder_image: json_req_str(pred, "builderImage")?,
+		container_runtime: json_req_str(pred, "containerRuntime")?,
+		platform: json_req_str(pred, "platform")?,
+		network: json_req_str(pred, "network")?,
+		read_only_rootfs: json_req_bool(pred, "readOnlyRootfs")?,
+		cap_drop_all: json_req_bool(pred, "capDropAll")?,
+		no_new_privileges: json_req_bool(pred, "noNewPrivileges")?,
+		source_date_epoch: json_req_str(pred, "sourceDateEpoch")?,
+	};
+	let b = json_req_obj(obj, "build")?;
+	let build = BuildRecordInputs {
+		mount_path: json_req_str(b, "mountPath")?,
+		workspace_path: json_req_str(b, "workspacePath")?,
+		program_path: json_req_str(b, "programPath")?,
+		library_name: json_req_str(b, "libraryName")?,
+		features: json_req_str_vec(b, "features")?,
+		default_features: json_req_bool(b, "defaultFeatures")?,
+		cargo_lock_sha256: json_req_str(b, "cargoLockSha256")?,
+	};
+	let src = json_req_obj(obj, "source")?;
+	let source = BuildRecordSource {
+		repository: json_opt_str(src, "repository")?,
+		revision: json_opt_str(src, "revision")?,
+		source_tree_sha256: json_opt_str(src, "sourceTreeSha256")?,
+		dirty: json_req_bool(src, "dirty")?,
+	};
+	let tc = json_req_obj(obj, "toolchain")?;
+	let toolchain = BuildRecordToolchain {
+		driver: json_req_str(tc, "driver")?,
+		driver_version: json_opt_str(tc, "driverVersion")?,
+		agave_version: json_opt_str(tc, "agaveVersion")?,
+		platform_tools_version: json_opt_str(tc, "platformToolsVersion")?,
+		platform_tools_sha256: json_opt_str(tc, "platformToolsSha256")?,
+		sbpf_arch: json_req_str(tc, "sbpfArch")?,
+		rust_version: json_opt_str(tc, "rustVersion")?,
+		builder_image: json_opt_str(tc, "builderImage")?,
+	};
+	let build_time_audit = match obj.get("buildTimeAudit") {
+		None | Some(serde_json::Value::Null) => None,
+		Some(v) => Some(crate::verify_audit::parse_build_time_audit_from_value(v)?),
+	};
+	let reproduce = match obj.get("reproduce") {
+		None | Some(serde_json::Value::Null) => None,
+		Some(v) => {
+			let r = v
+				.as_object()
+				.ok_or_else(|| json_de_err("`reproduce` must be a JSON object"))?;
+			Some(ReproduceInstructions {
+				requires_pina: json_req_bool(r, "requiresPina")?,
+				steps: json_req_str_vec(r, "steps")?,
+			})
+		}
+	};
+
+	Ok(VerifiedBuildRecordV2 {
+		schema: json_req_str(obj, "$schema")?,
+		schema_version: json_req_str(obj, "schemaVersion")?,
+		statement_type: json_req_str(obj, "_type")?,
+		subject,
+		predicate_type: json_req_str(obj, "predicateType")?,
+		predicate,
+		package_name: json_req_str(obj, "packageName")?,
+		library_name: json_req_str(obj, "libraryName")?,
+		executable_hash: json_req_str(obj, "executableHash")?,
+		build,
+		source,
+		toolchain,
+		build_time_audit,
+		reproduce,
+		diagnostics: json_req_str_vec(obj, "diagnostics")?,
+	})
+}
+
 /// Merge CLI overrides onto a project's `[verify]` configuration.
 #[must_use]
 pub fn merge_verify_config(
@@ -2293,5 +2453,107 @@ mod tests {
 			prepare_vendor_cache(&ws, &concurrent_key, &vc_concurrent, &concurrent_runner).unwrap();
 		assert_eq!(recovered.vendor_dir, concurrent_entry.join("vendor"));
 		assert_eq!(recovered.config_dir, concurrent_entry.join("config"));
+	}
+
+	#[test]
+	fn parse_v2_record_from_value_round_trips_and_validates() {
+		let record = VerifiedBuildRecordV2 {
+			schema: "https://pina.rs/schemas/build-record.v2.schema.json".to_owned(),
+			schema_version: "2.0.0".to_owned(),
+			statement_type: IN_TOTO_STATEMENT_TYPE.to_owned(),
+			subject: vec![InTotoSubject {
+				name: "demo.so".to_owned(),
+				digest: InTotoDigest {
+					sha256: "a".repeat(64),
+				},
+			}],
+			predicate_type: PINA_SBF_PREDICATE_TYPE.to_owned(),
+			predicate: SbfProvenancePredicate {
+				build_type: "https://pina.rs/build/solana-sbf/v1".to_owned(),
+				builder_id: "pina".to_owned(),
+				builder_image: "img@sha256:0".to_owned(),
+				container_runtime: "docker".to_owned(),
+				platform: "linux/amd64".to_owned(),
+				network: "none".to_owned(),
+				read_only_rootfs: true,
+				cap_drop_all: true,
+				no_new_privileges: true,
+				source_date_epoch: "1700000000".to_owned(),
+			},
+			package_name: "demo".to_owned(),
+			library_name: "demo".to_owned(),
+			executable_hash: "a".repeat(64),
+			build: BuildRecordInputs {
+				mount_path: ".".to_owned(),
+				workspace_path: ".".to_owned(),
+				program_path: ".".to_owned(),
+				library_name: "demo".to_owned(),
+				features: vec!["bpf-entrypoint".to_owned()],
+				default_features: true,
+				cargo_lock_sha256: "b".repeat(64),
+			},
+			source: BuildRecordSource {
+				repository: Some("https://example.com/repo".to_owned()),
+				revision: Some("0".repeat(40)),
+				source_tree_sha256: Some("c".repeat(64)),
+				dirty: false,
+			},
+			toolchain: BuildRecordToolchain {
+				driver: "agave".to_owned(),
+				driver_version: Some("2.0.0".to_owned()),
+				agave_version: Some("2.0.0".to_owned()),
+				platform_tools_version: Some("1.43".to_owned()),
+				platform_tools_sha256: None,
+				sbpf_arch: "v3".to_owned(),
+				rust_version: Some("1.89.0".to_owned()),
+				builder_image: Some("img".to_owned()),
+			},
+			build_time_audit: None,
+			reproduce: Some(ReproduceInstructions {
+				requires_pina: false,
+				steps: vec!["cargo build-sbf".to_owned()],
+			}),
+			diagnostics: vec!["ok".to_owned()],
+		};
+		let val = serde_json::to_value(&record).unwrap();
+		assert_eq!(parse_v2_record_from_value(&val).unwrap(), record);
+
+		// Error cases for every helper branch.
+		assert!(parse_v2_record_from_value(&serde_json::json!(123)).is_err());
+		let mut bad = val.clone();
+		bad["subject"] = serde_json::json!([123]);
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["predicate"] = serde_json::json!(123);
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["diagnostics"] = serde_json::json!([123]);
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["diagnostics"] = serde_json::json!("not-array");
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["source"]["repository"] = serde_json::json!(99);
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["source"]["dirty"] = serde_json::json!("nope");
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["reproduce"] = serde_json::json!("not-object");
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["packageName"] = serde_json::json!(123);
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut bad = val.clone();
+		bad["buildTimeAudit"] = serde_json::json!("not-object");
+		assert!(parse_v2_record_from_value(&bad).is_err());
+		let mut no_reproduce = val;
+		no_reproduce["reproduce"] = serde_json::Value::Null;
+		assert!(
+			parse_v2_record_from_value(&no_reproduce)
+				.unwrap()
+				.reproduce
+				.is_none()
+		);
 	}
 }

@@ -4,7 +4,7 @@
 //! per-key flags, so signer and writable privileges are derived here the same
 //! way the runtime derives them.
 
-use serde::Deserialize;
+use serde_json::Map;
 use serde_json::Value;
 
 use super::ExplainError;
@@ -61,54 +61,23 @@ pub(crate) struct Transaction {
 	pub(crate) logs: Option<Vec<String>>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawResult {
-	slot: u64,
-	meta: Option<RawMeta>,
-	transaction: RawTransaction,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawMeta {
-	err: Option<Value>,
-	log_messages: Option<Vec<String>>,
-	loaded_addresses: Option<RawLoadedAddresses>,
-}
-
-#[derive(Deserialize)]
 struct RawLoadedAddresses {
 	writable: Vec<String>,
 	readonly: Vec<String>,
 }
 
-#[derive(Deserialize)]
-struct RawTransaction {
-	signatures: Vec<String>,
-	message: RawMessage,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawMessage {
 	header: RawHeader,
 	account_keys: Vec<String>,
 	instructions: Vec<RawInstruction>,
 }
 
-#[derive(Deserialize)]
 struct RawHeader {
-	#[serde(rename = "numRequiredSignatures")]
 	required_signatures: usize,
-	#[serde(rename = "numReadonlySignedAccounts")]
 	readonly_signed: usize,
-	#[serde(rename = "numReadonlyUnsignedAccounts")]
 	readonly_unsigned: usize,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct RawInstruction {
 	program_id_index: usize,
 	accounts: Vec<usize>,
@@ -122,27 +91,122 @@ struct RawInstruction {
 /// Returns [`ExplainError::InvalidTransaction`] when the value is not a
 /// JSON-encoded transaction with status metadata, or its indices and header do
 /// not describe a valid message.
+#[allow(clippy::needless_pass_by_value)]
 pub(crate) fn parse_transaction(value: Value) -> Result<Transaction, ExplainError> {
-	let raw: RawResult = serde_json::from_value(value)
-		.map_err(|error| invalid(format!("not a JSON-encoded getTransaction result: {error}")))?;
-	let meta = raw
-		.meta
-		.ok_or_else(|| invalid("the transaction has no status metadata".to_owned()))?;
-	let signature = raw
-		.transaction
-		.signatures
+	let bad_tx = |detail: &str| {
+		invalid(format!(
+			"not a JSON-encoded getTransaction result: {detail}"
+		))
+	};
+	let req_usize = |obj: &Map<String, Value>, key: &str| -> Result<usize, ExplainError> {
+		obj.get(key)
+			.and_then(Value::as_u64)
+			.and_then(|v| usize::try_from(v).ok())
+			.ok_or_else(|| bad_tx(key))
+	};
+	let req_str_vec = |obj: &Map<String, Value>, key: &str| -> Result<Vec<String>, ExplainError> {
+		obj.get(key)
+			.and_then(Value::as_array)
+			.and_then(|items| {
+				items
+					.iter()
+					.map(|item| item.as_str().map(str::to_owned))
+					.collect()
+			})
+			.ok_or_else(|| bad_tx(key))
+	};
+	let parse_raw_instruction = |val: &Value| -> Result<RawInstruction, ExplainError> {
+		let obj = val.as_object().ok_or_else(|| bad_tx("instruction"))?;
+		let accounts = obj
+			.get("accounts")
+			.and_then(Value::as_array)
+			.and_then(|items| {
+				items
+					.iter()
+					.map(|item| item.as_u64().and_then(|v| usize::try_from(v).ok()))
+					.collect()
+			})
+			.ok_or_else(|| bad_tx("accounts"))?;
+		let data = obj
+			.get("data")
+			.and_then(Value::as_str)
+			.map(str::to_owned)
+			.ok_or_else(|| bad_tx("data"))?;
+		Ok(RawInstruction {
+			program_id_index: req_usize(obj, "programIdIndex")?,
+			accounts,
+			data,
+		})
+	};
+
+	let obj = value.as_object().ok_or_else(|| bad_tx("root object"))?;
+	let slot = obj
+		.get("slot")
+		.and_then(Value::as_u64)
+		.ok_or_else(|| bad_tx("slot"))?;
+	let tx_obj = obj
+		.get("transaction")
+		.and_then(Value::as_object)
+		.ok_or_else(|| bad_tx("transaction"))?;
+	let signatures = req_str_vec(tx_obj, "signatures")?;
+	let msg_obj = tx_obj
+		.get("message")
+		.and_then(Value::as_object)
+		.ok_or_else(|| bad_tx("message"))?;
+	let hdr_obj = msg_obj
+		.get("header")
+		.and_then(Value::as_object)
+		.ok_or_else(|| bad_tx("header"))?;
+	let raw_instructions = msg_obj
+		.get("instructions")
+		.and_then(Value::as_array)
+		.ok_or_else(|| bad_tx("instructions"))?
+		.iter()
+		.map(parse_raw_instruction)
+		.collect::<Result<Vec<_>, _>>()?;
+	let message = RawMessage {
+		header: RawHeader {
+			required_signatures: req_usize(hdr_obj, "numRequiredSignatures")?,
+			readonly_signed: req_usize(hdr_obj, "numReadonlySignedAccounts")?,
+			readonly_unsigned: req_usize(hdr_obj, "numReadonlyUnsignedAccounts")?,
+		},
+		account_keys: req_str_vec(msg_obj, "accountKeys")?,
+		instructions: raw_instructions,
+	};
+
+	let meta_obj = match obj.get("meta") {
+		Some(Value::Object(meta)) => meta,
+		Some(Value::Null) | None => {
+			return Err(invalid("the transaction has no status metadata".to_owned()));
+		}
+		Some(_) => return Err(bad_tx("meta")),
+	};
+	let logs = match meta_obj.get("logMessages") {
+		Some(Value::Null) | None => None,
+		Some(_) => Some(req_str_vec(meta_obj, "logMessages")?),
+	};
+	let loaded_addresses = match meta_obj.get("loadedAddresses") {
+		Some(Value::Object(loaded)) => {
+			Some(RawLoadedAddresses {
+				writable: req_str_vec(loaded, "writable")?,
+				readonly: req_str_vec(loaded, "readonly")?,
+			})
+		}
+		Some(Value::Null) | None => None,
+		Some(_) => return Err(bad_tx("loadedAddresses")),
+	};
+
+	let signature = signatures
 		.first()
 		.cloned()
 		.ok_or_else(|| invalid("the transaction has no signatures".to_owned()))?;
-	let accounts = message_accounts(&raw.transaction.message, meta.loaded_addresses.as_ref())?;
-	let instructions: Vec<_> = raw
-		.transaction
-		.message
+	let accounts = message_accounts(&message, loaded_addresses.as_ref())?;
+	let instructions: Vec<_> = message
 		.instructions
 		.iter()
 		.map(|instruction| resolve_instruction(instruction, &accounts))
 		.collect::<Result<_, _>>()?;
-	let outcome = parse_outcome(meta.err.as_ref());
+	let outcome = parse_outcome(meta_obj.get("err"));
 
 	if let Outcome::InstructionFailed { index, .. } = &outcome
 		&& *index >= instructions.len()
@@ -155,11 +219,11 @@ pub(crate) fn parse_transaction(value: Value) -> Result<Transaction, ExplainErro
 
 	Ok(Transaction {
 		signature,
-		slot: raw.slot,
+		slot,
 		accounts,
 		instructions,
 		outcome,
-		logs: meta.log_messages,
+		logs,
 	})
 }
 
@@ -521,5 +585,88 @@ mod tests {
 		);
 		let error = parse_transaction(value).expect_err("error index out of range");
 		assert!(error.to_string().contains("names instruction #3"));
+
+		// Malformed non-object shapes for root, meta, loadedAddresses, instructions, and fields.
+		assert!(parse_transaction(json!(123)).is_err());
+		assert!(parse_transaction(json!({})).is_err());
+		assert!(
+			parse_transaction(transaction(
+				header(1, 0, 0),
+				&["payer", "program"],
+				json!("bad")
+			))
+			.is_err()
+		);
+		assert!(
+			parse_transaction(transaction(
+				header(1, 0, 0),
+				&["payer", "program"],
+				json!({ "err": null, "loadedAddresses": "bad" }),
+			))
+			.is_err()
+		);
+		let mut bad_ix = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_ix["transaction"]["message"]["instructions"] = json!(["not-an-object"]);
+		assert!(parse_transaction(bad_ix).is_err());
+
+		let mut bad_accounts = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_accounts["transaction"]["message"]["instructions"][0]["accounts"] = json!(["bad"]);
+		assert!(parse_transaction(bad_accounts).is_err());
+
+		let mut bad_data = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_data["transaction"]["message"]["instructions"][0]["data"] = json!(99);
+		assert!(parse_transaction(bad_data).is_err());
+
+		let mut bad_ix_list = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_ix_list["transaction"]["message"]["instructions"] = json!("bad");
+		assert!(parse_transaction(bad_ix_list).is_err());
+
+		let mut bad_hdr = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_hdr["transaction"]["message"]["header"]["numRequiredSignatures"] = json!("bad");
+		assert!(parse_transaction(bad_hdr).is_err());
+
+		let mut bad_sigs = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_sigs["transaction"]["signatures"] = json!([42]);
+		assert!(parse_transaction(bad_sigs).is_err());
+
+		let mut bad_msg = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_msg["transaction"]["message"] = json!("bad");
+		assert!(parse_transaction(bad_msg).is_err());
+
+		let mut bad_hdr_obj = transaction(
+			header(1, 0, 0),
+			&["payer", "program"],
+			json!({ "err": null }),
+		);
+		bad_hdr_obj["transaction"]["message"]["header"] = json!("bad");
+		assert!(parse_transaction(bad_hdr_obj).is_err());
 	}
 }

@@ -1,0 +1,33 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - release
+    - prepare
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Stage 1: run preflight checks, build, generate IDL, and assemble an immutable release bundle
+
+Usage: pina release prepare [OPTIONS]
+
+Options:
+  -p, --project <DIR>
+          Directory used for pina.toml or Cargo metadata project discovery
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`
+      --program <PROGRAM.SO>
+          Existing SBF shared object to bundle instead of building
+      --build-record <FILE>
+          Existing verified build record JSON matching `--program`
+      --skip-checks
+          Skip configured migration and write-lock hotspot preflight checks
+      --json
+          Emit the prepared release bundle manifest as JSON
+  -h, --help
+          Print help
+
+----- stderr -----

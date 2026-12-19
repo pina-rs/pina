@@ -1,0 +1,33 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - release
+    - finalize
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Stage 4: verify live on-chain `ProgramData` hash matches the bundle and commit frozen receipts
+
+Usage: pina release finalize [OPTIONS]
+
+Options:
+  -p, --project <DIR>
+          Directory used for pina.toml or Cargo metadata project discovery
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`
+      --bundle <DIR>
+          Release bundle directory. Defaults to the latest bundle for the environment
+      --cluster <CLUSTER|URL>
+          Override the environment's cluster or RPC URL
+      --allow-mainnet
+          Acknowledge finalizing against mainnet or a custom remote RPC
+      --json
+          Emit the finalize outcome as JSON
+  -h, --help
+          Print help
+
+----- stderr -----

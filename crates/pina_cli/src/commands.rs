@@ -16,10 +16,12 @@ use crate::cli::Cli;
 use crate::cli::ClientArg;
 use crate::cli::Commands;
 use crate::cli::ExportEncodingArg;
+use crate::cli::IdlExportEncodingArg;
 use crate::cli::KeysCommands;
 use crate::cli::ManagedToolArg;
 use crate::cli::MigrationCommands;
 use crate::cli::ProfileCommands;
+use crate::cli::ReleaseCommands;
 use crate::cli::SkillCommands;
 use crate::cli::SnapshotViewArg;
 use crate::cli::SpecFormatArg;
@@ -394,6 +396,7 @@ pub(crate) fn run(cli: Cli) {
 				}),
 			);
 		}
+		Commands::Release { command } => run_release(*command),
 	}
 }
 
@@ -2523,8 +2526,11 @@ fn run_deploy(
 	if pending_publication.is_some() {
 		if plan.buffer_only() {
 			eprintln!(
-				"{} Pending migration publication recorded for staged buffer; reconcile \
-				 migration publications once the upgrade authority executes the upgrade.",
+				"{} Pending migration publication recorded for staged buffer. For release-managed \
+				 environments, run `pina release finalize --env <ENV> --bundle <BUNDLE>` once the \
+				 upgrade executes on-chain; for standalone deployments without a release bundle, \
+				 verify the live upgrade on-chain (or run `pina migrations reconcile` if \
+				 abandoned).",
 				"Note".cyan().bold()
 			);
 		} else {
@@ -2572,6 +2578,62 @@ impl pina_cli::deploy::DeploymentConfirmer for StdinDeploymentConfirmer {
 			&mut stdin.lock(),
 			&mut stderr.lock(),
 		)
+	}
+}
+
+struct StderrCommandRunner;
+
+fn split_windows_cmd_args<'a>(
+	program: &std::ffi::OsStr,
+	args: &'a [std::ffi::OsString],
+) -> Option<(&'a std::ffi::OsStr, &'a std::ffi::OsStr)> {
+	if program == std::ffi::OsStr::new("cmd")
+		&& args
+			.first()
+			.is_some_and(|flag| flag == std::ffi::OsStr::new("/C"))
+		&& let Some(command) = args.get(1)
+	{
+		Some((args[0].as_os_str(), command.as_os_str()))
+	} else {
+		None
+	}
+}
+
+impl pina_cli::deploy::CommandRunner for StderrCommandRunner {
+	fn run(
+		&mut self,
+		program: &std::ffi::OsStr,
+		args: &[std::ffi::OsString],
+		env: &[(String, String)],
+		current_dir: &Path,
+	) -> std::io::Result<pina_cli::deploy::CommandStatus> {
+		let mut cmd = std::process::Command::new(program);
+		let raw_pair = split_windows_cmd_args(program, args);
+		#[cfg(windows)]
+		if let Some((flag, command)) = raw_pair {
+			use std::os::windows::process::CommandExt as _;
+			cmd.raw_arg(flag).raw_arg(command);
+		} else {
+			cmd.args(args);
+		}
+		#[cfg(not(windows))]
+		{
+			let _ = raw_pair;
+			cmd.args(args);
+		}
+		let output = cmd
+			.env_remove("PINA_DEPLOY_PROGRAM_KEYPAIR")
+			.envs(env.iter().map(|(k, v)| (k, v)))
+			.current_dir(current_dir)
+			.stdin(std::process::Stdio::null())
+			.stdout(std::process::Stdio::piped())
+			.stderr(std::process::Stdio::inherit())
+			.output()?;
+		let _ = Write::write_all(&mut std::io::stderr(), &output.stdout);
+		Ok(pina_cli::deploy::CommandStatus {
+			success: output.status.success(),
+			code: output.status.code(),
+		})
 	}
 }
 
@@ -2666,6 +2728,130 @@ fn resolve_rehearse_network(
 	}
 	pina_cli::rehearse::RehearseNetwork::from_flags(network.map(SurfpoolCluster::as_str), rpc_url)
 		.map_err(|error| error.to_string())
+}
+
+fn exit_release_error(error: &pina_cli::release::ReleaseError) -> ! {
+	eprintln!("{} {error}", "Error".red().bold());
+	std::process::exit(error.exit_code());
+}
+
+#[inline(never)]
+fn run_release(command: ReleaseCommands) {
+	match command {
+		ReleaseCommands::Prepare {
+			project,
+			env,
+			program,
+			build_record,
+			skip_checks,
+			json,
+		} => {
+			let options = pina_cli::release::ReleasePrepareOptions {
+				project,
+				env,
+				program,
+				build_record,
+				skip_checks,
+			};
+			let bundle = pina_cli::release::prepare_release(&options)
+				.unwrap_or_else(|error| exit_release_error(&error));
+			if json {
+				println!("{}", bundle.to_json_pretty());
+			} else {
+				print!("{}", bundle.render_text());
+			}
+		}
+		ReleaseCommands::Rehearse {
+			target,
+			limit,
+			signatures,
+			json,
+			allow_changes,
+		} => {
+			let options = pina_cli::release::ReleaseRehearseOptions {
+				project: target.project,
+				env: target.env,
+				bundle: target.bundle,
+				cluster: target.cluster,
+				limit: usize::from(limit),
+				signatures,
+			};
+			let report = pina_cli::release::rehearse_release(&options, &mut std::io::stderr())
+				.unwrap_or_else(|error| exit_release_error(&error));
+			finish_rehearse_report(&report, json, allow_changes);
+		}
+		ReleaseCommands::Ship {
+			target,
+			authority,
+			payer,
+			program_keypair,
+			upgrade_only,
+			buffer,
+			priority_fee,
+			export_encoding,
+			yes,
+			allow_mainnet,
+			record_publication,
+			remote_command,
+			json,
+		} => {
+			let export_encoding = match export_encoding {
+				IdlExportEncodingArg::Base64 => pina_cli::verification::ExportEncoding::Base64,
+				IdlExportEncodingArg::Base58 => pina_cli::verification::ExportEncoding::Base58,
+			};
+			let options = pina_cli::release::ReleaseShipOptions {
+				project: target.project,
+				env: target.env,
+				bundle: target.bundle,
+				cluster: target.cluster,
+				authority,
+				payer,
+				program_keypair,
+				upgrade_only,
+				buffer,
+				priority_fee,
+				export_encoding,
+				yes,
+				allow_mainnet,
+				record_publication,
+				remote_command,
+			};
+			let mut confirmer = StdinDeploymentConfirmer;
+			let outcome = if json {
+				let mut runner = StderrCommandRunner;
+				pina_cli::release::ship_release(&options, &mut runner, &mut confirmer)
+			} else {
+				let mut runner = pina_cli::deploy::SystemCommandRunner;
+				pina_cli::release::ship_release(&options, &mut runner, &mut confirmer)
+			}
+			.unwrap_or_else(|error| exit_release_error(&error));
+			if json {
+				println!("{}", outcome.to_json_pretty());
+			} else {
+				print!("{}", pina_cli::release::render_ship_text(&outcome));
+			}
+		}
+		ReleaseCommands::Finalize {
+			target,
+			allow_mainnet,
+			json,
+		} => {
+			let options = pina_cli::release::ReleaseFinalizeOptions {
+				project: target.project,
+				env: target.env,
+				bundle: target.bundle,
+				cluster: target.cluster,
+				allow_mainnet,
+			};
+			let outcome = pina_cli::release::finalize_release(&options)
+				.unwrap_or_else(|error| exit_release_error(&error));
+			if json {
+				println!("{}", outcome.to_json_pretty());
+			} else {
+				print!("{}", pina_cli::release::render_finalize_text(&outcome));
+			}
+		}
+	}
 }
 
 pub(crate) fn run_idl(path: &Path, output: Option<&Path>, name: Option<&str>, pretty: bool) {
@@ -4605,5 +4791,30 @@ cluster = "http://127.0.0.1:8899"
 		assert!(resolve_rehearse_network(root, Some("missing"), None, None).is_err());
 		assert!(resolve_rehearse_network(&root.join("nope"), Some("main"), None, None).is_err());
 		assert!(resolve_rehearse_network(root, None, None, None).is_err());
+	}
+
+	#[test]
+	fn split_windows_cmd_args_matches_only_cmd_c_with_command() {
+		let os = std::ffi::OsStr::new;
+		let args = |items: &[&str]| {
+			items
+				.iter()
+				.map(std::ffi::OsString::from)
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(
+			split_windows_cmd_args(os("cmd"), &args(&["/C", "echo \"a b\""])),
+			Some((os("/C"), os("echo \"a b\"")))
+		);
+		assert_eq!(
+			split_windows_cmd_args(os("sh"), &args(&["/C", "echo hi"])),
+			None
+		);
+		assert_eq!(
+			split_windows_cmd_args(os("cmd"), &args(&["/K", "echo hi"])),
+			None
+		);
+		assert_eq!(split_windows_cmd_args(os("cmd"), &args(&["/C"])), None);
+		assert_eq!(split_windows_cmd_args(os("cmd"), &args(&[])), None);
 	}
 }

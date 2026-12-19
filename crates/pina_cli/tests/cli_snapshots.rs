@@ -620,6 +620,41 @@ fn deploy_help_snapshot() {
 }
 
 #[test]
+fn release_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["release", "--help"]);
+	assert_cmd_snapshot!("release_help", command);
+}
+
+#[test]
+fn release_prepare_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["release", "prepare", "--help"]);
+	assert_cmd_snapshot!("release_prepare_help", command);
+}
+
+#[test]
+fn release_rehearse_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["release", "rehearse", "--help"]);
+	assert_cmd_snapshot!("release_rehearse_help", command);
+}
+
+#[test]
+fn release_ship_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["release", "ship", "--help"]);
+	assert_cmd_snapshot!("release_ship_help", command);
+}
+
+#[test]
+fn release_finalize_help_snapshot() {
+	let mut command = Command::new(env!("CARGO_BIN_EXE_pina"));
+	command.args(["release", "finalize", "--help"]);
+	assert_cmd_snapshot!("release_finalize_help", command);
+}
+
+#[test]
 fn idl_stdout_is_machine_readable_json() {
 	let output = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.current_dir(workspace_root())

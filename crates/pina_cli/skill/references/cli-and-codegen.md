@@ -39,6 +39,7 @@ pina profile trace --help
 pina rehearse --help
 pina verify --help
 pina deploy --help
+pina release --help
 ```
 
 ### Offline self-discovery for agents without preinstalled skills
@@ -148,13 +149,13 @@ pina generate
 ```sh
 pina idl --path ./programs/counter --output ./idls/counter.json
 pina idl --path ./programs/counter --compact | jq -e '.program'
-pina idl fetch --cluster devnet --program-id <ADDR> --output ./idl.json
-pina idl diff --cluster devnet --program-id <ADDR> --file ./idl.json   # 0 equal, 2 diff, 1 error
-pina idl publish --cluster devnet --file ./idl.json --authority ./auth.json --yes
-pina idl publish --cluster mainnet --file ./idl.json --export <MULTISIG> --output ./idl-plan.txt
+pina idl fetch --env devnet --output ./idl.json
+pina idl diff --env devnet --file ./idl.json   # 0 equal, 2 diff, 1 error
+pina idl publish --env devnet --file ./idl.json --yes
+pina idl publish --env mainnet --file ./idl.json --export <MULTISIG> --output ./idl-plan.txt
 ```
 
-`idl publish` uses canonical zlib-compressed UTF-8 JSON under the fixed `idl` seed via `@solana-program/program-metadata@0.9.0`. Preserve complete `[Transaction #N]` export blocks for multisig signing.
+`idl fetch`, `idl diff`, and `idl publish` run natively in Rust over JSON-RPC against Solana's Program Metadata Program (`idl` seed, zlib-compressed UTF-8 JSON, chunked staging PDA for large IDLs) with zero Node.js/`npx` dependency and full support for authenticated HTTPS RPC URLs (origin-redacted in logs). Mainnet submissions require `--allow-mainnet`. Preserve complete `[Transaction #N]` export blocks for multisig signing.
 
 ## Using generated clients safely
 
@@ -185,35 +186,34 @@ pina verify audit-build --json                          # zero-execution build.r
 pina verify toolchains --json                           # built-in or Day-0 --catalog pins
 pina verify schema --list                               # verdict, build-record, toolchain-catalog, build-audit
 pina build --verify                                     # air-gapped container build + in-toto v2 receipt
-pina verify check --program-id <ADDR> --cluster devnet --json     # or --buffer <BUF_ADDR>
-pina verify record --program-id <ADDR> --cluster devnet \
+pina verify check --env devnet --json                   # or --program-id / --buffer
+pina verify record --env mainnet \
   --build-record ./target/pina/verifiable/<prog>-<hash>.json \
-  --authority ./upgrade-authority.json --payer ./fee-payer.json
+  --export <SQUADS_VAULT_PUBKEY> --output ./verify.tx \
+  --priority-fee 10000 --yes --allow-mainnet
 pina verify program <ADDR> --cluster mainnet --emit-vsa ./verdict.vsa.json --sign-vsa ./signer.json --json
-pina verify submit --program-id <ADDR> --uploader <PUBKEY> --cluster mainnet --json
-pina verify status --program-id <ADDR> --cluster mainnet --json
+pina verify submit --env mainnet --uploader <PUBKEY> --json
+pina verify status --env mainnet --json
 ```
 
 - `pina build --verify` requires Docker or Podman, a tracked `Cargo.lock`, and a clean Git worktree; emits a content-addressed `.so` and `build-record.v2` (in-toto v1) with Pina-free reproduction commands (`requiresPina: false`).
 - `pina verify check` compares local `.so` against deployed programs (BPF Loader v2, Upgradeable v3, Loader v4) or pre-deploy buffers natively over JSON-RPC.
-- `pina verify record` writes a compact zlib-compressed `pina-verify` witness to Solana's Program Metadata Program (supporting `--non-canonical`, `--compat otter-verify`, and `--export [AUTHORITY] --output <FILE>` for Squads/multisigs). Mainnet submissions require `--acknowledge-mainnet`.
+- `pina verify record` writes a compact zlib-compressed `pina-verify` witness to Solana's Program Metadata Program (supporting `--non-canonical`, `--compat otter-verify`, and `--export [AUTHORITY] --output <FILE>` for Squads/multisigs). Mainnet submissions require `--allow-mainnet` (alias: `--acknowledge-mainnet`).
 - `pina verify program` scores 6 independent dimensions (bytecode, authority, provenance, toolchain, build audit, hermetic rebuild) and can emit Ed25519 DSSE-signed SLSA v1.0 VSAs.
 
-## Upgrade rehearsal and safe deployment
+## Unified 4-stage releases, rehearsal, and deployment
 
 ```sh
-pina rehearse --network devnet --build --limit 50 --json
-pina deploy --cluster devnet --upgrade-authority ./auth.json --payer ./payer.json --dry-run --json
-pina deploy --build --rehearse --cluster devnet --upgrade-authority ./auth.json --payer ./payer.json
-pina deploy --build --upgrade-only --cluster devnet --upgrade-authority ./auth.json --payer ./payer.json --yes
-pina deploy --build --buffer-only --cluster mainnet --upgrade-authority <PDA_MULTISIG_PUBKEY> --payer ./payer.json --allow-mainnet
-pina deploy --build --immutable --cluster mainnet --upgrade-authority ./auth.json --payer ./payer.json --allow-mainnet
+BUNDLE=$(pina release prepare --env mainnet --json | jq -r .dir)  # preflight + build/verify + IDL -> content-addressed bundle
+pina release rehearse --env mainnet --bundle "$BUNDLE" --limit 50 --json  # replay live traffic against bundle's exact .so
+pina release ship --env mainnet --bundle "$BUNDLE" --buffer <ADDR> --yes --allow-mainnet --json
+pina release finalize --env mainnet --bundle "$BUNDLE" --allow-mainnet --json
+pina rehearse --env devnet --build --limit 50 --json
+pina build --verify
+pina deploy --env devnet --program ./target/pina/verifiable/<prog>-<hash>.so --rehearse --dry-run --json
 ```
 
-- `pina rehearse` replays recent (or `--signature`) transactions read-only against deployed vs candidate bytecode on a frozen Surfpool fork. Exit `0`: verified unchanged/`cu_changed`; exit `2`: `state_changed`/`outcome_changed` (`--allow-changes` only after review); exit `3`: nothing compared; exit `1`: operational error.
-- `pina deploy` never selects a default cluster, always validates keypairs (owner-private, `< 4 KiB`), probes loopback endpoints to detect live-cluster tunnels while treating Surfpool forks as local, requires interactive `deploy` confirmation (or `--yes`) for remote clusters and `--allow-mainnet` for mainnet/unknown remote URLs, and records migration publication receipts on non-local deploys (`--record-publication` opts local targets in).
-- `--rehearse` runs rehearsal on the exact pinned `.so` SHA-256 before confirmation (never use on a first deployment — nothing is deployed yet).
-- `--buffer-only` stages the binary via `write-buffer` for off-curve PDA multisigs and emits a ready-to-propose `upgrade_proposal` (`BPFLoaderUpgradeable::Upgrade`) in text and `--json` plans.
-- `--immutable` permanently revokes upgrade authority (`set-upgrade-authority --final`) after deploy.
-- `--remote-command <CMD>` replaces `solana program deploy` and passes private keypair copies solely via `PINA_DEPLOY_*` environment variables.
-- `pina dev [--yes] [--network devnet|testnet|mainnet|--rpc-url <URL>]` runs an offline-by-default persistent Surfpool watch/redeploy loop (first run needs `--yes` to authorize `txtx.yml` creation; commit and review `txtx.yml`).
+- `pina release` pins `<lib>-<elf-sha256>.so` and `idl.json` (plus optional `<lib>-<elf-sha256>.json`, `manifest.snapshot.json`, and `compute-units.json` when present) by SHA-256 inside `target/pina/releases/<env>-<git-short>-<content-sha8>/` so every stage fails closed on tampering. Pass the exact `--bundle "$BUNDLE"` returned by `prepare` across stages (`ship` does not enforce rehearsal automatically).
+- In `buffer`/`squads` mode, `pina release ship` verifies pre-staged `--buffer` bytecode on-chain (or stages a buffer after reserving any pending publication), records `PendingPublication` when migration contracts exist (freezing ABI history when `freeze_migrations = true`), and writes `squads-bundle.json` (including `bufferAuthorityHandoff`, `upgradeProposal`, `verifyTransactions`, and `idlTransactions`); `pina release finalize` verifies finalized on-chain `ProgramData` SHA-256 (exits `2` on mismatch) and promotes any matching pending publication (`receiptCommitted` in `--json`).
+- `pina deploy` accepts `--env <NAME>`, `--build --verify`, `--authority` (alias for `--upgrade-authority`), and records `PendingPublication` on non-local `--buffer-only` deploys (or local with `--record-publication`) when migration contracts exist.
+- `pina dev [--yes] [--network devnet|testnet|mainnet|--rpc-url <URL>]` runs an offline-by-default persistent Surfpool watch/redeploy loop.

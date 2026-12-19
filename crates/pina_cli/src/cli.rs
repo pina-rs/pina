@@ -979,6 +979,21 @@ Rehearsal:
   With --dry-run it reports what a deployment would do and exits with the same codes, and
   with --json the plan gains a `rehearsal` key holding the `pina rehearse --json` report.")]
 	Deploy(Box<DeployArgs>),
+
+	/// Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`).
+	///
+	/// Produces an immutable release bundle binding `program.so`, `idl.json`,
+	/// `build-record.json`, `manifest.snapshot.json`, and `compute-units.json`
+	/// by SHA-256 so every stage operates on the exact same verified artifact.
+	#[command(after_help = r#"Examples:
+  BUNDLE=$(pina release prepare --env mainnet --json | jq -r .dir)
+  pina release rehearse --env mainnet --bundle "$BUNDLE"
+  pina release ship --env mainnet --bundle "$BUNDLE" --allow-mainnet --yes
+  pina release finalize --env mainnet --bundle "$BUNDLE" --allow-mainnet"#)]
+	Release {
+		#[command(subcommand)]
+		command: Box<ReleaseCommands>,
+	},
 }
 
 /// Arguments for `pina build`.
@@ -1278,6 +1293,166 @@ pub(crate) struct DeployArgs {
 	/// It never accepts a rehearsal that compared nothing.
 	#[arg(long, requires = "rehearse")]
 	pub(crate) allow_rehearsal_changes: bool,
+}
+
+/// Shared bundle and environment targeting flags for `pina release` stages 2-4.
+#[derive(clap::Args, Debug)]
+pub(crate) struct ReleaseTargetArgs {
+	/// Directory used for pina.toml or Cargo metadata project discovery.
+	#[arg(
+		short,
+		long,
+		alias = "path",
+		default_value = ".",
+		hide_default_value = true,
+		value_name = "DIR"
+	)]
+	pub(crate) project: PathBuf,
+
+	/// Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`.
+	#[arg(long, value_name = "NAME")]
+	pub(crate) env: Option<String>,
+
+	/// Release bundle directory. Defaults to the latest bundle for the environment.
+	#[arg(long, alias = "release", value_name = "DIR")]
+	pub(crate) bundle: Option<PathBuf>,
+
+	/// Override the environment's cluster or RPC URL.
+	#[arg(long, alias = "network", value_name = "CLUSTER|URL")]
+	pub(crate) cluster: Option<String>,
+}
+
+/// 4-stage content-addressed release lifecycle.
+#[derive(Subcommand, Debug)]
+pub(crate) enum ReleaseCommands {
+	/// Stage 1: run preflight checks, build, generate IDL, and assemble an immutable release bundle.
+	Prepare {
+		/// Directory used for pina.toml or Cargo metadata project discovery.
+		#[arg(
+			short,
+			long,
+			alias = "path",
+			default_value = ".",
+			hide_default_value = true,
+			value_name = "DIR"
+		)]
+		project: PathBuf,
+
+		/// Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
+		/// Existing SBF shared object to bundle instead of building.
+		#[arg(long, value_name = "PROGRAM.SO")]
+		program: Option<PathBuf>,
+
+		/// Existing verified build record JSON matching `--program`.
+		#[arg(long, value_name = "FILE")]
+		build_record: Option<PathBuf>,
+
+		/// Skip configured migration and write-lock hotspot preflight checks.
+		#[arg(long)]
+		skip_checks: bool,
+
+		/// Emit the prepared release bundle manifest as JSON.
+		#[arg(long)]
+		json: bool,
+	},
+
+	/// Stage 2: rehearse live traffic against the release bundle's exact `program.so`.
+	Rehearse {
+		#[command(flatten)]
+		target: ReleaseTargetArgs,
+
+		/// Number of recent transactions to replay, from 1 to 1000.
+		#[arg(
+			long,
+			default_value_t = 25,
+			value_parser = clap::value_parser!(u16).range(1..=1000),
+			value_name = "N"
+		)]
+		limit: u16,
+
+		/// Rehearse this transaction instead of the most recent ones. Repeat for more.
+		#[arg(long = "signature", value_name = "SIGNATURE", conflicts_with = "limit")]
+		signatures: Vec<String>,
+
+		/// Emit the rehearsal report as JSON.
+		#[arg(long)]
+		json: bool,
+
+		/// Exit 0 even when transactions change outcome or state.
+		#[arg(long)]
+		allow_changes: bool,
+	},
+
+	/// Stage 3: deploy directly or stage a Squads/multisig buffer + unsigned transaction bundle.
+	Ship {
+		#[command(flatten)]
+		target: ReleaseTargetArgs,
+
+		/// Override upgrade authority keypair path or bare base58 multisig address.
+		#[arg(long, alias = "upgrade-authority", value_name = "KEYPAIR|PUBKEY")]
+		authority: Option<String>,
+
+		/// Override fee-payer keypair path.
+		#[arg(long, value_name = "KEYPAIR")]
+		payer: Option<PathBuf>,
+
+		/// Keypair whose public key is the deployed program address (first deployment only).
+		#[arg(long, value_name = "KEYPAIR")]
+		program_keypair: Option<PathBuf>,
+
+		/// Upgrade the program already deployed at the declared program ID.
+		#[arg(long, conflicts_with = "program_keypair")]
+		upgrade_only: bool,
+
+		/// Pre-staged program buffer address (for `buffer`/`squads` deploy modes).
+		#[arg(long, value_name = "ADDRESS")]
+		buffer: Option<String>,
+
+		/// Priority fee in microlamports per compute unit for PMP verify and IDL transactions.
+		#[arg(long, default_value_t = 0, value_name = "MICROLAMPORTS")]
+		priority_fee: u64,
+
+		/// Encoding for exported unsigned Squads/multisig transactions (`base64` or `base58`).
+		#[arg(long, value_enum, default_value = "base64")]
+		export_encoding: IdlExportEncodingArg,
+
+		/// Skip interactive confirmation prompts.
+		#[arg(long)]
+		yes: bool,
+
+		/// Acknowledge shipping to mainnet or a custom remote RPC.
+		#[arg(long, alias = "acknowledge-mainnet")]
+		allow_mainnet: bool,
+
+		/// Record migration publications even on local targets.
+		#[arg(long)]
+		record_publication: bool,
+
+		/// Custom deployment command replacing `solana program deploy` / `write-buffer`.
+		#[arg(long, value_name = "COMMAND")]
+		remote_command: Option<String>,
+
+		/// Emit the ship outcome as JSON.
+		#[arg(long)]
+		json: bool,
+	},
+
+	/// Stage 4: verify live on-chain `ProgramData` hash matches the bundle and commit frozen receipts.
+	Finalize {
+		#[command(flatten)]
+		target: ReleaseTargetArgs,
+
+		/// Acknowledge finalizing against mainnet or a custom remote RPC.
+		#[arg(long, alias = "acknowledge-mainnet")]
+		allow_mainnet: bool,
+
+		/// Emit the finalize outcome as JSON.
+		#[arg(long)]
+		json: bool,
+	},
 }
 
 /// Profile report workflows.
