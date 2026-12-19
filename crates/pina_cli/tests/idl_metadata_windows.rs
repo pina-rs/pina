@@ -1,14 +1,23 @@
+//! Windows integration test for native Rust `pina idl fetch`.
 #![cfg(windows)]
 
-use std::fmt::Write as _;
-use std::fs;
-use std::io::Write;
+use std::io::BufRead as _;
+use std::io::BufReader;
+use std::io::Write as _;
+use std::net::TcpListener;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::str::FromStr as _;
 
+use base64::Engine as _;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use pina_cli::verify_anchor::PMP_HEADER_BYTES;
+use pina_cli::verify_anchor::PMP_IDL_SEED;
+use pina_cli::verify_anchor::PMP_PROGRAM_ID;
+use serde_json::json;
+use solana_address::Address;
 
 const PROGRAM_ID: &str = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
 
@@ -21,58 +30,79 @@ fn workspace_root() -> PathBuf {
 }
 
 #[test]
-fn npx_cmd_receives_the_exact_pinned_raw_fetch_arguments() {
-	let directory =
-		tempfile::tempdir().unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
+fn native_fetch_works_on_windows_without_npx() {
 	let root = pina_cli::generate_idl(&workspace_root().join("examples/declare_id_program"), None)
 		.unwrap_or_else(|error| panic!("fixture generation failed: {error}"));
-	let source = serde_json::to_vec(&root)
-		.unwrap_or_else(|error| panic!("fixture serialization failed: {error}"));
+	let source = serde_json::to_vec(&root).expect("serialize");
 	let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-	encoder
-		.write_all(&source)
-		.unwrap_or_else(|error| panic!("fixture compression failed: {error}"));
-	let hex = encoder
-		.finish()
-		.unwrap_or_else(|error| panic!("fixture compression finish failed: {error}"))
-		.iter()
-		.fold(String::new(), |mut output, byte| {
-			write!(output, "{byte:02x}")
-				.unwrap_or_else(|error| panic!("hex formatting failed: {error}"));
-			output
-		});
-	let runner = directory.path().join("fake npx.cmd");
-	let capture = directory.path().join("args.txt");
-	fs::write(
-		&runner,
-		format!(
-			"@echo off\r\necho %* > \"{}\"\r\necho {hex}\r\n",
-			capture.display()
-		),
-	)
-	.unwrap_or_else(|error| panic!("runner write failed: {error}"));
+	encoder.write_all(&source).expect("compress");
+	let compressed = encoder.finish().expect("finish");
+
+	let program = Address::from_str(PROGRAM_ID).expect("program id");
+	let mut acc = vec![0u8; PMP_HEADER_BYTES + compressed.len()];
+	acc[0] = 2;
+	acc[1..33].copy_from_slice(program.as_ref());
+	acc[65] = 1;
+	acc[66] = 1;
+	acc[67..83].copy_from_slice(&PMP_IDL_SEED);
+	acc[83] = 1;
+	acc[84] = 2;
+	acc[85] = 1;
+	acc[86] = 0;
+	acc[87..91].copy_from_slice(&(compressed.len() as u32).to_le_bytes());
+	acc[PMP_HEADER_BYTES..].copy_from_slice(&compressed);
+
+	let body = json!({
+		"jsonrpc": "2.0",
+		"id": 1,
+		"result": {
+			"context": { "slot": 1 },
+			"value": {
+				"lamports": 1_000_000,
+				"owner": PMP_PROGRAM_ID,
+				"executable": false,
+				"data": [base64::engine::general_purpose::STANDARD.encode(&acc), "base64"]
+			}
+		}
+	})
+	.to_string();
+
+	let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+	let url = format!("http://{}", listener.local_addr().expect("addr"));
+	let server = std::thread::spawn(move || {
+		let (mut stream, _) = listener.accept().expect("accept");
+		let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+		let mut line = String::new();
+		loop {
+			line.clear();
+			let _ = reader.read_line(&mut line);
+			if line.trim().is_empty() {
+				break;
+			}
+		}
+		let reply = format!(
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+			 {}\r\nConnection: close\r\n\r\n{body}",
+			body.len()
+		);
+		stream.write_all(reply.as_bytes()).expect("write");
+	});
 
 	let output = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.args([
 			"idl",
 			"fetch",
 			"--cluster",
-			"devnet",
+			&url,
 			"--program-id",
 			PROGRAM_ID,
-			"--npx",
-			runner.to_str().unwrap_or_default(),
 		])
 		.output()
 		.unwrap_or_else(|error| panic!("fetch failed to start: {error}"));
+	server.join().expect("join");
 	assert!(
 		output.status.success(),
 		"{}",
 		String::from_utf8_lossy(&output.stderr)
 	);
-	let args =
-		fs::read_to_string(capture).unwrap_or_else(|error| panic!("capture read failed: {error}"));
-	assert!(args.contains("@solana-program/program-metadata@0.9.0"));
-	assert!(args.contains("fetch idl"));
-	assert!(args.contains("--raw"));
 }

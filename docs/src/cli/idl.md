@@ -85,27 +85,18 @@ Pina publishes an IDL to Solana's [Program Metadata program](https://github.com/
 - compression: zlib;
 - format: JSON.
 
-The canonical PDA is derived from the program address and the fixed `idl` seed. This gives each program one authoritative IDL. Pina does not expose third-party metadata, custom seeds, URL data, external-account data, immutability, or account closure in this initial workflow.
+The canonical PDA is derived from the program address and the fixed `idl` seed. This gives each program one authoritative IDL. Pina executes every fetch, diff, chunked write, and multisig transaction export natively in Rust over JSON-RPC — zero Node.js, npm, or `npx` runtime is required.
 
-The adapter delegates transaction planning to the exact official npm package `@solana-program/program-metadata@0.9.0`. The behavior was cross-checked against upstream commit `33eb527e124cc4a09d8aae448cd306a9bd87db14`. Pina does not duplicate the upstream allocation, reallocation, buffer, rent, or transaction-packing rules.
+### Native chunking and staging
 
-### Runtime requirement
+- Small compressed IDLs write in a single legacy transaction (inline `Write`).
+- Larger compressed IDLs automatically plan multi-transaction chunked writes (`Allocate` / `Extend` + `Write` chunks + `SetData` + `Close`) using deterministic staging PDAs (`[program, "idl-stage"]`) so zero ephemeral buffer keypairs are needed and multi-transaction Squads exports remain completely deterministic.
 
-Network IDL commands require Node.js, npm, and an npx-compatible runner. By default Pina executes:
+## Clusters, environments, and RPC safety
 
-```text
-npx --yes @solana-program/program-metadata@0.9.0 ...
-```
+Every network operation accepts `--cluster <CLUSTER|URL>` or `--env <NAME>` (resolving `[environments.<name>]` from `pina.toml`). Accepted aliases are `mainnet` (`mainnet-beta`), `devnet`, `testnet`, `localnet`, and `localhost`.
 
-The package version is pinned, never `latest`. `npx` may download that pinned package if it is not already cached. Use `--npx <COMMAND>` only for a runner that accepts the same npx argument contract; it is not an arbitrary shell command. Pina constructs an argument vector and never invokes a shell.
-
-Client stdout and stderr are drained concurrently into bounded buffers. Oversized output fails explicitly; Pina never truncates a transaction export and presents it as a valid plan.
-
-## Clusters and RPC safety
-
-Every network operation requires `--cluster`. Accepted aliases are `mainnet` (`mainnet-beta` is accepted as a backwards-compatible alias), `devnet`, `testnet`, `localnet`, and `localhost`. An HTTPS RPC origin may also be supplied. Loopback HTTP is accepted for local testing; remote plaintext HTTP is rejected.
-
-Custom RPC URLs may not contain user information, query parameters, fragments, or a path. This is intentional: RPC API credentials placed in a URL would otherwise be exposed to the child process argument list. Configure an authenticated local proxy and pass its credential-free origin when a provider requires secrets.
+Because `pina idl` talks to RPC endpoints directly in-process (never passing URLs to child-process `argv`), HTTPS RPC URLs with API-key paths or query parameters (such as Helius, Alchemy, QuickNode, or Triton) are supported. URL userinfo and fragments are still rejected, remote plaintext HTTP is rejected (loopback HTTP is accepted for local testing), and logs/plans redact URLs to their scheme + origin only.
 
 ## Fetch
 
@@ -114,18 +105,17 @@ pina idl fetch \
   --cluster mainnet \
   --program-id <PROGRAM_ADDRESS> \
   --output ./target/fetched/program.json
+pina idl fetch --env mainnet --output ./target/fetched/program.json
 ```
 
-`--program-id` may be omitted inside a discoverable Pina project. Pina then generates the local IDL only to infer `program.publicKey`.
+`--program-id` may be omitted inside a discoverable Pina project or when `--env` sets `program_id`.
 
-Fetch is deliberately fail-closed. Pina asks the official client for the raw stored bytes, then locally applies a bounded zlib decode, UTF-8/JSON parsing, complete Codama root-node deserialization, and target-program comparison. It does not follow URL or external-account metadata. Accounts using another otherwise-valid Program Metadata representation produce an actionable unsupported-content error instead of triggering an unexpected outbound request.
-
-The decompressed IDL is capped at 16 MiB. `--output` is written atomically. Without it, stdout is the IDL JSON. `--json` wraps the document in a versioned result envelope for agents.
+Fetch is deliberately fail-closed. Pina reads the canonical Program Metadata PDA over JSON-RPC, validates its 96-byte header, and locally applies a bounded zlib decode (capped at 16 MiB), UTF-8/JSON parsing, complete Codama root-node deserialization, and target-program comparison. It does not follow URL or external-account metadata. `--output` is written atomically; without it, stdout is the IDL JSON. `--json` wraps the document in a versioned result envelope for agents.
 
 ## Semantic diff
 
 ```bash
-pina idl diff --cluster devnet
+pina idl diff --env devnet
 
 pina idl diff \
   --cluster mainnet \
@@ -136,13 +126,11 @@ pina idl diff \
 
 The comparison parses both documents as JSON. Object key order and whitespace do not matter; array order does. Exit statuses are:
 
-| Status | Meaning                                                    |
-| ------ | ---------------------------------------------------------- |
-| `0`    | Local and canonical on-chain IDLs are semantically equal.  |
-| `1`    | Discovery, validation, RPC, decoding, or subprocess error. |
-| `2`    | Both IDLs are valid, but their semantic values differ.     |
-
-This makes `pina idl diff --cluster <CLUSTER> --json` suitable for deployment and release checks.
+| Status | Meaning                                                   |
+| ------ | --------------------------------------------------------- |
+| `0`    | Local and canonical on-chain IDLs are semantically equal. |
+| `1`    | Discovery, validation, RPC, or decoding error.            |
+| `2`    | Both IDLs are valid, but their semantic values differ.    |
 
 ## Publish directly
 
@@ -150,15 +138,15 @@ This makes `pina idl diff --cluster <CLUSTER> --json` suitable for deployment an
 pina idl publish \
   --cluster devnet \
   --authority ~/.config/solana/upgrade-authority.json
+
+pina idl publish --env mainnet --allow-mainnet --yes
 ```
 
-Pina generates the project IDL unless `--file` is supplied. If `--program-id` is also supplied, it must equal `program.publicKey` inside that complete Codama document. Pina cryptographically checks that a keypair file's public half matches its Ed25519 secret half, then gives the official client a stable private temporary copy so replacing the original path cannot change the signer after validation. Files larger than 4 KiB are rejected; on Unix, group or other permissions are also rejected and temporary copies use a `0700` directory with a `0600` file. Windows copies inherit the current user's protected temporary-directory ACL; Windows keypair validation does not attempt to interpret arbitrary source-file ACLs. Key material is never printed.
+Pina generates the project IDL unless `--file` is supplied. If `--program-id` is also supplied, it must equal `program.publicKey` inside that complete Codama document. Keypair files are validated in memory (4 KiB cap, owner-only `0600` permissions on Unix, Ed25519 keypair integrity) and never printed.
 
-`--payer <KEYPAIR>` separates transaction fees and metadata-account rent from the upgrade authority. When omitted, the authority also pays. `--priority-fee <MICROLAMPORTS>` defaults to `100000`, matching the official client.
+`--payer <KEYPAIR>` separates transaction fees and metadata-account rent from the upgrade authority. `--priority-fee <MICROLAMPORTS>` defaults to `100000`.
 
-Interactive publication prints the cluster, program, and local IDL source, then requires the exact word `publish`. In CI, pass `--yes`. Export mode never submits and therefore does not require this confirmation.
-
-The Program Metadata account must remain rent-exempt. Creation funds its 96-byte header and packed IDL content. Updates may transfer additional rent, extend the account in bounded steps, write through temporary buffers when a transaction cannot hold the content, trim unused bytes, and close temporary buffers. Those decisions belong to the pinned official planner.
+Interactive publication prints the cluster, program, and local IDL source, then requires the exact word `publish`. In CI, pass `--yes`. Mainnet and custom remote RPC submissions additionally require `--allow-mainnet`. Export mode never submits and requires neither flag.
 
 ## Export for review or a multisig
 
@@ -166,36 +154,20 @@ Export every planned transaction without submitting anything:
 
 ```bash
 pina idl publish \
-  --cluster mainnet \
-  --authority ./upgrade-authority.json \
-  --export \
+  --env mainnet \
+  --export <MULTISIG_AUTHORITY> \
+  --export-encoding base64 \
   --output ./idl-plan.txt
 ```
 
-For a Squads vault or another multisig, provide its public address instead of a secret keypair:
-
-```bash
-pina idl publish \
-  --cluster mainnet \
-  --program-id <PROGRAM_ADDRESS> \
-  --file ./target/idl/program.json \
-  --export <MULTISIG_AUTHORITY> \
-  --export-encoding base58 \
-  --output ./idl-update.txt
-```
-
-An exported authority is a noop signer used only to plan the transaction messages. Do not pass `--authority` or `--payer` with `--export <ADDRESS>`; the multisig must authorize and pay when it imports the plan. The export contains every transaction in the upstream order, including allocation, buffer, write, initialization/update, trim, and cleanup transactions where required. Pina preserves the official `[Transaction #N]` framing rather than pretending the workflow is one transaction.
-
-The default export encoding is base64. Use base58 when the receiving multisig requires it. Without `--output`, the complete export is written to stdout and Pina writes no status text there.
+An exported authority is a noop signer used only to plan the transaction messages. Preserve every `[Transaction #N]` block in order when importing into Squads or another multisig. Default encoding is `base64` (`base58` is also supported).
 
 Exported transactions contain a recent blockhash. If approval takes too long, regenerate the export; do not submit a partially approved subset from an old plan.
 
 ## Failure recovery
 
 - **The authority is rejected:** verify the deployed program is upgradeable and the supplied signer is its current upgrade authority. Pina never falls back to non-canonical metadata.
-- **The process stops during a multi-transaction write:** rerun `pina idl diff` first. If it differs, rerun the same publish command. The official planner inspects current state and creates an update plan; do not manually guess which write transaction was last confirmed.
+- **The process stops during a multi-transaction write:** rerun `pina idl diff` first. If it differs, rerun the same publish command. The native planner inspects the existing PDA and staging PDA state to resume or finalize cleanly.
 - **An exported blockhash expires:** discard the complete export and regenerate it.
-- **A buffer transaction succeeds but a later transaction fails:** retain logs and rerun publication. The upstream planner owns buffer lifecycle and recovery behavior.
-- **Fetch reports unsupported content:** the canonical account is not direct zlib/UTF-8 JSON. Use the official Program Metadata tooling to inspect it. Pina will not follow its URL or external account.
+- **Fetch reports unsupported content:** the canonical account is not direct zlib/UTF-8 JSON. Pina will not follow its URL or external account.
 - **IDL program mismatch:** regenerate from the correct program or pass the correct target. Never publish by editing only `program.publicKey` to bypass the check.
-- **npx fails:** confirm Node.js and npm are installed and that the pinned package can be resolved. Corporate/offline environments should pre-cache version `0.9.0` or supply an npx-compatible runner.

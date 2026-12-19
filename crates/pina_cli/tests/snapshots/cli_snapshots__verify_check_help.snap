@@ -14,7 +14,7 @@ Compare a local SBF executable with a deployed program or buffer.
 
 Fetches on-chain bytecode natively over JSON-RPC (BPF Loader v2, Upgradeable BPF Loader v3, Buffer accounts, and Loader v4) and compares trailing-zero-stripped SHA-256 digests. Exits 0 on a match, 2 on a mismatch, and 1 on an operational error.
 
-Usage: pina verify check [OPTIONS] --cluster <CLUSTER>
+Usage: pina verify check [OPTIONS]
 
 Options:
       --program-id <ADDRESS>
@@ -24,13 +24,16 @@ Options:
           Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with --program-id
 
       --cluster <CLUSTER>
-          Solana cluster alias or HTTP(S) RPC URL. Always explicit
+          Solana cluster alias or HTTP(S) RPC URL. Explicit unless `--env` is passed
+
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`
 
       --program <PROGRAM.SO>
-          Local SBF executable. Conflicts with --project discovery
+          Local SBF executable. Overrides `--project` artifact discovery
 
   -p, --project <DIR>
-          Directory used to discover the executable. Defaults to the current directory
+          Directory used to discover the executable and environments. Defaults to the current directory
 
       --json
           Emit the comparison report as structured JSON

@@ -13,46 +13,57 @@ use crate::cli::IdlExportEncodingArg;
 use crate::cli::IdlGenerateArgs;
 use crate::commands::run_idl;
 
-pub(crate) fn run_idl_command(command: Option<IdlCommands>, generate: &IdlGenerateArgs) {
-	match command {
+pub(crate) fn run_idl_command(command: Option<Box<IdlCommands>>, generate: &IdlGenerateArgs) {
+	match command.map(|cmd| *cmd) {
 		None => run_idl_generate(generate),
 		Some(IdlCommands::Generate(args)) => run_idl_generate(&args),
 		Some(IdlCommands::Fetch {
 			cluster,
+			env,
 			program_id,
 			project,
 			output,
 			json,
-			npx,
 		}) => {
-			run_idl_fetch(
+			let resolved = or_exit(resolve_idl_env(
+				&project,
+				env.as_deref(),
 				cluster,
-				program_id.as_deref(),
+				program_id,
+			));
+			run_idl_fetch(
+				resolved.cluster,
+				resolved.program_id.as_deref(),
 				&project,
 				output.as_deref(),
 				json,
-				npx,
 			);
 		}
 		Some(IdlCommands::Diff {
 			cluster,
+			env,
 			program_id,
 			project,
 			file,
 			json,
-			npx,
 		}) => {
-			run_idl_diff(
+			let resolved = or_exit(resolve_idl_env(
+				&project,
+				env.as_deref(),
 				cluster,
-				program_id.as_deref(),
+				program_id,
+			));
+			run_idl_diff(
+				resolved.cluster,
+				resolved.program_id.as_deref(),
 				&project,
 				file.as_deref(),
 				json,
-				npx,
 			);
 		}
 		Some(IdlCommands::Publish {
 			cluster,
+			env,
 			program_id,
 			project,
 			file,
@@ -62,13 +73,41 @@ pub(crate) fn run_idl_command(command: Option<IdlCommands>, generate: &IdlGenera
 			output,
 			export_encoding,
 			yes,
+			allow_mainnet,
 			json,
 			priority_fee,
-			npx,
 		}) => {
-			run_idl_publish(IdlPublishCommand {
+			let resolved = or_exit(resolve_idl_env(
+				&project,
+				env.as_deref(),
 				cluster,
 				program_id,
+			));
+			let (authority, export) = match (authority, export, resolved.upgrade_authority) {
+				(None, Some(ExportArg::Local), Some(env_auth))
+					if env_auth.parse::<solana_address::Address>().is_ok() =>
+				{
+					(None, Some(ExportArg::Authority(env_auth)))
+				}
+				(None, export, Some(env_auth))
+					if export.is_none() || matches!(export, Some(ExportArg::Local)) =>
+				{
+					(Some(pina_cli::project::expand_user_path(&env_auth)), export)
+				}
+				(authority, export, _) => (authority, export),
+			};
+			let payer = payer.or_else(|| {
+				if authority.is_some() {
+					resolved
+						.payer
+						.map(|path| pina_cli::project::expand_user_path(&path))
+				} else {
+					None
+				}
+			});
+			run_idl_publish(IdlPublishCommand {
+				cluster: resolved.cluster,
+				program_id: resolved.program_id,
 				project,
 				file,
 				authority,
@@ -77,12 +116,55 @@ pub(crate) fn run_idl_command(command: Option<IdlCommands>, generate: &IdlGenera
 				output,
 				export_encoding,
 				yes,
+				allow_mainnet,
 				json,
 				priority_fee,
-				npx,
 			});
 		}
 	}
+}
+
+struct ResolvedIdlEnv {
+	cluster: String,
+	program_id: Option<String>,
+	upgrade_authority: Option<String>,
+	payer: Option<String>,
+}
+
+fn resolve_idl_env(
+	project_dir: &Path,
+	env_name: Option<&str>,
+	cluster: Option<String>,
+	program_id: Option<String>,
+) -> Result<ResolvedIdlEnv, String> {
+	if let Some(env_name) = env_name {
+		let project =
+			pina_cli::project::Project::discover(project_dir).map_err(|err| err.to_string())?;
+		let (name, config) = project
+			.resolve_environment(Some(env_name))
+			.map_err(|err| err.to_string())?;
+		let cluster = match cluster {
+			Some(explicit) => explicit,
+			None => {
+				config
+					.resolve_cluster_target(&name)
+					.map_err(|err| err.to_string())?
+			}
+		};
+		return Ok(ResolvedIdlEnv {
+			cluster,
+			program_id: program_id.or(config.program_id),
+			upgrade_authority: config.upgrade_authority,
+			payer: config.payer,
+		});
+	}
+	let cluster = cluster.ok_or_else(|| "--cluster or --env is required".to_owned())?;
+	Ok(ResolvedIdlEnv {
+		cluster,
+		program_id,
+		upgrade_authority: None,
+		payer: None,
+	})
 }
 
 fn run_idl_generate(args: &IdlGenerateArgs) {
@@ -100,7 +182,6 @@ fn run_idl_fetch(
 	project: &Path,
 	output: Option<&Path>,
 	json: bool,
-	npx: String,
 ) {
 	let local = if program_id.is_none() {
 		Some(or_exit(pina_cli::idl_metadata::load_local_idl(
@@ -113,11 +194,7 @@ fn run_idl_fetch(
 		program_id,
 		local.as_ref(),
 	));
-	let client = pina_cli::idl_metadata::ClientOptions {
-		npx,
-		cluster,
-		resolver_root: project.to_path_buf(),
-	};
+	let client = pina_cli::idl_metadata::ClientOptions { cluster };
 	let value = or_exit(pina_cli::idl_metadata::fetch_idl(&client, &program_id));
 	let pretty = or_exit(serde_json::to_vec_pretty(&value));
 
@@ -152,18 +229,13 @@ fn run_idl_diff(
 	project: &Path,
 	file: Option<&Path>,
 	json: bool,
-	npx: String,
 ) {
 	let local = or_exit(pina_cli::idl_metadata::load_local_idl(project, file));
 	let program_id = or_exit(pina_cli::idl_metadata::resolve_program_id(
 		program_id,
 		Some(&local),
 	));
-	let client = pina_cli::idl_metadata::ClientOptions {
-		npx,
-		cluster,
-		resolver_root: project.to_path_buf(),
-	};
+	let client = pina_cli::idl_metadata::ClientOptions { cluster };
 	let on_chain = or_exit(pina_cli::idl_metadata::fetch_idl(&client, &program_id));
 	let difference = pina_cli::idl_metadata::compare_idls(&local, on_chain);
 
@@ -194,9 +266,9 @@ struct IdlPublishCommand {
 	output: Option<PathBuf>,
 	export_encoding: IdlExportEncodingArg,
 	yes: bool,
+	allow_mainnet: bool,
 	json: bool,
 	priority_fee: u64,
-	npx: String,
 }
 
 fn run_idl_publish(command: IdlPublishCommand) {
@@ -220,8 +292,8 @@ fn run_idl_publish(command: IdlPublishCommand) {
 
 	if export_authority.is_some() && command.payer.is_some() {
 		exit_with_error(
-			"--payer cannot be used with an exported authority because the official planner uses \
-			 the noop authority as payer",
+			"--payer cannot be used with an exported authority because the exported authority is \
+			 used as the fee payer",
 		);
 	}
 
@@ -246,9 +318,7 @@ fn run_idl_publish(command: IdlPublishCommand) {
 	or_exit(confirmation);
 
 	let client = pina_cli::idl_metadata::ClientOptions {
-		npx: command.npx,
 		cluster: command.cluster.clone(),
-		resolver_root: command.project.clone(),
 	};
 	let export_encoding = match command.export_encoding {
 		IdlExportEncodingArg::Base58 => "base58",
@@ -262,6 +332,7 @@ fn run_idl_publish(command: IdlPublishCommand) {
 		export: exporting,
 		export_authority,
 		export_encoding,
+		allow_mainnet: command.allow_mainnet,
 	};
 	let exported = or_exit(pina_cli::idl_metadata::publish_idl(&client, &options));
 

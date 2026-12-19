@@ -14,9 +14,15 @@ Submit an existing on-chain verification PDA to a remote verification API.
 
 Calls the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). The default endpoints look up an `otter-verify` PDA, so programs submitted there must first be recorded with `pina verify record --compat otter-verify`; custom endpoints via `--remote-url` may accept other witness formats. Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
 
-Usage: pina verify submit [OPTIONS] --program-id <ADDRESS> --uploader <ADDRESS>
+Usage: pina verify submit [OPTIONS] --uploader <ADDRESS>
 
 Options:
+  -p, --project <DIR>
+          Directory used for `pina.toml` environment discovery when `--env` is set
+
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`
+
       --program-id <ADDRESS>
           Program address whose recorded build should be verified
 
@@ -24,9 +30,7 @@ Options:
           Public address that uploaded the verification record
 
       --cluster <CLUSTER>
-          Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`
-          
-          [default: mainnet]
+          Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet` (or `--env`)
 
       --remote-url <URL>
           Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL
@@ -39,7 +43,7 @@ Options:
 
 Examples:
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
-  pina verify submit --program-id <ADDRESS> --uploader <ADDRESS> --cluster devnet --json
+  pina verify submit --env mainnet --uploader <ADDRESS> --json
 
 UPLOADER is the public address that created the on-chain verification record; it is not a keypair.
 

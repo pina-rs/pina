@@ -84,110 +84,7 @@ pub(crate) enum Commands {
 		              root for pina.toml. Existing Cargo projects without pina.toml are \
 		              discovered with cargo metadata. CARGO_TARGET_DIR is respected."
 	)]
-	Build {
-		/// Directory inside the project to discover. Defaults to the current directory.
-		#[arg(
-			short,
-			long,
-			default_value = ".",
-			hide_default_value = true,
-			value_name = "DIR"
-		)]
-		project: PathBuf,
-
-		/// Program features to enable in addition to bpf-entrypoint. Repeat or use commas.
-		#[arg(long, value_delimiter = ',', value_name = "FEATURE")]
-		features: Vec<String>,
-
-		/// Disable the program crate's default features for the SBF build.
-		#[arg(long)]
-		no_default_features: bool,
-
-		/// Skip the default fat-LTO link for the deployed program.
-		#[arg(long)]
-		no_lto: bool,
-
-		/// Skip the production release profile (LTO, codegen-units=1, opt-level=3).
-		#[arg(long)]
-		no_size_profile: bool,
-
-		/// Keep arithmetic overflow checks enabled in the production profile.
-		///
-		/// By default `pina build` disables them so overflow wraps instead of
-		/// panicking, unless the workspace manifest sets
-		/// `overflow-checks = true`, which the profile respects. Pass this flag
-		/// when a program must fail loudly on overflow. It costs a small amount
-		/// of size.
-		#[arg(long)]
-		overflow_checks: bool,
-
-		/// Build deterministically in Pina's air-gapped hermetic SBF container.
-		///
-		/// The size profile is not applied to a verified build: the artifact has
-		/// to stay reproducible from its recorded Git revision, so the profile
-		/// must be declared under `[profile.release]` in the workspace manifest.
-		#[arg(long)]
-		verify: bool,
-
-		/// Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder.
-		#[arg(
-			long,
-			num_args = 0..=1,
-			default_missing_value = "solana-verify",
-			requires = "verify",
-			value_name = "COMMAND"
-		)]
-		solana_verify: Option<OsString>,
-
-		/// Custom `toolchain-catalog` JSON file for Day-0 `platform-tools` releases.
-		#[arg(
-			long,
-			requires = "verify",
-			conflicts_with = "solana_verify",
-			value_name = "FILE"
-		)]
-		toolchain_catalog: Option<PathBuf>,
-
-		/// Override `anza-xyz/platform-tools` version tag (for example `v1.58`).
-		#[arg(
-			long,
-			requires = "verify",
-			conflicts_with = "solana_verify",
-			value_name = "VERSION"
-		)]
-		platform_tools: Option<String>,
-
-		/// Override target Agave release version (for example `4.4.2`).
-		#[arg(
-			long,
-			requires = "verify",
-			conflicts_with = "solana_verify",
-			value_name = "VERSION"
-		)]
-		agave: Option<String>,
-
-		/// Override target SBPF ISA version (`v0`, `v1`, `v2`, `v3`, or `v4`).
-		#[arg(
-			long,
-			requires = "verify",
-			conflicts_with = "solana_verify",
-			value_name = "ARCH"
-		)]
-		sbpf_arch: Option<String>,
-
-		/// Container runtime binary (`docker` or `podman`) for native verified builds.
-		#[arg(
-			long,
-			requires = "verify",
-			conflicts_with = "solana_verify",
-			value_name = "COMMAND"
-		)]
-		container_runtime: Option<OsString>,
-
-		/// Synthesize and cache the deterministic builder image locally instead of pulling.
-		#[arg(long, requires = "verify", conflicts_with = "solana_verify")]
-		local_builder: bool,
-	},
+	Build(Box<BuildArgs>),
 
 	/// Run Pina's official security lints against the current program.
 	///
@@ -359,7 +256,7 @@ pub(crate) enum Commands {
 	/// `check` is the non-mutating build/CI gate. `status` reports the same checks.
 	Migrations {
 		#[command(subcommand)]
-		command: MigrationCommands,
+		command: Box<MigrationCommands>,
 	},
 
 	/// Inspect the Pina ABI document contract.
@@ -552,11 +449,11 @@ pub(crate) enum Commands {
 	Idl {
 		/// IDL generation and canonical on-chain publication operation.
 		#[command(subcommand)]
-		command: Option<IdlCommands>,
+		command: Option<Box<IdlCommands>>,
 
 		/// IDL generation options used when no subcommand is supplied.
 		#[command(flatten)]
-		generate: IdlGenerateArgs,
+		generate: Box<IdlGenerateArgs>,
 	},
 
 	/// Read bundled Pina reference documentation in the terminal.
@@ -1000,64 +897,7 @@ Network safety:
   Pina never sends a transaction. A custom URL must be HTTP(S) without user information,
   queries, or fragments. Surfpool receives it as an argument, so never put a secret
   anywhere in it. Reports show only the URL's origin.")]
-	Rehearse {
-		/// Directory used for pina.toml or Cargo metadata project discovery.
-		#[arg(
-			short,
-			long,
-			default_value = ".",
-			hide_default_value = true,
-			value_name = "DIR"
-		)]
-		project: PathBuf,
-
-		/// Rehearse against mainnet, devnet, or testnet.
-		#[arg(
-			long,
-			value_enum,
-			conflicts_with = "rpc_url",
-			required_unless_present = "rpc_url",
-			hide_possible_values = true,
-			value_name = "CLUSTER"
-		)]
-		network: Option<SurfpoolCluster>,
-
-		/// Rehearse against a credential-free HTTP(S) RPC URL with a host.
-		///
-		/// User information, query parameters, fragments, and control characters are rejected.
-		/// Surfpool receives the URL in its arguments, so never put a secret anywhere in it.
-		#[arg(long, conflicts_with = "network", value_name = "URL")]
-		rpc_url: Option<String>,
-
-		/// Candidate SBF shared object. Defaults to target/deploy/<program>.so.
-		#[arg(long, value_name = "PROGRAM.SO", conflicts_with = "build")]
-		program: Option<PathBuf>,
-
-		/// Run Pina's project-aware SBF build first and rehearse its artifact.
-		#[arg(long)]
-		build: bool,
-
-		/// Number of recent transactions to replay, from 1 to 1000.
-		#[arg(
-			long,
-			default_value_t = 25,
-			value_parser = clap::value_parser!(u16).range(1..=1000),
-			value_name = "N"
-		)]
-		limit: u16,
-
-		/// Rehearse this transaction instead of the most recent ones. Repeat for more.
-		#[arg(long = "signature", value_name = "SIGNATURE", conflicts_with = "limit")]
-		signatures: Vec<String>,
-
-		/// Emit the stable JSON report (schemaVersion 1) instead of text.
-		#[arg(long)]
-		json: bool,
-
-		/// Exit 0 even when transactions change outcome or state.
-		#[arg(long)]
-		allow_changes: bool,
-	},
+	Rehearse(Box<RehearseArgs>),
 
 	/// Verify deployed programs and publish source-build records.
 	///
@@ -1075,7 +915,7 @@ Network safety:
   pina verify status --program-id <ADDRESS>"#)]
 	Verify {
 		#[command(subcommand)]
-		command: VerifyCommands,
+		command: Box<VerifyCommands>,
 
 		/// Legacy solana-verify 0.5.2 executable. Pina never installs it.
 		#[arg(long, value_name = "COMMAND")]
@@ -1087,18 +927,19 @@ Network safety:
 	/// Resolves the program artifact from a Cargo program crate or an explicit
 	/// --program path, validates every keypair, prints the complete plan,
 	/// and invokes `solana program deploy`. A cluster or RPC URL is always
-	/// required. Remote writes require confirmation or --yes; mainnet also
-	/// requires --allow-mainnet. Custom remote URLs require the same acknowledgement
-	/// because their cluster identity cannot be proven. A loopback endpoint,
-	/// localnet included, is asked for its genesis hash and is local only when it
-	/// identifies as a local validator or Surfpool.
+	/// required (explicitly or via `--env`). Remote writes require confirmation
+	/// or --yes; mainnet also requires --allow-mainnet. Custom remote URLs
+	/// require the same acknowledgement because their cluster identity cannot be
+	/// proven. A loopback endpoint, localnet included, is asked for its genesis
+	/// hash and is local only when it identifies as a local validator or Surfpool.
 	#[command(after_help = r"Examples:
   pina deploy --cluster localnet \
     --payer ~/.config/solana/id.json \
     --upgrade-authority ~/.config/solana/id.json
-  pina deploy --build --cluster devnet \
+  pina deploy --env devnet --build --yes
+  pina deploy --build --verify --cluster devnet \
     --payer ./keys/devnet-payer.json \
-    --upgrade-authority ./keys/devnet-authority.json
+    --authority ./keys/devnet-authority.json
   pina deploy --program ./artifacts/my_program.so \
     --program-keypair ./keys/my_program.json \
     --cluster http://127.0.0.1:8899 \
@@ -1112,7 +953,8 @@ Network safety:
     --upgrade-authority ./keys/ci-authority.json
 
 Safety:
-  No cluster is selected by default. --cluster accepts a named cluster or explicit RPC URL.
+  No cluster is selected by default. --cluster accepts a named cluster or explicit RPC URL;
+  --env loads cluster, authority, payer, deploy mode, and migration freeze policy from pina.toml.
   Custom URL user information, queries, and fragments are rejected. Accepted hosts and paths
   remain visible in plans and process listings, so never put a secret anywhere in the URL.
   Prefer a named cluster when possible.
@@ -1136,112 +978,306 @@ Rehearsal:
   first deployment, stops it with exit code 3; a rehearsal that cannot run exits 1.
   With --dry-run it reports what a deployment would do and exits with the same codes, and
   with --json the plan gains a `rehearsal` key holding the `pina rehearse --json` report.")]
-	Deploy {
-		/// Directory used for pina.toml or Cargo metadata project discovery.
-		#[arg(
-			short,
-			long,
-			default_value = ".",
-			hide_default_value = true,
-			value_name = "DIR"
-		)]
-		project: PathBuf,
+	Deploy(Box<DeployArgs>),
+}
 
-		/// Existing SBF shared object. Conflicts with --build.
-		#[arg(long, value_name = "PROGRAM.SO", conflicts_with = "build")]
-		program: Option<PathBuf>,
+/// Arguments for `pina build`.
+#[derive(clap::Args, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct BuildArgs {
+	/// Directory inside the project to discover. Defaults to the current directory.
+	#[arg(
+		short,
+		long,
+		default_value = ".",
+		hide_default_value = true,
+		value_name = "DIR"
+	)]
+	pub(crate) project: PathBuf,
 
-		/// Run Pina's project-aware SBF build before final deployment planning.
-		#[arg(long, conflicts_with = "dry_run")]
-		build: bool,
+	/// Program features to enable in addition to bpf-entrypoint. Repeat or use commas.
+	#[arg(long, value_delimiter = ',', value_name = "FEATURE")]
+	pub(crate) features: Vec<String>,
 
-		/// Keypair whose public key is the deployed program address.
-		#[arg(long, value_name = "KEYPAIR")]
-		program_keypair: Option<PathBuf>,
+	/// Disable the program crate's default features for the SBF build.
+	#[arg(long)]
+	pub(crate) no_default_features: bool,
 
-		/// Upgrade the program already deployed at the declared program ID
-		/// without reading a program keypair.
-		#[arg(long, conflicts_with = "program_keypair")]
-		upgrade_only: bool,
+	/// Skip the default fat-LTO link for the deployed program.
+	#[arg(long)]
+	pub(crate) no_lto: bool,
 
-		/// Keypair file or base58 public key (such as an off-curve PDA multisig
-		/// or governance authority) authorized to upgrade the deployed program.
-		#[arg(long, value_name = "KEYPAIR|PUBKEY")]
-		upgrade_authority: String,
+	/// Skip the production release profile (LTO, codegen-units=1, opt-level=3).
+	#[arg(long)]
+	pub(crate) no_size_profile: bool,
 
-		/// Stage the compiled artifact in a program buffer (`solana program write-buffer`)
-		/// instead of calling `solana program deploy`. Use this when the upgrade
-		/// authority is an off-curve PDA multisig or governance vault.
-		#[arg(long, conflicts_with = "record_publication")]
-		buffer_only: bool,
+	/// Keep arithmetic overflow checks enabled in the production profile.
+	///
+	/// By default `pina build` disables them so overflow wraps instead of
+	/// panicking, unless the workspace manifest sets
+	/// `overflow-checks = true`, which the profile respects. Pass this flag
+	/// when a program must fail loudly on overflow. It costs a small amount
+	/// of size.
+	#[arg(long)]
+	pub(crate) overflow_checks: bool,
 
-		/// Permanently revoke the upgrade authority (`solana program set-upgrade-authority --final`)
-		/// immediately after deployment so the program becomes immutable.
-		#[arg(long, conflicts_with_all = ["buffer_only", "remote_command"])]
-		immutable: bool,
+	/// Build deterministically in Pina's air-gapped hermetic SBF container.
+	///
+	/// The size profile is not applied to a verified build: the artifact has
+	/// to stay reproducible from its recorded Git revision, so the profile
+	/// must be declared under `[profile.release]` in the workspace manifest.
+	#[arg(long)]
+	pub(crate) verify: bool,
 
-		/// Keypair that pays the deployment transaction fees.
-		#[arg(long, value_name = "KEYPAIR")]
-		payer: PathBuf,
+	/// Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder.
+	#[arg(
+		long,
+		num_args = 0..=1,
+		default_missing_value = "solana-verify",
+		requires = "verify",
+		value_name = "COMMAND"
+	)]
+	pub(crate) solana_verify: Option<OsString>,
 
-		/// Named cluster or explicit HTTP(S) RPC URL. No target is selected by default.
-		#[arg(long, value_name = "CLUSTER|URL")]
-		cluster: String,
+	/// Custom `toolchain-catalog` JSON file for Day-0 `platform-tools` releases.
+	#[arg(
+		long,
+		requires = "verify",
+		conflicts_with = "solana_verify",
+		value_name = "FILE"
+	)]
+	pub(crate) toolchain_catalog: Option<PathBuf>,
 
-		/// Print the resolved deployment plan without building or deploying.
-		#[arg(long, conflicts_with = "yes")]
-		dry_run: bool,
+	/// Override `anza-xyz/platform-tools` version tag (for example `v1.58`).
+	#[arg(
+		long,
+		requires = "verify",
+		conflicts_with = "solana_verify",
+		value_name = "VERSION"
+	)]
+	pub(crate) platform_tools: Option<String>,
 
-		/// Emit the dry-run plan as JSON. Requires --dry-run.
-		#[arg(long, requires = "dry_run")]
-		json: bool,
+	/// Override target Agave release version (for example `4.4.2`).
+	#[arg(
+		long,
+		requires = "verify",
+		conflicts_with = "solana_verify",
+		value_name = "VERSION"
+	)]
+	pub(crate) agave: Option<String>,
 
-		/// Skip the remote deployment confirmation prompt.
-		#[arg(long)]
-		yes: bool,
+	/// Override target SBPF ISA version (`v0`, `v1`, `v2`, `v3`, or `v4`).
+	#[arg(
+		long,
+		requires = "verify",
+		conflicts_with = "solana_verify",
+		value_name = "ARCH"
+	)]
+	pub(crate) sbpf_arch: Option<String>,
 
-		/// Acknowledge that mainnet-beta, a custom remote endpoint, or a loopback
-		/// endpoint that reports mainnet-beta or cannot be identified can affect
-		/// real assets.
-		#[arg(long, conflicts_with = "dry_run")]
-		allow_mainnet: bool,
+	/// Container runtime binary (`docker` or `podman`) for native verified builds.
+	#[arg(
+		long,
+		requires = "verify",
+		conflicts_with = "solana_verify",
+		value_name = "COMMAND"
+	)]
+	pub(crate) container_runtime: Option<OsString>,
 
-		/// Record migration publication receipts even for local targets.
-		/// Useful for exercising the full publication lifecycle against a
-		/// local network such as Surfpool.
-		#[arg(long)]
-		record_publication: bool,
+	/// Synthesize and cache the deterministic builder image locally instead of pulling.
+	#[arg(long, requires = "verify", conflicts_with = "solana_verify")]
+	pub(crate) local_builder: bool,
+}
 
-		/// Run this command instead of `solana program deploy`. The deployment
-		/// facts are exported as `PINA_DEPLOY_RPC_URL`, `PINA_DEPLOY_PROGRAM`,
-		/// `PINA_DEPLOY_PROGRAM_ID`, `PINA_DEPLOY_PROGRAM_KEYPAIR` (absent with
-		/// --upgrade-only), `PINA_DEPLOY_UPGRADE_AUTHORITY`, `PINA_DEPLOY_PAYER`,
-		/// and `PINA_DEPLOY_CLUSTER` environment variables.
-		#[arg(long, value_name = "COMMAND")]
-		remote_command: Option<String>,
+/// Arguments for `pina rehearse`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RehearseArgs {
+	/// Directory used for pina.toml or Cargo metadata project discovery.
+	#[arg(
+		short,
+		long,
+		alias = "path",
+		default_value = ".",
+		hide_default_value = true,
+		value_name = "DIR"
+	)]
+	pub(crate) project: PathBuf,
 
-		/// Rehearse the upgrade against the target cluster's recent traffic first.
-		///
-		/// Runs before the approval prompt on the exact artifact this plan pins,
-		/// with `pina rehearse`'s classification. Requires Surfpool 1.6 or newer.
-		#[arg(long)]
-		rehearse: bool,
+	/// Named environment from `[environments.<name>]` in `pina.toml`.
+	#[arg(long, value_name = "NAME")]
+	pub(crate) env: Option<String>,
 
-		/// Recent transactions the rehearsal replays, from 1 to 1000 [default: 25].
-		#[arg(
-			long,
-			requires = "rehearse",
-			value_parser = clap::value_parser!(u16).range(1..=1000),
-			value_name = "N"
-		)]
-		rehearse_limit: Option<u16>,
+	/// Rehearse against mainnet, devnet, or testnet.
+	#[arg(
+		long,
+		alias = "cluster",
+		value_enum,
+		conflicts_with = "rpc_url",
+		required_unless_present_any = ["rpc_url", "env"],
+		hide_possible_values = true,
+		value_name = "CLUSTER"
+	)]
+	pub(crate) network: Option<SurfpoolCluster>,
 
-		/// Deploy even though the rehearsal found behaviour changes you have reviewed.
-		///
-		/// It never accepts a rehearsal that compared nothing.
-		#[arg(long, requires = "rehearse")]
-		allow_rehearsal_changes: bool,
-	},
+	/// Rehearse against a credential-free HTTP(S) RPC URL with a host.
+	///
+	/// User information, query parameters, fragments, and control characters are rejected.
+	/// Surfpool receives the URL in its arguments, so never put a secret anywhere in it.
+	#[arg(long, conflicts_with = "network", value_name = "URL")]
+	pub(crate) rpc_url: Option<String>,
+
+	/// Candidate SBF shared object. Defaults to target/deploy/<program>.so.
+	#[arg(long, value_name = "PROGRAM.SO", conflicts_with = "build")]
+	pub(crate) program: Option<PathBuf>,
+
+	/// Run Pina's project-aware SBF build first and rehearse its artifact.
+	#[arg(long)]
+	pub(crate) build: bool,
+
+	/// Number of recent transactions to replay, from 1 to 1000.
+	#[arg(
+		long,
+		default_value_t = 25,
+		value_parser = clap::value_parser!(u16).range(1..=1000),
+		value_name = "N"
+	)]
+	pub(crate) limit: u16,
+
+	/// Rehearse this transaction instead of the most recent ones. Repeat for more.
+	#[arg(long = "signature", value_name = "SIGNATURE", conflicts_with = "limit")]
+	pub(crate) signatures: Vec<String>,
+
+	/// Emit the stable JSON report (schemaVersion 1) instead of text.
+	#[arg(long)]
+	pub(crate) json: bool,
+
+	/// Exit 0 even when transactions change outcome or state.
+	#[arg(long)]
+	pub(crate) allow_changes: bool,
+}
+
+/// Arguments for `pina deploy`.
+#[derive(clap::Args, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct DeployArgs {
+	/// Directory used for pina.toml or Cargo metadata project discovery.
+	#[arg(
+		short,
+		long,
+		alias = "path",
+		default_value = ".",
+		hide_default_value = true,
+		value_name = "DIR"
+	)]
+	pub(crate) project: PathBuf,
+
+	/// Named environment from `[environments.<name>]` in `pina.toml`.
+	#[arg(long, value_name = "NAME")]
+	pub(crate) env: Option<String>,
+
+	/// Existing SBF shared object. Conflicts with --build.
+	#[arg(long, value_name = "PROGRAM.SO", conflicts_with = "build")]
+	pub(crate) program: Option<PathBuf>,
+
+	/// Run Pina's project-aware SBF build before final deployment planning.
+	#[arg(long, conflicts_with = "dry_run")]
+	pub(crate) build: bool,
+
+	/// Build hermetically via `pina build --verify` when `--build` is set.
+	#[arg(long, requires = "build")]
+	pub(crate) verify: bool,
+
+	/// Keypair whose public key is the deployed program address.
+	#[arg(long, value_name = "KEYPAIR")]
+	pub(crate) program_keypair: Option<PathBuf>,
+
+	/// Upgrade the program already deployed at the declared program ID
+	/// without reading a program keypair.
+	#[arg(long, conflicts_with = "program_keypair")]
+	pub(crate) upgrade_only: bool,
+
+	/// Keypair file or base58 public key (such as an off-curve PDA multisig
+	/// or governance authority) authorized to upgrade the deployed program.
+	#[arg(
+		long,
+		alias = "authority",
+		required_unless_present = "env",
+		value_name = "KEYPAIR|PUBKEY"
+	)]
+	pub(crate) upgrade_authority: Option<String>,
+
+	/// Stage the compiled artifact in a program buffer (`solana program write-buffer`)
+	/// instead of calling `solana program deploy`. Use this when the upgrade
+	/// authority is an off-curve PDA multisig or governance vault.
+	#[arg(long)]
+	pub(crate) buffer_only: bool,
+
+	/// Permanently revoke the upgrade authority (`solana program set-upgrade-authority --final`)
+	/// immediately after deployment so the program becomes immutable.
+	#[arg(long, conflicts_with_all = ["buffer_only", "remote_command"])]
+	pub(crate) immutable: bool,
+
+	/// Keypair that pays the deployment transaction fees.
+	#[arg(long, required_unless_present = "env", value_name = "KEYPAIR")]
+	pub(crate) payer: Option<PathBuf>,
+
+	/// Named cluster or explicit HTTP(S) RPC URL. No target is selected by default.
+	#[arg(long, required_unless_present = "env", value_name = "CLUSTER|URL")]
+	pub(crate) cluster: Option<String>,
+
+	/// Print the resolved deployment plan without building or deploying.
+	#[arg(long, conflicts_with = "yes")]
+	pub(crate) dry_run: bool,
+
+	/// Emit the dry-run plan as JSON. Requires --dry-run.
+	#[arg(long, requires = "dry_run")]
+	pub(crate) json: bool,
+
+	/// Skip the remote deployment confirmation prompt.
+	#[arg(long)]
+	pub(crate) yes: bool,
+
+	/// Acknowledge that mainnet-beta, a custom remote endpoint, or a loopback
+	/// endpoint that reports mainnet-beta or cannot be identified can affect
+	/// real assets.
+	#[arg(long, alias = "acknowledge-mainnet", conflicts_with = "dry_run")]
+	pub(crate) allow_mainnet: bool,
+
+	/// Record migration publication receipts even for local targets.
+	/// Useful for exercising the full publication lifecycle against a
+	/// local network such as Surfpool.
+	#[arg(long)]
+	pub(crate) record_publication: bool,
+
+	/// Run this command instead of `solana program deploy`. The deployment
+	/// facts are exported as `PINA_DEPLOY_RPC_URL`, `PINA_DEPLOY_PROGRAM`,
+	/// `PINA_DEPLOY_PROGRAM_ID`, `PINA_DEPLOY_PROGRAM_KEYPAIR` (absent with
+	/// --upgrade-only), `PINA_DEPLOY_UPGRADE_AUTHORITY`, `PINA_DEPLOY_PAYER`,
+	/// and `PINA_DEPLOY_CLUSTER` environment variables.
+	#[arg(long, value_name = "COMMAND")]
+	pub(crate) remote_command: Option<String>,
+
+	/// Rehearse the upgrade against the target cluster's recent traffic first.
+	///
+	/// Runs before the approval prompt on the exact artifact this plan pins,
+	/// with `pina rehearse`'s classification. Requires Surfpool 1.6 or newer.
+	#[arg(long)]
+	pub(crate) rehearse: bool,
+
+	/// Recent transactions the rehearsal replays, from 1 to 1000 [default: 25].
+	#[arg(
+		long,
+		requires = "rehearse",
+		value_parser = clap::value_parser!(u16).range(1..=1000),
+		value_name = "N"
+	)]
+	pub(crate) rehearse_limit: Option<u16>,
+
+	/// Deploy even though the rehearsal found behaviour changes you have reviewed.
+	///
+	/// It never accepts a rehearsal that compared nothing.
+	#[arg(long, requires = "rehearse")]
+	pub(crate) allow_rehearsal_changes: bool,
 }
 
 /// Profile report workflows.
@@ -1368,6 +1404,7 @@ pub(crate) struct IdlGenerateArgs {
 	#[arg(
 		short,
 		long,
+		alias = "project",
 		default_value = ".",
 		hide_default_value = true,
 		value_name = "DIR"
@@ -1441,25 +1478,28 @@ pub(crate) enum IdlCommands {
 	/// Fetch a direct zlib/UTF-8 canonical on-chain IDL for a deployed program.
 	#[command(
 		after_help = "Examples:\n  pina idl fetch --cluster devnet --program-id <ADDRESS>\n  pina \
-		              idl fetch --cluster mainnet-beta --program-id <ADDRESS> --output \
-		              ./idl.json\n\nRequirements:\n  Uses the pinned official \
-		              @solana-program/program-metadata package through npx. The canonical \
-		              metadata seed is always 'idl'. URL, external-account, and other encoding \
-		              formats fail closed in this initial workflow."
+		              idl fetch --env mainnet --output ./idl.json\n\nRequirements:\n  Reads the \
+		              Program Metadata Program account natively over JSON-RPC under the canonical \
+		              'idl' seed with zero Node.js or npx dependency."
 	)]
 	Fetch {
-		/// Solana cluster moniker or HTTP(S) RPC URL. This is always explicit.
-		#[arg(long, value_name = "CLUSTER")]
-		cluster: String,
+		/// Solana cluster moniker or HTTP(S) RPC URL. Explicit unless `--env` is passed.
+		#[arg(long, required_unless_present = "env", value_name = "CLUSTER")]
+		cluster: Option<String>,
 
-		/// Deployed program address. Inferred from the local IDL when omitted.
+		/// Named environment from `[environments.<name>]` in `pina.toml`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
+		/// Deployed program address. Inferred from `--env` or the local IDL when omitted.
 		#[arg(long, value_name = "ADDRESS")]
 		program_id: Option<String>,
 
-		/// Directory inside the local project used for program ID inference.
+		/// Directory inside the local project used for program ID and environment discovery.
 		#[arg(
 			short,
 			long,
+			alias = "path",
 			default_value = ".",
 			hide_default_value = true,
 			value_name = "DIR"
@@ -1473,31 +1513,25 @@ pub(crate) enum IdlCommands {
 		/// Emit a machine-readable result envelope.
 		#[arg(long, conflicts_with = "output")]
 		json: bool,
-
-		/// npx-compatible runner for the pinned official package. May download version 0.9.0.
-		#[arg(
-			long,
-			default_value = "npx",
-			hide_default_value = true,
-			value_name = "COMMAND"
-		)]
-		npx: String,
 	},
 
 	/// Compare a local IDL with canonical on-chain metadata.
 	#[command(
 		after_help = "Examples:\n  pina idl diff --cluster devnet --program-id <ADDRESS>\n  pina \
-		              idl diff --cluster mainnet-beta --file ./target/idl/program.json \
-		              --program-id <ADDRESS> --json\n\nComparison:\n  JSON object key order and \
-		              whitespace are ignored. A difference exits with status 2, making the \
-		              command useful in CI."
+		              idl diff --env mainnet --file ./target/idl/program.json --json\n\nComparison:\n  \
+		              JSON object key order and whitespace are ignored. A difference exits with \
+		              status 2, making the command useful in CI."
 	)]
 	Diff {
-		/// Solana cluster moniker or HTTP(S) RPC URL. This is always explicit.
-		#[arg(long, value_name = "CLUSTER")]
-		cluster: String,
+		/// Solana cluster moniker or HTTP(S) RPC URL. Explicit unless `--env` is passed.
+		#[arg(long, required_unless_present = "env", value_name = "CLUSTER")]
+		cluster: Option<String>,
 
-		/// Deployed program address. Inferred from the local IDL when omitted.
+		/// Named environment from `[environments.<name>]` in `pina.toml`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
+		/// Deployed program address. Inferred from `--env` or the local IDL when omitted.
 		#[arg(long, value_name = "ADDRESS")]
 		program_id: Option<String>,
 
@@ -1505,6 +1539,7 @@ pub(crate) enum IdlCommands {
 		#[arg(
 			short,
 			long,
+			alias = "path",
 			default_value = ".",
 			hide_default_value = true,
 			value_name = "DIR"
@@ -1518,35 +1553,29 @@ pub(crate) enum IdlCommands {
 		/// Emit a machine-readable comparison result.
 		#[arg(long)]
 		json: bool,
-
-		/// npx-compatible runner for the pinned official package. May download version 0.9.0.
-		#[arg(
-			long,
-			default_value = "npx",
-			hide_default_value = true,
-			value_name = "COMMAND"
-		)]
-		npx: String,
 	},
 
 	/// Create or update the canonical on-chain IDL metadata account.
 	#[command(
 		after_help = "Examples:\n  pina idl publish --cluster devnet --authority \
-		              ~/.config/solana/id.json --yes\n  pina idl publish --cluster mainnet-beta \
-		              --program-id <ADDRESS> --file ./idl.json --authority \
-		              ./upgrade-authority.json --export --output ./idl-plan.txt\n  pina idl \
-		              publish --cluster mainnet-beta --program-id <ADDRESS> --file ./idl.json \
-		              --export <MULTISIG> --output ./idl-update.txt\n\nSafety:\n  Publication is \
-		              canonical, uses compressed inline JSON under the fixed 'idl' seed, and \
-		              requires explicit confirmation. --export plans every required transaction \
-		              without submitting any. An optional --export authority supports multisigs."
+		              ~/.config/solana/id.json --yes\n  pina idl publish --env mainnet \
+		              --export <MULTISIG> --output ./idl-update.txt\n  pina idl publish \
+		              --cluster mainnet --authority ./upgrade-authority.json --allow-mainnet \
+		              --yes\n\nSafety:\n  Publication runs natively in Rust over JSON-RPC under \
+		              the fixed 'idl' seed, automatically chunking large IDLs through a PDA \
+		              staging buffer. Direct mainnet publication requires `--allow-mainnet`. \
+		              `--export` plans every required unsigned transaction without submitting."
 	)]
 	Publish {
-		/// Solana cluster moniker or HTTP(S) RPC URL. This is always explicit.
-		#[arg(long, value_name = "CLUSTER")]
-		cluster: String,
+		/// Solana cluster moniker or HTTP(S) RPC URL. Explicit unless `--env` is passed.
+		#[arg(long, required_unless_present = "env", value_name = "CLUSTER")]
+		cluster: Option<String>,
 
-		/// Deployed program address. Inferred from the local IDL when omitted.
+		/// Named environment from `[environments.<name>]` in `pina.toml`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
+		/// Deployed program address. Inferred from `--env` or the local IDL when omitted.
 		#[arg(long, value_name = "ADDRESS")]
 		program_id: Option<String>,
 
@@ -1554,6 +1583,7 @@ pub(crate) enum IdlCommands {
 		#[arg(
 			short,
 			long,
+			alias = "path",
 			default_value = ".",
 			hide_default_value = true,
 			value_name = "DIR"
@@ -1593,6 +1623,10 @@ pub(crate) enum IdlCommands {
 		#[arg(long, conflicts_with = "export")]
 		yes: bool,
 
+		/// Acknowledge publishing canonical IDL metadata on mainnet or a custom remote RPC.
+		#[arg(long, alias = "acknowledge-mainnet")]
+		allow_mainnet: bool,
+
 		/// Emit a machine-readable result envelope.
 		#[arg(long, conflicts_with = "export")]
 		json: bool,
@@ -1600,15 +1634,6 @@ pub(crate) enum IdlCommands {
 		/// Priority fee in micro-lamports per compute unit.
 		#[arg(long, default_value_t = 100_000, value_name = "MICROLAMPORTS")]
 		priority_fee: u64,
-
-		/// npx-compatible runner for the pinned official package. May download version 0.9.0.
-		#[arg(
-			long,
-			default_value = "npx",
-			hide_default_value = true,
-			value_name = "COMMAND"
-		)]
-		npx: String,
 	},
 }
 
@@ -1883,7 +1908,7 @@ Output and status:
 		#[arg(
 			long,
 			value_name = "ADDRESS",
-			required_unless_present = "buffer",
+			required_unless_present_any = ["buffer", "env"],
 			conflicts_with = "buffer"
 		)]
 		program_id: Option<String>,
@@ -1892,23 +1917,28 @@ Output and status:
 		#[arg(
 			long,
 			value_name = "ADDRESS",
-			required_unless_present = "program_id",
+			required_unless_present_any = ["program_id", "env"],
 			conflicts_with = "program_id"
 		)]
 		buffer: Option<String>,
 
-		/// Solana cluster alias or HTTP(S) RPC URL. Always explicit.
-		#[arg(long, value_name = "CLUSTER")]
-		cluster: String,
+		/// Solana cluster alias or HTTP(S) RPC URL. Explicit unless `--env` is passed.
+		#[arg(long, required_unless_present = "env", value_name = "CLUSTER")]
+		cluster: Option<String>,
 
-		/// Local SBF executable. Conflicts with --project discovery.
-		#[arg(long, value_name = "PROGRAM.SO", conflicts_with = "project")]
+		/// Named environment from `[environments.<name>]` in `pina.toml`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
+		/// Local SBF executable. Overrides `--project` artifact discovery.
+		#[arg(long, value_name = "PROGRAM.SO")]
 		program: Option<PathBuf>,
 
-		/// Directory used to discover the executable. Defaults to the current directory.
+		/// Directory used to discover the executable and environments. Defaults to the current directory.
 		#[arg(
 			short,
 			long,
+			alias = "path",
 			default_value = ".",
 			hide_default_value = true,
 			value_name = "DIR"
@@ -1935,10 +1965,9 @@ Output and status:
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./upgrade-authority.json --yes
 
-  pina verify record --program-id <ADDRESS> --cluster mainnet \
+  pina verify record --env mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
-    --authority ./upgrade-authority.json --payer ./fee-payer.json \
-    --priority-fee 10000 --yes --acknowledge-mainnet
+    --priority-fee 10000 --yes --allow-mainnet
 
   pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
@@ -1953,23 +1982,44 @@ Safety:
   The build record binds the validated artifact hash to its public repository,
   full revision, toolchain pins, and Cargo inputs. Interactive recording
   requires typing `record`; automation requires --yes. Submissions to mainnet and
-  unknown remote RPC origins additionally require --acknowledge-mainnet. Export
-  never submits a transaction and does not require that acknowledgement."#)]
+  unknown remote RPC origins additionally require --allow-mainnet (or its alias
+  --acknowledge-mainnet). Export never submits a transaction and does not require
+  that acknowledgement."#)]
 	Record {
-		/// Deployed program address.
-		#[arg(long, value_name = "ADDRESS")]
-		program_id: String,
+		/// Directory used for `pina.toml` environment discovery when `--env` is set.
+		#[arg(
+			short,
+			long,
+			alias = "path",
+			default_value = ".",
+			hide_default_value = true,
+			value_name = "DIR"
+		)]
+		project: PathBuf,
 
-		/// Solana cluster alias or HTTP(S) RPC URL. Always explicit.
-		#[arg(long, value_name = "CLUSTER")]
-		cluster: String,
+		/// Named environment from `[environments.<name>]` in `pina.toml`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
+		/// Deployed program address. Explicit unless `--env` supplies `program_id`.
+		#[arg(long, required_unless_present = "env", value_name = "ADDRESS")]
+		program_id: Option<String>,
+
+		/// Solana cluster alias or HTTP(S) RPC URL. Explicit unless `--env` is passed.
+		#[arg(long, required_unless_present = "env", value_name = "CLUSTER")]
+		cluster: Option<String>,
 
 		/// Content-addressed record produced by `pina build --verify`.
 		#[arg(long, value_name = "FILE")]
 		build_record: PathBuf,
 
 		/// Authority keypair (upgrade authority for canonical records, or auditor key for --non-canonical).
-		#[arg(long, value_name = "KEYPAIR", required_unless_present = "export")]
+		#[arg(
+			long,
+			alias = "upgrade-authority",
+			value_name = "KEYPAIR",
+			required_unless_present_any = ["export", "env"]
+		)]
 		authority: Option<PathBuf>,
 
 		/// Optional separate fee-payer keypair (native PMP mode only; defaults to --authority).
@@ -2017,8 +2067,8 @@ Safety:
 		yes: bool,
 
 		/// Acknowledge submission to mainnet or an unknown remote endpoint.
-		#[arg(long)]
-		acknowledge_mainnet: bool,
+		#[arg(long, alias = "acknowledge-mainnet")]
+		allow_mainnet: bool,
 
 		/// Emit the anchoring outcome as structured JSON (native mode only).
 		#[arg(long)]
@@ -2036,21 +2086,36 @@ Safety:
 	/// the legacy CLI.
 	#[command(after_help = r#"Examples:
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
-  pina verify submit --program-id <ADDRESS> --uploader <ADDRESS> --cluster devnet --json
+  pina verify submit --env mainnet --uploader <ADDRESS> --json
 
 UPLOADER is the public address that created the on-chain verification record; it is not a keypair."#)]
 	Submit {
+		/// Directory used for `pina.toml` environment discovery when `--env` is set.
+		#[arg(
+			short,
+			long,
+			alias = "path",
+			default_value = ".",
+			hide_default_value = true,
+			value_name = "DIR"
+		)]
+		project: PathBuf,
+
+		/// Named environment from `[environments.<name>]` in `pina.toml`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
 		/// Program address whose recorded build should be verified.
-		#[arg(long, value_name = "ADDRESS")]
-		program_id: String,
+		#[arg(long, required_unless_present = "env", value_name = "ADDRESS")]
+		program_id: Option<String>,
 
 		/// Public address that uploaded the verification record.
 		#[arg(long, value_name = "ADDRESS")]
 		uploader: String,
 
-		/// Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`.
-		#[arg(long, default_value = "mainnet", value_name = "CLUSTER")]
-		cluster: String,
+		/// Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet` (or `--env`).
+		#[arg(long, value_name = "CLUSTER")]
+		cluster: Option<String>,
 
 		/// Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL.
 		#[arg(long, value_name = "URL")]
@@ -2068,17 +2133,32 @@ UPLOADER is the public address that created the on-chain verification record; it
 	/// Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
 	#[command(after_help = r#"Examples:
   pina verify status --program-id <ADDRESS>
-  pina verify status --program-id <ADDRESS> --cluster devnet --json
+  pina verify status --env devnet --json
 
 This command is read-only."#)]
 	Status {
-		/// Program address to inspect.
-		#[arg(long, value_name = "ADDRESS")]
-		program_id: String,
+		/// Directory used for `pina.toml` environment discovery when `--env` is set.
+		#[arg(
+			short,
+			long,
+			alias = "path",
+			default_value = ".",
+			hide_default_value = true,
+			value_name = "DIR"
+		)]
+		project: PathBuf,
 
-		/// Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`.
-		#[arg(long, default_value = "mainnet", value_name = "CLUSTER")]
-		cluster: String,
+		/// Named environment from `[environments.<name>]` in `pina.toml`.
+		#[arg(long, value_name = "NAME")]
+		env: Option<String>,
+
+		/// Program address to inspect.
+		#[arg(long, required_unless_present = "env", value_name = "ADDRESS")]
+		program_id: Option<String>,
+
+		/// Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet` (or `--env`).
+		#[arg(long, value_name = "CLUSTER")]
+		cluster: Option<String>,
 
 		/// Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL.
 		#[arg(long, value_name = "URL")]

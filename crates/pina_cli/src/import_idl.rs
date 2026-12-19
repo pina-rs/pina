@@ -162,7 +162,7 @@ pub struct ImportOutcome {
 pub fn import_idl(options: &ImportOptions) -> Result<ImportOutcome, ImportError> {
 	validate_name(&options.name)?;
 	let program_id = validate_program_id(&options.program_id)?;
-	let idl_bytes = fetch_idl(&options.source, &options.npx)?;
+	let idl_bytes = fetch_idl(&options.source)?;
 	let digest = sha256_hex(&idl_bytes);
 
 	let crate_dir = options.output.join(&options.name);
@@ -274,14 +274,14 @@ fn validate_program_id(program_id: &str) -> Result<String, ImportError> {
 }
 
 /// Reads the IDL bytes from whichever source the caller selected.
-fn fetch_idl(source: &ImportSource, npx: &str) -> Result<Vec<u8>, ImportError> {
+fn fetch_idl(source: &ImportSource) -> Result<Vec<u8>, ImportError> {
 	match source {
 		ImportSource::File(path) => read_bounded(path),
 		ImportSource::Url(url) => fetch_url(url),
 		ImportSource::Cluster {
 			cluster,
 			program_id,
-		} => fetch_cluster(cluster, program_id, npx),
+		} => fetch_cluster(cluster, program_id),
 	}
 }
 
@@ -419,11 +419,9 @@ fn resolve_idl_redirect(current: &url::Url, location: &str) -> Result<url::Url, 
 	Ok(next)
 }
 
-fn fetch_cluster(cluster: &str, program_id: &str, npx: &str) -> Result<Vec<u8>, ImportError> {
+fn fetch_cluster(cluster: &str, program_id: &str) -> Result<Vec<u8>, ImportError> {
 	let client = crate::idl_metadata::ClientOptions {
-		npx: npx.to_string(),
 		cluster: cluster.to_string(),
-		resolver_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
 	};
 	let value = crate::idl_metadata::fetch_idl(&client, program_id).map_err(|error| {
 		ImportError::Fetch {
@@ -869,12 +867,8 @@ mod coverage {
 
 	#[test]
 	fn rejects_clusters_that_are_not_rpc_targets() {
-		let error = fetch_cluster(
-			"not-an-rpc",
-			"GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
-			"must-not-run",
-		)
-		.expect_err("invalid clusters must be rejected");
+		let error = fetch_cluster("not-an-rpc", "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS")
+			.expect_err("invalid clusters must be rejected");
 		assert!(error.to_string().contains("could not fetch") || error.to_string().contains("RPC"));
 	}
 
@@ -897,21 +891,15 @@ mod coverage {
 
 	#[test]
 	fn routes_fetching_through_the_selected_source() {
-		let error = fetch_idl(
-			&ImportSource::Url("http://127.0.0.1:1/x.json".to_string()),
-			"must-not-run",
-		)
-		.expect_err("closed ports must fail");
+		let error = fetch_idl(&ImportSource::Url("http://127.0.0.1:1/x.json".to_string()))
+			.expect_err("closed ports must fail");
 		assert!(error.to_string().contains("could not fetch"));
 
-		let error = fetch_idl(
-			&ImportSource::Cluster {
-				cluster: "localnet".to_string(),
-				program_id: "not-a-key".to_string(),
-			},
-			"must-not-run",
-		)
-		.expect_err("unusable program ids must fail before any subprocess runs");
+		let error = fetch_idl(&ImportSource::Cluster {
+			cluster: "localnet".to_string(),
+			program_id: "not-a-key".to_string(),
+		})
+		.expect_err("unusable program ids must fail before any RPC runs");
 		assert!(error.to_string().contains("could not fetch"));
 	}
 
@@ -1278,33 +1266,76 @@ mod coverage {
 		assert!(error.to_string().contains("Failed to run"));
 	}
 
-	#[cfg(unix)]
 	#[test]
-	fn fetches_cluster_idls_through_the_official_client() {
+	fn fetches_cluster_idls_natively_over_json_rpc() {
+		use std::io::BufRead as _;
+		use std::io::BufReader;
 		use std::io::Write as _;
+		use std::net::TcpListener;
+		use std::str::FromStr as _;
 
-		use flate2::Compression;
-		use flate2::write::ZlibEncoder;
+		use base64::Engine as _;
 
+		let program_id = "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS";
+		let prog_addr = solana_address::Address::from_str(program_id).expect("address");
 		let root = codama_root_json();
-		let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-		encoder.write_all(root.as_bytes()).expect("compress");
-		let compressed = encoder.finish().expect("compress");
-		let hex: String = compressed
-			.iter()
-			.map(|byte| format!("{byte:02x}"))
-			.collect();
+		let compressed = crate::verify_anchor::compress_zlib(root.as_bytes());
+		let mut acc = vec![0u8; crate::verify_anchor::PMP_HEADER_BYTES + compressed.len()];
+		acc[0] = 2;
+		acc[1..33].copy_from_slice(prog_addr.as_ref());
+		acc[65] = 1;
+		acc[66] = 1;
+		acc[67..83].copy_from_slice(&crate::verify_anchor::PMP_IDL_SEED);
+		acc[83] = 1;
+		acc[84] = 2;
+		acc[85] = 1;
+		acc[86] = 0;
+		acc[87..91].copy_from_slice(&(compressed.len() as u32).to_le_bytes());
+		acc[crate::verify_anchor::PMP_HEADER_BYTES..].copy_from_slice(&compressed);
 
-		let temp = tempfile::TempDir::new().expect("temp");
-		let npx = fake_executable(temp.path(), "fake-npx", &hex);
+		let body = serde_json::json!({
+			"jsonrpc": "2.0",
+			"id": 1,
+			"result": {
+				"context": { "slot": 1 },
+				"value": {
+					"lamports": 1_000_000,
+					"owner": crate::verify_anchor::PMP_PROGRAM_ID,
+					"executable": false,
+					"data": [base64::engine::general_purpose::STANDARD.encode(&acc), "base64"]
+				}
+			}
+		})
+		.to_string();
 
-		let bytes = fetch_cluster(
-			"localnet",
-			"GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS",
-			&npx.to_string_lossy(),
-		)
-		.expect("the fake client serves a compressed IDL");
+		let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+		let url = format!("http://{}", listener.local_addr().expect("addr"));
+		let server = std::thread::spawn(move || {
+			let (mut stream, _) = listener.accept().expect("accept");
+			let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+			let mut line = String::new();
+			loop {
+				line.clear();
+				let _ = reader.read_line(&mut line);
+				if line.trim().is_empty() {
+					break;
+				}
+			}
+			let reply = format!(
+				"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+				 {}\r\nConnection: close\r\n\r\n{body}",
+				body.len()
+			);
+			stream.write_all(reply.as_bytes()).expect("write");
+		});
+
+		let bytes = fetch_idl(&ImportSource::Cluster {
+			cluster: url,
+			program_id: program_id.to_owned(),
+		})
+		.expect("native PMP RPC fetch succeeds");
 		let value = serde_json::from_slice::<Value>(&bytes).expect("json");
 		assert_eq!(value.get("kind").and_then(Value::as_str), Some("rootNode"));
+		server.join().expect("join server");
 	}
 }

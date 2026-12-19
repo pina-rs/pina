@@ -14,14 +14,20 @@ Anchor a verified build record on-chain (or export an unsigned transaction).
 
 By default, Pina verifies that the build record's executable hash matches the deployed program over JSON-RPC and writes a compact, zlib-compressed `pina-verify` witness to Solana's Program Metadata Program without requiring `solana-verify` or Node.js. Supports separate `--payer`, `--priority-fee`, third-party `--non-canonical` witnesses, legacy `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass `--solana-verify` on `pina verify` to use the legacy `solana-verify 0.5.2` repository-rebuild flow instead.
 
-Usage: pina verify record [OPTIONS] --program-id <ADDRESS> --cluster <CLUSTER> --build-record <FILE>
+Usage: pina verify record [OPTIONS] --build-record <FILE>
 
 Options:
+  -p, --project <DIR>
+          Directory used for `pina.toml` environment discovery when `--env` is set
+
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`
+
       --program-id <ADDRESS>
-          Deployed program address
+          Deployed program address. Explicit unless `--env` supplies `program_id`
 
       --cluster <CLUSTER>
-          Solana cluster alias or HTTP(S) RPC URL. Always explicit
+          Solana cluster alias or HTTP(S) RPC URL. Explicit unless `--env` is passed
 
       --build-record <FILE>
           Content-addressed record produced by `pina build --verify`
@@ -55,7 +61,7 @@ Options:
       --yes
           Confirm recording without an interactive prompt. Has no effect on export
 
-      --acknowledge-mainnet
+      --allow-mainnet
           Acknowledge submission to mainnet or an unknown remote endpoint
 
       --json
@@ -69,10 +75,9 @@ Examples:
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./upgrade-authority.json --yes
 
-  pina verify record --program-id <ADDRESS> --cluster mainnet \
+  pina verify record --env mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
-    --authority ./upgrade-authority.json --payer ./fee-payer.json \
-    --priority-fee 10000 --yes --acknowledge-mainnet
+    --priority-fee 10000 --yes --allow-mainnet
 
   pina verify record --program-id <ADDRESS> --cluster mainnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
@@ -87,7 +92,8 @@ Safety:
   The build record binds the validated artifact hash to its public repository,
   full revision, toolchain pins, and Cargo inputs. Interactive recording
   requires typing `record`; automation requires --yes. Submissions to mainnet and
-  unknown remote RPC origins additionally require --acknowledge-mainnet. Export
-  never submits a transaction and does not require that acknowledgement.
+  unknown remote RPC origins additionally require --allow-mainnet (or its alias
+  --acknowledge-mainnet). Export never submits a transaction and does not require
+  that acknowledgement.
 
 ----- stderr -----

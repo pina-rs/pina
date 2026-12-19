@@ -2033,10 +2033,25 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Solana cluster moniker or HTTP(S) RPC URL. This is always explicit",
+							"summary": "Solana cluster moniker or HTTP(S) RPC URL. Explicit unless `--env` is passed",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+							"value": {
+								"kind": "string",
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -2048,7 +2063,7 @@
 							"canonical_name": "--program-id",
 							"hidden": false,
 							"global": false,
-							"summary": "Deployed program address. Inferred from the local IDL when omitted",
+							"summary": "Deployed program address. Inferred from `--env` or the local IDL when omitted",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -2064,7 +2079,7 @@
 							"canonical_name": "--project",
 							"hidden": false,
 							"global": false,
-							"summary": "Directory inside the local project used for program ID inference",
+							"summary": "Directory inside the local project used for program ID and environment discovery",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -2107,22 +2122,6 @@
 									"false"
 								]
 							}
-						},
-						{
-							"names": [
-								"--npx"
-							],
-							"canonical_name": "--npx",
-							"hidden": false,
-							"global": false,
-							"summary": "npx-compatible runner for the pinned official package. May download version 0.9.0",
-							"value": {
-								"kind": "string",
-								"required": false,
-								"repeatable": true,
-								"variadic": false,
-								"default": "npx"
-							}
 						}
 					]
 				},
@@ -2150,10 +2149,25 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Solana cluster moniker or HTTP(S) RPC URL. This is always explicit",
+							"summary": "Solana cluster moniker or HTTP(S) RPC URL. Explicit unless `--env` is passed",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+							"value": {
+								"kind": "string",
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -2165,7 +2179,7 @@
 							"canonical_name": "--program-id",
 							"hidden": false,
 							"global": false,
-							"summary": "Deployed program address. Inferred from the local IDL when omitted",
+							"summary": "Deployed program address. Inferred from `--env` or the local IDL when omitted",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -2223,22 +2237,6 @@
 									"false"
 								]
 							}
-						},
-						{
-							"names": [
-								"--npx"
-							],
-							"canonical_name": "--npx",
-							"hidden": false,
-							"global": false,
-							"summary": "npx-compatible runner for the pinned official package. May download version 0.9.0",
-							"value": {
-								"kind": "string",
-								"required": false,
-								"repeatable": true,
-								"variadic": false,
-								"default": "npx"
-							}
 						}
 					]
 				},
@@ -2266,10 +2264,25 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Solana cluster moniker or HTTP(S) RPC URL. This is always explicit",
+							"summary": "Solana cluster moniker or HTTP(S) RPC URL. Explicit unless `--env` is passed",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+							"value": {
+								"kind": "string",
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -2281,7 +2294,7 @@
 							"canonical_name": "--program-id",
 							"hidden": false,
 							"global": false,
-							"summary": "Deployed program address. Inferred from the local IDL when omitted",
+							"summary": "Deployed program address. Inferred from `--env` or the local IDL when omitted",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -2423,6 +2436,25 @@
 						},
 						{
 							"names": [
+								"--allow-mainnet"
+							],
+							"canonical_name": "--allow-mainnet",
+							"hidden": false,
+							"global": false,
+							"summary": "Acknowledge publishing canonical IDL metadata on mainnet or a custom remote RPC",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
 								"--json"
 							],
 							"canonical_name": "--json",
@@ -2454,22 +2486,6 @@
 								"repeatable": true,
 								"variadic": false,
 								"default": "100000"
-							}
-						},
-						{
-							"names": [
-								"--npx"
-							],
-							"canonical_name": "--npx",
-							"hidden": false,
-							"global": false,
-							"summary": "npx-compatible runner for the pinned official package. May download version 0.9.0",
-							"value": {
-								"kind": "string",
-								"required": false,
-								"repeatable": true,
-								"variadic": false,
-								"default": "npx"
 							}
 						}
 					]
@@ -3804,6 +3820,21 @@
 				},
 				{
 					"names": [
+						"--env"
+					],
+					"canonical_name": "--env",
+					"hidden": false,
+					"global": false,
+					"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
 						"--network"
 					],
 					"canonical_name": "--network",
@@ -4032,10 +4063,25 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Solana cluster alias or HTTP(S) RPC URL. Always explicit",
+							"summary": "Solana cluster alias or HTTP(S) RPC URL. Explicit unless `--env` is passed",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+							"value": {
+								"kind": "string",
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -4047,7 +4093,7 @@
 							"canonical_name": "--program",
 							"hidden": false,
 							"global": false,
-							"summary": "Local SBF executable. Conflicts with --project discovery",
+							"summary": "Local SBF executable. Overrides `--project` artifact discovery",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -4063,7 +4109,7 @@
 							"canonical_name": "--project",
 							"hidden": false,
 							"global": false,
-							"summary": "Directory used to discover the executable. Defaults to the current directory",
+							"summary": "Directory used to discover the executable and environments. Defaults to the current directory",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -4113,15 +4159,47 @@
 					"options": [
 						{
 							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory used for `pina.toml` environment discovery when `--env` is set",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
 								"--program-id"
 							],
 							"canonical_name": "--program-id",
 							"hidden": false,
 							"global": false,
-							"summary": "Deployed program address",
+							"summary": "Deployed program address. Explicit unless `--env` supplies `program_id`",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -4133,10 +4211,10 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Solana cluster alias or HTTP(S) RPC URL. Always explicit",
+							"summary": "Solana cluster alias or HTTP(S) RPC URL. Explicit unless `--env` is passed",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -4306,9 +4384,9 @@
 						},
 						{
 							"names": [
-								"--acknowledge-mainnet"
+								"--allow-mainnet"
 							],
-							"canonical_name": "--acknowledge-mainnet",
+							"canonical_name": "--allow-mainnet",
 							"hidden": false,
 							"global": false,
 							"summary": "Acknowledge submission to mainnet or an unknown remote endpoint",
@@ -4364,6 +4442,38 @@
 					"options": [
 						{
 							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory used for `pina.toml` environment discovery when `--env` is set",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
 								"--program-id"
 							],
 							"canonical_name": "--program-id",
@@ -4372,7 +4482,7 @@
 							"summary": "Program address whose recorded build should be verified",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -4399,13 +4509,12 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`",
+							"summary": "Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet` (or `--env`)",
 							"value": {
 								"kind": "string",
 								"required": false,
 								"repeatable": true,
-								"variadic": false,
-								"default": "mainnet"
+								"variadic": false
 							}
 						},
 						{
@@ -4464,6 +4573,38 @@
 					"options": [
 						{
 							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory used for `pina.toml` environment discovery when `--env` is set",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
 								"--program-id"
 							],
 							"canonical_name": "--program-id",
@@ -4472,7 +4613,7 @@
 							"summary": "Program address to inspect",
 							"value": {
 								"kind": "string",
-								"required": true,
+								"required": false,
 								"repeatable": true,
 								"variadic": false
 							}
@@ -4484,13 +4625,12 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`",
+							"summary": "Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet` (or `--env`)",
 							"value": {
 								"kind": "string",
 								"required": false,
 								"repeatable": true,
-								"variadic": false,
-								"default": "mainnet"
+								"variadic": false
 							}
 						},
 						{
@@ -4923,7 +5063,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Deploy a compiled Pina program through the Solana CLI",
-			"description": "Deploy a compiled Pina program through the Solana CLI.\n\nResolves the program artifact from a Cargo program crate or an explicit --program path, validates every keypair, prints the complete plan, and invokes `solana program deploy`. A cluster or RPC URL is always required. Remote writes require confirmation or --yes; mainnet also requires --allow-mainnet. Custom remote URLs require the same acknowledgement because their cluster identity cannot be proven. A loopback endpoint, localnet included, is asked for its genesis hash and is local only when it identifies as a local validator or Surfpool.",
+			"description": "Deploy a compiled Pina program through the Solana CLI.\n\nResolves the program artifact from a Cargo program crate or an explicit --program path, validates every keypair, prints the complete plan, and invokes `solana program deploy`. A cluster or RPC URL is always required (explicitly or via `--env`). Remote writes require confirmation or --yes; mainnet also requires --allow-mainnet. Custom remote URLs require the same acknowledgement because their cluster identity cannot be proven. A loopback endpoint, localnet included, is asked for its genesis hash and is local only when it identifies as a local validator or Surfpool.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -4952,6 +5092,21 @@
 				},
 				{
 					"names": [
+						"--env"
+					],
+					"canonical_name": "--env",
+					"hidden": false,
+					"global": false,
+					"summary": "Named environment from `[environments.<name>]` in `pina.toml`",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
 						"--program"
 					],
 					"canonical_name": "--program",
@@ -4973,6 +5128,25 @@
 					"hidden": false,
 					"global": false,
 					"summary": "Run Pina's project-aware SBF build before final deployment planning",
+					"value": {
+						"kind": "flag",
+						"required": false,
+						"repeatable": false,
+						"variadic": false,
+						"enum_values": [
+							"true",
+							"false"
+						]
+					}
+				},
+				{
+					"names": [
+						"--verify"
+					],
+					"canonical_name": "--verify",
+					"hidden": false,
+					"global": false,
+					"summary": "Build hermetically via `pina build --verify` when `--build` is set",
 					"value": {
 						"kind": "flag",
 						"required": false,
@@ -5028,7 +5202,7 @@
 					"summary": "Keypair file or base58 public key (such as an off-curve PDA multisig or governance authority) authorized to upgrade the deployed program",
 					"value": {
 						"kind": "string",
-						"required": true,
+						"required": false,
 						"repeatable": true,
 						"variadic": false
 					}
@@ -5081,7 +5255,7 @@
 					"summary": "Keypair that pays the deployment transaction fees",
 					"value": {
 						"kind": "string",
-						"required": true,
+						"required": false,
 						"repeatable": true,
 						"variadic": false
 					}
@@ -5096,7 +5270,7 @@
 					"summary": "Named cluster or explicit HTTP(S) RPC URL. No target is selected by default",
 					"value": {
 						"kind": "string",
-						"required": true,
+						"required": false,
 						"repeatable": true,
 						"variadic": false
 					}

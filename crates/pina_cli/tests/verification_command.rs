@@ -1671,3 +1671,223 @@ fn verify_program_cli_emits_verdict_vsa_and_documented_exit_codes() {
 
 	handle.join().unwrap();
 }
+
+#[test]
+fn verify_subcommands_resolve_project_environments() {
+	let temp = TempDir::new().unwrap();
+	let project = temp.path().join("env_verify");
+	fs::create_dir_all(project.join("src")).unwrap();
+	fs::write(
+		project.join("Cargo.toml"),
+		"[package]\nname = \"env_verify\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+	)
+	.unwrap();
+	fs::write(project.join("src/lib.rs"), "").unwrap();
+
+	let auth_kp = temp.path().join("auth.json");
+	let auth_key = SigningKey::from_bytes(&[61; 32]);
+	let auth_pubkey =
+		solana_address::Address::from(auth_key.verifying_key().to_bytes()).to_string();
+	fs::write(
+		&auth_kp,
+		serde_json::to_vec(auth_key.to_keypair_bytes().as_slice()).unwrap(),
+	)
+	.unwrap();
+	let mut perms = fs::metadata(&auth_kp).unwrap().permissions();
+	perms.set_mode(0o600);
+	fs::set_permissions(&auth_kp, perms).unwrap();
+
+	let payer_kp = temp.path().join("payer.json");
+	let payer_key = SigningKey::from_bytes(&[62; 32]);
+	fs::write(
+		&payer_kp,
+		serde_json::to_vec(payer_key.to_keypair_bytes().as_slice()).unwrap(),
+	)
+	.unwrap();
+	let mut perms = fs::metadata(&payer_kp).unwrap().permissions();
+	perms.set_mode(0o600);
+	fs::set_permissions(&payer_kp, perms).unwrap();
+
+	let prog_so = project.join("target/deploy/env_verify.so");
+	fs::create_dir_all(prog_so.parent().unwrap()).unwrap();
+	fs::write(&prog_so, b"fake-sbf").unwrap();
+
+	let (build_record, ..) = create_record_and_keypair(&temp);
+
+	let fake_ver = fake_verifier(&temp);
+
+	// 1. Environment with invalid cluster tests error propagation in both legacy and native `verify check`.
+	fs::write(
+		project.join("pina.toml"),
+		format!(
+			"[project]\nprogram = \".\"\n\n\
+			 [environments.bad]\ncluster = \"ftp://invalid\"\nprogram_id = \"{PROGRAM_ID}\"\n\n\
+			 [environments.staging]\ncluster = \"devnet\"\nprogram_id = \"{PROGRAM_ID}\"\n\
+			 upgrade_authority = \"{}\"\npayer = \"{}\"\n",
+			auth_kp.display(),
+			payer_kp.display(),
+		),
+	)
+	.unwrap();
+
+	let bad_legacy = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			fake_ver.to_str().unwrap(),
+			"check",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"bad",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(bad_legacy.status.code(), Some(1));
+
+	let bad_native = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"check",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"bad",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(bad_native.status.code(), Some(1));
+
+	// 2. `verify check --env staging` with legacy verifier resolves cluster + program_id from pina.toml.
+	let ok_check = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			fake_ver.to_str().unwrap(),
+			"check",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"staging",
+			"--program",
+			prog_so.to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(
+		ok_check.status.code(),
+		Some(0),
+		"stderr: {}",
+		String::from_utf8_lossy(&ok_check.stderr)
+	);
+
+	// 3. `verify record --env staging`:
+	//    a) explicit `--export <PUBKEY>` MUST NOT inject env authority/payer (so native record
+	//       does not reject `--authority`/`--payer` alongside explicit `--export <PUBKEY>`, and
+	//       fails at the unreachable loopback RPC rather than flag validation!).
+	let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+	let closed_url = format!("http://{}", closed.local_addr().unwrap());
+	drop(closed);
+
+	let rec_explicit = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"staging",
+			"--cluster",
+			&closed_url,
+			"--build-record",
+			build_record.to_str().unwrap(),
+			"--export",
+			&auth_pubkey,
+			"--output",
+			temp.path().join("out-explicit.tx").to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(rec_explicit.status.code(), Some(1));
+	let explicit_err = String::from_utf8_lossy(&rec_explicit.stderr);
+	assert!(
+		!explicit_err.contains("cannot be used with")
+			&& !explicit_err.contains("--authority")
+			&& !explicit_err.contains("--payer"),
+		"explicit export should not inject env authority/payer; stderr: {explicit_err}"
+	);
+
+	//    b) implicit `--export` (empty value) DOES inject env authority + payer!
+	//       With `--compat otter-verify`, separate payer != authority triggers SeparatePayerUnsupported
+	//       ONLY when BOTH env authority and env payer were injected!
+	let rec_implicit = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"staging",
+			"--cluster",
+			&closed_url,
+			"--build-record",
+			build_record.to_str().unwrap(),
+			"--compat",
+			"otter-verify",
+			"--export",
+			"",
+			"--output",
+			temp.path().join("out-implicit.tx").to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(rec_implicit.status.code(), Some(1));
+	let implicit_err = String::from_utf8_lossy(&rec_implicit.stderr);
+	assert!(
+		implicit_err.contains("separate") || implicit_err.contains("payer"),
+		"implicit export must inject both env authority and env payer; stderr: {implicit_err}"
+	);
+
+	// 4. `verify status --env staging` and `verify submit --env staging` resolve env program_id & cluster.
+	let st_env = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"status",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"staging",
+			"--remote-url",
+			&closed_url,
+		])
+		.output()
+		.unwrap();
+	assert_eq!(st_env.status.code(), Some(1));
+	assert!(
+		!String::from_utf8_lossy(&st_env.stderr).contains("--program-id"),
+		"stderr: {}",
+		String::from_utf8_lossy(&st_env.stderr)
+	);
+
+	let sub_env = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"submit",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"staging",
+			"--remote-url",
+			&closed_url,
+			"--uploader",
+			&auth_pubkey,
+		])
+		.output()
+		.unwrap();
+	assert_eq!(sub_env.status.code(), Some(1));
+	assert!(
+		!String::from_utf8_lossy(&sub_env.stderr).contains("--program-id"),
+		"stderr: {}",
+		String::from_utf8_lossy(&sub_env.stderr)
+	);
+}

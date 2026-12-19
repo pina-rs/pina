@@ -50,7 +50,6 @@ pub const PINA_VERIFY_SEED: [u8; 16] = *b"pina-verify\0\0\0\0\0";
 pub const PMP_IDL_SEED: [u8; 16] = *b"idl\0\0\0\0\0\0\0\0\0\0\0\0\0";
 
 /// Fixed 16-byte Program Metadata Program seed for non-canonical staging buffers.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PMP_STAGING_SEED: [u8; 16] = *b"pina-staging\0\0\0\0";
 
 /// Legacy `otter-verify` on-chain program ID (used for compatibility reading/writing).
@@ -84,25 +83,18 @@ const MAX_SOLANA_TX_BYTES: usize = 1_232;
 const MAX_REMOTE_HTTP_BYTES: u64 = 1_048_576;
 
 /// Maximum bytes a single Solana transaction may reallocate (`MAX_PERMITTED_DATA_INCREASE`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PMP_REALLOC_LIMIT: usize = 10_240;
 
 /// Payload bytes written per chunked `Write` transaction (comfortably under the 1,232-byte MTU).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PMP_WRITE_CHUNK_BYTES: usize = 800;
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PMP_ACCOUNT_DISCRIMINATOR_BUFFER: u8 = 1;
 const PMP_ACCOUNT_DISCRIMINATOR_METADATA: u8 = 2;
-#[cfg_attr(not(test), allow(dead_code))]
 const PMP_IX_WRITE: u8 = 0;
 const PMP_IX_INITIALIZE: u8 = 1;
 const PMP_IX_SET_DATA: u8 = 3;
-#[cfg_attr(not(test), allow(dead_code))]
 const PMP_IX_CLOSE: u8 = 6;
-#[cfg_attr(not(test), allow(dead_code))]
 const PMP_IX_ALLOCATE: u8 = 7;
-#[cfg_attr(not(test), allow(dead_code))]
 const PMP_IX_EXTEND: u8 = 8;
 const PMP_ENCODING_UTF8: u8 = 1;
 const PMP_COMPRESSION_NONE: u8 = 0;
@@ -1106,7 +1098,6 @@ pub(crate) fn build_pmp_write_ix_with_seed(
 }
 
 /// Build a Program Metadata Program `Allocate` (tag `7`) instruction creating a PDA buffer.
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub(crate) fn build_pmp_allocate_ix(
 	buffer: Address,
@@ -1153,7 +1144,6 @@ pub(crate) fn build_pmp_allocate_ix(
 }
 
 /// Build a Program Metadata Program `Write` (tag `0`) instruction appending a chunk at `offset`.
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub(crate) fn build_pmp_buffer_write_ix(
 	buffer: Address,
@@ -1190,7 +1180,6 @@ pub(crate) fn build_pmp_buffer_write_ix(
 }
 
 /// Build a Program Metadata Program `Extend` (tag `8`) instruction growing an account by `extra_length`.
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub(crate) fn build_pmp_extend_ix(
 	account: Address,
@@ -1232,7 +1221,6 @@ pub(crate) fn build_pmp_extend_ix(
 }
 
 /// Build a Program Metadata Program `Close` (tag `6`) instruction reclaiming rent to `destination`.
-#[cfg_attr(not(test), allow(dead_code))]
 #[must_use]
 pub(crate) fn build_pmp_close_ix(
 	account: Address,
@@ -1276,7 +1264,6 @@ pub(crate) fn build_pmp_close_ix(
 }
 
 /// Parameters for planning an inline or chunked Program Metadata Program write.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct PmpWriteRequest<'a> {
 	pub(crate) program_id: Address,
 	pub(crate) program_data: Option<Address>,
@@ -1289,9 +1276,9 @@ pub(crate) struct PmpWriteRequest<'a> {
 }
 
 /// Ordered sequence of transactions that writes a PMP metadata payload on-chain.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct PmpWritePlan {
 	pub(crate) metadata_pda: Address,
+	#[cfg_attr(not(test), allow(dead_code))]
 	pub(crate) is_update: bool,
 	pub(crate) transactions: Vec<Vec<CompiledInstruction>>,
 }
@@ -1368,7 +1355,6 @@ pub(crate) fn export_unsigned_verify_txs_for_upgrade(
 ///
 /// Uses deterministic non-canonical PDA buffers for large updates so both direct
 /// signing and unsigned Squads/multisig export require zero ephemeral keypairs.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn plan_pmp_metadata_write(
 	client: &JsonRpc,
 	req: &PmpWriteRequest<'_>,

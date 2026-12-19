@@ -7,74 +7,44 @@
 //! scaffolded client there would fail to parse. This module rewrites those
 //! manifests to name concrete requirements and to form their own workspace.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::fmt;
 use std::path::Path;
 
-use serde::Deserialize;
-use serde::Deserializer;
-use serde::de::IgnoredAny;
-use serde::de::MapAccess;
-use serde::de::Visitor;
 use toml::Table;
 use toml::Value;
 
 use crate::error::CodamaError;
 
-fn deserialize_key_set<'de, D>(deserializer: D) -> Result<BTreeSet<String>, D::Error>
-where
-	D: Deserializer<'de>,
-{
-	struct KeySetVisitor;
-
-	impl<'de> Visitor<'de> for KeySetVisitor {
-		type Value = BTreeSet<String>;
-
-		fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-			formatter.write_str("a dependency table")
-		}
-
-		fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-		where
-			A: MapAccess<'de>,
-		{
-			let mut keys = BTreeSet::new();
-			while let Some((key, _)) = map.next_entry::<String, IgnoredAny>()? {
-				keys.insert(key);
-			}
-			Ok(keys)
-		}
-	}
-
-	deserializer.deserialize_map(KeySetVisitor)
+fn parse_workspace_dependency_names(contents: &str) -> Result<Option<BTreeSet<String>>, String> {
+	let parsed = crate::parse_toml_value(contents).map_err(|err| err.to_string())?;
+	let Some(workspace) = parsed.get("workspace").and_then(Value::as_table) else {
+		return Ok(None);
+	};
+	let Some(deps_val) = workspace.get("dependencies") else {
+		return Ok(Some(BTreeSet::new()));
+	};
+	let Some(deps) = deps_val.as_table() else {
+		return Err("expected a dependency table for [workspace.dependencies]".to_owned());
+	};
+	Ok(Some(deps.keys().cloned().collect()))
 }
 
-#[derive(Deserialize)]
-struct WorkspaceDepsManifest {
-	workspace: Option<WorkspaceDepsSection>,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceDepsSection {
-	#[serde(default, deserialize_with = "deserialize_key_set")]
-	dependencies: BTreeSet<String>,
-}
-
-#[derive(Deserialize)]
-struct ClientDepsManifest {
-	#[serde(default)]
-	dependencies: BTreeMap<String, ClientDepEntry>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ClientDepEntry {
-	Table {
-		#[serde(default)]
-		workspace: bool,
-	},
-	Other(#[allow(dead_code)] IgnoredAny),
+fn inherited_dependency_names(contents: &str) -> Vec<String> {
+	let Ok(parsed) = crate::parse_toml_value(contents) else {
+		return Vec::new();
+	};
+	let Some(deps) = parsed.get("dependencies").and_then(Value::as_table) else {
+		return Vec::new();
+	};
+	deps.iter()
+		.filter(|(_, val)| {
+			val.as_table()
+				.and_then(|t| t.get("workspace"))
+				.and_then(Value::as_bool)
+				== Some(true)
+		})
+		.map(|(name, _)| name.clone())
+		.collect()
 }
 
 /// Requirements for every crate a scaffolded client inherits, pinned to the
@@ -116,27 +86,18 @@ pub(crate) fn inherits_workspace_dependencies(crate_dir: &Path) -> bool {
 		.skip(1)
 		.find_map(|directory| {
 			let contents = std::fs::read_to_string(directory.join("Cargo.toml")).ok()?;
-			let manifest = toml::from_str::<WorkspaceDepsManifest>(&contents).ok()?;
-			manifest.workspace
+			parse_workspace_dependency_names(&contents).ok().flatten()
 		})
-		.is_some_and(|workspace| {
-			workspace.dependencies.contains("pina")
-				&& inherited_dependencies(crate_dir)
-					.all(|name| workspace.dependencies.contains(&name))
+		.is_some_and(|dependencies| {
+			dependencies.contains("pina")
+				&& inherited_dependencies(crate_dir).all(|name| dependencies.contains(&name))
 		})
 }
 
 /// The `[dependencies]` a client manifest inherits with `workspace = true`.
 fn inherited_dependencies(crate_dir: &Path) -> impl Iterator<Item = String> {
 	let contents = std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap_or_default();
-	let manifest = toml::from_str::<ClientDepsManifest>(&contents).unwrap_or(ClientDepsManifest {
-		dependencies: BTreeMap::new(),
-	});
-	manifest
-		.dependencies
-		.into_iter()
-		.filter(|(_, entry)| matches!(entry, ClientDepEntry::Table { workspace: true }))
-		.map(|(name, _)| name)
+	inherited_dependency_names(&contents).into_iter()
 }
 
 /// Rewrite the scaffolded manifest in `crate_dir` to name concrete
@@ -155,9 +116,7 @@ pub(crate) fn make_manifest_standalone(crate_dir: &Path) -> Result<(), CodamaErr
 }
 
 fn standalone_manifest(contents: &str) -> Result<String, String> {
-	let manifest = contents
-		.parse::<Table>()
-		.map_err(|source| source.to_string())?;
+	let manifest = crate::parse_toml_value(contents).map_err(|source| source.to_string())?;
 	let mut output = String::with_capacity(contents.len());
 	let mut section = String::new();
 	for line in contents.lines() {
@@ -174,7 +133,7 @@ fn standalone_manifest(contents: &str) -> Result<String, String> {
 	}
 	// An empty `[workspace]` keeps an enclosing workspace that does not list
 	// this crate from claiming it.
-	if !manifest.contains_key("workspace") {
+	if manifest.get("workspace").is_none() {
 		output.push_str("\n[workspace]\n");
 	}
 	Ok(output)
@@ -183,7 +142,7 @@ fn standalone_manifest(contents: &str) -> Result<String, String> {
 /// Rewrite one `name = { workspace = true, ... }` dependency line, or return
 /// `None` for any other line.
 fn inherited_dependency_line(line: &str) -> Result<Option<String>, String> {
-	let Ok(entry) = line.parse::<Table>() else {
+	let Ok(Value::Table(entry)) = crate::parse_toml_value(line) else {
 		return Ok(None);
 	};
 	let Some((name, Value::Table(inherited))) = entry.into_iter().next() else {
@@ -405,22 +364,16 @@ serde = "1"
 
 	#[test]
 	fn key_set_deserializer_rejects_non_tables_and_handles_string_deps() {
-		let err = toml::from_str::<WorkspaceDepsManifest>("[workspace]\ndependencies = 1\n")
+		let err = parse_workspace_dependency_names("[workspace]\ndependencies = 1\n")
 			.err()
 			.expect("non-table dependencies should fail");
-		assert!(err.to_string().contains("a dependency table"));
+		assert!(err.contains("a dependency table"));
 
-		let parsed = toml::from_str::<ClientDepsManifest>(
+		let inherited = inherited_dependency_names(
 			"[dependencies]\npina = { workspace = true }\nbs58 = \"0.5\"\n",
-		)
-		.expect("parse mixed client deps");
-		assert!(matches!(
-			parsed.dependencies.get("pina"),
-			Some(ClientDepEntry::Table { workspace: true })
-		));
-		assert!(matches!(
-			parsed.dependencies.get("bs58"),
-			Some(ClientDepEntry::Other(_))
-		));
+		);
+		assert_eq!(inherited, vec!["pina".to_owned()]);
+		assert!(inherited_dependency_names("not = [valid").is_empty());
+		assert!(inherited_dependency_names("[package]\nname = \"demo\"\n").is_empty());
 	}
 }
