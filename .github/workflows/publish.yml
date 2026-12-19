@@ -206,7 +206,7 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: setup node for inventory
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false
@@ -400,7 +400,7 @@ jobs:
       - name: setup pnpm for publish
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: setup node for publish
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # npm discovers the GitHub OIDC credentials itself; keep the runner's
           # Node/npm pair clean without a prefixed npm that can bypass trusted
