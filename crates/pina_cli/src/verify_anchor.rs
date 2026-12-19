@@ -662,6 +662,19 @@ pub fn build_compute_budget_price_ix(micro_lamports: u64) -> CompiledInstruction
 	}
 }
 
+/// Build a `ComputeBudget::SetComputeUnitLimit` instruction (`tag = 2`).
+#[must_use]
+fn build_compute_budget_limit_ix(units: u32) -> CompiledInstruction {
+	let mut data = Vec::with_capacity(5);
+	data.push(2);
+	data.extend_from_slice(&units.to_le_bytes());
+	CompiledInstruction {
+		program_id: Address::from_str_const(COMPUTE_BUDGET_PROGRAM_ID),
+		accounts: Vec::new(),
+		data,
+	}
+}
+
 /// Build a `SystemProgram::Transfer` instruction (`tag = 2u32 LE`).
 #[must_use]
 pub fn build_system_transfer_ix(from: Address, to: Address, lamports: u64) -> CompiledInstruction {
@@ -708,6 +721,23 @@ pub(crate) fn encode_wire_transaction(wire: &[u8], encoding: ExportEncoding) -> 
 pub fn encode_pmp_witness(witness: &OnChainVerifyWitness) -> Vec<u8> {
 	let json_bytes = serde_json::to_vec(witness).unwrap_or_default();
 	compress_zlib(&json_bytes)
+}
+
+/// Serialize and zlib-compress an [`OnChainVerifyWitness`] after enforcing the
+/// reader's [`MAX_WITNESS_DECOMPRESSED_BYTES`] cap so oversized witnesses fail
+/// closed before submission or export.
+fn encode_checked_pmp_witness(witness: &OnChainVerifyWitness) -> Result<Vec<u8>, AnchorError> {
+	let json_bytes = serde_json::to_vec(witness).unwrap_or_default();
+	if json_bytes.len() as u64 > MAX_WITNESS_DECOMPRESSED_BYTES {
+		return Err(AnchorError::WitnessCodec {
+			reason: format!(
+				"witness JSON is {} bytes, exceeding the {MAX_WITNESS_DECOMPRESSED_BYTES}-byte \
+				 limit",
+				json_bytes.len()
+			),
+		});
+	}
+	Ok(compress_zlib(&json_bytes))
 }
 
 /// Decoded header and decompressed direct UTF-8 JSON bytes from any PMP
@@ -936,7 +966,7 @@ fn decompress_bounded_zlib(
 	let mut out = Vec::new();
 	decoder
 		.by_ref()
-		.take(max_decompressed_bytes + 1)
+		.take(max_decompressed_bytes.saturating_add(1))
 		.read_to_end(&mut out)
 		.map_err(|error| {
 			AnchorError::WitnessCodec {
@@ -1288,7 +1318,7 @@ pub(crate) fn export_unsigned_verify_txs_for_upgrade(
 		AnchorBackend::Pmp => {
 			let loader = Address::from_str_const(crate::solana_loader::BPF_LOADER_UPGRADEABLE);
 			let (program_data, _) = Address::find_program_address(&[program_id.as_ref()], &loader);
-			let compressed = encode_pmp_witness(witness);
+			let compressed = encode_checked_pmp_witness(witness)?;
 			let plan = plan_pmp_metadata_write(
 				&client,
 				&PmpWriteRequest {
@@ -1495,9 +1525,14 @@ pub(crate) fn plan_pmp_metadata_write(
 			.saturating_sub(existing_space)
 			.div_ceil(PMP_REALLOC_LIMIT)
 			.saturating_sub(1);
-		for _ in 0..extend_steps {
+		for step in 0..extend_steps {
 			let delta = PMP_REALLOC_LIMIT as u16;
-			let mut extend_ixs = Vec::with_capacity(2);
+			let mut extend_ixs = Vec::with_capacity(3);
+			if step > 0 {
+				extend_ixs.push(build_compute_budget_limit_ix(
+					200_000_u32.saturating_add(step as u32),
+				));
+			}
 			if remaining_top_up > 0 {
 				extend_ixs.push(build_system_transfer_ix(
 					req.payer,
@@ -2066,7 +2101,7 @@ pub(crate) fn execute_native_record_with_config(
 					});
 				}
 			};
-			let compressed = encode_pmp_witness(&plan.witness);
+			let compressed = encode_checked_pmp_witness(&plan.witness)?;
 			let required_space = PMP_HEADER_BYTES + compressed.len();
 			let required_lamports = fetch_min_rent(&client, required_space)?;
 			let existing_lamports = existing.as_ref().map_or(0, |acc| acc.lamports);
@@ -4900,15 +4935,19 @@ mod tests {
 		assert!(plan.is_update);
 		// 1 alloc + 28 writes (22000/800 = 27.5 -> 28) + 2 extends + 1 finish = 32 txs
 		assert_eq!(plan.transactions.len(), 32);
-		// Extend txs at indices 29 and 30; first extend carries top-up, second has only ComputeBudget + Extend.
+		// Extend txs at indices 29 and 30; first extend carries top-up, second carries a distinct ComputeBudgetLimit.
 		assert_eq!(plan.transactions[29].len(), 3);
 		assert_eq!(plan.transactions[29][2].data[0], PMP_IX_EXTEND);
 		assert_eq!(
 			&plan.transactions[29][2].data[1..3],
 			&(PMP_REALLOC_LIMIT as u16).to_le_bytes()
 		);
-		assert_eq!(plan.transactions[30].len(), 2);
-		assert_eq!(plan.transactions[30][1].data[0], PMP_IX_EXTEND);
+		assert_eq!(plan.transactions[30].len(), 3);
+		assert_eq!(
+			plan.transactions[30][1],
+			build_compute_budget_limit_ix(200_001)
+		);
+		assert_eq!(plan.transactions[30][2].data[0], PMP_IX_EXTEND);
 		// Final tx: ComputeBudget + SetData(buffer) + Close(staging -> payer).
 		let finish = &plan.transactions[31];
 		assert_eq!(finish.len(), 3);
@@ -5633,6 +5672,79 @@ mod tests {
 		assert!(!p.is_update);
 		assert_eq!(p.transactions.len(), 4);
 		assert_eq!(p.transactions[0][0].data[0], PMP_IX_WRITE);
+		handle.join().unwrap();
+
+		// 7. decompress_bounded_zlib handles u64::MAX without overflow.
+		let ok_zlib = compress_zlib(b"ok");
+		assert_eq!(decompress_bounded_zlib(&ok_zlib, u64::MAX).unwrap(), b"ok");
+
+		// 8. encode_checked_pmp_witness enforces exact MAX_WITNESS_DECOMPRESSED_BYTES cap.
+		let mut exact_witness = sample_witness(&prog, &"a".repeat(64));
+		let base_len = serde_json::to_vec(&exact_witness).unwrap().len();
+		let pad = (MAX_WITNESS_DECOMPRESSED_BYTES as usize) - base_len;
+		exact_witness.repository.push_str(&"a".repeat(pad));
+		assert_eq!(
+			serde_json::to_vec(&exact_witness).unwrap().len() as u64,
+			MAX_WITNESS_DECOMPRESSED_BYTES
+		);
+		let encoded_exact = encode_checked_pmp_witness(&exact_witness).unwrap();
+		assert_eq!(
+			decompress_bounded_zlib(&encoded_exact, MAX_WITNESS_DECOMPRESSED_BYTES)
+				.unwrap()
+				.len() as u64,
+			MAX_WITNESS_DECOMPRESSED_BYTES
+		);
+		let mut oversized_witness = exact_witness;
+		oversized_witness.repository.push('a');
+		assert!(matches!(
+			encode_checked_pmp_witness(&oversized_witness),
+			Err(AnchorError::WitnessCodec { .. })
+		));
+
+		// 9. Multi-Extend update on an already-funded PDA produces pairwise-distinct
+		//    legacy wire transactions via per-step ComputeBudget::SetComputeUnitLimit.
+		let multi_extend_payload = vec![6u8; 10 + 3 * PMP_REALLOC_LIMIT + 1];
+		let (url, handle) = spawn_mock_http_server(vec![
+			acc_resp(1, pmp_meta_val(90_000_000, PMP_HEADER_BYTES + 10)),
+			rent_resp(2, 1_000_000),
+			acc_resp(3, pmp_buf_val(90_000_000, PMP_HEADER_BYTES + 10)),
+		]);
+		let client = JsonRpc::new(&url, Duration::from_secs(5), true);
+		let p_multi_extend = plan_pmp_metadata_write(
+			&client,
+			&PmpWriteRequest {
+				program_id: prog,
+				program_data: Some(program_data),
+				authority: auth,
+				payer: auth,
+				seed: PMP_IDL_SEED,
+				compressed_payload: &multi_extend_payload,
+				priority_fee: 0,
+				blockhash: [0x54u8; 32],
+			},
+		)
+		.unwrap();
+		let extend_txs: Vec<&Vec<CompiledInstruction>> = p_multi_extend
+			.transactions
+			.iter()
+			.filter(|tx| tx.iter().any(|ix| ix.data.first() == Some(&PMP_IX_EXTEND)))
+			.collect();
+		assert_eq!(extend_txs.len(), 3);
+		assert_eq!(extend_txs[0].len(), 1);
+		assert_eq!(extend_txs[1].len(), 2);
+		assert_eq!(extend_txs[1][0], build_compute_budget_limit_ix(200_001));
+		assert_eq!(extend_txs[2].len(), 2);
+		assert_eq!(extend_txs[2][0], build_compute_budget_limit_ix(200_002));
+		let wire_extends: Vec<Vec<u8>> = extend_txs
+			.iter()
+			.map(|ixs| {
+				let (msg, signers) = compile_legacy_message(&auth, [0x54u8; 32], ixs).unwrap();
+				unsigned_legacy_transaction(&msg, signers.len()).unwrap()
+			})
+			.collect();
+		assert_ne!(wire_extends[0], wire_extends[1]);
+		assert_ne!(wire_extends[1], wire_extends[2]);
+		assert_ne!(wire_extends[0], wire_extends[2]);
 		handle.join().unwrap();
 	}
 }
