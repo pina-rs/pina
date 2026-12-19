@@ -190,7 +190,7 @@ pina verify check --env devnet --json                   # or --program-id / --bu
 pina verify record --env mainnet \
   --build-record ./target/pina/verifiable/<prog>-<hash>.json \
   --export <SQUADS_VAULT_PUBKEY> --output ./verify.tx \
-  --priority-fee 10000 --yes --allow-mainnet
+  --priority-fee 10000 --allow-mainnet
 pina verify program <ADDR> --cluster mainnet --emit-vsa ./verdict.vsa.json --sign-vsa ./signer.json --json
 pina verify submit --env mainnet --uploader <PUBKEY> --json
 pina verify status --env mainnet --json

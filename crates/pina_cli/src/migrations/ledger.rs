@@ -11,9 +11,11 @@ use pina_abi::PublicationLedger;
 use pina_abi::PublicationReceipt;
 use pina_abi::PublishedSchema;
 use serde::Serialize;
+use sha2::Digest as _;
+use sha2::Sha256;
 
 use super::MigrationError;
-use super::check_project_migrations;
+use super::check_project_migrations_using_manifest;
 use super::storage::acquire_migration_lock;
 use super::storage::hash_regular_file;
 use super::storage::hex_digest;
@@ -97,6 +99,12 @@ pub fn begin_publication_attempt(
 	)
 }
 
+#[derive(Clone, Copy)]
+enum ManifestSnapshotExpectation<'a> {
+	Unchecked,
+	Expected(Option<&'a str>),
+}
+
 /// Persist the exact ABI candidate with explicit freeze, buffer, and
 /// environment metadata before a deployment or buffer staging starts.
 pub fn begin_publication_attempt_with_options(
@@ -108,12 +116,86 @@ pub fn begin_publication_attempt_with_options(
 	expected_artifact_digest: [u8; 32],
 	options: &PublicationOptions,
 ) -> Result<Option<PublicationAttempt>, MigrationError> {
+	begin_publication_attempt_inner(
+		start,
+		cluster,
+		rpc_url,
+		program_id,
+		artifact,
+		expected_artifact_digest,
+		options,
+		ManifestSnapshotExpectation::Unchecked,
+	)
+}
+
+/// Like [`begin_publication_attempt_with_options`], but additionally verifies
+/// the on-disk `migrations/manifest.json` presence and SHA-256 against a
+/// release bundle's pinned snapshot while holding the migration lock.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn begin_publication_attempt_for_release(
+	start: &Path,
+	cluster: &str,
+	rpc_url: &str,
+	program_id: &str,
+	artifact: &Path,
+	expected_artifact_digest: [u8; 32],
+	options: &PublicationOptions,
+	expected_manifest_sha256: Option<&str>,
+) -> Result<Option<PublicationAttempt>, MigrationError> {
+	begin_publication_attempt_inner(
+		start,
+		cluster,
+		rpc_url,
+		program_id,
+		artifact,
+		expected_artifact_digest,
+		options,
+		ManifestSnapshotExpectation::Expected(expected_manifest_sha256),
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_publication_attempt_inner(
+	start: &Path,
+	cluster: &str,
+	rpc_url: &str,
+	program_id: &str,
+	artifact: &Path,
+	expected_artifact_digest: [u8; 32],
+	options: &PublicationOptions,
+	expected_manifest_sha256: ManifestSnapshotExpectation<'_>,
+) -> Result<Option<PublicationAttempt>, MigrationError> {
 	let project = Project::discover(start)?;
 	let _lock = acquire_migration_lock(&project.program_dir)?;
 	let publication_path = project.program_dir.join(PUBLICATIONS_PATH);
 	let mut ledger = load_publication_ledger(&publication_path)?;
 	let manifest_path = project.program_dir.join(MANIFEST_PATH);
-	let manifest = load_manifest(&manifest_path)?;
+	let manifest_source = if manifest_path.exists() {
+		Some(read_bytes(&manifest_path)?)
+	} else {
+		None
+	};
+	if let ManifestSnapshotExpectation::Expected(expected_snapshot) = expected_manifest_sha256 {
+		let actual_hex = manifest_source
+			.as_deref()
+			.map(|bytes| hex_digest(Sha256::digest(bytes).into()));
+		if actual_hex.as_deref() != expected_snapshot {
+			return Err(MigrationError::InvalidHistory(
+				"checkout migration manifest no longer matches release bundle snapshot".to_owned(),
+			));
+		}
+	}
+	let manifest = manifest_source
+		.as_deref()
+		.map(|source| {
+			pina_abi::decode_manifest(source).map_err(|reason| {
+				MigrationError::InvalidDocument {
+					path: manifest_path.clone(),
+					reason,
+				}
+			})
+		})
+		.transpose()?;
 
 	if let Some(existing) = &ledger.pending {
 		let manifest = manifest.as_ref().ok_or_else(|| {
@@ -161,11 +243,12 @@ pub fn begin_publication_attempt_with_options(
 		});
 	}
 
-	let statuses = check_project_migrations(&project)?;
+	let (statuses, validated_manifest) =
+		check_project_migrations_using_manifest(&project, manifest)?;
 	if statuses.is_empty() {
 		return Ok(None);
 	}
-	let manifest = manifest
+	let manifest = validated_manifest
 		.expect("a successful migration check with contracts requires the already-loaded manifest");
 	if manifest.program_id != program_id {
 		return Err(MigrationError::PublicationProgramMismatch {
@@ -748,5 +831,109 @@ mod tests {
 			environment: None,
 		});
 		assert!(validate_frozen_contracts_in_manifest(&pending_ledger, &manifest).is_ok());
+	}
+
+	#[test]
+	fn begin_publication_attempt_for_release_verifies_manifest_snapshot_under_lock() {
+		let dir = tempfile::tempdir().expect("tempdir");
+		let root = dir.path();
+		std::fs::create_dir_all(root.join("src")).expect("src dir");
+		std::fs::write(
+			root.join("Cargo.toml"),
+			"[package]\nname = \"snap_prog\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\ncrate-type = [\"cdylib\", \"lib\"]\n",
+		)
+		.expect("Cargo.toml");
+		std::fs::write(
+			root.join("src/lib.rs"),
+			"use pina::*;\ndeclare_id!(\"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS\");\n",
+		)
+		.expect("lib.rs");
+		let artifact = root.join("snap_prog.so");
+		std::fs::write(&artifact, b"dummy-artifact").expect("artifact");
+		let digest: [u8; 32] = Sha256::digest(b"dummy-artifact").into();
+		let opts = PublicationOptions {
+			freezes: true,
+			buffer_address: None,
+			environment: Some("devnet".to_owned()),
+		};
+
+		// Expected absent manifest passes when manifest.json does not exist.
+		assert!(
+			begin_publication_attempt_for_release(
+				root,
+				"devnet",
+				"https://api.devnet.solana.com",
+				"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
+				&artifact,
+				digest,
+				&opts,
+				None,
+			)
+			.expect("absent manifest matches None")
+			.is_none()
+		);
+
+		// Expected present manifest fails when manifest.json is absent.
+		let err_missing = begin_publication_attempt_for_release(
+			root,
+			"devnet",
+			"https://api.devnet.solana.com",
+			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
+			&artifact,
+			digest,
+			&opts,
+			Some(&"a".repeat(64)),
+		)
+		.expect_err("missing manifest must fail");
+		assert!(matches!(err_missing, MigrationError::InvalidHistory(_)));
+
+		// Unexpected manifest appearing when None was expected fails closed.
+		let manifest_path = root.join(MANIFEST_PATH);
+		std::fs::create_dir_all(manifest_path.parent().expect("parent")).expect("migrations dir");
+		std::fs::write(&manifest_path, b"{unexpected").expect("manifest");
+		let err_unexpected = begin_publication_attempt_for_release(
+			root,
+			"devnet",
+			"https://api.devnet.solana.com",
+			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
+			&artifact,
+			digest,
+			&opts,
+			None,
+		)
+		.expect_err("unexpected manifest must fail");
+		assert!(matches!(err_unexpected, MigrationError::InvalidHistory(_)));
+
+		// Digest mismatch fails closed before decoding.
+		let err_changed = begin_publication_attempt_for_release(
+			root,
+			"devnet",
+			"https://api.devnet.solana.com",
+			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
+			&artifact,
+			digest,
+			&opts,
+			Some(&"0".repeat(64)),
+		)
+		.expect_err("digest mismatch must fail");
+		assert!(matches!(err_changed, MigrationError::InvalidHistory(_)));
+
+		// Corrupt manifest with matching digest reaches decode_manifest error.
+		let corrupt_sha = hex_digest(Sha256::digest(b"{unexpected").into());
+		let err_corrupt = begin_publication_attempt_for_release(
+			root,
+			"devnet",
+			"https://api.devnet.solana.com",
+			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS",
+			&artifact,
+			digest,
+			&opts,
+			Some(&corrupt_sha),
+		)
+		.expect_err("corrupt manifest must fail decode");
+		assert!(matches!(
+			err_corrupt,
+			MigrationError::InvalidDocument { .. }
+		));
 	}
 }

@@ -39,7 +39,7 @@ use crate::idl_metadata::load_local_idl;
 use crate::idl_metadata::publish_idl_with_config;
 use crate::idl_metadata::write_atomic;
 use crate::migrations::PublicationOptions;
-use crate::migrations::begin_publication_attempt_with_options;
+use crate::migrations::begin_publication_attempt_for_release;
 use crate::migrations::discard_unsent_publication;
 use crate::migrations::finalize_pending_publication_for_target;
 use crate::migrations::record_publication;
@@ -54,9 +54,11 @@ use crate::rehearse::RehearseCluster;
 use crate::rehearse::RehearseNetwork;
 use crate::rehearse::RehearseOptions;
 use crate::rehearse::rpc::JsonRpc;
-use crate::solana_loader::executable_hash_file;
+use crate::solana_loader::ProgramLoaderKind;
+use crate::solana_loader::executable_hash_bytes;
 use crate::solana_loader::fetch_deployed_program;
 use crate::solana_loader::fetch_finalized_program;
+use crate::solana_loader::inspect_sbf_elf;
 use crate::verifiable::read_record;
 use crate::verification::Cluster;
 use crate::verification::ExportEncoding;
@@ -190,6 +192,7 @@ pub struct ReleaseManifest {
 	pub compute_units_sha256: Option<String>,
 	pub staged_buffer: Option<String>,
 	pub deployed: bool,
+	pub metadata_target: Option<String>,
 	pub idl_published: bool,
 	pub verify_anchored: Vec<String>,
 	pub finalized: bool,
@@ -226,6 +229,7 @@ pub struct SquadsReleaseBundle {
 pub struct ReleaseBundle {
 	pub dir: PathBuf,
 	pub manifest: ReleaseManifest,
+	verified_program_bytes: Vec<u8>,
 }
 
 impl ReleaseBundle {
@@ -265,6 +269,22 @@ impl ReleaseBundle {
 	#[must_use]
 	pub fn squads_bundle_path(&self) -> PathBuf {
 		self.dir.join(SQUADS_BUNDLE_FILE)
+	}
+
+	/// Materialize the exact SBF bytes verified by [`Self::load_and_verify`]
+	/// into a private temporary directory so downstream rehearsal, deployment
+	/// planning, and ledger hashing cannot read a concurrent replacement from
+	/// the bundle directory.
+	fn stage_verified_program(&self) -> Result<(tempfile::TempDir, PathBuf), ReleaseError> {
+		let dir = tempfile::Builder::new()
+			.prefix("pina-release-verified-")
+			.tempdir()
+			.map_err(io_err(&self.dir))?;
+		let staged = dir
+			.path()
+			.join(format!("{}.so", self.manifest.library_name));
+		write_atomic(&staged, &self.verified_program_bytes)?;
+		Ok((dir, staged))
 	}
 
 	/// Load `release.json` from `dir` and verify every pinned SHA-256 digest.
@@ -308,7 +328,7 @@ impl ReleaseBundle {
 			});
 		}
 
-		// Verify <library>-<elf_sha256>.so raw digest and Solana trailing-zero-stripped executable digest.
+		// Verify <library>-<elf_sha256>.so raw digest, executable digest, and SBF ELF header.
 		let program_file = format!("{}-{}.so", manifest.library_name, manifest.elf_sha256);
 		let program_path = dir.join(&program_file);
 		let program_bytes = fs::read(&program_path).map_err(io_err(&program_path))?;
@@ -322,7 +342,7 @@ impl ReleaseBundle {
 				),
 			});
 		}
-		let actual_exec_sha = crate::solana_loader::executable_hash_bytes(&program_bytes);
+		let actual_exec_sha = executable_hash_bytes(&program_bytes);
 		if actual_exec_sha != manifest.elf_sha256 {
 			return Err(ReleaseError::BundleTampered {
 				path: program_path,
@@ -332,6 +352,12 @@ impl ReleaseBundle {
 				),
 			});
 		}
+		inspect_sbf_elf(&program_bytes).map_err(|err| {
+			ReleaseError::BundleTampered {
+				path: program_path,
+				reason: format!("bundled program is not a valid SBF ELF: {err}"),
+			}
+		})?;
 
 		// Verify idl.json digest.
 		verify_pinned_file(dir, IDL_ARTIFACT_FILE, &manifest.idl_sha256)?;
@@ -357,6 +383,7 @@ impl ReleaseBundle {
 		Ok(Self {
 			dir: dir.to_path_buf(),
 			manifest,
+			verified_program_bytes: program_bytes,
 		})
 	}
 
@@ -374,13 +401,18 @@ impl ReleaseBundle {
 			});
 		}
 		let entries = fs::read_dir(releases_dir).map_err(io_err(releases_dir))?;
-		let prefix = format!("{environment}-");
 
 		let mut candidates: Vec<(SystemTime, String, PathBuf)> = Vec::new();
 		for entry in entries {
 			let entry = entry.map_err(io_err(releases_dir))?;
 			let name = entry.file_name().to_string_lossy().into_owned();
-			if !name.starts_with(&prefix) {
+			let Some((prefix_and_git, hash_part)) = name.rsplit_once('-') else {
+				continue;
+			};
+			let Some((env_part, git_part)) = prefix_and_git.rsplit_once('-') else {
+				continue;
+			};
+			if env_part != environment || git_part.len() != 8 || hash_part.len() != 8 {
 				continue;
 			}
 			let candidate_dir = entry.path();
@@ -446,6 +478,7 @@ pub struct ReleasePrepareOptions {
 	pub program: Option<PathBuf>,
 	pub build_record: Option<PathBuf>,
 	pub skip_checks: bool,
+	pub quiet_stdout: bool,
 }
 
 /// Inputs for Stage 2: `pina release rehearse`.
@@ -595,8 +628,7 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 	let (env_name, env_cfg) = project.resolve_environment(options.env.as_deref())?;
 
 	if !options.skip_checks {
-		if release_cfg.require_migrations_check && project.program_dir.join(MANIFEST_PATH).is_file()
-		{
+		if release_cfg.require_migrations_check {
 			crate::migrations::check_migrations(&project.program_dir).map_err(|err| {
 				ReleaseError::PreflightFailed {
 					reason: format!("migration check failed: {err}"),
@@ -651,21 +683,26 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 			no_default_features: false,
 			size_profile: crate::build::SizeProfile::default(),
 		};
-		let verified = crate::build::build_project_verified_native(
-			&build_opts,
-			&crate::verify_builder::NativeVerifyBuildOptions::default(),
-		)
-		.map_err(|err| {
-			ReleaseError::BuildFailed {
-				reason: err.to_string(),
-			}
-		})?;
+		let verify_opts = crate::verify_builder::NativeVerifyBuildOptions {
+			quiet_stdout: options.quiet_stdout,
+			..crate::verify_builder::NativeVerifyBuildOptions::default()
+		};
+		let verified = crate::build::build_project_verified_native(&build_opts, &verify_opts)
+			.map_err(|err| {
+				ReleaseError::BuildFailed {
+					reason: err.to_string(),
+				}
+			})?;
 		(
 			verified.build.sbf_artifact,
 			Some(verified.verification_manifest),
 		)
 	} else {
-		let built = crate::build::build_project(&project.program_dir).map_err(|err| {
+		let built = crate::build::build_project_with_quiet_stdout(
+			&project.program_dir,
+			options.quiet_stdout,
+		)
+		.map_err(|err| {
 			ReleaseError::BuildFailed {
 				reason: err.to_string(),
 			}
@@ -673,13 +710,14 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 		(built.sbf_artifact, options.build_record.clone())
 	};
 
-	let elf_sha256 = executable_hash_file(&program_path).map_err(|err| {
+	let program_bytes = fs::read(&program_path).map_err(io_err(&program_path))?;
+	inspect_sbf_elf(&program_bytes).map_err(|err| {
 		ReleaseError::InvalidBundle {
 			path: program_path.clone(),
 			reason: err.to_string(),
 		}
 	})?;
-	let program_bytes = fs::read(&program_path).map_err(io_err(&program_path))?;
+	let elf_sha256 = executable_hash_bytes(&program_bytes);
 	let elf_file_sha256 = sha256_hex(&program_bytes);
 
 	let build_record_bytes = if let Some(record_path) = &build_record_path {
@@ -767,6 +805,7 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 		manifest_sha256,
 		compute_units_sha256,
 		staged_buffer: None,
+		metadata_target: None,
 		deployed: false,
 		idl_published: false,
 		verify_anchored: Vec::new(),
@@ -861,11 +900,12 @@ pub(crate) fn rehearse_release_with(
 	}
 	let cluster_raw = resolve_target_string(&env_name, &env_cfg, options.cluster.as_deref())?;
 	let network = rehearse_network_from_target(&cluster_raw);
+	let (_verified_dir, verified_program) = bundle.stage_verified_program()?;
 
 	let rehearse_opts = RehearseOptions {
 		project: project.program_dir.clone(),
 		network,
-		program: Some(bundle.program_path()),
+		program: Some(verified_program),
 		build: false,
 		limit: options.limit,
 		signatures: options.signatures.clone(),
@@ -920,6 +960,12 @@ pub(crate) fn ship_release_with_config(
 		}
 	})?;
 	let display_cluster = rpc_cluster.display_name().to_owned();
+	let PublicationTarget {
+		cluster: ledger_cluster,
+		rpc_key: ledger_rpc_key,
+		handoff_url,
+	} = publication_target_identity(&rpc_cluster);
+	let target_scope = format!("{ledger_cluster}|{ledger_rpc_key}");
 	require_mainnet_ack(&rpc_cluster, options.allow_mainnet)?;
 	if !env_cfg.anchor_verify.is_empty() && bundle.build_record_path().is_none() {
 		return Err(ReleaseError::InvalidBundle {
@@ -1000,7 +1046,7 @@ pub(crate) fn ship_release_with_config(
 							&parsed.to_string(),
 							&authority_addr.to_string(),
 							&payer_label,
-							&display_cluster,
+							&handoff_url,
 						))
 					}
 					None => {
@@ -1012,20 +1058,22 @@ pub(crate) fn ship_release_with_config(
 						});
 					}
 				};
+				let (_verified_dir, verified_program) = bundle.stage_verified_program()?;
 				let staged = Some(parsed.to_string());
 				let pub_opts = PublicationOptions {
 					freezes,
 					buffer_address: staged.clone(),
 					environment: Some(env_name.clone()),
 				};
-				let pending = begin_publication_attempt_with_options(
+				let pending = begin_publication_attempt_for_release(
 					&project.program_dir,
-					&display_cluster,
-					&display_cluster,
+					&ledger_cluster,
+					&ledger_rpc_key,
 					&bundle.manifest.program_id,
-					&bundle.program_path(),
+					&verified_program,
 					file_digest,
 					&pub_opts,
+					bundle.manifest.manifest_sha256.as_deref(),
 				)
 				.map_err(|err| {
 					ReleaseError::Migration {
@@ -1043,6 +1091,7 @@ pub(crate) fn ship_release_with_config(
 						),
 					}
 				})?;
+				let (_verified_dir, verified_program) = bundle.stage_verified_program()?;
 				let authority = resolve_upgrade_authority(&authority_raw);
 				let program_address = resolve_program_address(
 					options.program_keypair.clone(),
@@ -1050,7 +1099,7 @@ pub(crate) fn ship_release_with_config(
 				);
 				let request = DeploymentRequest {
 					project: project.program_dir.clone(),
-					program: Some(bundle.program_path()),
+					program: Some(verified_program.clone()),
 					program_address,
 					upgrade_authority: authority,
 					payer: payer.clone(),
@@ -1060,7 +1109,9 @@ pub(crate) fn ship_release_with_config(
 					remote_command: options.remote_command.clone(),
 				};
 				let plan = prepare_deployment(&request)?;
-				if plan.program_id() != bundle.manifest.program_id {
+				if plan.program_id() != bundle.manifest.program_id
+					|| plan.program_digest() != file_digest
+				{
 					return Err(ReleaseError::InvalidBundle {
 						path: bundle.dir,
 						reason: format!(
@@ -1077,20 +1128,23 @@ pub(crate) fn ship_release_with_config(
 					options.allow_mainnet,
 					&mut DynConfirmer(confirmer),
 				)?;
+				plan.verify_inputs_unchanged()?;
+				plan.verify_target_unchanged()?;
 				// Reserve pending publication BEFORE staging the buffer so conflicts fail before writing on-chain.
 				let pub_opts = PublicationOptions {
 					freezes,
 					buffer_address: None,
 					environment: Some(env_name.clone()),
 				};
-				let pending = begin_publication_attempt_with_options(
+				let pending = begin_publication_attempt_for_release(
 					&project.program_dir,
-					&display_cluster,
-					&display_cluster,
+					&ledger_cluster,
+					&ledger_rpc_key,
 					&bundle.manifest.program_id,
-					&bundle.program_path(),
+					&verified_program,
 					file_digest,
 					&pub_opts,
+					bundle.manifest.manifest_sha256.as_deref(),
 				)
 				.map_err(|err| {
 					ReleaseError::Migration {
@@ -1109,7 +1163,7 @@ pub(crate) fn ship_release_with_config(
 					"<BUFFER_PUBKEY>",
 					&authority_addr.to_string(),
 					&payer.display().to_string(),
-					&display_cluster,
+					&handoff_url,
 				));
 				(None, pending, handoff)
 			};
@@ -1218,11 +1272,20 @@ pub(crate) fn ship_release_with_config(
 
 	// Direct EOA mode: reserve publication -> deploy bundle .so -> verify finalized on-chain
 	// ProgramData -> commit receipt -> publish IDL -> anchor verify witnesses -> finalize.
-	// If deployment already completed on an earlier attempt and metadata failed partway,
-	// verify live finalized bytecode and resume only unfinished metadata steps.
+	// If deployment already completed on an earlier attempt against the same target and
+	// metadata failed partway, verify live finalized upgradeable bytecode and resume only
+	// unfinished metadata steps.
 	let auth_keypair = expand_user_path(&authority_raw);
 	let payer_keypair = payer_path.unwrap_or_else(|| auth_keypair.clone());
 	let publication_recorded = if bundle.manifest.deployed {
+		if bundle.manifest.metadata_target.as_deref() != Some(target_scope.as_str()) {
+			return Err(ReleaseError::InvalidBundle {
+				path: bundle.dir,
+				reason: "bundle deployment and metadata progress belongs to a different target; \
+				         prepare a fresh bundle or retry against the original target"
+					.to_owned(),
+			});
+		}
 		let client = JsonRpc::new(rpc_cluster.rpc(), timeout, rpc_cluster.is_loopback());
 		let live = fetch_finalized_program(&client, &program_id).map_err(|err| {
 			ReleaseError::Rpc {
@@ -1230,6 +1293,15 @@ pub(crate) fn ship_release_with_config(
 				detail: err.to_string(),
 			}
 		})?;
+		if live.loader != ProgramLoaderKind::BpfLoaderUpgradeable {
+			return Err(ReleaseError::Rpc {
+				method: "getMultipleAccounts",
+				detail: format!(
+					"program {program_id} is not a BPF Upgradeable Loader program with a \
+					 ProgramData account"
+				),
+			});
+		}
 		if live.executable_hash != bundle.manifest.elf_sha256 {
 			return Err(ReleaseError::OnChainHashMismatch {
 				expected: bundle.manifest.elf_sha256,
@@ -1238,8 +1310,8 @@ pub(crate) fn ship_release_with_config(
 		}
 		finalize_pending_publication_for_target(
 			&project.program_dir,
-			&display_cluster,
-			&display_cluster,
+			&ledger_cluster,
+			&ledger_rpc_key,
 			Some(&env_name),
 			&bundle.manifest.program_id,
 			&bundle.manifest.elf_file_sha256,
@@ -1251,12 +1323,13 @@ pub(crate) fn ship_release_with_config(
 		})?
 		.is_some()
 	} else {
+		let (_verified_dir, verified_program) = bundle.stage_verified_program()?;
 		let program_address =
 			resolve_program_address(options.program_keypair.clone(), options.upgrade_only);
 
 		let request = DeploymentRequest {
 			project: project.program_dir.clone(),
-			program: Some(bundle.program_path()),
+			program: Some(verified_program),
 			program_address,
 			upgrade_authority: UpgradeAuthority::Keypair(auth_keypair.clone()),
 			payer: payer_keypair.clone(),
@@ -1266,7 +1339,7 @@ pub(crate) fn ship_release_with_config(
 			remote_command: options.remote_command.clone(),
 		};
 		let plan = prepare_deployment(&request)?;
-		if plan.program_id() != bundle.manifest.program_id {
+		if plan.program_id() != bundle.manifest.program_id || plan.program_digest() != file_digest {
 			return Err(ReleaseError::InvalidBundle {
 				path: bundle.dir,
 				reason: format!(
@@ -1282,6 +1355,8 @@ pub(crate) fn ship_release_with_config(
 			options.allow_mainnet,
 			&mut DynConfirmer(confirmer),
 		)?;
+		plan.verify_inputs_unchanged()?;
+		plan.verify_target_unchanged()?;
 
 		let track_publication = !plan.is_local() || options.record_publication;
 		let pending = if track_publication {
@@ -1290,14 +1365,15 @@ pub(crate) fn ship_release_with_config(
 				buffer_address: None,
 				environment: Some(env_name.clone()),
 			};
-			begin_publication_attempt_with_options(
+			begin_publication_attempt_for_release(
 				&project.program_dir,
-				&display_cluster,
-				&display_cluster,
+				&ledger_cluster,
+				&ledger_rpc_key,
 				plan.program_id(),
 				Path::new(plan.program()),
 				plan.program_digest(),
 				&pub_opts,
+				bundle.manifest.manifest_sha256.as_deref(),
 			)
 			.map_err(|err| {
 				ReleaseError::Migration {
@@ -1324,8 +1400,8 @@ pub(crate) fn ship_release_with_config(
 		let recorded = if pending.is_some() {
 			record_publication(
 				&project.program_dir,
-				&display_cluster,
-				&display_cluster,
+				&ledger_cluster,
+				&ledger_rpc_key,
 				plan.program_id(),
 				Path::new(plan.program()),
 				plan.program_digest(),
@@ -1340,6 +1416,7 @@ pub(crate) fn ship_release_with_config(
 			false
 		};
 		bundle.manifest.deployed = true;
+		bundle.manifest.metadata_target = Some(target_scope);
 		write_release_manifest(&bundle.dir, &bundle.manifest)?;
 		recorded
 	};
@@ -1461,6 +1538,12 @@ pub(crate) fn finalize_release_with_timeout(
 	})?;
 	require_mainnet_ack(&rpc_cluster, options.allow_mainnet)?;
 	let display_cluster = rpc_cluster.display_name().to_owned();
+	let PublicationTarget {
+		cluster: ledger_cluster,
+		rpc_key: ledger_rpc_key,
+		..
+	} = publication_target_identity(&rpc_cluster);
+	let target_scope = format!("{ledger_cluster}|{ledger_rpc_key}");
 
 	let program_id = Address::from_str(&bundle.manifest.program_id).map_err(|_| {
 		ReleaseError::InvalidAddress {
@@ -1475,6 +1558,15 @@ pub(crate) fn finalize_release_with_timeout(
 			detail: err.to_string(),
 		}
 	})?;
+	if deployed.loader != ProgramLoaderKind::BpfLoaderUpgradeable {
+		return Err(ReleaseError::Rpc {
+			method: "getMultipleAccounts",
+			detail: format!(
+				"program {program_id} is not a BPF Upgradeable Loader program with a ProgramData \
+				 account"
+			),
+		});
+	}
 
 	if deployed.executable_hash != bundle.manifest.elf_sha256 {
 		return Err(ReleaseError::OnChainHashMismatch {
@@ -1485,8 +1577,8 @@ pub(crate) fn finalize_release_with_timeout(
 
 	let receipt = finalize_pending_publication_for_target(
 		&project.program_dir,
-		&display_cluster,
-		&display_cluster,
+		&ledger_cluster,
+		&ledger_rpc_key,
 		Some(&env_name),
 		&bundle.manifest.program_id,
 		&bundle.manifest.elf_file_sha256,
@@ -1497,7 +1589,27 @@ pub(crate) fn finalize_release_with_timeout(
 		}
 	})?;
 
+	let unfinished_idl = env_cfg.publish_idl && !bundle.manifest.idl_published;
+	let unfinished_verify = env_cfg
+		.anchor_verify
+		.iter()
+		.any(|backend| !bundle.manifest.verify_anchored.contains(backend));
+	if env_cfg.deploy_mode == DeployMode::Direct && (unfinished_idl || unfinished_verify) {
+		bundle.manifest.deployed = true;
+		bundle.manifest.metadata_target.get_or_insert(target_scope);
+		write_release_manifest(&bundle.dir, &bundle.manifest)?;
+		return Err(ReleaseError::PreflightFailed {
+			reason: format!(
+				"direct release for `{env_name}` has unfinished metadata steps \
+				 (idlPublished={}, verifyAnchored={:?}); rerun `pina release ship --env \
+				 {env_name}` to complete them before finalizing",
+				bundle.manifest.idl_published, bundle.manifest.verify_anchored
+			),
+		});
+	}
+
 	bundle.manifest.deployed = true;
+	bundle.manifest.metadata_target = Some(target_scope);
 	bundle.manifest.finalized = true;
 	write_release_manifest(&bundle.dir, &bundle.manifest)?;
 
@@ -1670,6 +1782,7 @@ fn parse_release_manifest(path: &Path, raw: &[u8]) -> Result<ReleaseManifest, Re
 		manifest_sha256: opt_str("manifestSha256")?,
 		compute_units_sha256: opt_str("computeUnitsSha256")?,
 		staged_buffer: opt_str("stagedBuffer")?,
+		metadata_target: opt_str("metadataTarget")?,
 		deployed: opt_bool("deployed"),
 		idl_published: opt_bool("idlPublished"),
 		verify_anchored: opt_str_list("verifyAnchored"),
@@ -1892,7 +2005,65 @@ fn manifest_to_json_value(m: &ReleaseManifest) -> serde_json::Value {
 		m.compute_units_sha256.clone(),
 	);
 	insert_opt_str(&mut value, "stagedBuffer", m.staged_buffer.clone());
+	insert_opt_str(&mut value, "metadataTarget", m.metadata_target.clone());
 	value
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct PublicationTarget {
+	cluster: String,
+	rpc_key: String,
+	handoff_url: String,
+}
+
+/// Canonical ledger cluster, non-secret ledger RPC target key, and handoff `--url`
+/// label for `rpc_cluster`.
+///
+/// Named clusters match the exact `cluster` / `rpc_url` pairs written by
+/// `pina deploy` so `pina release finalize` promotes buffer reservations created
+/// by either `pina release ship` or `pina deploy --env <ENV> --buffer-only`.
+/// Custom RPC endpoints fold a non-secret route hash into the ledger key so two
+/// routes on the same origin cannot cross-promote each other, while omitting
+/// raw credentials and leaving `--url <RPC_URL>` for the operator at handoff.
+fn publication_target_identity(rpc_cluster: &Cluster) -> PublicationTarget {
+	match rpc_cluster.display_name() {
+		"mainnet" => {
+			PublicationTarget {
+				cluster: "mainnet-beta".to_owned(),
+				rpc_key: "https://api.mainnet.solana.com".to_owned(),
+				handoff_url: "mainnet-beta".to_owned(),
+			}
+		}
+		"devnet" => {
+			PublicationTarget {
+				cluster: "devnet".to_owned(),
+				rpc_key: "https://api.devnet.solana.com".to_owned(),
+				handoff_url: "devnet".to_owned(),
+			}
+		}
+		"testnet" => {
+			PublicationTarget {
+				cluster: "testnet".to_owned(),
+				rpc_key: "https://api.testnet.solana.com".to_owned(),
+				handoff_url: "testnet".to_owned(),
+			}
+		}
+		"localnet" => {
+			PublicationTarget {
+				cluster: "localnet".to_owned(),
+				rpc_key: "http://127.0.0.1:8899".to_owned(),
+				handoff_url: "localnet".to_owned(),
+			}
+		}
+		origin => {
+			let route_hash = sha256_hex(rpc_cluster.rpc().as_bytes());
+			PublicationTarget {
+				cluster: "custom".to_owned(),
+				rpc_key: format!("{origin}#route:{}", &route_hash[..16]),
+				handoff_url: "<RPC_URL>".to_owned(),
+			}
+		}
+	}
 }
 
 #[inline(never)]
@@ -2031,7 +2202,6 @@ mod tests {
 	use super::*;
 	use crate::deploy::CommandStatus;
 	use crate::solana_loader::BPF_LOADER_UPGRADEABLE;
-	use crate::solana_loader::executable_hash_bytes;
 
 	const TEST_PROGRAM_ID: &str = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
 
@@ -2201,6 +2371,9 @@ mod tests {
 	struct MockRpcHandle {
 		stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 		program_elf: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>>,
+		fail_send_tx_after: Option<std::sync::Arc<std::sync::Mutex<Option<usize>>>>,
+		genesis_hash: Option<std::sync::Arc<std::sync::Mutex<String>>>,
+		loader_v2: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 		handle: Option<thread::JoinHandle<()>>,
 	}
 
@@ -2212,6 +2385,31 @@ mod tests {
 				.expect("program_elf")
 				.lock()
 				.unwrap() = elf;
+		}
+
+		fn set_fail_send_tx_after(&self, limit: Option<usize>) {
+			*self
+				.fail_send_tx_after
+				.as_ref()
+				.expect("fail_send_tx_after")
+				.lock()
+				.unwrap() = limit;
+		}
+
+		fn set_genesis_hash(&self, hash: &str) {
+			*self
+				.genesis_hash
+				.as_ref()
+				.expect("genesis_hash")
+				.lock()
+				.unwrap() = hash.to_owned();
+		}
+
+		fn set_loader_v2(&self, v2: bool) {
+			self.loader_v2
+				.as_ref()
+				.expect("loader_v2")
+				.store(v2, std::sync::atomic::Ordering::Relaxed);
 		}
 
 		fn join(mut self) -> thread::Result<()> {
@@ -2276,6 +2474,9 @@ mod tests {
 			MockRpcHandle {
 				stop,
 				program_elf: None,
+				fail_send_tx_after: None,
+				genesis_hash: None,
+				loader_v2: None,
 				handle: Some(handle),
 			},
 		)
@@ -2357,6 +2558,14 @@ mod tests {
 		let stop_thread = std::sync::Arc::clone(&stop);
 		let elf_cell = std::sync::Arc::new(std::sync::Mutex::new(cfg.program_elf));
 		let elf_thread = std::sync::Arc::clone(&elf_cell);
+		let fail_cell = std::sync::Arc::new(std::sync::Mutex::new(cfg.fail_send_tx_after));
+		let fail_thread = std::sync::Arc::clone(&fail_cell);
+		let genesis_cell = std::sync::Arc::new(std::sync::Mutex::new(
+			"11111111111111111111111111111111".to_owned(),
+		));
+		let genesis_thread = std::sync::Arc::clone(&genesis_cell);
+		let v2_cell = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+		let v2_thread = std::sync::Arc::clone(&v2_cell);
 		let handle = thread::spawn(move || {
 			let prog_str = cfg.program_id.to_string();
 			let pd_str = canonical_programdata(&cfg.program_id).to_string();
@@ -2391,7 +2600,8 @@ mod tests {
 				let current_elf = elf_thread.lock().unwrap().clone();
 				let body = match method {
 					"getGenesisHash" => {
-						json!({"jsonrpc":"2.0","id":id,"result":"11111111111111111111111111111111"})
+						let hash = genesis_thread.lock().unwrap().clone();
+						json!({"jsonrpc":"2.0","id":id,"result":hash})
 					}
 					"getVersion" => {
 						json!({"jsonrpc":"2.0","id":id,"result":{"solana-core":"2.2.0"}})
@@ -2405,7 +2615,8 @@ mod tests {
 					"sendTransaction" => {
 						let idx = sends;
 						sends += 1;
-						if cfg.fail_send_tx_after.is_some_and(|limit| idx >= limit) {
+						let limit = *fail_thread.lock().unwrap();
+						if limit.is_some_and(|l| idx >= l) {
 							json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"simulated tx failure"}})
 						} else {
 							json!({"jsonrpc":"2.0","id":id,"result":format!("5igMockTx{idx}")})
@@ -2417,21 +2628,39 @@ mod tests {
 							.cloned()
 							.unwrap_or_default();
 						let vals: Vec<serde_json::Value> = if let Some(elf) = &current_elf {
-							let (p_val, pd_val) = program_and_programdata_accounts(
-								&cfg.program_id,
-								cfg.program_authority,
-								elf,
-								42,
-							);
-							keys.iter()
-								.map(|k| {
-									if k.as_str() == Some(prog_str.as_str()) {
-										p_val.clone()
-									} else {
-										pd_val.clone()
-									}
-								})
-								.collect()
+							if v2_thread.load(std::sync::atomic::Ordering::Relaxed) {
+								let v2_val = json!({
+									"lamports": 1_000_000,
+									"owner": crate::solana_loader::BPF_LOADER_V2,
+									"executable": true,
+									"data": [base64::engine::general_purpose::STANDARD.encode(elf), "base64"]
+								});
+								keys.iter()
+									.map(|k| {
+										if k.as_str() == Some(prog_str.as_str()) {
+											v2_val.clone()
+										} else {
+											serde_json::Value::Null
+										}
+									})
+									.collect()
+							} else {
+								let (p_val, pd_val) = program_and_programdata_accounts(
+									&cfg.program_id,
+									cfg.program_authority,
+									elf,
+									42,
+								);
+								keys.iter()
+									.map(|k| {
+										if k.as_str() == Some(prog_str.as_str()) {
+											p_val.clone()
+										} else {
+											pd_val.clone()
+										}
+									})
+									.collect()
+							}
 						} else {
 							vec![serde_json::Value::Null; keys.len()]
 						};
@@ -2480,6 +2709,9 @@ mod tests {
 			MockRpcHandle {
 				stop,
 				program_elf: Some(elf_cell),
+				fail_send_tx_after: Some(fail_cell),
+				genesis_hash: Some(genesis_cell),
+				loader_v2: Some(v2_cell),
 				handle: Some(handle),
 			},
 		)
@@ -2506,6 +2738,7 @@ mod tests {
 				program: Some(elf_path.clone()),
 				build_record: None,
 				skip_checks: false,
+				quiet_stdout: false,
 			}),
 			Err(ReleaseError::InvalidConfiguration { .. })
 		));
@@ -2518,6 +2751,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: Some(record_path.clone()),
 			skip_checks: false,
+			quiet_stdout: false,
 		})
 		.expect("prepare mainnet bundle");
 		assert_eq!(bundle.manifest.environment, "mainnet");
@@ -2562,9 +2796,11 @@ mod tests {
 			},
 			&mut progress,
 			&mut |opts, _| {
+				let staged = opts.program.as_deref().expect("staged verified program");
+				assert_ne!(staged, bundle.program_path().as_path());
 				assert_eq!(
-					opts.program.as_deref(),
-					Some(bundle.program_path().as_path())
+					fs::read(staged).unwrap(),
+					fs::read(bundle.program_path()).unwrap()
 				);
 				Ok(RehearsalReport {
 					schema_version: 1,
@@ -2713,6 +2949,7 @@ mod tests {
 			program: Some(elf_path),
 			build_record: None,
 			skip_checks: false,
+			quiet_stdout: false,
 		})
 		.expect("prepare devnet bundle");
 		assert_eq!(bundle.manifest.environment, "devnet");
@@ -2847,6 +3084,7 @@ mod tests {
 			program: Some(elf_path),
 			build_record: Some(record_path),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare mainnet");
 
@@ -3050,11 +3288,12 @@ mod tests {
 			fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
 			p
 		};
-		// Copy valid bundle three times with `{env}-` prefix to verify deterministic ordering.
+		// Copy valid bundle three times with exact `<env>-<8>-<8>` names and add newer distractor
+		// directories (`mainnet-canary-*`, short git/hash suffixes) that must be ignored.
 		for name in [
-			"mainnet-aaa-bundle",
-			"mainnet-mmm-bundle",
-			"mainnet-zzz-bundle",
+			"mainnet-11111111-aaaaaaaa",
+			"mainnet-22222222-bbbbbbbb",
+			"mainnet-33333333-cccccccc",
 		] {
 			let dst = rel_root.join(name);
 			fs::create_dir_all(&dst).unwrap();
@@ -3063,14 +3302,25 @@ mod tests {
 				fs::copy(entry.path(), dst.join(entry.file_name())).unwrap();
 			}
 		}
+		for distractor in [
+			"nohyphens",
+			"mainnet-canary-99999999-ffffffff",
+			"mainnet-short-ffffffff",
+			"mainnet-99999999-short",
+		] {
+			let dst = rel_root.join(distractor);
+			fs::create_dir_all(&dst).unwrap();
+			fs::write(dst.join(RELEASE_MANIFEST_FILE), b"{corrupt").unwrap();
+		}
+		fs::create_dir_all(rel_root.join("mainnet-88888888-eeeeeeee")).unwrap();
 		let latest = ReleaseBundle::find_latest(&rel_root, "mainnet").unwrap();
 		assert_eq!(latest.manifest.environment, "mainnet");
 		assert!(matches!(
 			ReleaseBundle::find_latest(&rel_root, "staging"),
 			Err(ReleaseError::NoBundleFound { .. })
 		));
-		// A newer corrupt manifest for the same environment must fail closed instead of falling back.
-		let corrupt_newest = rel_root.join("mainnet-zzzz-corrupt");
+		// A newer corrupt manifest for the exact environment must fail closed instead of falling back.
+		let corrupt_newest = rel_root.join("mainnet-zzzzzzzz-ffffffff");
 		fs::create_dir_all(&corrupt_newest).unwrap();
 		fs::write(corrupt_newest.join(RELEASE_MANIFEST_FILE), b"{truncated").unwrap();
 		assert!(matches!(
@@ -3097,7 +3347,8 @@ mod tests {
 		let elf = sample_sbf_elf(0x25);
 		let (elf_path, record_path, _) = write_build_record_v2(temp.path(), &elf);
 
-		// 1) Preflight migration check failure (corrupt manifest.json).
+		// 1) Preflight migration check failure: corrupt manifest AND missing manifest on a
+		//    migration-aware project even when passing explicit `--program`.
 		let manifest_file = proj.join(MANIFEST_PATH);
 		let saved_manifest = fs::read(&manifest_file).unwrap();
 		fs::write(&manifest_file, b"{corrupt").unwrap();
@@ -3108,16 +3359,42 @@ mod tests {
 				program: Some(elf_path.clone()),
 				build_record: None,
 				skip_checks: false,
+				quiet_stdout: false,
 			}),
 			Err(ReleaseError::PreflightFailed { .. })
 		));
-		fs::write(&manifest_file, &saved_manifest).unwrap();
+		fs::remove_file(&manifest_file).unwrap();
+		let missing_manifest_err = prepare_release(&ReleasePrepareOptions {
+			project: proj.clone(),
+			env: Some("devnet".to_owned()),
+			program: Some(elf_path.clone()),
+			build_record: None,
+			skip_checks: false,
+			quiet_stdout: false,
+		})
+		.expect_err("migration-aware project missing manifest.json must fail preflight");
+		assert!(
+			missing_manifest_err
+				.to_string()
+				.contains("migration check failed"),
+			"got: {missing_manifest_err}"
+		);
 
 		// 2) Preflight locks analysis failure (invalid Rust syntax) & denied hotspot.
-		// Remove manifest.json first so migration check does not intercept the syntax error before locks analysis!
+		// Disable migration preflight temporarily so invalid Rust reaches locks analysis directly.
+		let pina_toml_path = proj.join("pina.toml");
+		let saved_pina_toml = fs::read_to_string(&pina_toml_path).unwrap();
+		fs::write(
+			&pina_toml_path,
+			saved_pina_toml.replacen(
+				"[release]\n",
+				"[release]\nrequire_migrations_check = false\n",
+				1,
+			),
+		)
+		.unwrap();
 		let lib_rs = proj.join("src/lib.rs");
 		let saved_lib = fs::read_to_string(&lib_rs).unwrap();
-		fs::remove_file(&manifest_file).unwrap();
 		fs::write(&lib_rs, "this is not valid rust {{{{").unwrap();
 		let locks_parse_err = prepare_release(&ReleasePrepareOptions {
 			project: proj.clone(),
@@ -3125,6 +3402,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: false,
+			quiet_stdout: false,
 		})
 		.expect_err("invalid Rust must fail locks analysis");
 		assert!(
@@ -3133,6 +3411,7 @@ mod tests {
 				.contains("write-lock analysis failed"),
 			"got: {locks_parse_err}"
 		);
+		fs::write(&pina_toml_path, &saved_pina_toml).unwrap();
 		// Constant-seed singleton PDA write hotspot triggers denied hotspot preflight failure.
 		fs::write(
 			&lib_rs,
@@ -3164,6 +3443,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: false,
+			quiet_stdout: false,
 		})
 		.expect_err("denied write-lock hotspot must fail preflight");
 		assert!(
@@ -3186,6 +3466,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: false,
+			quiet_stdout: false,
 		})
 		.expect("prepare with require_locks = false succeeds even with hotspot");
 		fs::write(proj.join("pina.toml"), &saved_toml).unwrap();
@@ -3203,6 +3484,7 @@ mod tests {
 				program: Some(elf_path.clone()),
 				build_record: None,
 				skip_checks: true,
+				quiet_stdout: false,
 			}),
 			Err(ReleaseError::PreflightFailed { .. })
 		));
@@ -3223,6 +3505,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare without manifest");
 		assert!(no_manifest_bundle.manifest.manifest_sha256.is_none());
@@ -3237,8 +3520,9 @@ mod tests {
 				program: Some(temp.path().join("missing-program.so")),
 				build_record: None,
 				skip_checks: true,
+				quiet_stdout: false,
 			}),
-			Err(ReleaseError::InvalidBundle { .. })
+			Err(ReleaseError::Io { .. })
 		));
 		let bad_rec = temp.path().join("bad-rec.json");
 		fs::write(&bad_rec, b"{}").unwrap();
@@ -3249,6 +3533,7 @@ mod tests {
 				program: Some(elf_path.clone()),
 				build_record: Some(bad_rec),
 				skip_checks: true,
+				quiet_stdout: false,
 			}),
 			Err(ReleaseError::InvalidBundle { .. })
 		));
@@ -3262,6 +3547,7 @@ mod tests {
 				program: Some(other_so),
 				build_record: Some(record_path),
 				skip_checks: true,
+				quiet_stdout: false,
 			}),
 			Err(ReleaseError::InvalidBundle { .. })
 		));
@@ -3274,6 +3560,7 @@ mod tests {
 				program: None,
 				build_record: None,
 				skip_checks: true,
+				quiet_stdout: false,
 			}),
 			Err(ReleaseError::BuildFailed { .. })
 		));
@@ -3302,6 +3589,7 @@ mod tests {
 				program: None,
 				build_record: None,
 				skip_checks: true,
+				quiet_stdout: false,
 			}),
 			Err(ReleaseError::BuildFailed { .. })
 		));
@@ -3327,6 +3615,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: Some(record_path.clone()),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare devnet");
 		let mut progress = Vec::new();
@@ -3368,6 +3657,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare stage");
 
@@ -3475,6 +3765,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.unwrap();
 		assert!(matches!(
@@ -3501,6 +3792,7 @@ mod tests {
 			program: Some(no_payer_elf_path),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.unwrap();
 		assert!(matches!(
@@ -3561,6 +3853,7 @@ mod tests {
 			program: Some(direct_elf_path),
 			build_record: Some(direct_record_path),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare direct_full");
 
@@ -3727,6 +4020,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.unwrap();
 		let (no_mig_url, no_mig_srv) = spawn_smart_mock_rpc(SmartMockRpcConfig {
@@ -3939,6 +4233,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: Some(record_path.clone()),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare direct_plain");
 		let (local_origin, handle) = spawn_smart_mock_rpc(SmartMockRpcConfig {
@@ -4008,6 +4303,7 @@ mod tests {
 			program: Some(elf_path),
 			build_record: Some(record_path),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare stage_verify");
 		let sv_shipped = ship_release_with_config(
@@ -4155,6 +4451,7 @@ mod tests {
 			program: Some(elf_path),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare freeze_buf");
 
@@ -4324,6 +4621,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: Some(record_path.clone()),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare b1");
 		let mut m1 = b1.manifest.clone();
@@ -4335,6 +4633,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: Some(record_path.clone()),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("reuse identical b1");
 		assert_eq!(b1_reused.dir, b1.dir);
@@ -4354,6 +4653,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: Some(record_path.clone()),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.expect("prepare b2 with updated compute units");
 		assert_ne!(b2.dir, b1.dir);
@@ -4505,6 +4805,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.unwrap();
 		let out_np = ship_release_with_config(
@@ -4546,6 +4847,7 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.unwrap();
 		assert!(matches!(
@@ -4775,9 +5077,10 @@ mod tests {
 			program: Some(elf_path.clone()),
 			build_record: Some(record_path.clone()),
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.unwrap();
-		let (fail_after_2_url, fail_after_2_srv) = spawn_smart_mock_rpc(SmartMockRpcConfig {
+		let (retry_url, retry_srv) = spawn_smart_mock_rpc(SmartMockRpcConfig {
 			program_id: program_addr,
 			program_authority: Some(auth_addr),
 			program_elf: Some(elf.clone()),
@@ -4795,7 +5098,7 @@ mod tests {
 					project: proj.clone(),
 					env: Some("direct_retry".to_owned()),
 					bundle: Some(b_retry.dir.clone()),
-					cluster: Some(fail_after_2_url),
+					cluster: Some(retry_url.clone()),
 					authority: None,
 					payer: None,
 					program_keypair: None,
@@ -4816,7 +5119,6 @@ mod tests {
 			),
 			Err(ReleaseError::Anchor(_))
 		));
-		fail_after_2_srv.join().unwrap();
 		assert_eq!(deploy_runner.calls.len(), 1);
 		let mid_state = ReleaseBundle::load_and_verify(&b_retry.dir).unwrap();
 		assert!(mid_state.manifest.deployed);
@@ -4824,14 +5126,94 @@ mod tests {
 		assert_eq!(mid_state.manifest.verify_anchored, vec!["pmp"]);
 		assert!(!mid_state.manifest.finalized);
 
-		// Retry against mismatching on-chain ELF fails closed with exit_code 2!
-		handoff_srv.set_program_elf(Some(sample_sbf_elf(0x99)));
+		// Calling finalize before otter-verify completes must fail and leave finalized = false!
+		assert!(matches!(
+			finalize_release_with_timeout(
+				&ReleaseFinalizeOptions {
+					project: proj.clone(),
+					env: Some("direct_retry".to_owned()),
+					bundle: Some(b_retry.dir.clone()),
+					cluster: Some(retry_url.clone()),
+					allow_mainnet: false,
+				},
+				Duration::from_secs(5),
+			),
+			Err(ReleaseError::PreflightFailed { .. })
+		));
+		assert!(
+			!ReleaseBundle::load_and_verify(&b_retry.dir)
+				.unwrap()
+				.manifest
+				.finalized
+		);
+
+		// Retrying against a DIFFERENT target (`handoff_url`) must fail closed with InvalidBundle!
+		assert!(matches!(
+			ship_release_with_config(
+				&ReleaseShipOptions {
+					project: proj.clone(),
+					env: Some("direct_retry".to_owned()),
+					bundle: Some(b_retry.dir.clone()),
+					cluster: Some(handoff_url.clone()),
+					authority: None,
+					payer: None,
+					program_keypair: None,
+					upgrade_only: true,
+					buffer: None,
+					priority_fee: 0,
+					export_encoding: ExportEncoding::Base64,
+					yes: true,
+					allow_mainnet: false,
+					record_publication: true,
+					remote_command: None,
+				},
+				&mut deploy_runner,
+				&mut AutoConfirmer,
+				Duration::from_secs(5),
+				1,
+				Duration::ZERO,
+			),
+			Err(ReleaseError::InvalidBundle { .. })
+		));
+
+		// Retry on same target with Loader v2 fails with Rpc (exit code 1).
+		retry_srv.set_loader_v2(true);
+		let retry_v2 = ship_release_with_config(
+			&ReleaseShipOptions {
+				project: proj.clone(),
+				env: Some("direct_retry".to_owned()),
+				bundle: Some(b_retry.dir.clone()),
+				cluster: Some(retry_url.clone()),
+				authority: None,
+				payer: None,
+				program_keypair: None,
+				upgrade_only: true,
+				buffer: None,
+				priority_fee: 0,
+				export_encoding: ExportEncoding::Base64,
+				yes: true,
+				allow_mainnet: false,
+				record_publication: true,
+				remote_command: None,
+			},
+			&mut deploy_runner,
+			&mut AutoConfirmer,
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.expect_err("retry with Loader v2 must fail");
+		assert!(matches!(retry_v2, ReleaseError::Rpc { .. }));
+		retry_srv.set_loader_v2(false);
+
+		// Retry on same target against mismatching on-chain Upgradeable ELF fails closed with exit_code 2!
+		retry_srv.set_program_elf(Some(sample_sbf_elf(0x99)));
 		let retry_mismatch = ship_release_with_config(
 			&ReleaseShipOptions {
 				project: proj.clone(),
 				env: Some("direct_retry".to_owned()),
 				bundle: Some(b_retry.dir.clone()),
-				cluster: Some(handoff_url.clone()),
+				cluster: Some(retry_url.clone()),
 				authority: None,
 				payer: None,
 				program_keypair: None,
@@ -4853,14 +5235,15 @@ mod tests {
 		.expect_err("retry with wrong on-chain hash fails");
 		assert_eq!(retry_mismatch.exit_code(), 2);
 
-		// Retry against matching on-chain ELF completes otter-verify without re-invoking deploy_runner!
-		handoff_srv.set_program_elf(Some(elf.clone()));
+		// Retry on same target with matching Upgradeable ELF completes otter-verify without redeploying!
+		retry_srv.set_program_elf(Some(elf.clone()));
+		retry_srv.set_fail_send_tx_after(None);
 		let resumed = ship_release_with_config(
 			&ReleaseShipOptions {
 				project: proj.clone(),
 				env: Some("direct_retry".to_owned()),
 				bundle: Some(b_retry.dir.clone()),
-				cluster: Some(handoff_url.clone()),
+				cluster: Some(retry_url.clone()),
 				authority: None,
 				payer: None,
 				program_keypair: None,
@@ -4880,6 +5263,19 @@ mod tests {
 			Duration::ZERO,
 		)
 		.expect("resume unfinished metadata");
+		let finalized_direct = finalize_release_with_timeout(
+			&ReleaseFinalizeOptions {
+				project: proj.clone(),
+				env: Some("direct_retry".to_owned()),
+				bundle: Some(b_retry.dir.clone()),
+				cluster: Some(retry_url),
+				allow_mainnet: false,
+			},
+			Duration::from_secs(5),
+		)
+		.expect("finalize completed direct release");
+		assert!(finalized_direct.finalized);
+		retry_srv.join().unwrap();
 		assert_eq!(deploy_runner.calls.len(), 1, "must not redeploy on retry");
 		assert!(resumed.idl_published);
 		assert_eq!(resumed.verify_anchored, vec!["pmp", "otter-verify"]);
@@ -4957,6 +5353,7 @@ mod tests {
 			program: Some(elf_path),
 			build_record: None,
 			skip_checks: true,
+			quiet_stdout: false,
 		})
 		.unwrap();
 		fs::write(proj.join("src/lib.rs"), &orig_lib_rs).unwrap();
@@ -5088,6 +5485,14 @@ mod tests {
 				..
 			})
 		));
+		let empty_cluster = Cluster::from_rpc_target(&empty_url).unwrap();
+		let empty_target = publication_target_identity(&empty_cluster);
+		let mut m_empty = ReleaseBundle::load_and_verify(&b_retry.dir)
+			.unwrap()
+			.manifest;
+		m_empty.metadata_target =
+			Some(format!("{}|{}", empty_target.cluster, empty_target.rpc_key));
+		write_release_manifest(&b_retry.dir, &m_empty).unwrap();
 		assert!(matches!(
 			ship_release_with_config(
 				&ReleaseShipOptions {
@@ -5189,6 +5594,16 @@ mod tests {
 			),
 			Err(ReleaseError::Migration { .. })
 		));
+		let handoff_cluster = Cluster::from_rpc_target(&handoff_url).unwrap();
+		let handoff_target = publication_target_identity(&handoff_cluster);
+		let mut m_handoff = ReleaseBundle::load_and_verify(&b_retry.dir)
+			.unwrap()
+			.manifest;
+		m_handoff.metadata_target = Some(format!(
+			"{}|{}",
+			handoff_target.cluster, handoff_target.rpc_key
+		));
+		write_release_manifest(&b_retry.dir, &m_handoff).unwrap();
 		assert!(matches!(
 			ship_release_with_config(
 				&ReleaseShipOptions {
@@ -5300,5 +5715,476 @@ mod tests {
 			Err(ReleaseError::InvalidBundle { .. })
 		));
 		handoff_srv.join().unwrap();
+	}
+
+	#[test]
+	fn release_security_review_regressions() {
+		let temp = tempfile::tempdir().unwrap();
+		let (auth_kp, auth_addr) = write_keypair(temp.path(), "auth.json", [0x81; 32]);
+		let (payer_kp, payer_addr) = write_keypair(temp.path(), "payer.json", [0x82; 32]);
+		let proj = make_release_project(
+			temp.path(),
+			&auth_kp.display().to_string(),
+			&payer_kp.display().to_string(),
+		);
+		let elf = sample_sbf_elf(0x83);
+		let (elf_path, record_path, _) = write_build_record_v2(temp.path(), &elf);
+		let program_addr = Address::from_str(TEST_PROGRAM_ID).unwrap();
+
+		// 1) prepare_release rejects non-ELF text files, and load_and_verify rejects a non-ELF
+		//    even when both elfFileSha256 and elfSha256 in release.json match it.
+		let bad_so = temp.path().join("candidate.so");
+		fs::write(&bad_so, b"not an sbf elf file").unwrap();
+		assert!(matches!(
+			prepare_release(&ReleasePrepareOptions {
+				project: proj.clone(),
+				env: Some("devnet".to_owned()),
+				program: Some(bad_so),
+				build_record: None,
+				skip_checks: true,
+				quiet_stdout: false,
+			}),
+			Err(ReleaseError::InvalidBundle { .. })
+		));
+		let valid_dev = prepare_release(&ReleasePrepareOptions {
+			project: proj.clone(),
+			env: Some("devnet".to_owned()),
+			program: Some(elf_path.clone()),
+			build_record: None,
+			skip_checks: true,
+			quiet_stdout: false,
+		})
+		.unwrap();
+		let tampered_dir = temp.path().join("non-elf-bundle");
+		fs::create_dir_all(&tampered_dir).unwrap();
+		for entry in fs::read_dir(&valid_dev.dir).unwrap() {
+			let entry = entry.unwrap();
+			fs::copy(entry.path(), tampered_dir.join(entry.file_name())).unwrap();
+		}
+		let non_elf = b"plain-text-not-elf";
+		let non_elf_raw_sha = sha256_hex(non_elf);
+		let non_elf_exec_sha = executable_hash_bytes(non_elf);
+		fs::write(
+			tampered_dir.join(format!("rel_prog-{non_elf_exec_sha}.so")),
+			non_elf,
+		)
+		.unwrap();
+		let mut tampered_doc: serde_json::Value =
+			serde_json::from_slice(&fs::read(tampered_dir.join(RELEASE_MANIFEST_FILE)).unwrap())
+				.unwrap();
+		tampered_doc["elfSha256"] = json!(non_elf_exec_sha);
+		tampered_doc["elfFileSha256"] = json!(non_elf_raw_sha);
+		fs::write(
+			tampered_dir.join(RELEASE_MANIFEST_FILE),
+			serde_json::to_vec_pretty(&tampered_doc).unwrap(),
+		)
+		.unwrap();
+		assert!(matches!(
+			ReleaseBundle::load_and_verify(&tampered_dir),
+			Err(ReleaseError::BundleTampered { .. })
+		));
+
+		// 2) publication_target_identity aligns all 4 named clusters with deploy.rs and
+		//    produces distinct non-secret route keys + `<RPC_URL>` handoff for custom routes.
+		for (alias, exp_cluster, exp_rpc, exp_handoff) in [
+			(
+				"mainnet",
+				"mainnet-beta",
+				"https://api.mainnet.solana.com",
+				"mainnet-beta",
+			),
+			(
+				"devnet",
+				"devnet",
+				"https://api.devnet.solana.com",
+				"devnet",
+			),
+			(
+				"testnet",
+				"testnet",
+				"https://api.testnet.solana.com",
+				"testnet",
+			),
+			("localnet", "localnet", "http://127.0.0.1:8899", "localnet"),
+		] {
+			let c = Cluster::from_rpc_target(alias).unwrap();
+			assert_eq!(
+				publication_target_identity(&c),
+				PublicationTarget {
+					cluster: exp_cluster.to_owned(),
+					rpc_key: exp_rpc.to_owned(),
+					handoff_url: exp_handoff.to_owned(),
+				}
+			);
+		}
+		let route_a_cluster =
+			Cluster::from_rpc_target("https://rpc.example.com/cluster-a?api-key=secret-A").unwrap();
+		let route_b_cluster =
+			Cluster::from_rpc_target("https://rpc.example.com/cluster-b?api-key=secret-B").unwrap();
+		let ta = publication_target_identity(&route_a_cluster);
+		let tb = publication_target_identity(&route_b_cluster);
+		assert_eq!(ta.cluster, "custom");
+		assert_eq!(tb.cluster, "custom");
+		assert_eq!(ta.handoff_url, "<RPC_URL>");
+		assert_eq!(tb.handoff_url, "<RPC_URL>");
+		assert_ne!(ta.rpc_key, tb.rpc_key);
+		assert!(ta.rpc_key.starts_with("https://rpc.example.com#route:"));
+		assert!(!ta.rpc_key.contains("secret-A"));
+		assert!(!tb.rpc_key.contains("secret-B"));
+
+		// Named-cluster reservation written in `deploy --env devnet --buffer-only` format
+		// is promoted cleanly by `finalize_pending_publication_for_target` using `publication_target_identity`.
+		let pub_path = proj.join(pina_abi::PUBLICATIONS_PATH);
+		let _ = fs::remove_file(&pub_path);
+		let file_digest = hex_to_32(&valid_dev.manifest.elf_file_sha256).unwrap();
+		let dev_opts = PublicationOptions {
+			freezes: false,
+			buffer_address: None,
+			environment: Some("devnet".to_owned()),
+		};
+		let deploy_plan_pending = crate::migrations::begin_publication_attempt_with_options(
+			&proj,
+			"devnet",
+			"https://api.devnet.solana.com",
+			TEST_PROGRAM_ID,
+			&valid_dev.program_path(),
+			file_digest,
+			&dev_opts,
+		)
+		.expect("reserve deploy buffer")
+		.expect("pending created");
+		assert_eq!(deploy_plan_pending.pending.cluster, "devnet");
+		let dev_target = publication_target_identity(&Cluster::from_rpc_target("devnet").unwrap());
+		let promoted = finalize_pending_publication_for_target(
+			&proj,
+			&dev_target.cluster,
+			&dev_target.rpc_key,
+			Some("devnet"),
+			TEST_PROGRAM_ID,
+			&valid_dev.manifest.elf_file_sha256,
+		)
+		.expect("finalize deploy reservation");
+		assert!(promoted.is_some());
+
+		// 3) Same-origin cross-route finalize rejection & custom `<RPC_URL>` buffer handoff.
+		let _ = fs::remove_file(&pub_path);
+		let (base_url, srv) = spawn_smart_mock_rpc(SmartMockRpcConfig {
+			program_id: program_addr,
+			program_authority: Some(auth_addr),
+			program_elf: Some(elf.clone()),
+			buffer: Some((payer_addr, Some(payer_addr), elf.clone())),
+			fail_send_tx_after: None,
+			with_query: false,
+		});
+		let route_a_url = format!("{base_url}/route-a?token=alpha");
+		let route_b_url = format!("{base_url}/route-b?token=beta");
+		let main_bundle = prepare_release(&ReleasePrepareOptions {
+			project: proj.clone(),
+			env: Some("mainnet".to_owned()),
+			program: Some(elf_path.clone()),
+			build_record: Some(record_path.clone()),
+			skip_checks: true,
+			quiet_stdout: false,
+		})
+		.unwrap();
+		let mut runner = FakeRunner {
+			exit_code: 0,
+			calls: Vec::new(),
+		};
+		let shipped_a = ship_release_with_config(
+			&ReleaseShipOptions {
+				project: proj.clone(),
+				env: Some("mainnet".to_owned()),
+				bundle: Some(main_bundle.dir.clone()),
+				cluster: Some(route_a_url.clone()),
+				authority: None,
+				payer: None,
+				program_keypair: None,
+				upgrade_only: true,
+				buffer: Some(payer_addr.to_string()),
+				priority_fee: 0,
+				export_encoding: ExportEncoding::Base64,
+				yes: true,
+				allow_mainnet: true,
+				record_publication: false,
+				remote_command: None,
+			},
+			&mut runner,
+			&mut AutoConfirmer,
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.expect("ship route A");
+		let squads_doc: serde_json::Value =
+			serde_json::from_slice(&fs::read(shipped_a.squads_bundle_path.unwrap()).unwrap())
+				.unwrap();
+		let handoff_args = squads_doc["bufferAuthorityHandoff"]["args"]
+			.as_array()
+			.unwrap();
+		assert!(handoff_args.iter().any(|v| v == "<RPC_URL>"));
+		assert!(!squads_doc.to_string().contains("alpha"));
+		let pub_text = fs::read_to_string(&pub_path).unwrap();
+		assert!(!pub_text.contains("alpha"));
+
+		// Route B on the same origin must NOT promote route A's pending reservation!
+		assert!(matches!(
+			finalize_release_with_timeout(
+				&ReleaseFinalizeOptions {
+					project: proj.clone(),
+					env: Some("mainnet".to_owned()),
+					bundle: Some(main_bundle.dir.clone()),
+					cluster: Some(route_b_url),
+					allow_mainnet: true,
+				},
+				Duration::from_secs(5),
+			),
+			Err(ReleaseError::Migration { .. })
+		));
+
+		// 4) finalize_release rejects Loader v2 with exit code 1 (even when hash matches),
+		//    preserves exit code 2 for Upgradeable ProgramData mismatch, and promotes on match.
+		srv.set_loader_v2(true);
+		let v2_err = finalize_release_with_timeout(
+			&ReleaseFinalizeOptions {
+				project: proj.clone(),
+				env: Some("mainnet".to_owned()),
+				bundle: Some(main_bundle.dir.clone()),
+				cluster: Some(route_a_url.clone()),
+				allow_mainnet: true,
+			},
+			Duration::from_secs(5),
+		)
+		.expect_err("Loader v2 must be rejected");
+		assert_eq!(v2_err.exit_code(), 1);
+		assert!(matches!(v2_err, ReleaseError::Rpc { .. }));
+
+		srv.set_loader_v2(false);
+		let finalized_a = finalize_release_with_timeout(
+			&ReleaseFinalizeOptions {
+				project: proj.clone(),
+				env: Some("mainnet".to_owned()),
+				bundle: Some(main_bundle.dir.clone()),
+				cluster: Some(route_a_url),
+				allow_mainnet: true,
+			},
+			Duration::from_secs(5),
+		)
+		.expect("finalize route A");
+		assert!(finalized_a.receipt_committed);
+		assert!(finalized_a.finalized);
+
+		// 5) Loopback genesis flip between planning and approval is rejected before reserving
+		//    or deploying in BOTH automatic buffer staging and direct EOA mode.
+		struct FlipGenesisConfirmer<'a> {
+			srv: &'a MockRpcHandle,
+			new_genesis: &'a str,
+		}
+		impl DeploymentConfirmer for FlipGenesisConfirmer<'_> {
+			fn confirm(&mut self, _prompt: &str) -> std::io::Result<bool> {
+				self.srv.set_genesis_hash(self.new_genesis);
+				Ok(true)
+			}
+		}
+
+		let _ = fs::remove_file(&pub_path);
+		let orig_pina_toml = fs::read_to_string(proj.join("pina.toml")).unwrap();
+		fs::write(
+			proj.join("pina.toml"),
+			format!(
+				"{orig_pina_toml}\n[environments.buf_auto]\ncluster = \"devnet\"\nprogram_id = \
+				 \"{TEST_PROGRAM_ID}\"\nupgrade_authority = \"{}\"\npayer = \"{}\"\ndeploy_mode = \
+				 \"buffer\"\nfreeze_migrations = false\nverifiable = false\npublish_idl = false\n",
+				toml_path(&auth_kp),
+				toml_path(&payer_kp),
+			),
+		)
+		.unwrap();
+		let buf_bundle = prepare_release(&ReleasePrepareOptions {
+			project: proj.clone(),
+			env: Some("buf_auto".to_owned()),
+			program: Some(elf_path.clone()),
+			build_record: None,
+			skip_checks: true,
+			quiet_stdout: false,
+		})
+		.unwrap();
+		let mut flip_runner = FakeRunner {
+			exit_code: 0,
+			calls: Vec::new(),
+		};
+		// Start with devnet genesis on loopback so approve_deployment prompts `confirm()`,
+		// then flip genesis to mainnet during confirmation!
+		srv.set_genesis_hash("EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG");
+		let mut flip_confirmer = FlipGenesisConfirmer {
+			srv: &srv,
+			new_genesis: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+		};
+		assert!(matches!(
+			ship_release_with_config(
+				&ReleaseShipOptions {
+					project: proj.clone(),
+					env: Some("buf_auto".to_owned()),
+					bundle: Some(buf_bundle.dir.clone()),
+					cluster: Some(base_url.clone()),
+					authority: None,
+					payer: None,
+					program_keypair: None,
+					upgrade_only: true,
+					buffer: None,
+					priority_fee: 0,
+					export_encoding: ExportEncoding::Base64,
+					yes: false,
+					allow_mainnet: false,
+					record_publication: false,
+					remote_command: None,
+				},
+				&mut flip_runner,
+				&mut flip_confirmer,
+				Duration::from_secs(5),
+				1,
+				Duration::ZERO,
+			),
+			Err(ReleaseError::Deploy(_))
+		));
+		assert!(flip_runner.calls.is_empty());
+
+		// Direct mode loopback genesis flip is also rejected before execution.
+		srv.set_genesis_hash("EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG");
+		let mut flip_confirmer_direct = FlipGenesisConfirmer {
+			srv: &srv,
+			new_genesis: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+		};
+		assert!(matches!(
+			ship_release_with_config(
+				&ReleaseShipOptions {
+					project: proj.clone(),
+					env: Some("devnet".to_owned()),
+					bundle: Some(valid_dev.dir.clone()),
+					cluster: Some(base_url.clone()),
+					authority: None,
+					payer: None,
+					program_keypair: None,
+					upgrade_only: true,
+					buffer: None,
+					priority_fee: 0,
+					export_encoding: ExportEncoding::Base64,
+					yes: false,
+					allow_mainnet: false,
+					record_publication: true,
+					remote_command: None,
+				},
+				&mut flip_runner,
+				&mut flip_confirmer_direct,
+				Duration::from_secs(5),
+				1,
+				Duration::ZERO,
+			),
+			Err(ReleaseError::Deploy(_))
+		));
+		assert!(flip_runner.calls.is_empty());
+
+		// 6) Migration manifest mutated during confirmation is rejected under ledger lock
+		//    before any deployment command runs.
+		srv.set_genesis_hash("EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG");
+		struct MutateManifestConfirmer {
+			manifest_path: PathBuf,
+		}
+		impl DeploymentConfirmer for MutateManifestConfirmer {
+			fn confirm(&mut self, _prompt: &str) -> std::io::Result<bool> {
+				let mut raw = fs::read_to_string(&self.manifest_path)?;
+				raw.push('\n');
+				fs::write(&self.manifest_path, raw)?;
+				Ok(true)
+			}
+		}
+		let mig_manifest_path = proj.join(MANIFEST_PATH);
+		let saved_mig = fs::read(&mig_manifest_path).unwrap();
+		let mut mutate_confirmer = MutateManifestConfirmer {
+			manifest_path: mig_manifest_path.clone(),
+		};
+		assert!(matches!(
+			ship_release_with_config(
+				&ReleaseShipOptions {
+					project: proj.clone(),
+					env: Some("devnet".to_owned()),
+					bundle: Some(valid_dev.dir.clone()),
+					cluster: Some(base_url.clone()),
+					authority: None,
+					payer: None,
+					program_keypair: None,
+					upgrade_only: true,
+					buffer: None,
+					priority_fee: 0,
+					export_encoding: ExportEncoding::Base64,
+					yes: false,
+					allow_mainnet: false,
+					record_publication: true,
+					remote_command: None,
+				},
+				&mut flip_runner,
+				&mut mutate_confirmer,
+				Duration::from_secs(5),
+				1,
+				Duration::ZERO,
+			),
+			Err(ReleaseError::Migration { .. })
+		));
+		assert!(flip_runner.calls.is_empty());
+		fs::write(&mig_manifest_path, &saved_mig).unwrap();
+		srv.set_genesis_hash("11111111111111111111111111111111");
+
+		// 7) finalize_release refuses to mark a Direct release finalized when publish_idl is incomplete.
+		fs::write(
+			proj.join("pina.toml"),
+			format!(
+				"{orig_pina_toml}\n[environments.direct_idl]\ncluster = \"devnet\"\nprogram_id = \
+				 \"{TEST_PROGRAM_ID}\"\nupgrade_authority = \"{}\"\npayer = \"{}\"\ndeploy_mode = \
+				 \"direct\"\nfreeze_migrations = false\nverifiable = false\npublish_idl = true\n",
+				toml_path(&auth_kp),
+				toml_path(&payer_kp),
+			),
+		)
+		.unwrap();
+		let direct_idl_bundle = prepare_release(&ReleasePrepareOptions {
+			project: proj.clone(),
+			env: Some("direct_idl".to_owned()),
+			program: Some(elf_path),
+			build_record: None,
+			skip_checks: true,
+			quiet_stdout: false,
+		})
+		.unwrap();
+		assert!(matches!(
+			finalize_release_with_timeout(
+				&ReleaseFinalizeOptions {
+					project: proj.clone(),
+					env: Some("direct_idl".to_owned()),
+					bundle: Some(direct_idl_bundle.dir.clone()),
+					cluster: Some(base_url.clone()),
+					allow_mainnet: false,
+				},
+				Duration::from_secs(5),
+			),
+			Err(ReleaseError::PreflightFailed { .. })
+		));
+		let reloaded = ReleaseBundle::load_and_verify(&direct_idl_bundle.dir).unwrap();
+		assert!(reloaded.manifest.deployed);
+		assert!(!reloaded.manifest.finalized);
+
+		// A Direct release with no required IDL/verify metadata finalizes cleanly.
+		let dev_fin = finalize_release_with_timeout(
+			&ReleaseFinalizeOptions {
+				project: proj,
+				env: Some("devnet".to_owned()),
+				bundle: Some(valid_dev.dir),
+				cluster: Some(base_url),
+				allow_mainnet: false,
+			},
+			Duration::from_secs(5),
+		)
+		.expect("finalize direct devnet with no metadata requirements");
+		assert!(dev_fin.finalized);
+		srv.join().unwrap();
 	}
 }

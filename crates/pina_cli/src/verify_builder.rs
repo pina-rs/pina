@@ -94,6 +94,9 @@ pub struct NativeVerifyBuildOptions {
 	/// Always synthesize and build the deterministic builder image locally
 	/// instead of attempting to pull a prebuilt image.
 	pub local_builder: bool,
+	/// Redirect container build stdout live to stderr so JSON callers keep
+	/// stdout reserved for structured output.
+	pub(crate) quiet_stdout: bool,
 }
 
 /// Errors returned by Pina's native hermetic verified builder.
@@ -288,7 +291,9 @@ pub(crate) trait BuilderRunner {
 	fn audit_snapshot(&self, program_dir: &Path) -> Option<BuildTimeAuditReport>;
 }
 
-struct SystemBuilderRunner;
+struct SystemBuilderRunner {
+	quiet_stdout: bool,
+}
 
 impl BuilderRunner for SystemBuilderRunner {
 	fn capture(
@@ -316,11 +321,16 @@ impl BuilderRunner for SystemBuilderRunner {
 		args: &[OsString],
 		cwd: &Path,
 	) -> Result<RunnerOutput, std::io::Error> {
+		let stdout = if self.quiet_stdout {
+			Stdio::from(std::io::stderr())
+		} else {
+			Stdio::inherit()
+		};
 		let status = Command::new(program)
 			.args(args)
 			.current_dir(cwd)
 			.stdin(Stdio::null())
-			.stdout(Stdio::inherit())
+			.stdout(stdout)
 			.stderr(Stdio::inherit())
 			.status()?;
 		Ok(RunnerOutput {
@@ -354,6 +364,9 @@ pub(crate) fn build_native(
 		.verify_config()
 		.map_err(crate::build::BuildError::from)?;
 	let cache_root = resolve_vendor_cache_root(verify_vendor_cache_root(), &project.target_dir);
+	let runner = SystemBuilderRunner {
+		quiet_stdout: options.quiet_stdout,
+	};
 	build_native_from_snapshot(
 		project,
 		snapshot,
@@ -363,7 +376,7 @@ pub(crate) fn build_native(
 		options,
 		&cache_root,
 		std::env::var_os(PINA_CONTAINER_RUNTIME_ENV).as_deref(),
-		&SystemBuilderRunner,
+		&runner,
 	)
 }
 
@@ -2395,12 +2408,34 @@ mod tests {
 		);
 		assert_eq!(stderr_summary(b""), "see container output above");
 		assert_eq!(stderr_summary(b"  boom \n"), "boom");
-		let sys_audit = SystemBuilderRunner.audit_snapshot(&proj_dir);
+		let sys_runner = SystemBuilderRunner {
+			quiet_stdout: false,
+		};
+		let sys_audit = sys_runner.audit_snapshot(&proj_dir);
 		assert_eq!(
 			sys_audit
 				.as_ref()
 				.map(|report| report.package_name.as_str()),
 			Some("demo_prog")
+		);
+		#[cfg(windows)]
+		let (probe_prog, probe_args) = (
+			OsStr::new("cmd"),
+			vec![OsString::from("/C"), OsString::from("exit /b 0")],
+		);
+		#[cfg(not(windows))]
+		let (probe_prog, probe_args): (&OsStr, Vec<OsString>) = (OsStr::new("true"), Vec::new());
+		assert!(
+			sys_runner
+				.inherit(probe_prog, &probe_args, &proj_dir)
+				.expect("inherit normal stdout")
+				.success
+		);
+		assert!(
+			(SystemBuilderRunner { quiet_stdout: true })
+				.inherit(probe_prog, &probe_args, &proj_dir)
+				.expect("inherit quiet stdout")
+				.success
 		);
 
 		// 9. Source-tree file read error, dockerfile context error, and vendor staging write error.

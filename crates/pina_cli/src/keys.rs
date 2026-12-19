@@ -1650,4 +1650,33 @@ mod tests {
 			before
 		);
 	}
+
+	#[test]
+	fn enum_discriminant_declare_id_is_counted_alone_and_as_ambiguous_pair() {
+		let sole_source = r#"
+			pub enum E {
+				A = {
+					declare_id!("11111111111111111111111111111111");
+					0
+				},
+			}
+		"#;
+		let located = locate_declaration(Path::new("src/lib.rs"), sole_source)
+			.expect("sole declaration inside enum discriminant must be found");
+		assert_eq!(located.value, "11111111111111111111111111111111");
+
+		let pair_source = r#"
+			declare_id!("11111111111111111111111111111111");
+			pub enum E {
+				A = {
+					declare_id!("22222222222222222222222222222222");
+					0
+				},
+			}
+		"#;
+		assert!(matches!(
+			locate_declaration(Path::new("src/lib.rs"), pair_source),
+			Err(KeysError::DeclarationCount { count: 2, .. })
+		));
+	}
 }

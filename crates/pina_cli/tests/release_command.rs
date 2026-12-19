@@ -1166,8 +1166,9 @@ publish_idl = false
 	);
 	assert!(String::from_utf8_lossy(&ship_b58.stdout).contains("Release shipped"));
 
-	// Exercise StderrCommandRunner with empty child stdout (`true`) and child spawn error!
+	// Exercise StderrCommandRunner with empty child stdout (`true` / `exit /b 0`) and child spawn error!
 	let _ = fs::remove_file(proj.join("migrations/publications.json"));
+	let noop_cmd = if cfg!(windows) { "exit /b 0" } else { "true" };
 	let ship_quiet_json = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.args([
 			"release",
@@ -1179,7 +1180,7 @@ publish_idl = false
 			"--yes",
 			"--json",
 			"--remote-command",
-			"true",
+			noop_cmd,
 		])
 		.output()
 		.expect("ship quiet json");
@@ -1264,18 +1265,25 @@ fn release_prepare_auto_builds_devnet_and_verified_mainnet_bundles() {
 	let target_dir = temp.path().join("target");
 	let cache_dir = temp.path().join("cache");
 
+	let dev_sbf_fixture = temp.path().join("devnet-fixture.so");
+	let ver_sbf_fixture = temp.path().join("verified-fixture.so");
+	fs::write(&dev_sbf_fixture, sample_sbf_elf(0x61)).expect("write devnet sbf fixture");
+	fs::write(&ver_sbf_fixture, sample_sbf_elf(0x62)).expect("write verified sbf fixture");
+
 	let fake_cargo = bin_dir.join("fake-cargo");
 	fs::write(
 		&fake_cargo,
-		r#"#!/usr/bin/env bash
+		format!(
+			r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ "${1:-}" == "metadata" ]]; then
+if [[ "${{1:-}}" == "metadata" ]]; then
 	exec "$REAL_CARGO" "$@"
 fi
-if [[ "${1:-}" == "vendor" ]]; then
+if [[ "${{1:-}}" == "vendor" ]]; then
 	printf '[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "/host/vendor"\n'
 	exit 0
 fi
+printf 'NOISY_DEVNET_BUILD_STDOUT\n'
 target_dir="$CARGO_TARGET_DIR"
 prev=""
 for arg in "$@"; do
@@ -1286,8 +1294,10 @@ for arg in "$@"; do
 	prev="$arg"
 done
 mkdir -p "$target_dir/sbf-build"
-printf '\x7fELFauto-built-devnet-sbf\0\0' > "$target_dir/sbf-build/rel_e2e.so"
+cp "{}" "$target_dir/sbf-build/rel_e2e.so"
 "#,
+			dev_sbf_fixture.display()
+		),
 	)
 	.expect("write fake cargo");
 	fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o755)).expect("chmod cargo");
@@ -1295,28 +1305,32 @@ printf '\x7fELFauto-built-devnet-sbf\0\0' > "$target_dir/sbf-build/rel_e2e.so"
 	let fake_docker = bin_dir.join("docker");
 	fs::write(
 		&fake_docker,
-		r#"#!/usr/bin/env bash
+		format!(
+			r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ "${1:-}" == "--version" ]]; then
+if [[ "${{1:-}}" == "--version" ]]; then
 	printf 'Docker version 29.0.0\n'
 	exit 0
 fi
-if [[ "${1:-}" == "image" && "${2:-}" == "inspect" ]]; then
+if [[ "${{1:-}}" == "image" && "${{2:-}}" == "inspect" ]]; then
 	printf 'ghcr.io/pina-rs/sbf-builder@sha256:0123456789abcdef\n'
 	exit 0
 fi
-if [[ "${1:-}" == "run" ]]; then
+if [[ "${{1:-}}" == "run" ]]; then
+	printf 'NOISY_DOCKER_BUILD_STDOUT\n'
 	for arg in "$@"; do
 		if [[ "$arg" == *":/target:rw" ]]; then
-			host_target="${arg%:/target:rw}"
+			host_target="${{arg%:/target:rw}}"
 			mkdir -p "$host_target/deploy"
-			printf '\x7fELFauto-built-verified-sbf\0\0' > "$host_target/deploy/rel_e2e.so"
+			cp "{}" "$host_target/deploy/rel_e2e.so"
 		fi
 	done
 	exit 0
 fi
 exit 2
 "#,
+			ver_sbf_fixture.display()
+		),
 	)
 	.expect("write fake docker");
 	fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).expect("chmod docker");
@@ -1325,7 +1339,7 @@ exit 2
 	let orig_path = std::env::var("PATH").unwrap_or_default();
 	let path_env = format!("{}:{orig_path}", bin_dir.display());
 
-	// 1) Non-verifiable devnet auto-build (`pina release prepare --env devnet` without `--program`).
+	// 1) Non-verifiable devnet auto-build (`pina release prepare --env devnet --json` without `--program`).
 	let dev_prep = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.env("CARGO", &fake_cargo)
 		.env("REAL_CARGO", &real_cargo)
@@ -1348,8 +1362,15 @@ exit 2
 		"devnet auto-build prepare failed: {}",
 		String::from_utf8_lossy(&dev_prep.stderr)
 	);
+	let dev_json: Value = serde_json::from_slice(&dev_prep.stdout)
+		.expect("devnet prepare --json must emit pure JSON");
+	assert!(dev_json["dir"].is_string());
+	assert!(
+		String::from_utf8_lossy(&dev_prep.stderr).contains("NOISY_DEVNET_BUILD_STDOUT"),
+		"noisy build stdout must be routed to stderr in JSON mode"
+	);
 
-	// 2) Verifiable mainnet auto-build (`pina release prepare --env mainnet` without `--program`).
+	// 2) Verifiable mainnet auto-build (`pina release prepare --env mainnet --json` without `--program`).
 	let main_prep = Command::new(env!("CARGO_BIN_EXE_pina"))
 		.env("CARGO", &fake_cargo)
 		.env("REAL_CARGO", &real_cargo)
@@ -1373,8 +1394,13 @@ exit 2
 		"mainnet verifiable auto-build prepare failed: {}",
 		String::from_utf8_lossy(&main_prep.stderr)
 	);
-	let main_json: Value = serde_json::from_slice(&main_prep.stdout).expect("mainnet json");
+	let main_json: Value = serde_json::from_slice(&main_prep.stdout)
+		.expect("mainnet prepare --json must emit pure JSON");
 	assert!(main_json["manifest"]["buildRecordSha256"].is_string());
+	assert!(
+		String::from_utf8_lossy(&main_prep.stderr).contains("NOISY_DOCKER_BUILD_STDOUT"),
+		"noisy verifiable builder stdout must be routed to stderr in JSON mode"
+	);
 
 	// 3) `pina deploy --env devnet --build --verify --upgrade-only --yes` succeeds using native hermetic build.
 	let fake_solana = bin_dir.join("solana");

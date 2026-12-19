@@ -382,8 +382,8 @@ impl<'ast> syn::visit::Visit<'ast> for SharedAstVisitor<'_, 'ast> {
 		syn::visit::visit_expr_call(self, call);
 	}
 
-	// Leaf and non-executable subtrees that cannot contain a `declare_id!` macro
-	// or `Accounts::try_from(...)` call.
+	// Leaf subtrees that cannot contain a `declare_id!` macro or
+	// `Accounts::try_from(...)` call.
 	fn visit_use_tree(&mut self, _: &'ast syn::UseTree) {}
 
 	fn visit_visibility(&mut self, _: &'ast syn::Visibility) {}
@@ -393,20 +393,6 @@ impl<'ast> syn::visit::Visit<'ast> for SharedAstVisitor<'_, 'ast> {
 	fn visit_lit(&mut self, _: &'ast syn::Lit) {}
 
 	fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
-
-	fn visit_generics(&mut self, _: &'ast syn::Generics) {}
-
-	fn visit_signature(&mut self, _: &'ast syn::Signature) {}
-
-	fn visit_item_struct(&mut self, _: &'ast syn::ItemStruct) {}
-
-	fn visit_item_enum(&mut self, _: &'ast syn::ItemEnum) {}
-
-	fn visit_item_union(&mut self, _: &'ast syn::ItemUnion) {}
-
-	fn visit_item_type(&mut self, _: &'ast syn::ItemType) {}
-
-	fn visit_item_trait_alias(&mut self, _: &'ast syn::ItemTraitAlias) {}
 }
 
 pub(crate) fn visit_file_macros<'ast>(

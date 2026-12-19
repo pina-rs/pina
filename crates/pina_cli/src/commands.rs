@@ -2529,8 +2529,9 @@ fn run_deploy(
 				"{} Pending migration publication recorded for staged buffer. For release-managed \
 				 environments, run `pina release finalize --env <ENV> --bundle <BUNDLE>` once the \
 				 upgrade executes on-chain; for standalone deployments without a release bundle, \
-				 verify the live upgrade on-chain (or run `pina migrations reconcile` if \
-				 abandoned).",
+				 verify the live upgrade on-chain (e.g. `pina verify check`), inspect with `pina \
+				 migrations reconcile`, and clear with `pina migrations reconcile --abandon` if \
+				 abandoning the pending record.",
 				"Note".cyan().bold()
 			);
 		} else {
@@ -2578,62 +2579,6 @@ impl pina_cli::deploy::DeploymentConfirmer for StdinDeploymentConfirmer {
 			&mut stdin.lock(),
 			&mut stderr.lock(),
 		)
-	}
-}
-
-struct StderrCommandRunner;
-
-fn split_windows_cmd_args<'a>(
-	program: &std::ffi::OsStr,
-	args: &'a [std::ffi::OsString],
-) -> Option<(&'a std::ffi::OsStr, &'a std::ffi::OsStr)> {
-	if program == std::ffi::OsStr::new("cmd")
-		&& args
-			.first()
-			.is_some_and(|flag| flag == std::ffi::OsStr::new("/C"))
-		&& let Some(command) = args.get(1)
-	{
-		Some((args[0].as_os_str(), command.as_os_str()))
-	} else {
-		None
-	}
-}
-
-impl pina_cli::deploy::CommandRunner for StderrCommandRunner {
-	fn run(
-		&mut self,
-		program: &std::ffi::OsStr,
-		args: &[std::ffi::OsString],
-		env: &[(String, String)],
-		current_dir: &Path,
-	) -> std::io::Result<pina_cli::deploy::CommandStatus> {
-		let mut cmd = std::process::Command::new(program);
-		let raw_pair = split_windows_cmd_args(program, args);
-		#[cfg(windows)]
-		if let Some((flag, command)) = raw_pair {
-			use std::os::windows::process::CommandExt as _;
-			cmd.raw_arg(flag).raw_arg(command);
-		} else {
-			cmd.args(args);
-		}
-		#[cfg(not(windows))]
-		{
-			let _ = raw_pair;
-			cmd.args(args);
-		}
-		let output = cmd
-			.env_remove("PINA_DEPLOY_PROGRAM_KEYPAIR")
-			.envs(env.iter().map(|(k, v)| (k, v)))
-			.current_dir(current_dir)
-			.stdin(std::process::Stdio::null())
-			.stdout(std::process::Stdio::piped())
-			.stderr(std::process::Stdio::inherit())
-			.output()?;
-		let _ = Write::write_all(&mut std::io::stderr(), &output.stdout);
-		Ok(pina_cli::deploy::CommandStatus {
-			success: output.status.success(),
-			code: output.status.code(),
-		})
 	}
 }
 
@@ -2752,6 +2697,7 @@ fn run_release(command: ReleaseCommands) {
 				program,
 				build_record,
 				skip_checks,
+				quiet_stdout: json,
 			};
 			let bundle = pina_cli::release::prepare_release(&options)
 				.unwrap_or_else(|error| exit_release_error(&error));
@@ -2818,7 +2764,7 @@ fn run_release(command: ReleaseCommands) {
 			};
 			let mut confirmer = StdinDeploymentConfirmer;
 			let outcome = if json {
-				let mut runner = StderrCommandRunner;
+				let mut runner = pina_cli::deploy::StderrCommandRunner;
 				pina_cli::release::ship_release(&options, &mut runner, &mut confirmer)
 			} else {
 				let mut runner = pina_cli::deploy::SystemCommandRunner;
@@ -4791,30 +4737,5 @@ cluster = "http://127.0.0.1:8899"
 		assert!(resolve_rehearse_network(root, Some("missing"), None, None).is_err());
 		assert!(resolve_rehearse_network(&root.join("nope"), Some("main"), None, None).is_err());
 		assert!(resolve_rehearse_network(root, None, None, None).is_err());
-	}
-
-	#[test]
-	fn split_windows_cmd_args_matches_only_cmd_c_with_command() {
-		let os = std::ffi::OsStr::new;
-		let args = |items: &[&str]| {
-			items
-				.iter()
-				.map(std::ffi::OsString::from)
-				.collect::<Vec<_>>()
-		};
-		assert_eq!(
-			split_windows_cmd_args(os("cmd"), &args(&["/C", "echo \"a b\""])),
-			Some((os("/C"), os("echo \"a b\"")))
-		);
-		assert_eq!(
-			split_windows_cmd_args(os("sh"), &args(&["/C", "echo hi"])),
-			None
-		);
-		assert_eq!(
-			split_windows_cmd_args(os("cmd"), &args(&["/K", "echo hi"])),
-			None
-		);
-		assert_eq!(split_windows_cmd_args(os("cmd"), &args(&["/C"])), None);
-		assert_eq!(split_windows_cmd_args(os("cmd"), &args(&[])), None);
 	}
 }

@@ -60,10 +60,11 @@ Reads and verifies the release bundle, enforces `--allow-mainnet` for mainnet an
 3. Commits the `PublicationReceipt` and records `deployed = true` in `release.json`.
 4. Publishes `idl.json` on-chain via Pina's native Rust Program Metadata Program client when `publish_idl = true` (persisting `idlPublished = true`).
 5. Anchors configured verification backends (`anchor_verify = ["pmp", "otter-verify"]`) on-chain (persisting each completed backend in `verifyAnchored`).
-6. Marks `release.json` `finalized = true`. If step 4 or 5 fails after deployment succeeds, rerunning `pina release ship --bundle "$BUNDLE"` verifies the live finalized bytecode and resumes only the unfinished metadata steps without redeploying.
+6. Marks `release.json` `finalized = true`. If step 4 or 5 fails after deployment succeeds, rerunning `pina release ship --env mainnet --bundle "$BUNDLE" --allow-mainnet` (with the matching target environment and acknowledgement) verifies the live finalized bytecode and resumes only the unfinished metadata steps without redeploying.
 
 ```bash
-pina release ship --env devnet --bundle "$BUNDLE" --yes
+DEVNET_BUNDLE=$(pina release prepare --env devnet --json | jq -r .dir)
+pina release ship --env devnet --bundle "$DEVNET_BUNDLE" --yes
 ```
 
 ### Buffer / Squads multisig mode (`deploy_mode = "buffer" | "squads"`)
