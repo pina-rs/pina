@@ -2527,11 +2527,12 @@ fn run_deploy(
 		if plan.buffer_only() {
 			eprintln!(
 				"{} Pending migration publication recorded for staged buffer. For release-managed \
-				 environments, run `pina release finalize --env <ENV> --bundle <BUNDLE>` once the \
-				 upgrade executes on-chain; for standalone deployments without a release bundle, \
-				 verify the live upgrade on-chain (e.g. `pina verify check`), inspect with `pina \
-				 migrations reconcile`, and clear with `pina migrations reconcile --abandon` if \
-				 abandoning the pending record.",
+				 environments, run `pina release finalize --env <ENV> --bundle <BUNDLE>` (adding \
+				 `--allow-mainnet` for mainnet or custom remote targets) once the upgrade executes \
+				 on-chain; for standalone deployments without a release bundle, verify the live \
+				 upgrade on-chain (e.g. `pina verify check`), inspect with `pina migrations \
+				 reconcile`, and clear with `pina migrations reconcile --abandon` if abandoning the \
+				 pending record.",
 				"Note".cyan().bold()
 			);
 		} else {

@@ -417,6 +417,12 @@ pub(super) fn publish_record(
 }
 
 pub fn read_record(path: &Path) -> Result<VerifiedBuildRecord, VerifyBuildError> {
+	read_record_with_bytes(path).map(|(record, _)| record)
+}
+
+pub(crate) fn read_record_with_bytes(
+	path: &Path,
+) -> Result<(VerifiedBuildRecord, Vec<u8>), VerifyBuildError> {
 	ensure_record_path(path, false)?;
 	let file = std::fs::File::open(path).map_err(|source| {
 		VerifyBuildError::ReadRecord {
@@ -455,11 +461,14 @@ pub fn read_record(path: &Path) -> Result<VerifiedBuildRecord, VerifyBuildError>
 		return Err(VerifyBuildError::RecordHashMismatch { path: artifact });
 	}
 
-	Ok(VerifiedBuildRecord {
-		manifest,
-		artifact,
-		v2,
-	})
+	Ok((
+		VerifiedBuildRecord {
+			manifest,
+			artifact,
+			v2,
+		},
+		bytes,
+	))
 }
 
 fn parse_and_validate_v2_record(

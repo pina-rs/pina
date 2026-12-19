@@ -60,6 +60,7 @@ use crate::solana_loader::fetch_deployed_program;
 use crate::solana_loader::fetch_finalized_program;
 use crate::solana_loader::inspect_sbf_elf;
 use crate::verifiable::read_record;
+use crate::verifiable::read_record_with_bytes;
 use crate::verification::Cluster;
 use crate::verification::ExportEncoding;
 use crate::verification::read_signing_keypair;
@@ -721,7 +722,7 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 	let elf_file_sha256 = sha256_hex(&program_bytes);
 
 	let build_record_bytes = if let Some(record_path) = &build_record_path {
-		let record = read_record(record_path).map_err(|err| {
+		let (record, bytes) = read_record_with_bytes(record_path).map_err(|err| {
 			ReleaseError::InvalidBundle {
 				path: record_path.clone(),
 				reason: err.to_string(),
@@ -736,7 +737,7 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 				),
 			});
 		}
-		Some(fs::read(record_path).map_err(io_err(record_path))?)
+		Some(bytes)
 	} else {
 		None
 	};
@@ -1544,6 +1545,19 @@ pub(crate) fn finalize_release_with_timeout(
 		..
 	} = publication_target_identity(&rpc_cluster);
 	let target_scope = format!("{ledger_cluster}|{ledger_rpc_key}");
+	if bundle
+		.manifest
+		.metadata_target
+		.as_deref()
+		.is_some_and(|prev| prev != target_scope)
+	{
+		return Err(ReleaseError::InvalidBundle {
+			path: bundle.dir,
+			reason: "bundle deployment and metadata progress belongs to a different target; \
+			         prepare a fresh bundle or finalize against the original target"
+				.to_owned(),
+		});
+	}
 
 	let program_id = Address::from_str(&bundle.manifest.program_id).map_err(|_| {
 		ReleaseError::InvalidAddress {
@@ -1596,14 +1610,19 @@ pub(crate) fn finalize_release_with_timeout(
 		.any(|backend| !bundle.manifest.verify_anchored.contains(backend));
 	if env_cfg.deploy_mode == DeployMode::Direct && (unfinished_idl || unfinished_verify) {
 		bundle.manifest.deployed = true;
+		bundle.manifest.finalized = false;
 		bundle.manifest.metadata_target.get_or_insert(target_scope);
 		write_release_manifest(&bundle.dir, &bundle.manifest)?;
 		return Err(ReleaseError::PreflightFailed {
 			reason: format!(
 				"direct release for `{env_name}` has unfinished metadata steps \
 				 (idlPublished={}, verifyAnchored={:?}); rerun `pina release ship --env \
-				 {env_name}` to complete them before finalizing",
-				bundle.manifest.idl_published, bundle.manifest.verify_anchored
+				 {env_name} --bundle {}` against the same target (pass `--cluster <TARGET>` if \
+				 overridden and `--allow-mainnet` when required) to complete them before \
+				 finalizing",
+				bundle.manifest.idl_published,
+				bundle.manifest.verify_anchored,
+				bundle.dir.display()
 			),
 		});
 	}
@@ -2056,7 +2075,10 @@ fn publication_target_identity(rpc_cluster: &Cluster) -> PublicationTarget {
 			}
 		}
 		origin => {
-			let route_hash = sha256_hex(rpc_cluster.rpc().as_bytes());
+			let route_path = url::Url::parse(rpc_cluster.rpc())
+				.map(|u| u.path().trim_end_matches('/').to_owned())
+				.unwrap_or_default();
+			let route_hash = sha256_hex(format!("{origin}{route_path}").as_bytes());
 			PublicationTarget {
 				cluster: "custom".to_owned(),
 				rpc_key: format!("{origin}#route:{}", &route_hash[..16]),
@@ -5819,14 +5841,19 @@ mod tests {
 		}
 		let route_a_cluster =
 			Cluster::from_rpc_target("https://rpc.example.com/cluster-a?api-key=secret-A").unwrap();
+		let route_a_rotated =
+			Cluster::from_rpc_target("https://rpc.example.com/cluster-a?api-key=secret-A-v2")
+				.unwrap();
 		let route_b_cluster =
 			Cluster::from_rpc_target("https://rpc.example.com/cluster-b?api-key=secret-B").unwrap();
 		let ta = publication_target_identity(&route_a_cluster);
+		let ta_rot = publication_target_identity(&route_a_rotated);
 		let tb = publication_target_identity(&route_b_cluster);
 		assert_eq!(ta.cluster, "custom");
 		assert_eq!(tb.cluster, "custom");
 		assert_eq!(ta.handoff_url, "<RPC_URL>");
 		assert_eq!(tb.handoff_url, "<RPC_URL>");
+		assert_eq!(ta.rpc_key, ta_rot.rpc_key);
 		assert_ne!(ta.rpc_key, tb.rpc_key);
 		assert!(ta.rpc_key.starts_with("https://rpc.example.com#route:"));
 		assert!(!ta.rpc_key.contains("secret-A"));
@@ -5866,7 +5893,8 @@ mod tests {
 		.expect("finalize deploy reservation");
 		assert!(promoted.is_some());
 
-		// 3) Same-origin cross-route finalize rejection & custom `<RPC_URL>` buffer handoff.
+		// 3) Same-origin cross-route finalize rejection, query-credential rotation acceptance,
+		//    and custom `<RPC_URL>` buffer handoff.
 		let _ = fs::remove_file(&pub_path);
 		let (base_url, srv) = spawn_smart_mock_rpc(SmartMockRpcConfig {
 			program_id: program_addr,
@@ -5877,6 +5905,7 @@ mod tests {
 			with_query: false,
 		});
 		let route_a_url = format!("{base_url}/route-a?token=alpha");
+		let route_a_rotated_url = format!("{base_url}/route-a?token=alpha-rotated");
 		let route_b_url = format!("{base_url}/route-b?token=beta");
 		let main_bundle = prepare_release(&ReleasePrepareOptions {
 			project: proj.clone(),
@@ -5943,14 +5972,15 @@ mod tests {
 		));
 
 		// 4) finalize_release rejects Loader v2 with exit code 1 (even when hash matches),
-		//    preserves exit code 2 for Upgradeable ProgramData mismatch, and promotes on match.
+		//    preserves exit code 2 for Upgradeable ProgramData mismatch, and promotes on match
+		//    even after rotating the RPC query credential on the same route.
 		srv.set_loader_v2(true);
 		let v2_err = finalize_release_with_timeout(
 			&ReleaseFinalizeOptions {
 				project: proj.clone(),
 				env: Some("mainnet".to_owned()),
 				bundle: Some(main_bundle.dir.clone()),
-				cluster: Some(route_a_url.clone()),
+				cluster: Some(route_a_url),
 				allow_mainnet: true,
 			},
 			Duration::from_secs(5),
@@ -5965,12 +5995,12 @@ mod tests {
 				project: proj.clone(),
 				env: Some("mainnet".to_owned()),
 				bundle: Some(main_bundle.dir.clone()),
-				cluster: Some(route_a_url),
+				cluster: Some(route_a_rotated_url),
 				allow_mainnet: true,
 			},
 			Duration::from_secs(5),
 		)
-		.expect("finalize route A");
+		.expect("finalize route A with rotated query credential");
 		assert!(finalized_a.receipt_committed);
 		assert!(finalized_a.finalized);
 
@@ -6175,16 +6205,73 @@ mod tests {
 		// A Direct release with no required IDL/verify metadata finalizes cleanly.
 		let dev_fin = finalize_release_with_timeout(
 			&ReleaseFinalizeOptions {
-				project: proj,
+				project: proj.clone(),
 				env: Some("devnet".to_owned()),
-				bundle: Some(valid_dev.dir),
-				cluster: Some(base_url),
+				bundle: Some(valid_dev.dir.clone()),
+				cluster: Some(base_url.clone()),
 				allow_mainnet: false,
 			},
 			Duration::from_secs(5),
 		)
 		.expect("finalize direct devnet with no metadata requirements");
 		assert!(dev_fin.finalized);
+		let saved_target = ReleaseBundle::load_and_verify(&valid_dev.dir)
+			.unwrap()
+			.manifest
+			.metadata_target
+			.clone();
+		assert!(saved_target.is_some());
+
+		// Finalizing the same bundle against a DIFFERENT target route must fail closed
+		// without overwriting `metadata_target` or reusing target A's completion!
+		let other_target_url = format!("{base_url}/other-target");
+		assert!(matches!(
+			finalize_release_with_timeout(
+				&ReleaseFinalizeOptions {
+					project: proj.clone(),
+					env: Some("devnet".to_owned()),
+					bundle: Some(valid_dev.dir.clone()),
+					cluster: Some(other_target_url),
+					allow_mainnet: false,
+				},
+				Duration::from_secs(5),
+			),
+			Err(ReleaseError::InvalidBundle { .. })
+		));
+		assert_eq!(
+			ReleaseBundle::load_and_verify(&valid_dev.dir)
+				.unwrap()
+				.manifest
+				.metadata_target,
+			saved_target
+		);
+
+		// If `publish_idl` is enabled after direct finalization, re-running finalize on the
+		// same target fails with PreflightFailed AND clears `finalized` back to `false`!
+		fs::write(
+			proj.join("pina.toml"),
+			orig_pina_toml.replacen("publish_idl = false", "publish_idl = true", 1),
+		)
+		.unwrap();
+		assert!(matches!(
+			finalize_release_with_timeout(
+				&ReleaseFinalizeOptions {
+					project: proj,
+					env: Some("devnet".to_owned()),
+					bundle: Some(valid_dev.dir.clone()),
+					cluster: Some(base_url),
+					allow_mainnet: false,
+				},
+				Duration::from_secs(5),
+			),
+			Err(ReleaseError::PreflightFailed { .. })
+		));
+		assert!(
+			!ReleaseBundle::load_and_verify(&valid_dev.dir)
+				.unwrap()
+				.manifest
+				.finalized
+		);
 		srv.join().unwrap();
 	}
 }

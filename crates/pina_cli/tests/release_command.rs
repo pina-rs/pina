@@ -1273,13 +1273,12 @@ fn release_prepare_auto_builds_devnet_and_verified_mainnet_bundles() {
 	let fake_cargo = bin_dir.join("fake-cargo");
 	fs::write(
 		&fake_cargo,
-		format!(
-			r#"#!/usr/bin/env bash
+		r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ "${{1:-}}" == "metadata" ]]; then
+if [[ "${1:-}" == "metadata" ]]; then
 	exec "$REAL_CARGO" "$@"
 fi
-if [[ "${{1:-}}" == "vendor" ]]; then
+if [[ "${1:-}" == "vendor" ]]; then
 	printf '[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "/host/vendor"\n'
 	exit 0
 fi
@@ -1294,10 +1293,8 @@ for arg in "$@"; do
 	prev="$arg"
 done
 mkdir -p "$target_dir/sbf-build"
-cp "{}" "$target_dir/sbf-build/rel_e2e.so"
+cp "$FAKE_DEVNET_SBF" "$target_dir/sbf-build/rel_e2e.so"
 "#,
-			dev_sbf_fixture.display()
-		),
 	)
 	.expect("write fake cargo");
 	fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o755)).expect("chmod cargo");
@@ -1305,32 +1302,29 @@ cp "{}" "$target_dir/sbf-build/rel_e2e.so"
 	let fake_docker = bin_dir.join("docker");
 	fs::write(
 		&fake_docker,
-		format!(
-			r#"#!/usr/bin/env bash
+		r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ "${{1:-}}" == "--version" ]]; then
+if [[ "${1:-}" == "--version" ]]; then
 	printf 'Docker version 29.0.0\n'
 	exit 0
 fi
-if [[ "${{1:-}}" == "image" && "${{2:-}}" == "inspect" ]]; then
+if [[ "${1:-}" == "image" && "${2:-}" == "inspect" ]]; then
 	printf 'ghcr.io/pina-rs/sbf-builder@sha256:0123456789abcdef\n'
 	exit 0
 fi
-if [[ "${{1:-}}" == "run" ]]; then
+if [[ "${1:-}" == "run" ]]; then
 	printf 'NOISY_DOCKER_BUILD_STDOUT\n'
 	for arg in "$@"; do
 		if [[ "$arg" == *":/target:rw" ]]; then
-			host_target="${{arg%:/target:rw}}"
+			host_target="${arg%:/target:rw}"
 			mkdir -p "$host_target/deploy"
-			cp "{}" "$host_target/deploy/rel_e2e.so"
+			cp "$FAKE_VERIFIED_SBF" "$host_target/deploy/rel_e2e.so"
 		fi
 	done
 	exit 0
 fi
 exit 2
 "#,
-			ver_sbf_fixture.display()
-		),
 	)
 	.expect("write fake docker");
 	fs::set_permissions(&fake_docker, fs::Permissions::from_mode(0o755)).expect("chmod docker");
@@ -1344,6 +1338,7 @@ exit 2
 		.env("CARGO", &fake_cargo)
 		.env("REAL_CARGO", &real_cargo)
 		.env("CARGO_TARGET_DIR", &target_dir)
+		.env("FAKE_DEVNET_SBF", &dev_sbf_fixture)
 		.env("PATH", &path_env)
 		.args([
 			"release",
@@ -1376,6 +1371,7 @@ exit 2
 		.env("REAL_CARGO", &real_cargo)
 		.env("CARGO_TARGET_DIR", &target_dir)
 		.env("PINA_VERIFY_CACHE_DIR", &cache_dir)
+		.env("FAKE_VERIFIED_SBF", &ver_sbf_fixture)
 		.env("PATH", &path_env)
 		.args([
 			"release",
@@ -1411,6 +1407,7 @@ exit 2
 		.env("REAL_CARGO", &real_cargo)
 		.env("CARGO_TARGET_DIR", &target_dir)
 		.env("PINA_VERIFY_CACHE_DIR", &cache_dir)
+		.env("FAKE_VERIFIED_SBF", &ver_sbf_fixture)
 		.env("PATH", &path_env)
 		.args([
 			"deploy",
