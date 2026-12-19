@@ -1227,18 +1227,6 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 				}
 				(authority, export_opt, _) => (authority, export_opt),
 			};
-			let has_explicit_export = export.as_deref().is_some_and(|value| !value.is_empty());
-			let payer = payer.or_else(|| {
-				(!has_explicit_export)
-					.then(|| {
-						env_resolved.as_ref().and_then(|(_, cfg)| {
-							cfg.payer
-								.as_deref()
-								.map(pina_cli::project::expand_user_path)
-						})
-					})
-					.flatten()
-			});
 			if let Some(executable) = solana_verify {
 				if let Err(msg) = validate_legacy_record_flags(
 					payer.is_some(),
@@ -1264,6 +1252,18 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 					allow_mainnet,
 				);
 			} else {
+				let has_explicit_export = export.as_deref().is_some_and(|value| !value.is_empty());
+				let payer = payer.or_else(|| {
+					(!has_explicit_export)
+						.then(|| {
+							env_resolved.as_ref().and_then(|(_, cfg)| {
+								cfg.payer
+									.as_deref()
+									.map(pina_cli::project::expand_user_path)
+							})
+						})
+						.flatten()
+				});
 				run_verify_record_native(
 					program_id,
 					&cluster,

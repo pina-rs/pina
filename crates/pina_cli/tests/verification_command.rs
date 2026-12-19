@@ -1942,4 +1942,62 @@ fn verify_subcommands_resolve_project_environments() {
 		rpc_only_err.contains("does not set a named `cluster`"),
 		"expected fail-closed cluster error; stderr: {rpc_only_err}"
 	);
+
+	// 7. Legacy `--solana-verify` does not inject the environment's `payer` (so
+	//    `validate_legacy_record_flags` does not reject it), while an explicit
+	//    CLI `--payer` is still rejected.
+	let missing_bin = temp.path().join("missing-solana-verify");
+	let legacy_env = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			missing_bin.to_str().unwrap(),
+			"record",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"staging",
+			"--cluster",
+			"mainnet",
+			"--build-record",
+			build_record.to_str().unwrap(),
+			"--yes",
+			"--allow-mainnet",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_env.status.code(), Some(1));
+	let legacy_env_err = String::from_utf8_lossy(&legacy_env.stderr);
+	assert!(
+		!legacy_env_err.contains("require Pina's native verifier"),
+		"env payer must not be injected into legacy --solana-verify; stderr: {legacy_env_err}"
+	);
+
+	let legacy_explicit_payer = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"--solana-verify",
+			missing_bin.to_str().unwrap(),
+			"record",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"staging",
+			"--cluster",
+			"mainnet",
+			"--build-record",
+			build_record.to_str().unwrap(),
+			"--payer",
+			payer_kp.to_str().unwrap(),
+			"--yes",
+			"--allow-mainnet",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(legacy_explicit_payer.status.code(), Some(1));
+	let legacy_explicit_err = String::from_utf8_lossy(&legacy_explicit_payer.stderr);
+	assert!(
+		legacy_explicit_err.contains("require Pina's native verifier"),
+		"explicit CLI --payer must still be rejected in legacy mode; stderr: {legacy_explicit_err}"
+	);
 }
