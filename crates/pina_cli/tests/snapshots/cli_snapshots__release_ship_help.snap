@@ -1,0 +1,53 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - release
+    - ship
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Stage 3: deploy directly or stage a Squads/multisig buffer + unsigned transaction bundle
+
+Usage: pina release ship [OPTIONS]
+
+Options:
+  -p, --project <DIR>
+          Directory used for pina.toml or Cargo metadata project discovery
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`
+      --bundle <DIR>
+          Release bundle directory. Defaults to the latest bundle for the environment
+      --cluster <CLUSTER|URL>
+          Override the environment's cluster or RPC URL
+      --authority <KEYPAIR|PUBKEY>
+          Override upgrade authority keypair path or bare base58 multisig address
+      --payer <KEYPAIR>
+          Override fee-payer keypair path
+      --program-keypair <KEYPAIR>
+          Keypair whose public key is the deployed program address (first deployment only)
+      --upgrade-only
+          Upgrade the program already deployed at the declared program ID
+      --buffer <ADDRESS>
+          Pre-staged program buffer address (for `buffer`/`squads` deploy modes)
+      --priority-fee <MICROLAMPORTS>
+          Priority fee in microlamports per compute unit for PMP verify and IDL transactions [default: 0]
+      --export-encoding <EXPORT_ENCODING>
+          Encoding for exported unsigned Squads/multisig transactions (`base64` or `base58`) [default: base64] [possible values: base58, base64]
+      --yes
+          Skip interactive confirmation prompts
+      --allow-mainnet
+          Acknowledge shipping to mainnet or a custom remote RPC
+      --record-publication
+          Record migration publications even on local targets
+      --remote-command <COMMAND>
+          Custom deployment command replacing `solana program deploy` / `write-buffer`
+      --json
+          Emit the ship outcome as JSON
+  -h, --help
+          Print help
+
+----- stderr -----

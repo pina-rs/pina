@@ -57,6 +57,7 @@ The shortcut runs `cargo run -p pina_cli -- ...` against the checked-out source.
 | [`pina profile`](./profile.md)         | Estimate SBF CU statically, compare baselines, or trace per line        | Text, JSON, folded stacks, HTML, or PCs       |
 | [`pina rehearse`](./rehearse.md)       | Replay real traffic against an upgrade before shipping it               | Text or JSON                                  |
 | [`pina deploy`](./deploy.md)           | Plan, buffer, deploy, or finalize an explicit cluster deployment        | Plan or JSON                                  |
+| [`pina release`](./release.md)         | Orchestrate 4-stage content-addressed program releases                  | Release bundle, Squads bundle, or JSON        |
 
 ## Discover the interface
 
@@ -70,6 +71,7 @@ pina docs                      # list bundled terminal reference topics
 pina <command> --help          # inspect inputs, outputs, exit codes, and --json
 pina verify --help             # inspect all verification subcommands
 pina migrations --help         # inspect all migration subcommands
+pina release --help            # inspect the 4-stage release lifecycle
 pina abi --help                # inspect ABI schema subcommands
 ```
 
@@ -104,13 +106,14 @@ Long help includes the input contract, output behavior, defaults, and copyable e
 | `profile`        | Report when `--output` is omitted              | Errors; `trace` adds build and test output and warnings |
 | `rehearse`       | Rehearsal report (text or JSON)                | Progress and errors                                     |
 | `deploy`         | Plan, rehearsal, and completion                | Confirmation, progress, errors                          |
+| `release`        | Release bundle, rehearsal, ship, or finalize   | Progress, confirmation, and errors                      |
 
 Exit code conventions:
 
 - `0`: command succeeded (and any comparison matched with no regressions or drift).
 - `1`: operational error (I/O, RPC failure, invalid configuration, build/test failure).
-- `2`: completed comparison detected a difference or regression — hash mismatch in `verify check` / `verify record` / `verify program`, IDL divergence in `idl diff`, CU regression in `profile compare`, or behavior change in `rehearse` / `deploy --rehearse`.
-- `3`: inconclusive comparison — `verify program` found no matching provenance (`unverified`), or `rehearse` / `deploy --rehearse` had no comparable transactions (including a first deployment).
+- `2`: completed comparison detected a difference or regression — hash mismatch in `verify check` / `verify record` / `verify program` / `release finalize`, IDL divergence in `idl diff`, CU regression in `profile compare`, or behavior change in `rehearse` / `release rehearse` / `deploy --rehearse`.
+- `3`: inconclusive comparison — `verify program` found no matching provenance (`unverified`), `rehearse` / `release rehearse` / `deploy --rehearse` completed with zero comparable transactions, or `deploy --rehearse` targeted a first deployment (an undeployed `release rehearse` exits `1`).
 - Invalid command-line syntax is rejected by Clap with a non-zero usage error before execution begins.
 
 For reliable automation, capture stdout only when the command documents it as machine-readable. See [Automation and Agent Usage](./automation.md) for a complete agent discovery and scripting protocol.

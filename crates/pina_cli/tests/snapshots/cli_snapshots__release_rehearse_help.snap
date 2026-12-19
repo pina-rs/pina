@@ -1,0 +1,37 @@
+---
+source: crates/pina_cli/tests/cli_snapshots.rs
+info:
+  program: pina
+  args:
+    - release
+    - rehearse
+    - "--help"
+---
+success: true
+exit_code: 0
+----- stdout -----
+Stage 2: rehearse live traffic against the release bundle's exact `program.so`
+
+Usage: pina release rehearse [OPTIONS]
+
+Options:
+  -p, --project <DIR>
+          Directory used for pina.toml or Cargo metadata project discovery
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`
+      --bundle <DIR>
+          Release bundle directory. Defaults to the latest bundle for the environment
+      --cluster <CLUSTER|URL>
+          Override the environment's cluster or RPC URL
+      --limit <N>
+          Number of recent transactions to replay, from 1 to 1000 [default: 25]
+      --signature <SIGNATURE>
+          Rehearse this transaction instead of the most recent ones. Repeat for more
+      --json
+          Emit the rehearsal report as JSON
+      --allow-changes
+          Exit 0 even when transactions change outcome or state
+  -h, --help
+          Print help
+
+----- stderr -----

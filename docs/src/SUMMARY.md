@@ -52,6 +52,7 @@
   - [Profile an SBF Program](./cli/profile.md)
   - [Rehearse an Upgrade](./cli/rehearse.md)
   - [Deploy a Program](./cli/deploy.md)
+  - [Release a Program](./cli/release.md)
   - [Automation and Agent Usage](./cli/automation.md)
 - [Agent Skill](./agent-skill.md)
 

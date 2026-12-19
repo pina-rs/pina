@@ -35,6 +35,7 @@ pub use ledger::PublicationOptions;
 pub use ledger::ReconcileOutput;
 pub use ledger::begin_publication;
 pub use ledger::begin_publication_attempt;
+pub(crate) use ledger::begin_publication_attempt_for_release;
 pub use ledger::begin_publication_attempt_with_options;
 pub use ledger::discard_unsent_publication;
 pub use ledger::finalize_pending_publication;
@@ -1000,12 +1001,10 @@ pub(crate) fn check_project_migrations(
 	Ok(check_project_migrations_with_manifest(project)?.0)
 }
 
-/// [`check_project_migrations`] keeping the validated manifest for the cost
-/// preview, so a status report does not load and validate history twice.
-fn check_project_migrations_with_manifest(
+pub(super) fn check_project_migrations_using_manifest(
 	project: &Project,
+	manifest: Option<MigrationManifest>,
 ) -> Result<(Vec<MigrationStatus>, Option<MigrationManifest>), MigrationError> {
-	let manifest = load_program_manifest(&project.program_dir)?;
 	// Verification follows the recorded policy because that is what macros
 	// expanded against; without a manifest there is no policy at all.
 	let auto = manifest
@@ -1013,6 +1012,15 @@ fn check_project_migrations_with_manifest(
 		.map_or_else(MigrationAuto::none, |manifest| manifest.auto.clone());
 	let current = scan_current_contracts(project, &auto)?;
 	check_program_migrations_with_manifest(&project.program_dir, manifest, current)
+}
+
+/// [`check_project_migrations`] keeping the validated manifest for the cost
+/// preview, so a status report does not load and validate history twice.
+fn check_project_migrations_with_manifest(
+	project: &Project,
+) -> Result<(Vec<MigrationStatus>, Option<MigrationManifest>), MigrationError> {
+	let manifest = load_program_manifest(&project.program_dir)?;
+	check_project_migrations_using_manifest(project, manifest)
 }
 
 #[inline(never)]

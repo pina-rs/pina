@@ -412,7 +412,6 @@ pub fn fetch_deployed_program(
 ///
 /// Returns [`LoaderError`] when RPC fails, the account is missing, its loader
 /// state or bank slot is inconsistent, or the ELF payload is malformed.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn fetch_finalized_program(
 	client: &JsonRpc,
 	address: &Address,

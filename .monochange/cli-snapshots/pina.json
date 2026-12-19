@@ -5441,6 +5441,700 @@
 					}
 				}
 			]
+		},
+		{
+			"path": [
+				"release"
+			],
+			"hidden": false,
+			"max_bump": "major",
+			"summary": "Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`)",
+			"description": "Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`).\n\nProduces an immutable release bundle binding `program.so`, `idl.json`, `build-record.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256 so every stage operates on the exact same verified artifact.",
+			"parser": {
+				"flags_are_posix_noncompliant": false,
+				"options_must_precede_arguments": false,
+				"option_arg_separators": [
+					" ",
+					"="
+				]
+			},
+			"commands": [
+				{
+					"path": [
+						"release",
+						"prepare"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Stage 1: run preflight checks, build, generate IDL, and assemble an immutable release bundle",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory used for pina.toml or Cargo metadata project discovery",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--program"
+							],
+							"canonical_name": "--program",
+							"hidden": false,
+							"global": false,
+							"summary": "Existing SBF shared object to bundle instead of building",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--build-record"
+							],
+							"canonical_name": "--build-record",
+							"hidden": false,
+							"global": false,
+							"summary": "Existing verified build record JSON matching `--program`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--skip-checks"
+							],
+							"canonical_name": "--skip-checks",
+							"hidden": false,
+							"global": false,
+							"summary": "Skip configured migration and write-lock hotspot preflight checks",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the prepared release bundle manifest as JSON",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"release",
+						"rehearse"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Stage 2: rehearse live traffic against the release bundle's exact `program.so`",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory used for pina.toml or Cargo metadata project discovery",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--bundle"
+							],
+							"canonical_name": "--bundle",
+							"hidden": false,
+							"global": false,
+							"summary": "Release bundle directory. Defaults to the latest bundle for the environment",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--cluster"
+							],
+							"canonical_name": "--cluster",
+							"hidden": false,
+							"global": false,
+							"summary": "Override the environment's cluster or RPC URL",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--limit"
+							],
+							"canonical_name": "--limit",
+							"hidden": false,
+							"global": false,
+							"summary": "Number of recent transactions to replay, from 1 to 1000",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "25"
+							}
+						},
+						{
+							"names": [
+								"--signature"
+							],
+							"canonical_name": "--signature",
+							"hidden": false,
+							"global": false,
+							"summary": "Rehearse this transaction instead of the most recent ones. Repeat for more",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the rehearsal report as JSON",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--allow-changes"
+							],
+							"canonical_name": "--allow-changes",
+							"hidden": false,
+							"global": false,
+							"summary": "Exit 0 even when transactions change outcome or state",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"release",
+						"ship"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Stage 3: deploy directly or stage a Squads/multisig buffer + unsigned transaction bundle",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory used for pina.toml or Cargo metadata project discovery",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--bundle"
+							],
+							"canonical_name": "--bundle",
+							"hidden": false,
+							"global": false,
+							"summary": "Release bundle directory. Defaults to the latest bundle for the environment",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--cluster"
+							],
+							"canonical_name": "--cluster",
+							"hidden": false,
+							"global": false,
+							"summary": "Override the environment's cluster or RPC URL",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--authority"
+							],
+							"canonical_name": "--authority",
+							"hidden": false,
+							"global": false,
+							"summary": "Override upgrade authority keypair path or bare base58 multisig address",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--payer"
+							],
+							"canonical_name": "--payer",
+							"hidden": false,
+							"global": false,
+							"summary": "Override fee-payer keypair path",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--program-keypair"
+							],
+							"canonical_name": "--program-keypair",
+							"hidden": false,
+							"global": false,
+							"summary": "Keypair whose public key is the deployed program address (first deployment only)",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--upgrade-only"
+							],
+							"canonical_name": "--upgrade-only",
+							"hidden": false,
+							"global": false,
+							"summary": "Upgrade the program already deployed at the declared program ID",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--buffer"
+							],
+							"canonical_name": "--buffer",
+							"hidden": false,
+							"global": false,
+							"summary": "Pre-staged program buffer address (for `buffer`/`squads` deploy modes)",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--priority-fee"
+							],
+							"canonical_name": "--priority-fee",
+							"hidden": false,
+							"global": false,
+							"summary": "Priority fee in microlamports per compute unit for PMP verify and IDL transactions",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "0"
+							}
+						},
+						{
+							"names": [
+								"--export-encoding"
+							],
+							"canonical_name": "--export-encoding",
+							"hidden": false,
+							"global": false,
+							"summary": "Encoding for exported unsigned Squads/multisig transactions (`base64` or `base58`)",
+							"value": {
+								"kind": "enum",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"enum_values": [
+									"base58",
+									"base64"
+								],
+								"default": "base64"
+							}
+						},
+						{
+							"names": [
+								"--yes"
+							],
+							"canonical_name": "--yes",
+							"hidden": false,
+							"global": false,
+							"summary": "Skip interactive confirmation prompts",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--allow-mainnet"
+							],
+							"canonical_name": "--allow-mainnet",
+							"hidden": false,
+							"global": false,
+							"summary": "Acknowledge shipping to mainnet or a custom remote RPC",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--record-publication"
+							],
+							"canonical_name": "--record-publication",
+							"hidden": false,
+							"global": false,
+							"summary": "Record migration publications even on local targets",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--remote-command"
+							],
+							"canonical_name": "--remote-command",
+							"hidden": false,
+							"global": false,
+							"summary": "Custom deployment command replacing `solana program deploy` / `write-buffer`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the ship outcome as JSON",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					]
+				},
+				{
+					"path": [
+						"release",
+						"finalize"
+					],
+					"hidden": false,
+					"max_bump": "major",
+					"summary": "Stage 4: verify live on-chain `ProgramData` hash matches the bundle and commit frozen receipts",
+					"parser": {
+						"flags_are_posix_noncompliant": false,
+						"options_must_precede_arguments": false,
+						"option_arg_separators": [
+							" ",
+							"="
+						]
+					},
+					"options": [
+						{
+							"names": [
+								"--project",
+								"-p"
+							],
+							"canonical_name": "--project",
+							"hidden": false,
+							"global": false,
+							"summary": "Directory used for pina.toml or Cargo metadata project discovery",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false,
+								"default": "."
+							}
+						},
+						{
+							"names": [
+								"--env"
+							],
+							"canonical_name": "--env",
+							"hidden": false,
+							"global": false,
+							"summary": "Named environment from `[environments.<name>]` in `pina.toml`. Defaults to `[release].default_env`",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--bundle"
+							],
+							"canonical_name": "--bundle",
+							"hidden": false,
+							"global": false,
+							"summary": "Release bundle directory. Defaults to the latest bundle for the environment",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--cluster"
+							],
+							"canonical_name": "--cluster",
+							"hidden": false,
+							"global": false,
+							"summary": "Override the environment's cluster or RPC URL",
+							"value": {
+								"kind": "string",
+								"required": false,
+								"repeatable": true,
+								"variadic": false
+							}
+						},
+						{
+							"names": [
+								"--allow-mainnet"
+							],
+							"canonical_name": "--allow-mainnet",
+							"hidden": false,
+							"global": false,
+							"summary": "Acknowledge finalizing against mainnet or a custom remote RPC",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						},
+						{
+							"names": [
+								"--json"
+							],
+							"canonical_name": "--json",
+							"hidden": false,
+							"global": false,
+							"summary": "Emit the finalize outcome as JSON",
+							"value": {
+								"kind": "flag",
+								"required": false,
+								"repeatable": false,
+								"variadic": false,
+								"enum_values": [
+									"true",
+									"false"
+								]
+							}
+						}
+					]
+				}
+			]
 		}
 	]
 }

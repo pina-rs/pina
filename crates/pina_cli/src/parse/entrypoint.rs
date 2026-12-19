@@ -3,7 +3,6 @@ use syn::File;
 use syn::Item;
 use syn::ItemEnum;
 use syn::Stmt;
-use syn::visit::Visit;
 
 /// The attribute macro that carries the entrypoint declaration.
 const DISCRIMINATOR_ATTRIBUTE: &str = "discriminator";
@@ -366,30 +365,18 @@ fn extract_variant_names(pat: &syn::Pat) -> Vec<String> {
 /// An arm that converts into two different structs has no single accounts
 /// layout, so it yields `None`, like an arm that converts into none.
 fn extract_accounts_struct_from_body(expr: &Expr) -> Option<String> {
-	let mut conversions = AccountsConversions::default();
-	conversions.visit_expr(expr);
+	let mut structs = Vec::new();
+	crate::visit_expr_calls(expr, &mut |call| {
+		if let Some(accounts_struct) = extract_accounts_struct_from_call(call)
+			&& !structs.contains(&accounts_struct)
+		{
+			structs.push(accounts_struct);
+		}
+	});
 
-	match conversions.structs.as_slice() {
+	match structs.as_slice() {
 		[accounts_struct] => Some(accounts_struct.clone()),
 		_ => None,
-	}
-}
-
-/// The distinct accounts structs one match arm converts `accounts` into.
-#[derive(Default)]
-struct AccountsConversions {
-	structs: Vec<String>,
-}
-
-impl<'ast> Visit<'ast> for AccountsConversions {
-	fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-		if let Some(accounts_struct) = extract_accounts_struct_from_call(call)
-			&& !self.structs.contains(&accounts_struct)
-		{
-			self.structs.push(accounts_struct);
-		}
-
-		syn::visit::visit_expr_call(self, call);
 	}
 }
 

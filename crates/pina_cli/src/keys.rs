@@ -13,7 +13,6 @@ use ed25519_dalek::SigningKey;
 use proc_macro2::LineColumn;
 use solana_address::Address;
 use syn::LitStr;
-use syn::visit::Visit;
 
 use crate::project::Project;
 use crate::project::ProjectError;
@@ -767,27 +766,6 @@ struct LocatedDeclaration {
 	end: usize,
 }
 
-#[derive(Default)]
-struct DeclarationVisitor {
-	declarations: Vec<(LitStr, String)>,
-}
-
-impl<'ast> Visit<'ast> for DeclarationVisitor {
-	fn visit_macro(&mut self, item: &'ast syn::Macro) {
-		let is_declaration = item
-			.path
-			.segments
-			.last()
-			.is_some_and(|segment| segment.ident == "declare_id");
-
-		if is_declaration && let Ok(literal) = syn::parse2::<LitStr>(item.tokens.clone()) {
-			self.declarations.push((literal.clone(), literal.value()));
-		}
-
-		syn::visit::visit_macro(self, item);
-	}
-}
-
 fn locate_declaration(path: &Path, source: &str) -> Result<LocatedDeclaration, KeysError> {
 	let file = syn::parse_file(source).map_err(|source| {
 		KeysError::ParseSource {
@@ -795,20 +773,27 @@ fn locate_declaration(path: &Path, source: &str) -> Result<LocatedDeclaration, K
 			source,
 		}
 	})?;
-	let mut visitor = DeclarationVisitor::default();
-	visitor.visit_file(&file);
+	let mut declarations = Vec::new();
+	crate::visit_file_macros(&file, &mut |item| {
+		let is_declaration = item
+			.path
+			.segments
+			.last()
+			.is_some_and(|segment| segment.ident == "declare_id");
 
-	if visitor.declarations.len() != 1 {
+		if is_declaration && let Ok(literal) = syn::parse2::<LitStr>(item.tokens.clone()) {
+			declarations.push((literal.clone(), literal.value()));
+		}
+	});
+
+	if declarations.len() != 1 {
 		return Err(KeysError::DeclarationCount {
 			path: path.to_path_buf(),
-			count: visitor.declarations.len(),
+			count: declarations.len(),
 		});
 	}
 
-	let (literal, value) = visitor
-		.declarations
-		.pop()
-		.expect("declaration count was checked");
+	let (literal, value) = declarations.pop().expect("declaration count was checked");
 
 	if Address::from_str(&value).is_err() {
 		return Err(KeysError::InvalidProgramId {
@@ -1664,5 +1649,34 @@ mod tests {
 				.unwrap_or_else(|read_error| panic!("keypair read failed: {read_error}")),
 			before
 		);
+	}
+
+	#[test]
+	fn enum_discriminant_declare_id_is_counted_alone_and_as_ambiguous_pair() {
+		let sole_source = r#"
+			pub enum E {
+				A = {
+					declare_id!("11111111111111111111111111111111");
+					0
+				},
+			}
+		"#;
+		let located = locate_declaration(Path::new("src/lib.rs"), sole_source)
+			.expect("sole declaration inside enum discriminant must be found");
+		assert_eq!(located.value, "11111111111111111111111111111111");
+
+		let pair_source = r#"
+			declare_id!("11111111111111111111111111111111");
+			pub enum E {
+				A = {
+					declare_id!("22222222222222222222222222222222");
+					0
+				},
+			}
+		"#;
+		assert!(matches!(
+			locate_declaration(Path::new("src/lib.rs"), pair_source),
+			Err(KeysError::DeclarationCount { count: 2, .. })
+		));
 	}
 }

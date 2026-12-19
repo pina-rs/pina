@@ -967,6 +967,61 @@ pub fn read_deployment_confirmation(
 /// Real child-process implementation used by the CLI.
 pub struct SystemCommandRunner;
 
+fn split_windows_cmd_args<'a>(
+	program: &OsStr,
+	args: &'a [OsString],
+) -> Option<(&'a OsStr, &'a OsStr)> {
+	if program == OsStr::new("cmd")
+		&& args.first().is_some_and(|flag| flag == OsStr::new("/C"))
+		&& let Some(command) = args.get(1)
+	{
+		Some((args[0].as_os_str(), command.as_os_str()))
+	} else {
+		None
+	}
+}
+
+fn run_system_command(
+	program: &OsStr,
+	args: &[OsString],
+	env: &[(String, String)],
+	current_dir: &Path,
+	stdout: Stdio,
+) -> io::Result<CommandStatus> {
+	// Through cmd.exe the operator's command travels as a raw argument:
+	// the runtime's automatic quote-escaping mangles nested quotes, and
+	// cmd.exe re-parses the raw string itself. Unix shells receive the
+	// command as an ordinary argv entry.
+	let mut command = Command::new(program);
+	let raw_pair = split_windows_cmd_args(program, args);
+	#[cfg(windows)]
+	if let Some((flag, raw)) = raw_pair {
+		use std::os::windows::process::CommandExt as _;
+		command.raw_arg(flag).raw_arg(raw);
+	} else {
+		command.args(args);
+	}
+	#[cfg(not(windows))]
+	{
+		let _ = raw_pair;
+		command.args(args);
+	}
+
+	let mut child = command
+		.env_remove("PINA_DEPLOY_PROGRAM_KEYPAIR")
+		.envs(env.iter().map(|(key, value)| (key, value)))
+		.current_dir(current_dir)
+		.stdin(Stdio::null())
+		.stdout(stdout)
+		.spawn()?;
+	let status = wait_for_child(&mut child)?;
+
+	Ok(CommandStatus {
+		success: status.success(),
+		code: status.code(),
+	})
+}
+
 impl CommandRunner for SystemCommandRunner {
 	fn run(
 		&mut self,
@@ -975,45 +1030,24 @@ impl CommandRunner for SystemCommandRunner {
 		env: &[(String, String)],
 		current_dir: &Path,
 	) -> io::Result<CommandStatus> {
-		// Through cmd.exe the operator's command travels as a raw argument:
-		// the runtime's automatic quote-escaping mangles nested quotes, and
-		// cmd.exe re-parses the raw string itself. Unix shells receive the
-		// command as an ordinary argv entry.
-		#[cfg(windows)]
-		if program == OsStr::new("cmd")
-			&& args.first().is_some_and(|flag| flag == OsStr::new("/C"))
-			&& let Some(command) = args.get(1)
-		{
-			use std::os::windows::process::CommandExt as _;
+		run_system_command(program, args, env, current_dir, Stdio::inherit())
+	}
+}
 
-			let mut child = Command::new(program)
-				.raw_arg(args[0].clone())
-				.raw_arg(command.clone())
-				.env_remove("PINA_DEPLOY_PROGRAM_KEYPAIR")
-				.envs(env.iter().map(|(key, value)| (key, value)))
-				.current_dir(current_dir)
-				.stdin(Stdio::null())
-				.spawn()?;
-			let status = wait_for_child(&mut child)?;
-			return Ok(CommandStatus {
-				success: status.success(),
-				code: status.code(),
-			});
-		}
+/// Runs deployment commands with child stdout redirected live to stderr so
+/// JSON-producing callers keep stdout reserved for the machine-readable report.
+#[derive(Debug, Default)]
+pub struct StderrCommandRunner;
 
-		let mut child = Command::new(program)
-			.args(args)
-			.env_remove("PINA_DEPLOY_PROGRAM_KEYPAIR")
-			.envs(env.iter().map(|(key, value)| (key, value)))
-			.current_dir(current_dir)
-			.stdin(Stdio::null())
-			.spawn()?;
-		let status = wait_for_child(&mut child)?;
-
-		Ok(CommandStatus {
-			success: status.success(),
-			code: status.code(),
-		})
+impl CommandRunner for StderrCommandRunner {
+	fn run(
+		&mut self,
+		program: &OsStr,
+		args: &[OsString],
+		env: &[(String, String)],
+		current_dir: &Path,
+	) -> io::Result<CommandStatus> {
+		run_system_command(program, args, env, current_dir, Stdio::from(io::stderr()))
 	}
 }
 
@@ -4591,6 +4625,37 @@ mod tests {
 				.len();
 			assert_eq!(rehearsed_declared, rehearsed_json_len);
 		}
+	}
+
+	#[test]
+	fn split_windows_cmd_args_matches_only_cmd_c_with_command() {
+		let os = OsStr::new;
+		let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+		assert_eq!(
+			split_windows_cmd_args(os("cmd"), &args(&["/C", "echo \"a b\""])),
+			Some((os("/C"), os("echo \"a b\"")))
+		);
+		assert_eq!(
+			split_windows_cmd_args(os("sh"), &args(&["/C", "echo hi"])),
+			None
+		);
+		assert_eq!(
+			split_windows_cmd_args(os("cmd"), &args(&["/K", "echo hi"])),
+			None
+		);
+		assert_eq!(split_windows_cmd_args(os("cmd"), &args(&["/C"])), None);
+		assert_eq!(split_windows_cmd_args(os("cmd"), &args(&[])), None);
+
+		let mut stderr_runner = StderrCommandRunner;
+		#[cfg(windows)]
+		let (prog, run_args) = (os("cmd"), args(&["/C", "exit /b 0"]));
+		#[cfg(not(windows))]
+		let (prog, run_args) = (os("true"), Vec::new());
+		let status = stderr_runner
+			.run(prog, &run_args, &[], Path::new("."))
+			.expect("stderr runner succeeds");
+		assert!(status.success);
+		assert_eq!(status.code, Some(0));
 	}
 }
 

@@ -49,7 +49,6 @@ use crate::verify_builder::IN_TOTO_STATEMENT_TYPE;
 use crate::verify_builder::InTotoDigest;
 use crate::verify_builder::InTotoSubject;
 use crate::verify_builder::NativeVerifyBuildOptions;
-use crate::verify_builder::VerifiedBuildRecordV2;
 use crate::verify_builder::build_native;
 use crate::verify_builder::build_reproduce_instructions;
 use crate::verify_schema::AuthorityDimension;
@@ -925,7 +924,7 @@ fn read_attestation_file(path: &Path) -> Result<ExtractedProvenance, VerifyProgr
 		});
 	}
 
-	let value: Value = serde_json::from_slice(&raw).map_err(|error| {
+	let value: Value = crate::json_from_slice(&raw).map_err(|error| {
 		VerifyProgramError::InvalidAttestation {
 			path: path.to_path_buf(),
 			detail: error.to_string(),
@@ -934,12 +933,13 @@ fn read_attestation_file(path: &Path) -> Result<ExtractedProvenance, VerifyProgr
 
 	if value.get("schemaVersion").and_then(Value::as_str).is_some() {
 		validate_json_schema_header(VerifySchemaKind::BuildRecord, &value)?;
-		let record: VerifiedBuildRecordV2 = serde_json::from_slice(&raw).map_err(|error| {
-			VerifyProgramError::InvalidAttestation {
-				path: path.to_path_buf(),
-				detail: error.to_string(),
-			}
-		})?;
+		let record =
+			crate::verify_builder::parse_v2_record_from_value(&value).map_err(|error| {
+				VerifyProgramError::InvalidAttestation {
+					path: path.to_path_buf(),
+					detail: error.to_string(),
+				}
+			})?;
 		let subject_matches =
 			record.subject.len() == 1 && record.subject[0].digest.sha256 == record.executable_hash;
 		if !is_hex_sha256(&record.executable_hash) || !subject_matches {

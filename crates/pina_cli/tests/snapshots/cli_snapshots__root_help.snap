@@ -67,6 +67,8 @@ Commands:
           Verify deployed programs and publish source-build records
   deploy
           Deploy a compiled Pina program through the Solana CLI
+  release
+          Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`)
   help
           Print this message or the help of the given subcommand(s)
 

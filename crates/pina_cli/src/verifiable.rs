@@ -417,6 +417,12 @@ pub(super) fn publish_record(
 }
 
 pub fn read_record(path: &Path) -> Result<VerifiedBuildRecord, VerifyBuildError> {
+	read_record_with_bytes(path).map(|(record, _)| record)
+}
+
+pub(crate) fn read_record_with_bytes(
+	path: &Path,
+) -> Result<(VerifiedBuildRecord, Vec<u8>), VerifyBuildError> {
 	ensure_record_path(path, false)?;
 	let file = std::fs::File::open(path).map_err(|source| {
 		VerifyBuildError::ReadRecord {
@@ -425,7 +431,7 @@ pub fn read_record(path: &Path) -> Result<VerifiedBuildRecord, VerifyBuildError>
 		}
 	})?;
 	let bytes = read_bounded_record(file, path)?;
-	let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|source| {
+	let raw: serde_json::Value = crate::json_from_slice(&bytes).map_err(|source| {
 		VerifyBuildError::ParseRecord {
 			path: path.to_path_buf(),
 			source,
@@ -436,10 +442,10 @@ pub fn read_record(path: &Path) -> Result<VerifiedBuildRecord, VerifyBuildError>
 		.get("schemaVersion")
 		.is_some_and(serde_json::Value::is_string)
 	{
-		let (projected, record_v2) = parse_and_validate_v2_record(path, &raw, &bytes)?;
+		let (projected, record_v2) = parse_and_validate_v2_record(path, &raw)?;
 		(projected, Some(Box::new(record_v2)))
 	} else {
-		let manifest: VerificationManifest = serde_json::from_slice(&bytes).map_err(|source| {
+		let manifest: VerificationManifest = crate::json_from_slice(&bytes).map_err(|source| {
 			VerifyBuildError::ParseRecord {
 				path: path.to_path_buf(),
 				source,
@@ -455,17 +461,19 @@ pub fn read_record(path: &Path) -> Result<VerifiedBuildRecord, VerifyBuildError>
 		return Err(VerifyBuildError::RecordHashMismatch { path: artifact });
 	}
 
-	Ok(VerifiedBuildRecord {
-		manifest,
-		artifact,
-		v2,
-	})
+	Ok((
+		VerifiedBuildRecord {
+			manifest,
+			artifact,
+			v2,
+		},
+		bytes,
+	))
 }
 
 fn parse_and_validate_v2_record(
 	path: &Path,
 	raw: &serde_json::Value,
-	bytes: &[u8],
 ) -> Result<
 	(
 		VerificationManifest,
@@ -496,13 +504,12 @@ fn parse_and_validate_v2_record(
 		});
 	}
 
-	let record: crate::verify_builder::VerifiedBuildRecordV2 = serde_json::from_slice(bytes)
-		.map_err(|source| {
-			VerifyBuildError::ParseRecord {
-				path: path.to_path_buf(),
-				source,
-			}
-		})?;
+	let record = crate::verify_builder::parse_v2_record_from_value(raw).map_err(|source| {
+		VerifyBuildError::ParseRecord {
+			path: path.to_path_buf(),
+			source,
+		}
+	})?;
 
 	if record.statement_type != crate::verify_builder::IN_TOTO_STATEMENT_TYPE {
 		return Err(VerifyBuildError::InvalidRecord {

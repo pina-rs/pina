@@ -228,6 +228,7 @@ cargo test --workspace --all-features
 - `pina rehearse --network <CLUSTER>`: replay live cluster traffic against a candidate upgrade on a local Surfpool fork
 - `pina verify [check|record|submit|status|program|audit-build|toolchains|schema]`: verify deployed bytecode, audit build surfaces, and emit SLSA VSAs
 - `pina deploy --cluster <CLUSTER>`: plan, rehearse (`--rehearse`), stage (`--buffer-only`), or execute an explicit deployment
+- `pina release [prepare|rehearse|ship|finalize]`: orchestrate 4-stage content-addressed releases with `[environments]` profiles
 
 <!-- {/pinaCliCommands} -->
 

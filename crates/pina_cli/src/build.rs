@@ -216,7 +216,20 @@ fn default_build_options(start: &Path) -> BuildOptions {
 /// Returns the same discovery, Cargo, extraction, and publication errors as
 /// [`build_project`].
 pub fn build_project_with_options(options: &BuildOptions) -> Result<BuildOutput, BuildError> {
-	build_with_measurements(options, MeasurementUse::Lenient)
+	build_with_measurements(options, MeasurementUse::Lenient, false)
+}
+
+/// Build a project with default options, optionally sending compiler stdout
+/// live to stderr so JSON-producing callers keep stdout machine-readable.
+pub(crate) fn build_project_with_quiet_stdout(
+	start: &Path,
+	quiet_stdout: bool,
+) -> Result<BuildOutput, BuildError> {
+	build_with_measurements(
+		&default_build_options(start),
+		MeasurementUse::Lenient,
+		quiet_stdout,
+	)
 }
 
 /// Build a project for `pina test --record-compute-units`.
@@ -226,12 +239,13 @@ pub fn build_project_with_options(options: &BuildOptions) -> Result<BuildOutput,
 /// measurements of instructions the program no longer declares, must not stop
 /// the run that fixes it.
 pub(crate) fn build_project_for_recording(start: &Path) -> Result<BuildOutput, BuildError> {
-	build_with_measurements(&default_build_options(start), MeasurementUse::Skip)
+	build_with_measurements(&default_build_options(start), MeasurementUse::Skip, false)
 }
 
 fn build_with_measurements(
 	options: &BuildOptions,
 	measurements: MeasurementUse,
+	quiet_stdout: bool,
 ) -> Result<BuildOutput, BuildError> {
 	let project = Project::discover(&options.project_dir)?;
 	check_migrations_for_build(&project)?;
@@ -250,7 +264,7 @@ fn build_with_measurements(
 		&SbfCompilation {
 			out_dir: &project.target_dir.join("sbf-build"),
 			line_tables: false,
-			quiet_stdout: false,
+			quiet_stdout,
 		},
 	)?;
 

@@ -1285,7 +1285,6 @@ pub(crate) struct PmpWritePlan {
 
 /// Export unsigned verification anchor transaction(s) for a staged multisig/Squads
 /// upgrade before the upgraded bytecode is live on-chain.
-#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn export_unsigned_verify_txs_for_upgrade(
 	target: &Cluster,
