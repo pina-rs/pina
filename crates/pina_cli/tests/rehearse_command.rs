@@ -703,3 +703,36 @@ fn deploy_rehearsal_failures_and_flag_misuse_never_deploy() {
 
 	assert_eq!(project.deployed(), None);
 }
+
+#[test]
+fn rehearse_resolves_project_environment() {
+	let harness = Harness::new();
+	let project = harness.deploy_project("env_rehearse", Binary::Deployed);
+	let remote = project.remote();
+	fs::write(
+		project.root.join("pina.toml"),
+		"[project]\nprogram = \".\"\n\n[environments.staging]\nrpc_env = \"PINA_TEST_REHEARSE_RPC\"\n",
+	)
+	.expect("write pina.toml");
+
+	let output = harness
+		.pina("1.6.0")
+		.args([
+			"--project",
+			project.root.to_str().expect("utf8"),
+			"--env",
+			"staging",
+			"--program",
+			project.artifact.to_str().expect("utf8"),
+			"--json",
+		])
+		.env("PINA_TEST_REHEARSE_RPC", &remote.url)
+		.env("PINA_FAKE_SURFNET_PROGRAM_ID", &project.program_id)
+		.output()
+		.expect("run rehearse --env");
+	assert!(
+		output.status.success(),
+		"stderr: {}",
+		String::from_utf8_lossy(&output.stderr)
+	);
+}

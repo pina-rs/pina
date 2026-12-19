@@ -1,6 +1,5 @@
 ---
 source: crates/pina_cli/tests/cli_snapshots.rs
-assertion_line: 619
 info:
   program: pina
   args:
@@ -12,19 +11,25 @@ exit_code: 0
 ----- stdout -----
 Deploy a compiled Pina program through the Solana CLI.
 
-Resolves the program artifact from a Cargo program crate or an explicit --program path, validates every keypair, prints the complete plan, and invokes `solana program deploy`. A cluster or RPC URL is always required. Remote writes require confirmation or --yes; mainnet also requires --allow-mainnet. Custom remote URLs require the same acknowledgement because their cluster identity cannot be proven. A loopback endpoint, localnet included, is asked for its genesis hash and is local only when it identifies as a local validator or Surfpool.
+Resolves the program artifact from a Cargo program crate or an explicit --program path, validates every keypair, prints the complete plan, and invokes `solana program deploy`. A cluster or RPC URL is always required (explicitly or via `--env`). Remote writes require confirmation or --yes; mainnet also requires --allow-mainnet. Custom remote URLs require the same acknowledgement because their cluster identity cannot be proven. A loopback endpoint, localnet included, is asked for its genesis hash and is local only when it identifies as a local validator or Surfpool.
 
-Usage: pina deploy [OPTIONS] --upgrade-authority <KEYPAIR|PUBKEY> --payer <KEYPAIR> --cluster <CLUSTER|URL>
+Usage: pina deploy [OPTIONS]
 
 Options:
   -p, --project <DIR>
           Directory used for pina.toml or Cargo metadata project discovery
+
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`
 
       --program <PROGRAM.SO>
           Existing SBF shared object. Conflicts with --build
 
       --build
           Run Pina's project-aware SBF build before final deployment planning
+
+      --verify
+          Build hermetically via `pina build --verify` when `--build` is set
 
       --program-keypair <KEYPAIR>
           Keypair whose public key is the deployed program address
@@ -85,9 +90,10 @@ Examples:
   pina deploy --cluster localnet \
     --payer ~/.config/solana/id.json \
     --upgrade-authority ~/.config/solana/id.json
-  pina deploy --build --cluster devnet \
+  pina deploy --env devnet --build --yes
+  pina deploy --build --verify --cluster devnet \
     --payer ./keys/devnet-payer.json \
-    --upgrade-authority ./keys/devnet-authority.json
+    --authority ./keys/devnet-authority.json
   pina deploy --program ./artifacts/my_program.so \
     --program-keypair ./keys/my_program.json \
     --cluster http://127.0.0.1:8899 \
@@ -101,7 +107,8 @@ Examples:
     --upgrade-authority ./keys/ci-authority.json
 
 Safety:
-  No cluster is selected by default. --cluster accepts a named cluster or explicit RPC URL.
+  No cluster is selected by default. --cluster accepts a named cluster or explicit RPC URL;
+  --env loads cluster, authority, payer, deploy mode, and migration freeze policy from pina.toml.
   Custom URL user information, queries, and fragments are rejected. Accepted hosts and paths
   remain visible in plans and process listings, so never put a secret anywhere in the URL.
   Prefer a named cluster when possible.

@@ -98,12 +98,11 @@ Compare a local `.so` executable against a deployed program or Upgradeable BPF L
 
 ```bash
 pina verify check --program-id <ADDRESS> --cluster devnet
-pina verify check --program-id <ADDRESS> --cluster mainnet \
-  --program ./target/deploy/my_program.so
+pina verify check --env mainnet --program ./target/deploy/my_program.so
 pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
 ```
 
-Pina natively decodes BPF Loader v2, Upgradeable BPF Loader v3 (`Program` → `ProgramData`), pre-deploy `Buffer` accounts, and Loader v4 accounts, parses the ELF header (including SBPF ISA version), and compares trailing-zero-stripped SHA-256 hashes.
+Pina natively decodes BPF Loader v2, Upgradeable BPF Loader v3 (`Program` → `ProgramData`), pre-deploy `Buffer` accounts, and Loader v4 accounts, parses the ELF header (including SBPF ISA version), and compares trailing-zero-stripped SHA-256 hashes. Native JSON-RPC commands also accept authenticated HTTPS RPC URLs (such as Helius, Alchemy, QuickNode, or Triton) while redacting paths/queries to origin-only in output.
 
 | Exit code | Meaning                                                     |
 | --------- | ----------------------------------------------------------- |
@@ -118,16 +117,13 @@ Pina natively decodes BPF Loader v2, Upgradeable BPF Loader v3 (`Program` → `P
 Anchor a `pina build --verify` receipt on-chain without `solana-verify` or Node.js. By default, Pina writes a compact, zlib-compressed UTF-8 JSON `pina-verify` witness to Solana's **Program Metadata Program** (`ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S`):
 
 ```bash
-# Canonical witness signed by the program's upgrade authority, with separate fee payer
+# Canonical witness resolved from [environments.mainnet] in pina.toml
 pina verify record \
-  --program-id <ADDRESS> \
-  --cluster mainnet \
+  --env mainnet \
   --build-record ./target/pina/verifiable/my_program-<HASH>.json \
-  --authority ./upgrade-authority.json \
-  --payer ./fee-payer.json \
   --priority-fee 10000 \
   --yes \
-  --acknowledge-mainnet
+  --allow-mainnet
 
 # Third-party auditor / non-canonical witness PDA ([program, authority, "pina-verify"])
 pina verify record \
@@ -146,14 +142,14 @@ pina verify record \
   --authority ./upgrade-authority.json \
   --compat otter-verify \
   --yes \
-  --acknowledge-mainnet
+  --allow-mainnet
 ```
 
 Before submitting or exporting, Pina:
 
 1. Reads and freezes the build record and keypairs in memory, verifying the local artifact's executable hash matches the deployed on-chain program (exiting `2` on mismatch).
 2. In interactive mode, displays the complete non-secret plan (backend, canonical flag, cluster, program ID, target PDA, repository, commit, hash, authority, payer, and priority fee) and requires typing `record`. Automation must pass `--yes`.
-3. Requires `--acknowledge-mainnet` for submissions to `mainnet` or unknown remote RPC origins (`--yes` does not imply it). Exports never submit and require neither flag.
+3. Requires `--allow-mainnet` (alias: `--acknowledge-mainnet`) for submissions to `mainnet` or unknown remote RPC origins (`--yes` does not imply it). Exports never submit and require neither flag.
 4. Prefunds any rent-exemption gap cleanly (accounting for already-prefunded System-owned PDAs) and rejects unexpected account owners or corrupted metadata states fail-closed.
 5. Compiles a bounded legacy Solana transaction (≤ 1,232 bytes), signs locally with Ed25519, and preserves the transaction signature if confirmation polling encounters transient RPC errors.
 

@@ -1191,3 +1191,115 @@ fn publication_rpc(fixture: &ProjectFixture) -> rpc_support::FakeRpcServer {
 		}
 	})
 }
+
+#[cfg(unix)]
+#[test]
+fn deploy_env_verifiable_and_buffer_publication_work() {
+	let fixture = ProjectFixture::new();
+	fixture.enable_migrations();
+	fs::write(
+		fixture.root.join("pina.toml"),
+		format!(
+			"[project]\nprogram = \".\"\n\n\
+			 [environments.staging]\ncluster = \"devnet\"\nupgrade_authority = \"{}\"\npayer = \"{}\"\n\
+			 deploy_mode = \"buffer\"\nfreeze_migrations = false\nverifiable = true\n",
+			fixture
+				.authority
+				.display()
+				.to_string()
+				.replace('\\', "\\\\"),
+			fixture.payer.display().to_string().replace('\\', "\\\\")
+		),
+	)
+	.expect("write pina.toml with staging env");
+
+	// 1. `--env staging --dry-run --json` resolves cluster, authority, payer, and buffer mode.
+	let dry = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"deploy",
+			"--project",
+			fixture.root.to_str().expect("utf8"),
+			"--env",
+			"staging",
+			"--dry-run",
+			"--json",
+		])
+		.output()
+		.expect("run deploy --env --dry-run");
+	assert!(
+		dry.status.success(),
+		"stderr: {}",
+		String::from_utf8_lossy(&dry.stderr)
+	);
+	let plan: serde_json::Value = serde_json::from_slice(&dry.stdout).expect("parse plan json");
+	assert_eq!(plan["cluster"], "devnet");
+	assert_eq!(plan["buffer_only"], true);
+
+	// 2. `--env staging --build --yes` triggers the verifiable build path (`cfg.verifiable = true`)
+	//    rather than plain `cargo build-sbf` (fails closed before deploy because fixture is not a git repo).
+	let fake_bin = fixture.root.join("fake-cargo-bin");
+	fs::create_dir_all(&fake_bin).expect("mkdir fake-cargo-bin");
+	support::write_executable(&fake_bin.join("cargo"), "#!/bin/sh\nexit 0\n").expect("write cargo");
+	let verify_build = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"deploy",
+			"--project",
+			fixture.root.to_str().expect("utf8"),
+			"--env",
+			"staging",
+			"--build",
+			"--yes",
+		])
+		.env("PATH", &fake_bin)
+		.output()
+		.expect("run deploy --env --build");
+	assert_eq!(verify_build.status.code(), Some(1));
+	let verify_stderr = String::from_utf8_lossy(&verify_build.stderr);
+	assert!(
+		verify_stderr.contains("Verifiable builds require a Git worktree"),
+		"expected verifiable build error, got: {verify_stderr}"
+	);
+
+	// 3. `--env staging --yes --record-publication` against a fake `solana` binary records
+	//    a pending buffer publication and prints the staged buffer note.
+	let bin_dir = fixture.root.join("buf-solana-bin");
+	fs::create_dir_all(&bin_dir).expect("mkdir buf-solana-bin");
+	support::write_executable(
+		&bin_dir.join("solana"),
+		"#!/bin/sh\necho 'Buffer: 11111111111111111111111111111111'\nexit 0\n",
+	)
+	.expect("write solana");
+	let path_env = match std::env::var_os("PATH") {
+		Some(existing) => {
+			std::env::join_paths(
+				std::iter::once(bin_dir.clone()).chain(std::env::split_paths(&existing)),
+			)
+			.expect("join PATH")
+		}
+		None => bin_dir.as_os_str().to_os_string(),
+	};
+	let buf_deploy = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"deploy",
+			"--project",
+			fixture.root.to_str().expect("utf8"),
+			"--env",
+			"staging",
+			"--yes",
+			"--record-publication",
+		])
+		.env("PATH", &path_env)
+		.output()
+		.expect("run buffer-only env deploy");
+	assert!(
+		buf_deploy.status.success(),
+		"stderr: {}",
+		String::from_utf8_lossy(&buf_deploy.stderr)
+	);
+	assert!(
+		String::from_utf8_lossy(&buf_deploy.stderr)
+			.contains("Pending migration publication recorded"),
+		"stderr: {}",
+		String::from_utf8_lossy(&buf_deploy.stderr)
+	);
+}

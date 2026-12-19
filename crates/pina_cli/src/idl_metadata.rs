@@ -1,37 +1,50 @@
-//! Canonical IDL publication through Solana's Program Metadata program.
+//! Native Rust canonical IDL fetch, diff, and publication through Solana's
+//! Program Metadata Program (`ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S`).
 //!
-//! Pina deliberately delegates transaction planning to the official client.
-//! Program Metadata may split writes across reallocations and temporary buffers;
-//! duplicating that evolving planner here would create a second, unsafe protocol
-//! implementation. The pinned adapter below was verified against upstream commit
-//! `33eb527e124cc4a09d8aae448cd306a9bd87db14` and package version `0.9.0`.
+//! Shares legacy transaction compilation, Ed25519 signing, PMP PDA derivation,
+//! 96-byte header decoding, zlib compression, and chunked buffer planning with
+//! [`crate::verify_anchor`] so the entire release pipeline has zero Node.js /
+//! `npx` runtime dependency.
 
-use std::ffi::OsString;
 use std::fmt;
-use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
-use std::process::Stdio;
 use std::str::FromStr;
+use std::time::Duration;
 
 use atomic_write_file::AtomicWriteFile;
 use ed25519_dalek::SigningKey;
-use flate2::read::ZlibDecoder;
 use serde::Serialize;
 use serde_json::Value;
 use solana_address::Address;
-use url::Host;
-use url::Url;
 
 use crate::generate_idl;
 use crate::project::Project;
+use crate::rehearse::rpc::JsonRpc;
+use crate::solana_loader::fetch_deployed_program;
+use crate::verification::Cluster;
+use crate::verification::ExportEncoding;
+use crate::verify_anchor::AnchorError;
+use crate::verify_anchor::DEFAULT_CONFIRM_ATTEMPTS;
+use crate::verify_anchor::DEFAULT_CONFIRM_POLL_INTERVAL;
+use crate::verify_anchor::DEFAULT_RPC_TIMEOUT;
+use crate::verify_anchor::PMP_IDL_SEED;
+use crate::verify_anchor::PMP_PROGRAM_ID;
+use crate::verify_anchor::PmpWriteRequest;
+use crate::verify_anchor::compile_legacy_message;
+use crate::verify_anchor::compress_zlib;
+use crate::verify_anchor::derive_pmp_pda_with_seed;
+use crate::verify_anchor::encode_wire_transaction;
+use crate::verify_anchor::fetch_latest_blockhash;
+use crate::verify_anchor::fetch_optional_account;
+use crate::verify_anchor::parse_pmp_metadata_bytes;
+use crate::verify_anchor::plan_pmp_metadata_write;
+use crate::verify_anchor::send_and_confirm_transaction;
+use crate::verify_anchor::sign_legacy_transaction;
+use crate::verify_anchor::unsigned_legacy_transaction;
 
-/// Exact official package used for Program Metadata transaction planning.
-pub const PROGRAM_METADATA_PACKAGE: &str = "@solana-program/program-metadata@0.9.0";
-
-const IDL_SEED: &str = "idl";
+const MAX_IDL_BYTES: u64 = 16_777_216;
 
 /// Errors returned by canonical IDL network workflows.
 #[derive(Debug, thiserror::Error)]
@@ -79,28 +92,25 @@ pub enum IdlMetadataError {
 	InvalidSignerConfiguration { reason: &'static str },
 
 	#[error(
-		"Could not run the pinned Program Metadata client with {command:?}: {source}. Install \
-		 Node.js and npm, or pass an npx-compatible runner with --npx <COMMAND>"
+		"publishing a canonical IDL to mainnet or a custom remote RPC requires passing \
+		 `--allow-mainnet`"
 	)]
-	RunClient {
-		command: String,
-		source: std::io::Error,
-	},
+	MainnetAcknowledgementRequired,
 
-	#[error("The pinned Program Metadata client failed with status {status}: {details}")]
-	ClientFailed { status: i32, details: String },
+	#[error("Unsupported export encoding `{value}`; expected `base64` or `base58`")]
+	UnsupportedExportEncoding { value: String },
 
-	#[error("The pinned Program Metadata client exceeded the {limit}-byte {stream} safety limit")]
-	ClientOutputTooLarge { stream: &'static str, limit: usize },
+	#[error("No canonical Program Metadata IDL account found for program {program_id} (PDA {pda})")]
+	NotFound { program_id: String, pda: String },
 
-	#[error("Program Metadata returned non-UTF-8 output")]
-	NonUtf8,
+	#[error(
+		"canonical IDL publication requires an upgradeable program with an active ProgramData \
+		 account"
+	)]
+	CanonicalRequiresProgramData,
 
-	#[error("Program Metadata did not return any exported transactions")]
-	MissingExport,
-
-	#[error("Canonical IDL metadata is not direct zlib-compressed UTF-8 JSON: {reason}")]
-	UnsupportedContent { reason: String },
+	#[error(transparent)]
+	Anchor(#[from] AnchorError),
 
 	#[error("Unsafe filesystem path {path:?}: {reason}")]
 	UnsafePath { path: PathBuf, reason: String },
@@ -124,26 +134,17 @@ pub struct IdlDiff {
 	pub on_chain: Value,
 }
 
-/// Options for the pinned official Program Metadata client.
+/// Target RPC options for native Rust Program Metadata operations.
 #[derive(Clone)]
 pub struct ClientOptions {
-	pub npx: String,
 	pub cluster: String,
-	/// The project directory whose `node_modules` the child must not resolve.
-	///
-	/// `npx` prefers a matching local install over the pinned registry fetch,
-	/// so the official-client child runs outside this directory and with its
-	/// `PATH` entries dropped.
-	pub resolver_root: PathBuf,
 }
 
 impl fmt::Debug for ClientOptions {
 	fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
 		formatter
 			.debug_struct("ClientOptions")
-			.field("npx", &self.npx)
 			.field("cluster", &"<redacted>")
-			.field("resolver_root", &self.resolver_root.display().to_string())
 			.finish()
 	}
 }
@@ -158,6 +159,7 @@ pub struct PublishOptions<'a> {
 	pub export: bool,
 	pub export_authority: Option<&'a str>,
 	pub export_encoding: &'a str,
+	pub allow_mainnet: bool,
 }
 
 /// Load a generated or file-backed IDL and enforce the Codama root contract.
@@ -171,7 +173,6 @@ pub fn load_local_idl(
 	file: Option<&Path>,
 ) -> Result<LocalIdl, IdlMetadataError> {
 	let (path, value) = if let Some(path) = file {
-		const MAX_LOCAL_IDL_BYTES: u64 = 16 * 1024 * 1024;
 		let metadata = std::fs::metadata(path).map_err(read_error(path))?;
 
 		if !metadata.is_file() {
@@ -181,10 +182,10 @@ pub fn load_local_idl(
 			});
 		}
 
-		if metadata.len() > MAX_LOCAL_IDL_BYTES {
+		if metadata.len() > MAX_IDL_BYTES {
 			return Err(IdlMetadataError::InvalidIdl {
 				path: path.to_path_buf(),
-				reason: format!("IDL exceeds the {MAX_LOCAL_IDL_BYTES}-byte safety limit"),
+				reason: format!("IDL exceeds the {MAX_IDL_BYTES}-byte safety limit"),
 			});
 		}
 
@@ -246,79 +247,24 @@ pub fn resolve_program_id(
 	Ok(normalized)
 }
 
-/// Convert an explicit cluster moniker or safe RPC URL to the official client input.
+/// Parse an explicit cluster moniker or in-process HTTP(S) RPC URL (including
+/// paid RPC paths and query parameters).
 ///
 /// # Errors
 ///
-/// Returns an error for URLs containing credentials, query parameters, or
-/// fragments, which are rejected to keep secrets out of subprocess arguments.
+/// Returns an error for URLs containing credentials, fragments, control
+/// characters, or non-loopback plaintext HTTP.
 pub fn rpc_url(cluster: &str) -> Result<String, IdlMetadataError> {
-	let known = match cluster {
-		"mainnet" | "mainnet-beta" => Some("https://api.mainnet.solana.com"),
-		"devnet" => Some("https://api.devnet.solana.com"),
-		"testnet" => Some("https://api.testnet.solana.com"),
-		"localnet" | "localhost" => Some("http://127.0.0.1:8899"),
-		_ => None,
-	};
-
-	if let Some(url) = known {
-		return Ok(url.to_owned());
-	}
-
-	if cluster.chars().any(char::is_control) {
-		return Err(IdlMetadataError::InvalidCluster {
-			cluster: "<redacted>".to_owned(),
-			reason: "RPC URLs must not contain control characters".to_owned(),
-		});
-	}
-
-	let url = Url::parse(cluster).map_err(|_| {
-		IdlMetadataError::InvalidCluster {
-			cluster: "<redacted>".to_owned(),
-			reason: "use mainnet-beta, devnet, testnet, localnet, or a valid HTTP(S) URL"
-				.to_owned(),
-		}
-	})?;
-	let is_http = url.scheme() == "http";
-	let is_https = url.scheme() == "https";
-	let is_loopback = match url.host() {
-		Some(Host::Domain(domain)) => domain == "localhost",
-		Some(Host::Ipv4(address)) => address.is_loopback(),
-		Some(Host::Ipv6(address)) => address.is_loopback(),
-		None => false,
-	};
-	let invalid_component = !url.username().is_empty()
-		|| url.password().is_some()
-		|| url.query().is_some()
-		|| url.fragment().is_some()
-		|| url.path() != "/";
-
-	if (!is_http && !is_https) || invalid_component || (is_http && !is_loopback) {
-		return Err(IdlMetadataError::InvalidCluster {
-			cluster: "<redacted>".to_owned(),
-			reason: "RPC URLs require HTTP(S), no credentials, query, fragment, or path, and \
-			         plaintext HTTP only for an exact loopback host"
-				.to_owned(),
-		});
-	}
-
-	Ok(cluster.to_owned())
+	parse_cluster_target(cluster).map(|target| target.rpc().to_owned())
 }
 
 /// Return a credential-free cluster label suitable for terminal or JSON output.
 #[must_use]
 pub fn cluster_display(cluster: &str) -> String {
-	match cluster {
-		"mainnet" | "mainnet-beta" | "devnet" | "testnet" | "localnet" | "localhost" => {
-			cluster.to_owned()
-		}
-		_ => {
-			Url::parse(cluster).ok().map_or_else(
-				|| "<redacted>".to_owned(),
-				|url| url.origin().ascii_serialization(),
-			)
-		}
-	}
+	Cluster::from_rpc_target(cluster).map_or_else(
+		|_| "<redacted>".to_owned(),
+		|target| target.display_name().to_owned(),
+	)
 }
 
 /// Validate a Solana JSON keypair without printing its contents.
@@ -327,10 +273,10 @@ pub fn cluster_display(cluster: &str) -> String {
 ///
 /// Returns an error unless the file is a regular file containing exactly 64 bytes.
 pub fn validate_keypair(path: &Path) -> Result<String, IdlMetadataError> {
-	validated_keypair(path).map(|(_, address)| address)
+	validated_signing_key(path).map(|(address, _)| address.to_string())
 }
 
-fn validated_keypair(path: &Path) -> Result<([u8; 64], String), IdlMetadataError> {
+fn validated_signing_key(path: &Path) -> Result<(Address, SigningKey), IdlMetadataError> {
 	let metadata = std::fs::metadata(path).map_err(read_error(path))?;
 
 	if !metadata.is_file() {
@@ -385,45 +331,43 @@ fn validated_keypair(path: &Path) -> Result<([u8; 64], String), IdlMetadataError
 		}
 	})?;
 
-	let address = Address::from(signing_key.verifying_key().to_bytes()).to_string();
-	Ok((keypair, address))
+	let address = Address::from(signing_key.verifying_key().to_bytes());
+	Ok((address, signing_key))
 }
 
-/// Fetch and parse the canonical on-chain IDL.
+/// Fetch and parse the canonical on-chain IDL natively over JSON-RPC.
 ///
 /// # Errors
 ///
-/// Returns an error when RPC validation, the official client, or JSON parsing fails.
+/// Returns an error when RPC validation, account fetch, PMP header/zlib
+/// decoding, JSON parsing, or program-ID verification fails.
 pub fn fetch_idl(client: &ClientOptions, program_id: &str) -> Result<Value, IdlMetadataError> {
-	let rpc = rpc_url(&client.cluster)?;
-	let args = vec![
-		OsString::from("--yes"),
-		OsString::from(PROGRAM_METADATA_PACKAGE),
-		OsString::from("fetch"),
-		OsString::from(IDL_SEED),
-		OsString::from(parse_address(program_id)?),
-		OsString::from("--rpc"),
-		OsString::from(rpc),
-		OsString::from("--raw"),
-	];
+	fetch_idl_with_timeout(client, program_id, DEFAULT_RPC_TIMEOUT)
+}
 
-	let output = run_official_client(client, &args)?;
-	let compressed = extract_raw_hex(&output)?;
-	const MAX_IDL_BYTES: u64 = 16 * 1024 * 1024;
-	let decoder = ZlibDecoder::new(compressed.as_slice());
-	let mut bytes = Vec::new();
-	Read::read_to_end(&mut decoder.take(MAX_IDL_BYTES + 1), &mut bytes).map_err(|error| {
-		IdlMetadataError::UnsupportedContent {
-			reason: format!("zlib decompression failed: {error}"),
+pub(crate) fn fetch_idl_with_timeout(
+	client: &ClientOptions,
+	program_id: &str,
+	timeout: Duration,
+) -> Result<Value, IdlMetadataError> {
+	let target = parse_cluster_target(&client.cluster)?;
+	let program_addr = parse_address_raw(program_id)?;
+	let rpc = JsonRpc::new(target.rpc(), timeout, target.is_loopback());
+	let (pda, _) = derive_pmp_pda_with_seed(&program_addr, None, &PMP_IDL_SEED);
+	let account = fetch_optional_account(&rpc, &pda)?.ok_or_else(|| {
+		IdlMetadataError::NotFound {
+			program_id: program_addr.to_string(),
+			pda: pda.to_string(),
 		}
 	})?;
-
-	if bytes.len() as u64 > MAX_IDL_BYTES {
-		return Err(IdlMetadataError::UnsupportedContent {
-			reason: format!("decompressed IDL exceeds the {MAX_IDL_BYTES}-byte safety limit"),
-		});
+	if account.owner != PMP_PROGRAM_ID {
+		return Err(AnchorError::InvalidPmpAccount {
+			reason: "metadata PDA is not owned by the Program Metadata Program",
+		}
+		.into());
 	}
-	let value = serde_json::from_slice(&bytes).map_err(|source| {
+	let parsed = parse_pmp_metadata_bytes(pda, &account.data, &PMP_IDL_SEED, MAX_IDL_BYTES)?;
+	let value: Value = serde_json::from_slice(&parsed.data).map_err(|source| {
 		IdlMetadataError::Json {
 			path: PathBuf::from("<on-chain IDL>"),
 			source,
@@ -431,10 +375,10 @@ pub fn fetch_idl(client: &ClientOptions, program_id: &str) -> Result<Value, IdlM
 	})?;
 	let fetched_program = idl_program_id(&value, Path::new("<on-chain IDL>"))?;
 
-	if fetched_program != program_id {
+	if fetched_program != program_addr.to_string() {
 		return Err(IdlMetadataError::ProgramMismatch {
 			idl: fetched_program,
-			requested: program_id.to_owned(),
+			requested: program_addr.to_string(),
 		});
 	}
 
@@ -452,14 +396,31 @@ pub fn compare_idls(local: &LocalIdl, on_chain: Value) -> IdlDiff {
 	}
 }
 
-/// Publish or export a canonical IDL transaction plan.
+/// Publish or export a canonical IDL transaction plan natively over JSON-RPC.
 ///
 /// # Errors
 ///
-/// Returns an error when validation or the pinned official client fails.
+/// Returns an error when validation, mainnet safety checks, RPC planning, or
+/// transaction submission fails.
 pub fn publish_idl(
 	client: &ClientOptions,
 	options: &PublishOptions<'_>,
+) -> Result<Option<String>, IdlMetadataError> {
+	publish_idl_with_config(
+		client,
+		options,
+		DEFAULT_RPC_TIMEOUT,
+		DEFAULT_CONFIRM_ATTEMPTS,
+		DEFAULT_CONFIRM_POLL_INTERVAL,
+	)
+}
+
+pub(crate) fn publish_idl_with_config(
+	client: &ClientOptions,
+	options: &PublishOptions<'_>,
+	timeout: Duration,
+	confirm_attempts: usize,
+	confirm_interval: Duration,
 ) -> Result<Option<String>, IdlMetadataError> {
 	validate_publish_signers(options)?;
 	let validated_program_id = idl_program_id(&options.local.value, &options.local.path)?;
@@ -471,120 +432,187 @@ pub fn publish_idl(
 		});
 	}
 
-	let rpc = rpc_url(&client.cluster)?;
-	let program_id = parse_address(&options.local.program_id)?;
-	let mut args = vec![
-		OsString::from("--yes"),
-		OsString::from(PROGRAM_METADATA_PACKAGE),
-		OsString::from("write"),
-		OsString::from(IDL_SEED),
-		OsString::from(program_id),
-	];
-	let serialized = serde_json::to_vec_pretty(&options.local.value)
-		.unwrap_or_else(|error| panic!("serde_json::Value serialization failed: {error}"));
-	let temp = tempfile::NamedTempFile::new().map_err(write_error(Path::new("<temporary IDL>")))?;
-	std::fs::write(temp.path(), serialized).map_err(write_error(temp.path()))?;
-	args.push(temp.path().as_os_str().to_owned());
-	args.extend([
-		OsString::from("--compression"),
-		OsString::from("zlib"),
-		OsString::from("--encoding"),
-		OsString::from("utf8"),
-		OsString::from("--format"),
-		OsString::from("json"),
-	]);
+	let encoding = parse_export_encoding(options.export_encoding)?;
+	let target = parse_cluster_target(&client.cluster)?;
 
-	args.extend([
-		OsString::from("--rpc"),
-		OsString::from(rpc),
-		OsString::from("--priority-fees"),
-		OsString::from(options.priority_fee.to_string()),
-	]);
-	let authority_copy = options.authority.map(prepare_keypair).transpose()?;
-	let payer_copy = options.payer.map(prepare_keypair).transpose()?;
-
-	if let Some(authority) = &authority_copy {
-		args.push(OsString::from("--keypair"));
-		args.push(authority.path.as_os_str().to_owned());
-
-		if let Some(payer) = &payer_copy {
-			args.push(OsString::from("--payer"));
-			args.push(payer.path.as_os_str().to_owned());
-		}
+	if !options.export && target.requires_mainnet_acknowledgement() && !options.allow_mainnet {
+		return Err(IdlMetadataError::MainnetAcknowledgementRequired);
 	}
+
+	let program_id = parse_address_raw(&options.local.program_id)?;
 
 	if options.export {
-		args.push(OsString::from("--export"));
+		let (authority_addr, payer_addr) = if let Some(export_auth) = options.export_authority {
+			let addr = parse_address_raw(export_auth)?;
+			(addr, addr)
+		} else {
+			let auth_path = options
+				.authority
+				.expect("validated export without export_authority requires local authority");
+			let (auth_addr, _) = validated_signing_key(auth_path)?;
+			let payer_addr = match options.payer {
+				Some(payer_path) => validated_signing_key(payer_path)?.0,
+				None => auth_addr,
+			};
+			(auth_addr, payer_addr)
+		};
+		let encoded = export_idl_transactions_with_config(
+			&target,
+			program_id,
+			&options.local.value,
+			authority_addr,
+			payer_addr,
+			options.priority_fee,
+			encoding,
+			timeout,
+		)?;
+		return Ok(Some(format_exported_transactions(&encoded)));
+	}
 
-		if let Some(authority) = options.export_authority {
-			args.push(OsString::from(parse_address(authority)?));
+	let auth_path = options
+		.authority
+		.expect("validated direct publish requires local authority");
+	let (authority_addr, authority_key) = validated_signing_key(auth_path)?;
+	let (payer_addr, payer_key) = match options.payer {
+		Some(payer_path) => validated_signing_key(payer_path)?,
+		None => (authority_addr, authority_key.clone()),
+	};
+
+	let rpc = JsonRpc::new(target.rpc(), timeout, target.is_loopback());
+	let deployed = fetch_deployed_program(&rpc, &program_id, false).map_err(|error| {
+		AnchorError::Rpc {
+			method: "getAccountInfo",
+			detail: error.to_string(),
 		}
+	})?;
+	let program_data = deployed
+		.programdata_address
+		.ok_or(IdlMetadataError::CanonicalRequiresProgramData)?;
 
-		args.extend([
-			OsString::from("--export-encoding"),
-			OsString::from(options.export_encoding),
-		]);
+	let serialized = json_bytes(&options.local.value);
+	let compressed = compress_zlib(&serialized);
+	let blockhash = fetch_latest_blockhash(&rpc)?;
+	let plan = plan_pmp_metadata_write(
+		&rpc,
+		&PmpWriteRequest {
+			program_id,
+			program_data: Some(program_data),
+			authority: authority_addr,
+			payer: payer_addr,
+			seed: PMP_IDL_SEED,
+			compressed_payload: &compressed,
+			priority_fee: options.priority_fee,
+			blockhash,
+		},
+	)?;
+
+	let mut signer_refs: Vec<(Address, &SigningKey)> = vec![(payer_addr, &payer_key)];
+	if authority_addr != payer_addr {
+		signer_refs.push((authority_addr, &authority_key));
 	}
 
-	let output = run_official_client(client, &args)?;
-
-	if !options.export {
-		return Ok(None);
+	for (index, instructions) in plan.transactions.iter().enumerate() {
+		let tx_blockhash = if index == 0 {
+			blockhash
+		} else {
+			fetch_latest_blockhash(&rpc)?
+		};
+		let (message, required_signers) =
+			compile_legacy_message(&payer_addr, tx_blockhash, instructions)?;
+		let wire = sign_legacy_transaction(&message, &required_signers, &signer_refs)?;
+		let _ = send_and_confirm_transaction(&rpc, &wire, confirm_attempts, confirm_interval)?;
 	}
 
-	let output = String::from_utf8(output).map_err(|_| IdlMetadataError::NonUtf8)?;
-
-	if !output.contains("Transaction #") {
-		return Err(IdlMetadataError::MissingExport);
-	}
-
-	Ok(Some(output))
+	Ok(None)
 }
 
-struct PreparedKeypair {
-	_directory: tempfile::TempDir,
-	path: PathBuf,
+/// Build and encode every unsigned legacy transaction needed to publish a
+/// canonical PMP IDL (reused by `pina idl publish --export` and `pina release ship`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_idl_transactions_with_config(
+	target: &Cluster,
+	program_id: Address,
+	idl_value: &Value,
+	authority: Address,
+	payer: Address,
+	priority_fee: u64,
+	encoding: ExportEncoding,
+	timeout: Duration,
+) -> Result<Vec<String>, IdlMetadataError> {
+	let rpc = JsonRpc::new(target.rpc(), timeout, target.is_loopback());
+	let deployed = fetch_deployed_program(&rpc, &program_id, false).map_err(|error| {
+		AnchorError::Rpc {
+			method: "getAccountInfo",
+			detail: error.to_string(),
+		}
+	})?;
+	let program_data = deployed
+		.programdata_address
+		.ok_or(IdlMetadataError::CanonicalRequiresProgramData)?;
+
+	let serialized = json_bytes(idl_value);
+	let compressed = compress_zlib(&serialized);
+	let blockhash = fetch_latest_blockhash(&rpc)?;
+	let plan = plan_pmp_metadata_write(
+		&rpc,
+		&PmpWriteRequest {
+			program_id,
+			program_data: Some(program_data),
+			authority,
+			payer,
+			seed: PMP_IDL_SEED,
+			compressed_payload: &compressed,
+			priority_fee,
+			blockhash,
+		},
+	)?;
+
+	let mut encoded = Vec::with_capacity(plan.transactions.len());
+	for instructions in &plan.transactions {
+		let (message, required_signers) = compile_legacy_message(&payer, blockhash, instructions)?;
+		let wire = unsigned_legacy_transaction(&message, required_signers.len())?;
+		encoded.push(encode_wire_transaction(&wire, encoding));
+	}
+	Ok(encoded)
 }
 
-fn prepare_keypair(path: &Path) -> Result<PreparedKeypair, IdlMetadataError> {
-	let (bytes, _) = validated_keypair(path)?;
-	let directory = tempfile::tempdir().map_err(write_error(Path::new("<temporary keypair>")))?;
+fn json_bytes(value: &Value) -> Vec<u8> {
+	serde_json::to_vec(value).unwrap_or_else(|e| panic!("json: {e}"))
+}
 
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::PermissionsExt;
+fn format_exported_transactions(transactions: &[String]) -> String {
+	use std::fmt::Write as _;
 
-		let mut permissions = std::fs::metadata(directory.path())
-			.map_err(read_error(directory.path()))?
-			.permissions();
-		permissions.set_mode(0o700);
-		std::fs::set_permissions(directory.path(), permissions)
-			.map_err(write_error(directory.path()))?;
+	let mut out = String::new();
+	let _ = writeln!(out, "Exporting {} transactions:", transactions.len());
+	for (index, tx) in transactions.iter().enumerate() {
+		let _ = writeln!(out, "[Transaction #{}]", index + 1);
+		let _ = writeln!(out, "{tx}");
 	}
+	out
+}
 
-	let stable_path = directory.path().join("keypair.json");
-	let serialized = serde_json::to_vec(bytes.as_slice())
-		.unwrap_or_else(|error| panic!("fixed byte-array serialization failed: {error}"));
-	let mut options = std::fs::OpenOptions::new();
-	options.write(true).create_new(true);
-
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::OpenOptionsExt;
-
-		options.mode(0o600);
+fn parse_export_encoding(value: &str) -> Result<ExportEncoding, IdlMetadataError> {
+	match value {
+		"base64" => Ok(ExportEncoding::Base64),
+		"base58" => Ok(ExportEncoding::Base58),
+		_ => {
+			Err(IdlMetadataError::UnsupportedExportEncoding {
+				value: value.to_owned(),
+			})
+		}
 	}
+}
 
-	let mut file = options
-		.open(&stable_path)
-		.map_err(write_error(&stable_path))?;
-	file.write_all(&serialized)
-		.and_then(|()| file.flush())
-		.map_err(write_error(&stable_path))?;
-
-	Ok(PreparedKeypair {
-		_directory: directory,
-		path: stable_path,
+fn parse_cluster_target(cluster: &str) -> Result<Cluster, IdlMetadataError> {
+	Cluster::from_rpc_target(cluster).map_err(|_| {
+		IdlMetadataError::InvalidCluster {
+			cluster: "<redacted>".to_owned(),
+			reason: "use mainnet, devnet, testnet, localnet, or a valid HTTP(S) URL without \
+			         credentials, fragments, or control characters (plaintext HTTP allowed only \
+			         on loopback)"
+				.to_owned(),
+		}
 	})
 }
 
@@ -655,176 +683,15 @@ fn idl_program_id(value: &Value, path: &Path) -> Result<String, IdlMetadataError
 }
 
 fn parse_address(value: &str) -> Result<String, IdlMetadataError> {
-	Address::from_str(value)
-		.map(|address| address.to_string())
-		.map_err(|_| {
-			IdlMetadataError::InvalidAddress {
-				value: value.to_owned(),
-			}
-		})
+	parse_address_raw(value).map(|address| address.to_string())
 }
 
-fn run_official_client(
-	client: &ClientOptions,
-	args: &[OsString],
-) -> Result<Vec<u8>, IdlMetadataError> {
-	const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
-	const MAX_STDERR_BYTES: usize = 64 * 1024;
-	run_official_client_with_limits(client, args, MAX_STDOUT_BYTES, MAX_STDERR_BYTES)
-}
-
-fn run_official_client_with_limits(
-	client: &ClientOptions,
-	args: &[OsString],
-	max_stdout_bytes: usize,
-	max_stderr_bytes: usize,
-) -> Result<Vec<u8>, IdlMetadataError> {
-	let mut command = Command::new(&client.npx);
-	command.args(args);
-	// `npx` resolves a matching local install before the pinned registry
-	// fetch, and cwd-relative resolution would reach a committed
-	// `node_modules`, so the child runs isolated from the project.
-	// The binding must outlive the child, or the isolated directory
-	// disappears before the child exits.
-	let _isolated =
-		crate::npm_isolation::isolate_package_child(&mut command, &client.resolver_root)
-			.map_err(run_client_error(client))?;
-	let mut child = command
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped())
-		.spawn()
-		.map_err(run_client_error(client))?;
-	let stdout = child
-		.stdout
-		.take()
-		.ok_or_else(|| std::io::Error::other("Program Metadata stdout pipe was not created"))
-		.map_err(run_client_error(client))?;
-	let stderr = child
-		.stderr
-		.take()
-		.ok_or_else(|| std::io::Error::other("Program Metadata stderr pipe was not created"))
-		.map_err(run_client_error(client))?;
-	let (status, stdout, stderr) = std::thread::scope(|scope| {
-		let stdout = scope.spawn(|| read_bounded(stdout, max_stdout_bytes));
-		let stderr = scope.spawn(|| read_bounded(stderr, max_stderr_bytes));
-		let status = child.wait()?;
-		let stdout = join_output_reader(stdout)?;
-		let stderr = join_output_reader(stderr)?;
-
-		Ok::<_, std::io::Error>((status, stdout, stderr))
-	})
-	.map_err(run_client_error(client))?;
-
-	if stdout.overflowed {
-		return Err(IdlMetadataError::ClientOutputTooLarge {
-			stream: "stdout",
-			limit: max_stdout_bytes,
-		});
-	}
-
-	if stderr.overflowed {
-		return Err(IdlMetadataError::ClientOutputTooLarge {
-			stream: "stderr",
-			limit: max_stderr_bytes,
-		});
-	}
-
-	if status.success() {
-		return Ok(stdout.bytes);
-	}
-
-	let details = sanitize_diagnostic(&String::from_utf8_lossy(&stderr.bytes));
-
-	Err(IdlMetadataError::ClientFailed {
-		status: status.code().unwrap_or(-1),
-		details,
-	})
-}
-
-struct BoundedRead {
-	bytes: Vec<u8>,
-	overflowed: bool,
-}
-
-fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<BoundedRead> {
-	let mut reader = std::io::BufReader::new(reader);
-	let mut chunk = [0; 8 * 1024];
-	let mut bytes = Vec::with_capacity(limit.min(chunk.len()));
-	let mut overflowed = false;
-
-	loop {
-		let read = reader.read(&mut chunk)?;
-
-		if read == 0 {
-			return Ok(BoundedRead { bytes, overflowed });
+fn parse_address_raw(value: &str) -> Result<Address, IdlMetadataError> {
+	Address::from_str(value).map_err(|_| {
+		IdlMetadataError::InvalidAddress {
+			value: value.to_owned(),
 		}
-
-		let remaining = limit.saturating_sub(bytes.len());
-		let retained = remaining.min(read);
-		bytes.extend_from_slice(&chunk[..retained]);
-		overflowed |= retained < read;
-	}
-}
-
-fn join_output_reader(
-	handle: std::thread::ScopedJoinHandle<'_, std::io::Result<BoundedRead>>,
-) -> std::io::Result<BoundedRead> {
-	handle
-		.join()
-		.map_err(|_| std::io::Error::other("Program Metadata output reader panicked"))?
-}
-
-fn run_client_error(
-	client: &ClientOptions,
-) -> impl FnOnce(std::io::Error) -> IdlMetadataError + '_ {
-	move |source| {
-		IdlMetadataError::RunClient {
-			command: client.npx.clone(),
-			source,
-		}
-	}
-}
-
-fn extract_raw_hex(output: &[u8]) -> Result<Vec<u8>, IdlMetadataError> {
-	const MAX_RAW_HEX_BYTES: usize = 8 * 1024 * 1024;
-	let output = std::str::from_utf8(output).map_err(|_| IdlMetadataError::NonUtf8)?;
-	let line = output
-		.lines()
-		.rev()
-		.map(str::trim)
-		.find(|line| !line.is_empty())
-		.ok_or_else(|| {
-			IdlMetadataError::UnsupportedContent {
-				reason: "the official client returned no raw account data".to_owned(),
-			}
-		})?;
-
-	if line.len() > MAX_RAW_HEX_BYTES {
-		return Err(IdlMetadataError::UnsupportedContent {
-			reason: format!("raw compressed IDL exceeds the {MAX_RAW_HEX_BYTES}-byte safety limit"),
-		});
-	}
-
-	if !line.len().is_multiple_of(2) || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-		return Err(IdlMetadataError::UnsupportedContent {
-			reason: "expected direct raw hexadecimal data; URL and external-account sources are \
-			         not supported"
-				.to_owned(),
-		});
-	}
-
-	line.as_bytes()
-		.as_chunks::<2>()
-		.0
-		.iter()
-		.map(|pair| {
-			let text = std::str::from_utf8(pair)
-				.unwrap_or_else(|error| panic!("validated hexadecimal was not UTF-8: {error}"));
-			Ok(u8::from_str_radix(text, 16)
-				.unwrap_or_else(|error| panic!("validated hexadecimal did not decode: {error}")))
-		})
-		.collect()
+	})
 }
 
 fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> IdlMetadataError + '_ {
@@ -851,21 +718,6 @@ fn json_error(path: &Path) -> impl FnOnce(serde_json::Error) -> IdlMetadataError
 			path: path.to_path_buf(),
 			source,
 		}
-	}
-}
-
-fn sanitize_diagnostic(value: &str) -> String {
-	let sanitized = value
-		.chars()
-		.filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
-		.take(4_096)
-		.collect::<String>();
-	let sanitized = sanitized.trim();
-
-	if sanitized.is_empty() {
-		"no diagnostic output".to_owned()
-	} else {
-		sanitized.to_owned()
 	}
 }
 
@@ -898,19 +750,20 @@ fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
 
 #[cfg(test)]
 mod tests {
-	#[cfg(unix)]
-	use std::fmt::Write as _;
-	use std::io::Cursor;
+	use std::io::BufRead as _;
+	use std::io::BufReader;
+	use std::net::TcpListener;
+	use std::thread;
 
-	#[cfg(unix)]
-	use flate2::Compression;
-	#[cfg(unix)]
-	use flate2::write::ZlibEncoder;
+	use base64::Engine as _;
+	use serde_json::json;
 
 	use super::*;
+	use crate::solana_loader::BPF_LOADER_UPGRADEABLE;
+	use crate::verify_anchor::PMP_HEADER_BYTES;
 
 	fn idl(program_id: &str) -> Value {
-		serde_json::json!({
+		json!({
 			"kind": "rootNode",
 			"standard": "codama",
 			"version": "1.8.0",
@@ -925,935 +778,798 @@ mod tests {
 		})
 	}
 
-	#[test]
-	fn cluster_aliases_and_safe_urls_are_accepted() {
-		assert_eq!(
-			rpc_url("mainnet").unwrap_or_else(|error| panic!("mainnet failed: {error}")),
-			"https://api.mainnet.solana.com"
-		);
-		assert_eq!(
-			rpc_url("mainnet-beta").unwrap_or_else(|error| panic!("mainnet-beta failed: {error}")),
-			"https://api.mainnet.solana.com"
-		);
-		assert_eq!(cluster_display("mainnet"), "mainnet");
-		assert_eq!(
-			rpc_url("devnet").unwrap_or_else(|error| panic!("devnet failed: {error}")),
-			"https://api.devnet.solana.com"
-		);
-		assert_eq!(
-			rpc_url("https://rpc.example.test")
-				.unwrap_or_else(|error| panic!("URL failed: {error}")),
-			"https://rpc.example.test"
-		);
-		assert!(rpc_url("http://localhost.attacker.test").is_err());
-		assert!(rpc_url("http://127.attacker.test").is_err());
-		assert!(rpc_url("http://127.0.0.1:8899").is_ok());
-		assert!(rpc_url("http://[::1]:8899").is_ok());
-		assert!(rpc_url("file:///tmp/rpc").is_err());
+	fn make_idl_pmp_account(program: &Address, compressed_payload: &[u8]) -> Vec<u8> {
+		let mut out = vec![0_u8; PMP_HEADER_BYTES + compressed_payload.len()];
+		out[0] = 2; // Metadata discriminator
+		out[1..33].copy_from_slice(program.as_ref());
+		out[65] = 1; // mutable
+		out[66] = 1; // canonical
+		out[67..83].copy_from_slice(&PMP_IDL_SEED);
+		out[83] = 1; // UTF-8
+		out[84] = 2; // Zlib
+		out[85] = 1; // JSON
+		out[86] = 0; // Direct
+		out[87..91].copy_from_slice(&(compressed_payload.len() as u32).to_le_bytes());
+		out[PMP_HEADER_BYTES..].copy_from_slice(compressed_payload);
+		out
 	}
 
-	#[test]
-	fn credential_bearing_rpc_urls_are_rejected_and_redacted() {
-		for cluster in [
-			"https://user:secret@rpc.example.test",
-			"https://rpc.example.test?token=secret",
-			"https://rpc.example.test/private",
-			"https://rpc.example.test:invalid",
-			"https://rpc.example.test\n.evil.test",
-			"ftp://rpc.example.test",
-		] {
-			let error = rpc_url(cluster)
-				.expect_err("unsafe URL must fail")
-				.to_string();
-			assert!(!error.contains("secret"));
+	struct MockRpcHandle {
+		stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+		handle: Option<thread::JoinHandle<Vec<(String, String)>>>,
+	}
+
+	impl MockRpcHandle {
+		fn join(mut self) -> thread::Result<Vec<(String, String)>> {
+			self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+			self.handle.take().expect("handle").join()
 		}
 	}
 
-	#[test]
-	fn client_debug_and_cluster_display_do_not_expose_rpc_details() {
-		let client = ClientOptions {
-			npx: "npx".to_owned(),
-			cluster: "https://rpc.example.test".to_owned(),
-			resolver_root: PathBuf::from("."),
-		};
-		let debug = format!("{client:?}");
-		assert!(debug.contains("<redacted>"));
-		assert!(!debug.contains("rpc.example.test"));
-		assert_eq!(
-			cluster_display("https://rpc.example.test:9443"),
-			"https://rpc.example.test:9443"
-		);
-		assert_eq!(cluster_display("not a URL"), "<redacted>");
+	impl Drop for MockRpcHandle {
+		fn drop(&mut self) {
+			self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+		}
+	}
+
+	fn spawn_mock_rpc(responses: Vec<String>) -> (String, MockRpcHandle) {
+		let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock rpc");
+		listener.set_nonblocking(true).expect("nonblocking");
+		let addr = listener.local_addr().expect("local addr");
+		let url = format!("http://{addr}/rpc?api-key=mock-secret");
+		let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+		let stop_thread = std::sync::Arc::clone(&stop);
+		let handle = thread::spawn(move || {
+			let mut recorded = Vec::new();
+			while !stop_thread.load(std::sync::atomic::Ordering::Relaxed)
+				&& recorded.len() < responses.len()
+			{
+				let Ok((mut stream, _)) = listener.accept() else {
+					thread::sleep(std::time::Duration::from_millis(1));
+					continue;
+				};
+				stream.set_nonblocking(false).expect("blocking");
+				let body = &responses[recorded.len()];
+				let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+				let mut request_line = String::new();
+				let _ = reader.read_line(&mut request_line);
+				let mut content_length = 0usize;
+				loop {
+					let mut line = String::new();
+					let _ = reader.read_line(&mut line);
+					let trimmed = line.trim();
+					if trimmed.is_empty() {
+						break;
+					}
+					if let Some((k, v)) = trimmed.split_once(':')
+						&& k.eq_ignore_ascii_case("content-length")
+					{
+						content_length = v.trim().parse().unwrap_or(0);
+					}
+				}
+				let mut req_body = vec![0u8; content_length];
+				std::io::Read::read_exact(&mut reader, &mut req_body).expect("read body");
+				recorded.push((
+					request_line.trim().to_owned(),
+					String::from_utf8_lossy(&req_body).into_owned(),
+				));
+				let reply = format!(
+					"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+					 {}\r\nConnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				stream.write_all(reply.as_bytes()).expect("write reply");
+			}
+			recorded
+		});
+		(
+			url,
+			MockRpcHandle {
+				stop,
+				handle: Some(handle),
+			},
+		)
+	}
+
+	fn write_keypair(dir: &Path, name: &str, seed: [u8; 32]) -> (PathBuf, Address) {
+		let key = SigningKey::from_bytes(&seed);
+		let addr = Address::from(key.verifying_key().to_bytes());
+		let path = dir.join(name);
+		let bytes = key.to_keypair_bytes();
+		std::fs::write(
+			&path,
+			serde_json::to_vec(bytes.as_slice()).expect("serialize"),
+		)
+		.unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let mut perms = std::fs::metadata(&path).unwrap().permissions();
+			perms.set_mode(0o600);
+			std::fs::set_permissions(&path, perms).unwrap();
+		}
+		(path, addr)
+	}
+
+	fn program_and_programdata_responses(pd_addr: &Address) -> (String, String) {
+		let mut prog_data = vec![0u8; 36];
+		prog_data[0..4].copy_from_slice(&2_u32.to_le_bytes()); // UpgradeableLoaderState::Program
+		prog_data[4..36].copy_from_slice(pd_addr.as_ref());
+		let mut pd_bytes = vec![0u8; 45 + 64];
+		pd_bytes[0..4].copy_from_slice(&3_u32.to_le_bytes()); // ProgramData
+		pd_bytes[4..12].copy_from_slice(&123_u64.to_le_bytes()); // slot
+		pd_bytes[45..49].copy_from_slice(b"\x7fELF");
+		pd_bytes[49] = 2; // ELFCLASS64
+		pd_bytes[50] = 1; // ELFDATA2LSB
+		pd_bytes[63..65].copy_from_slice(&263_u16.to_le_bytes()); // EM_SBF
+		pd_bytes[45 + 63] = 1; // prevent trailing-zero stripping from truncating the 64-byte header
+		let resp1 = json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":{
+			"lamports": 1_000_000,
+			"owner": BPF_LOADER_UPGRADEABLE,
+			"executable": true,
+			"data": [base64::engine::general_purpose::STANDARD.encode(&prog_data), "base64"]
+		}}})
+		.to_string();
+		let resp2 = json!({"jsonrpc":"2.0","id":2,"result":{"context":{"slot":1},"value":{
+			"lamports": 10_000_000,
+			"owner": BPF_LOADER_UPGRADEABLE,
+			"executable": false,
+			"data": [base64::engine::general_purpose::STANDARD.encode(&pd_bytes), "base64"]
+		}}})
+		.to_string();
+		(resp1, resp2)
 	}
 
 	#[test]
-	fn semantic_comparison_ignores_object_order_but_preserves_array_order() {
+	fn cluster_aliases_and_api_key_urls_are_accepted_and_redacted() {
+		assert_eq!(
+			rpc_url("mainnet").unwrap(),
+			"https://api.mainnet.solana.com"
+		);
+		assert_eq!(
+			rpc_url("mainnet-beta").unwrap(),
+			"https://api.mainnet.solana.com"
+		);
+		assert_eq!(cluster_display("mainnet"), "mainnet");
+		assert_eq!(rpc_url("devnet").unwrap(), "https://api.devnet.solana.com");
+		assert_eq!(
+			rpc_url("https://mainnet.helius-rpc.com/?api-key=secret").unwrap(),
+			"https://mainnet.helius-rpc.com/?api-key=secret"
+		);
+		assert_eq!(
+			cluster_display("https://mainnet.helius-rpc.com/?api-key=secret"),
+			"https://mainnet.helius-rpc.com"
+		);
+		assert_eq!(
+			rpc_url("https://solana-mainnet.g.alchemy.com/v2/token").unwrap(),
+			"https://solana-mainnet.g.alchemy.com/v2/token"
+		);
+		assert_eq!(
+			cluster_display("https://rpc.example.test:9443/v2?key=secret"),
+			"https://rpc.example.test:9443"
+		);
+		assert_eq!(cluster_display("not a URL"), "<redacted>");
+		assert!(rpc_url("http://127.0.0.1:8899").is_ok());
+		assert!(rpc_url("http://[::1]:8899").is_ok());
+
+		for unsafe_cluster in [
+			"https://user:secret@rpc.example.test",
+			"https://rpc.example.test#secret",
+			"https://rpc.example.test:invalid",
+			"https://rpc.example.test\n.evil.test",
+			"http://localhost.attacker.test",
+			"file:///tmp/rpc",
+			"ftp://rpc.example.test",
+		] {
+			let err = rpc_url(unsafe_cluster)
+				.expect_err("unsafe URL must fail")
+				.to_string();
+			assert!(!err.contains("secret"));
+		}
+
+		let client = ClientOptions {
+			cluster: "https://mainnet.helius-rpc.com/?api-key=secret".to_owned(),
+		};
+		let debug = format!("{client:?}");
+		assert!(debug.contains("<redacted>"));
+		assert!(!debug.contains("secret"));
+	}
+
+	#[test]
+	fn semantic_comparison_and_program_id_resolution_work() {
 		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
 		let local = LocalIdl {
 			path: PathBuf::from("idl.json"),
 			program_id: program_id.to_owned(),
 			value: idl(program_id),
 		};
-		let reordered: Value = serde_json::from_str(
-			&serde_json::to_string(&local.value)
-				.unwrap_or_else(|error| panic!("fixture must serialize: {error}")),
-		)
-		.unwrap_or_else(|error| panic!("fixture must parse: {error}"));
-		assert!(compare_idls(&local, reordered).equal);
-
+		assert!(compare_idls(&local, local.value.clone()).equal);
 		let mut changed = local.value.clone();
-		changed["program"]["instructions"] = serde_json::json!([2, 1]);
+		changed["program"]["instructions"] = json!([2, 1]);
 		assert!(!compare_idls(&local, changed).equal);
-	}
 
-	#[test]
-	fn target_program_must_match_the_idl() {
-		let local = LocalIdl {
-			path: PathBuf::from("idl.json"),
-			program_id: "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS".to_owned(),
-			value: Value::Null,
-		};
-		let error = resolve_program_id(
-			Some("ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S"),
-			Some(&local),
-		)
-		.expect_err("mismatch must fail");
-		assert!(matches!(error, IdlMetadataError::ProgramMismatch { .. }));
-	}
-
-	#[test]
-	fn malformed_codama_documents_are_rejected() {
-		let malformed = serde_json::json!({
-			"kind": "rootNode",
-			"standard": "codama",
-			"version": "1.8.0",
-			"program": { "publicKey": "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS" }
-		});
-		let error = idl_program_id(&malformed, Path::new("bad.json"))
-			.expect_err("incomplete root must fail");
-		assert!(matches!(error, IdlMetadataError::InvalidIdl { .. }));
-	}
-
-	#[test]
-	fn non_codama_roots_are_rejected_after_full_deserialization() {
-		let mut value = idl("Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS");
-		value["standard"] = Value::String("other".to_owned());
-		assert!(matches!(
-			idl_program_id(&value, Path::new("other.json")),
-			Err(IdlMetadataError::InvalidIdl { .. })
-		));
-	}
-
-	#[test]
-	fn local_idl_loading_covers_files_generation_and_input_failures() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let missing = directory.path().join("missing.json");
-		assert!(matches!(
-			load_local_idl(directory.path(), Some(&missing)),
-			Err(IdlMetadataError::Read { .. })
-		));
-		assert!(matches!(
-			load_local_idl(directory.path(), Some(directory.path())),
-			Err(IdlMetadataError::InvalidIdl { .. })
-		));
-
-		let oversized = directory.path().join("oversized.json");
-		let oversized_file = std::fs::File::create(&oversized)
-			.unwrap_or_else(|error| panic!("oversized fixture create failed: {error}"));
-		oversized_file
-			.set_len(16 * 1024 * 1024 + 1)
-			.unwrap_or_else(|error| panic!("oversized fixture resize failed: {error}"));
-		assert!(matches!(
-			load_local_idl(directory.path(), Some(&oversized)),
-			Err(IdlMetadataError::InvalidIdl { .. })
-		));
-
-		let malformed = directory.path().join("malformed.json");
-		std::fs::write(&malformed, b"{")
-			.unwrap_or_else(|error| panic!("malformed fixture write failed: {error}"));
-		assert!(matches!(
-			load_local_idl(directory.path(), Some(&malformed)),
-			Err(IdlMetadataError::Json { .. })
-		));
-
-		let generated_program = directory.path().join("generated-program");
-		std::fs::create_dir_all(generated_program.join("src"))
-			.unwrap_or_else(|error| panic!("generated fixture directory failed: {error}"));
-		std::fs::write(
-			generated_program.join("Cargo.toml"),
-			"[package]\nname = \"declare_id_program\"\nversion = \"0.0.0\"\nedition = \
-			 \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\", \"lib\"]\n",
-		)
-		.unwrap_or_else(|error| panic!("generated fixture manifest failed: {error}"));
-		std::fs::write(
-			generated_program.join("src/lib.rs"),
-			include_str!("../../../examples/declare_id_program/src/lib.rs"),
-		)
-		.unwrap_or_else(|error| panic!("generated fixture source failed: {error}"));
-		let generated = load_local_idl(&generated_program, None)
-			.unwrap_or_else(|error| panic!("generated IDL failed: {error}"));
-		assert_eq!(
-			generated.program_id,
-			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
-		);
-
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::symlink;
-
-			let link = directory.path().join("linked.json");
-			symlink(&malformed, &link)
-				.unwrap_or_else(|error| panic!("IDL symlink failed: {error}"));
-			assert!(matches!(
-				load_local_idl(directory.path(), Some(&link)),
-				Err(IdlMetadataError::UnsafePath { .. })
-			));
-		}
-	}
-
-	#[test]
-	fn program_resolution_requires_a_valid_available_address() {
+		assert_eq!(resolve_program_id(None, Some(&local)).unwrap(), program_id);
 		assert!(matches!(
 			resolve_program_id(None, None),
 			Err(IdlMetadataError::InvalidIdl { .. })
 		));
 		assert!(matches!(
-			resolve_program_id(Some("not-an-address"), None),
+			resolve_program_id(Some("not-an-address"), Some(&local)),
 			Err(IdlMetadataError::InvalidAddress { .. })
 		));
-	}
-
-	#[test]
-	fn official_package_policy_is_exactly_pinned() {
-		assert_eq!(
-			PROGRAM_METADATA_PACKAGE,
-			"@solana-program/program-metadata@0.9.0"
-		);
-	}
-
-	#[test]
-	fn valid_keypairs_are_verified_cryptographically() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let path = directory.path().join("authority.json");
-		let keypair = SigningKey::from_bytes(&[7; 32]).to_keypair_bytes();
-		std::fs::write(
-			&path,
-			serde_json::to_vec(keypair.as_slice())
-				.unwrap_or_else(|error| panic!("keypair serialization failed: {error}")),
-		)
-		.unwrap_or_else(|error| panic!("keypair write failed: {error}"));
-		set_private_permissions(&path);
-
-		let address = validate_keypair(&path)
-			.unwrap_or_else(|error| panic!("valid keypair was rejected: {error}"));
-		assert_eq!(
-			address,
-			Address::from(keypair[32..].try_into().unwrap_or([0; 32])).to_string()
-		);
-
-		let mut mismatched = keypair;
-		mismatched[63] ^= 1;
-		std::fs::write(
-			&path,
-			serde_json::to_vec(mismatched.as_slice())
-				.unwrap_or_else(|error| panic!("keypair serialization failed: {error}")),
-		)
-		.unwrap_or_else(|error| panic!("keypair write failed: {error}"));
-		assert!(validate_keypair(&path).is_err());
-	}
-
-	#[test]
-	fn malformed_and_non_file_keypairs_are_rejected() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
 		assert!(matches!(
-			validate_keypair(directory.path()),
-			Err(IdlMetadataError::InvalidKeypair { .. })
-		));
-
-		let malformed = directory.path().join("malformed.json");
-		std::fs::write(&malformed, b"not json")
-			.unwrap_or_else(|error| panic!("malformed fixture write failed: {error}"));
-		set_private_permissions(&malformed);
-		assert!(matches!(
-			validate_keypair(&malformed),
-			Err(IdlMetadataError::InvalidKeypair { .. })
-		));
-
-		let short = directory.path().join("short.json");
-		std::fs::write(&short, b"[]")
-			.unwrap_or_else(|error| panic!("short fixture write failed: {error}"));
-		set_private_permissions(&short);
-		assert!(validate_keypair(&short).is_err());
-	}
-
-	#[test]
-	fn oversized_keypair_files_are_rejected_before_reading() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let path = directory.path().join("oversized.json");
-		std::fs::write(&path, vec![b'0'; 4_097])
-			.unwrap_or_else(|error| panic!("oversized fixture write failed: {error}"));
-		set_private_permissions(&path);
-		let error = validate_keypair(&path).expect_err("oversized keypair must fail");
-		assert!(error.to_string().contains("4 KiB"));
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn shared_unix_keypair_files_are_rejected() {
-		use std::os::unix::fs::PermissionsExt;
-
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let path = directory.path().join("shared.json");
-		std::fs::write(&path, b"[]")
-			.unwrap_or_else(|error| panic!("shared fixture write failed: {error}"));
-		let mut permissions = std::fs::metadata(&path)
-			.unwrap_or_else(|error| panic!("keypair metadata failed: {error}"))
-			.permissions();
-		permissions.set_mode(0o640);
-		std::fs::set_permissions(&path, permissions)
-			.unwrap_or_else(|error| panic!("keypair permissions failed: {error}"));
-		let error = validate_keypair(&path).expect_err("shared keypair must fail");
-		assert!(error.to_string().contains("group or other users"));
-	}
-
-	#[cfg(unix)]
-	fn set_private_permissions(path: &Path) {
-		use std::os::unix::fs::PermissionsExt;
-
-		let mut permissions = std::fs::metadata(path)
-			.unwrap_or_else(|error| panic!("keypair metadata failed: {error}"))
-			.permissions();
-		permissions.set_mode(0o600);
-		std::fs::set_permissions(path, permissions)
-			.unwrap_or_else(|error| panic!("keypair permissions failed: {error}"));
-	}
-
-	#[cfg(not(unix))]
-	fn set_private_permissions(_path: &Path) {}
-
-	#[cfg(unix)]
-	#[test]
-	fn fetch_uses_raw_mode_and_decodes_direct_zlib_json() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		let value = idl(program_id);
-		let source = serde_json::to_vec(&value)
-			.unwrap_or_else(|error| panic!("IDL serialization failed: {error}"));
-		let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-		encoder
-			.write_all(&source)
-			.unwrap_or_else(|error| panic!("compression failed: {error}"));
-		let compressed = encoder
-			.finish()
-			.unwrap_or_else(|error| panic!("compression finish failed: {error}"));
-		let hex = compressed.iter().fold(String::new(), |mut output, byte| {
-			write!(output, "{byte:02x}")
-				.unwrap_or_else(|error| panic!("hex formatting failed: {error}"));
-			output
-		});
-		let capture = directory.path().join("args.txt");
-		let runner = fake_runner(directory.path(), &capture, &format!("heading\n{hex}"));
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
-
-		let fetched =
-			fetch_idl(&client, program_id).unwrap_or_else(|error| panic!("fetch failed: {error}"));
-		assert_eq!(fetched, value);
-		let args = std::fs::read_to_string(capture)
-			.unwrap_or_else(|error| panic!("capture read failed: {error}"));
-		assert!(args.contains("@solana-program/program-metadata@0.9.0"));
-		assert!(args.contains("--raw"));
-		assert!(!args.contains("latest"));
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn publish_forwards_structured_arguments_without_secret_contents() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let capture = directory.path().join("args.txt");
-		let runner = fake_runner(directory.path(), &capture, "planned");
-		let keypair = SigningKey::from_bytes(&[19; 32]).to_keypair_bytes();
-		let authority = directory.path().join("authority.json");
-		std::fs::write(
-			&authority,
-			serde_json::to_vec(keypair.as_slice())
-				.unwrap_or_else(|error| panic!("keypair serialization failed: {error}")),
-		)
-		.unwrap_or_else(|error| panic!("keypair write failed: {error}"));
-		set_private_permissions(&authority);
-		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		let local = LocalIdl {
-			path: PathBuf::from("idl.json"),
-			program_id: program_id.to_owned(),
-			value: idl(program_id),
-		};
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
-		let options = PublishOptions {
-			local: &local,
-			authority: Some(&authority),
-			payer: None,
-			priority_fee: 42,
-			export: false,
-			export_authority: None,
-			export_encoding: "base64",
-		};
-
-		assert!(
-			publish_idl(&client, &options)
-				.unwrap_or_else(|error| panic!("publish failed: {error}"))
-				.is_none()
-		);
-		let args = std::fs::read_to_string(capture)
-			.unwrap_or_else(|error| panic!("capture read failed: {error}"));
-		assert!(args.contains("write\nidl\n"));
-		assert!(args.contains("--compression\nzlib\n--encoding\nutf8\n--format\njson"));
-		assert!(args.contains("--priority-fees\n42"));
-		assert!(!args.contains(&authority.display().to_string()));
-		assert!(!args.contains(&serde_json::to_string(keypair.as_slice()).unwrap_or_default()));
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn publication_signs_from_a_stable_private_keypair_copy() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let keypair = SigningKey::from_bytes(&[29; 32]).to_keypair_bytes();
-		let authority = directory.path().join("authority.json");
-		let captured = directory.path().join("captured.json");
-		let serialized = serde_json::to_vec(keypair.as_slice()).unwrap_or_default();
-		std::fs::write(&authority, &serialized)
-			.unwrap_or_else(|error| panic!("keypair write failed: {error}"));
-		set_private_permissions(&authority);
-		let body = format!(
-			"rm -f '{}'\nprevious=''\nfor argument in \"$@\"; do\n  if [ \"$previous\" = \
-			 \"--keypair\" ]; then cp \"$argument\" '{}'; fi\n  \
-			 previous=\"$argument\"\ndone\nprintf 'published'",
-			authority.display(),
-			captured.display(),
-		);
-		let runner = fake_runner_script(directory.path(), &body);
-		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		let local = LocalIdl {
-			path: PathBuf::from("idl.json"),
-			program_id: program_id.to_owned(),
-			value: idl(program_id),
-		};
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
-		let options = PublishOptions {
-			local: &local,
-			authority: Some(&authority),
-			payer: None,
-			priority_fee: 0,
-			export: false,
-			export_authority: None,
-			export_encoding: "base64",
-		};
-
-		publish_idl(&client, &options)
-			.unwrap_or_else(|error| panic!("publication failed: {error}"));
-		assert!(!authority.exists());
-		assert_eq!(std::fs::read(captured).unwrap_or_default(), serialized);
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn publish_supports_separate_payer_and_local_export() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let capture = directory.path().join("args.txt");
-		let runner = fake_runner(
-			directory.path(),
-			&capture,
-			"Exporting 1 transaction:\n[Transaction #1]\nAAAA\n",
-		);
-		let keypair = SigningKey::from_bytes(&[23; 32]).to_keypair_bytes();
-		let authority = directory.path().join("authority.json");
-		let payer = directory.path().join("payer.json");
-		for path in [&authority, &payer] {
-			std::fs::write(
-				path,
-				serde_json::to_vec(keypair.as_slice()).unwrap_or_default(),
-			)
-			.unwrap_or_else(|error| panic!("keypair write failed: {error}"));
-			set_private_permissions(path);
-		}
-		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		let local = LocalIdl {
-			path: PathBuf::from("idl.json"),
-			program_id: program_id.to_owned(),
-			value: idl(program_id),
-		};
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
-		let options = PublishOptions {
-			local: &local,
-			authority: Some(&authority),
-			payer: Some(&payer),
-			priority_fee: 0,
-			export: true,
-			export_authority: None,
-			export_encoding: "base58",
-		};
-		let exported = publish_idl(&client, &options)
-			.unwrap_or_else(|error| panic!("export failed: {error}"))
-			.unwrap_or_default();
-		assert!(exported.contains("[Transaction #1]"));
-		let args = std::fs::read_to_string(capture)
-			.unwrap_or_else(|error| panic!("capture read failed: {error}"));
-		assert!(args.contains("--payer"));
-		assert!(args.contains("--export\n--export-encoding\nbase58"));
-	}
-
-	#[test]
-	fn library_publication_rejects_invalid_signer_combinations_before_spawning() {
-		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		let local = LocalIdl {
-			path: PathBuf::from("idl.json"),
-			program_id: program_id.to_owned(),
-			value: idl(program_id),
-		};
-		let client = ClientOptions {
-			npx: "a runner that must never start".to_owned(),
-			cluster: "devnet".to_owned(),
-			resolver_root: PathBuf::from("."),
-		};
-		let keypair = Path::new("authority.json");
-		let multisig = "ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S";
-		let cases = [
-			PublishOptions {
-				local: &local,
-				authority: None,
-				payer: Some(keypair),
-				priority_fee: 0,
-				export: false,
-				export_authority: None,
-				export_encoding: "base64",
-			},
-			PublishOptions {
-				local: &local,
-				authority: Some(keypair),
-				payer: None,
-				priority_fee: 0,
-				export: true,
-				export_authority: Some(multisig),
-				export_encoding: "base64",
-			},
-			PublishOptions {
-				local: &local,
-				authority: None,
-				payer: None,
-				priority_fee: 0,
-				export: false,
-				export_authority: None,
-				export_encoding: "base64",
-			},
-			PublishOptions {
-				local: &local,
-				authority: None,
-				payer: None,
-				priority_fee: 0,
-				export: true,
-				export_authority: None,
-				export_encoding: "base64",
-			},
-		];
-
-		for options in cases {
-			assert!(matches!(
-				publish_idl(&client, &options),
-				Err(IdlMetadataError::InvalidSignerConfiguration { .. })
-			));
-		}
-	}
-
-	#[test]
-	fn library_publication_revalidates_forged_local_idl_values_before_spawning() {
-		let client = ClientOptions {
-			npx: "a runner that must never start".to_owned(),
-			cluster: "devnet".to_owned(),
-			resolver_root: PathBuf::from("."),
-		};
-		let victim = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		let other = "ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S";
-		let local = LocalIdl {
-			path: PathBuf::from("forged.json"),
-			program_id: victim.to_owned(),
-			value: idl(other),
-		};
-		let options = PublishOptions {
-			local: &local,
-			authority: None,
-			payer: None,
-			priority_fee: 0,
-			export: true,
-			export_authority: Some(other),
-			export_encoding: "base64",
-		};
-		assert!(matches!(
-			publish_idl(&client, &options),
+			resolve_program_id(Some(PMP_PROGRAM_ID), Some(&local)),
 			Err(IdlMetadataError::ProgramMismatch { .. })
 		));
 	}
 
-	#[cfg(unix)]
 	#[test]
-	fn export_rejects_missing_or_non_utf8_transaction_framing() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		let local = LocalIdl {
-			path: PathBuf::from("idl.json"),
-			program_id: program_id.to_owned(),
-			value: idl(program_id),
-		};
-		let options = PublishOptions {
-			local: &local,
-			authority: None,
-			payer: None,
-			priority_fee: 0,
-			export: true,
-			export_authority: Some("ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S"),
-			export_encoding: "base64",
-		};
-
-		let capture = directory.path().join("args-empty.txt");
-		let runner = fake_runner(directory.path(), &capture, "no plan");
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
+	fn load_local_idl_validates_files_standards_and_projects() {
+		let dir = tempfile::tempdir().unwrap();
 		assert!(matches!(
-			publish_idl(&client, &options),
-			Err(IdlMetadataError::MissingExport)
+			load_local_idl(dir.path(), Some(dir.path())),
+			Err(IdlMetadataError::InvalidIdl { .. })
 		));
-
-		let runner = fake_runner_script(directory.path(), "printf '\\377'");
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
+		let bad_json = dir.path().join("bad.json");
+		std::fs::write(&bad_json, b"{").unwrap();
 		assert!(matches!(
-			publish_idl(&client, &options),
-			Err(IdlMetadataError::NonUtf8)
+			load_local_idl(dir.path(), Some(&bad_json)),
+			Err(IdlMetadataError::Json { .. })
 		));
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn official_client_failures_are_sanitized_and_bounded() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let runner =
-			fake_runner_script(directory.path(), "printf 'bad\\001diagnostic' >&2\nexit 7");
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
-		let error = run_official_client(&client, &[]).expect_err("client failure must propagate");
-		assert!(error.to_string().contains("baddiagnostic"));
-		assert!(!error.to_string().contains('\u{1}'));
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn official_client_runs_outside_the_project_directory() {
-		let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-		let project = directory.path().join("project");
-		std::fs::create_dir_all(&project).unwrap_or_else(|error| panic!("{error}"));
-		let runner = fake_runner_script(directory.path(), "pwd");
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: project.clone(),
-		};
-
-		let output = run_official_client(&client, &[]).unwrap_or_else(|e| panic!("client: {e}"));
-		let reported = String::from_utf8_lossy(&output).trim().to_owned();
-		let working_directory = Path::new(&reported);
-
-		assert_ne!(
-			working_directory,
-			project.as_path(),
-			"the official client must not run inside the project it fetches for"
+		let bad_standard = dir.path().join("wrong_std.json");
+		let mut wrong = idl("Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS");
+		wrong["standard"] = Value::String("other".to_owned());
+		std::fs::write(&bad_standard, serde_json::to_vec(&wrong).unwrap()).unwrap();
+		assert!(matches!(
+			load_local_idl(dir.path(), Some(&bad_standard)),
+			Err(IdlMetadataError::InvalidIdl { .. })
+		));
+		let good = dir.path().join("good.json");
+		std::fs::write(
+			&good,
+			serde_json::to_vec(&idl("Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS")).unwrap(),
+		)
+		.unwrap();
+		let loaded = load_local_idl(dir.path(), Some(&good)).unwrap();
+		assert_eq!(
+			loaded.program_id,
+			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
 		);
-		assert!(
-			working_directory.is_absolute(),
-			"the reported working directory should be absolute"
+
+		let exact_limit = dir.path().join("exact_limit.json");
+		let good_bytes =
+			serde_json::to_vec(&idl("Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS")).unwrap();
+		let mut exact_buf = vec![b' '; MAX_IDL_BYTES as usize];
+		exact_buf[..good_bytes.len()].copy_from_slice(&good_bytes);
+		std::fs::write(&exact_limit, &exact_buf).unwrap();
+		assert_eq!(
+			load_local_idl(dir.path(), Some(&exact_limit))
+				.unwrap()
+				.program_id,
+			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
+		);
+
+		let example_dir =
+			Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/declare_id_program");
+		let generated = load_local_idl(&example_dir, None).unwrap();
+		assert_eq!(
+			generated.program_id,
+			"Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS"
 		);
 	}
 
 	#[test]
-	fn missing_official_client_executable_is_reported_without_a_shell_fallback() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let client = ClientOptions {
-			npx: directory
-				.path()
-				.join("missing & untrusted npx")
-				.display()
-				.to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
+	fn keypair_validation_and_atomic_write_enforce_safety_rules() {
+		let dir = tempfile::tempdir().unwrap();
 		assert!(matches!(
-			run_official_client(&client, &[OsString::from("; touch never")]),
-			Err(IdlMetadataError::RunClient { .. })
+			validate_keypair(dir.path()),
+			Err(IdlMetadataError::InvalidKeypair { .. })
 		));
-		assert!(!directory.path().join("never").exists());
-	}
-
-	#[test]
-	fn bounded_output_reader_drains_without_retaining_overflow() {
-		let output = read_bounded(Cursor::new(b"abcdef"), 4)
-			.unwrap_or_else(|error| panic!("bounded read failed: {error}"));
-		assert_eq!(output.bytes, b"abcd");
-		assert!(output.overflowed);
-
-		let exact = read_bounded(Cursor::new(b"abcd"), 4)
-			.unwrap_or_else(|error| panic!("bounded read failed: {error}"));
-		assert_eq!(exact.bytes, b"abcd");
-		assert!(!exact.overflowed);
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn official_client_rejects_output_overflow_and_preserves_signal_status() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		for (body, stream) in [
-			("printf '12345'", "stdout"),
-			("printf '12345' >&2", "stderr"),
-		] {
-			let runner = fake_runner_script(directory.path(), body);
-			let client = ClientOptions {
-				npx: runner.display().to_string(),
-				cluster: "devnet".to_owned(),
-				resolver_root: directory.path().to_path_buf(),
-			};
-			let result = if stream == "stdout" {
-				run_official_client_with_limits(&client, &[], 4, 64)
-			} else {
-				run_official_client_with_limits(&client, &[], 64, 4)
-			};
-			assert!(matches!(
-				result,
-				Err(IdlMetadataError::ClientOutputTooLarge { stream: actual, .. }) if actual == stream
-			));
-		}
-
-		let runner = fake_runner_script(directory.path(), "kill -TERM $$");
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
+		let big = dir.path().join("big.json");
+		std::fs::write(&big, vec![b' '; 4_097]).unwrap();
 		assert!(matches!(
-			run_official_client(&client, &[]),
-			Err(IdlMetadataError::ClientFailed { status: -1, .. })
+			validate_keypair(&big),
+			Err(IdlMetadataError::InvalidKeypair { .. })
 		));
-	}
-
-	#[test]
-	fn path_error_helpers_preserve_context() {
-		let io = || std::io::Error::other("fixture");
-		assert!(matches!(
-			read_error(Path::new("read"))(io()),
-			IdlMetadataError::Read { path, .. } if path == Path::new("read")
-		));
-		assert!(matches!(
-			write_error(Path::new("write"))(io()),
-			IdlMetadataError::Write { path, .. } if path == Path::new("write")
-		));
-		let json = serde_json::from_str::<Value>("{").expect_err("malformed JSON must fail");
-		assert!(matches!(
-			json_error(Path::new("json"))(json),
-			IdlMetadataError::Json { path, .. } if path == Path::new("json")
-		));
-	}
-
-	#[test]
-	fn safe_path_check_reports_a_missing_required_entry() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		assert!(matches!(
-			ensure_safe_path(&directory.path().join("missing"), true),
-			Err(IdlMetadataError::Read { .. })
-		));
-	}
-
-	#[test]
-	fn raw_metadata_parsing_fails_closed() {
-		assert!(matches!(
-			extract_raw_hex(b""),
-			Err(IdlMetadataError::UnsupportedContent { .. })
-		));
-		assert!(matches!(
-			extract_raw_hex(&[0xff]),
-			Err(IdlMetadataError::NonUtf8)
-		));
-		assert!(extract_raw_hex(b"abc\n").is_err());
-		assert!(extract_raw_hex(b"zz\n").is_err());
-		// The reported limit must match the enforced one: an off-by-a-factor
-		// message previously claimed 4 MiB while rejecting at 8 MiB.
-		let error = extract_raw_hex(&vec![b'a'; 8 * 1024 * 1024 + 1])
-			.err()
-			.unwrap_or_else(|| panic!("oversized input must fail"));
-		assert!(
-			error.to_string().contains("8388608-byte"),
-			"message must state the enforced 8 MiB limit: {error}"
-		);
-	}
-
-	#[cfg(unix)]
-	#[test]
-	fn fetch_rejects_invalid_compression_json_and_program_identity() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
-		for (index, raw) in [
-			"00".to_owned(),
-			"789cff".to_owned(),
-			compressed_hex(b"not json"),
-		]
-		.into_iter()
-		.enumerate()
+		let bad_json = dir.path().join("bad.json");
+		std::fs::write(&bad_json, b"nope").unwrap();
+		#[cfg(unix)]
 		{
-			let capture = directory.path().join(format!("args-{index}.txt"));
-			let runner = fake_runner(directory.path(), &capture, &raw);
-			let client = ClientOptions {
-				npx: runner.display().to_string(),
-				cluster: "devnet".to_owned(),
-				resolver_root: directory.path().to_path_buf(),
-			};
-			assert!(fetch_idl(&client, program_id).is_err());
+			use std::os::unix::fs::PermissionsExt;
+			let mut perms = std::fs::metadata(&bad_json).unwrap().permissions();
+			perms.set_mode(0o644);
+			std::fs::set_permissions(&bad_json, perms).unwrap();
+			assert!(matches!(
+				validate_keypair(&bad_json),
+				Err(IdlMetadataError::InvalidKeypair { .. })
+			));
+			let mut perms = std::fs::metadata(&bad_json).unwrap().permissions();
+			perms.set_mode(0o600);
+			std::fs::set_permissions(&bad_json, perms).unwrap();
 		}
+		assert!(matches!(
+			validate_keypair(&bad_json),
+			Err(IdlMetadataError::InvalidKeypair { .. })
+		));
+		let short = dir.path().join("short.json");
+		std::fs::write(&short, "[1,2,3]").unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o600)).unwrap();
+		}
+		assert!(matches!(
+			validate_keypair(&short),
+			Err(IdlMetadataError::InvalidKeypair { .. })
+		));
+		let invalid_ed = dir.path().join("bad_ed.json");
+		std::fs::write(&invalid_ed, serde_json::to_vec(&vec![0u8; 64]).unwrap()).unwrap();
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			std::fs::set_permissions(&invalid_ed, std::fs::Permissions::from_mode(0o600)).unwrap();
+		}
+		assert!(matches!(
+			validate_keypair(&invalid_ed),
+			Err(IdlMetadataError::InvalidKeypair { .. })
+		));
 
-		let other = idl("ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S");
-		let source = serde_json::to_vec(&other).unwrap_or_default();
-		let capture = directory.path().join("args-mismatch.txt");
-		let runner = fake_runner(directory.path(), &capture, &compressed_hex(&source));
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
-		let error = fetch_idl(&client, program_id).expect_err("mismatched program must fail");
-		assert!(
-			matches!(error, IdlMetadataError::ProgramMismatch { .. }),
-			"unexpected mismatch error: {error:?}"
+		let (kp_path, expected_addr) = write_keypair(dir.path(), "ok.json", [7u8; 32]);
+		assert_eq!(
+			validate_keypair(&kp_path).unwrap(),
+			expected_addr.to_string()
 		);
 
-		let oversized = vec![0; 16 * 1024 * 1024 + 1];
-		let capture = directory.path().join("args-oversized.txt");
-		let runner = fake_runner(directory.path(), &capture, &compressed_hex(&oversized));
-		let client = ClientOptions {
-			npx: runner.display().to_string(),
-			cluster: "devnet".to_owned(),
-			resolver_root: directory.path().to_path_buf(),
-		};
-		let error = fetch_idl(&client, program_id).expect_err("oversized IDL must fail");
-		assert!(error.to_string().contains("safety limit"));
-	}
-
-	#[test]
-	fn atomic_output_rejects_links_and_writes_regular_files() {
-		let directory = tempfile::tempdir()
-			.unwrap_or_else(|error| panic!("temporary directory failed: {error}"));
-		let output = directory.path().join("nested/output.json");
-		write_atomic(&output, b"first")
-			.unwrap_or_else(|error| panic!("atomic write failed: {error}"));
-		write_atomic(&output, b"second")
-			.unwrap_or_else(|error| panic!("atomic replace failed: {error}"));
-		assert_eq!(std::fs::read(&output).unwrap_or_default(), b"second");
+		let out = dir.path().join("nested/out.json");
+		write_atomic(&out, b"hello").unwrap();
+		assert_eq!(std::fs::read(&out).unwrap(), b"hello");
 
 		#[cfg(unix)]
 		{
-			use std::os::unix::fs::symlink;
-
-			let target = directory.path().join("target.json");
-			std::fs::write(&target, b"target")
-				.unwrap_or_else(|error| panic!("target write failed: {error}"));
-			let link = directory.path().join("link.json");
-			symlink(&target, &link).unwrap_or_else(|error| panic!("symlink failed: {error}"));
+			let link = dir.path().join("link.json");
+			std::os::unix::fs::symlink(&out, &link).unwrap();
 			assert!(matches!(
-				write_atomic(&link, b"replacement"),
+				write_atomic(&link, b"nope"),
 				Err(IdlMetadataError::UnsafePath { .. })
 			));
 		}
 	}
 
-	#[cfg(unix)]
-	fn compressed_hex(source: &[u8]) -> String {
-		let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-		encoder.write_all(source).unwrap_or_default();
-		encoder
-			.finish()
-			.unwrap_or_default()
-			.iter()
-			.fold(String::new(), |mut output, byte| {
-				write!(output, "{byte:02x}").unwrap_or_default();
-				output
-			})
-	}
+	#[test]
+	fn native_fetch_idl_succeeds_and_rejects_missing_wrong_owner_and_mismatch() {
+		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
+		let prog_addr = Address::from_str(program_id).unwrap();
+		let expected_idl = idl(program_id);
+		let compressed = compress_zlib(&serde_json::to_vec(&expected_idl).unwrap());
+		let acc_bytes = make_idl_pmp_account(&prog_addr, &compressed);
 
-	#[cfg(unix)]
-	fn fake_runner(directory: &Path, capture: &Path, stdout: &str) -> PathBuf {
-		let fixture_name = capture
-			.file_stem()
-			.and_then(|name| name.to_str())
-			.unwrap_or("runner");
-		let runner = directory.join(format!("fake-npx-{fixture_name}.sh"));
-		let body = format!(
-			"printf '%s\\n' \"$@\" > '{}'\nprintf '{}'\n",
-			capture.display(),
-			stdout.replace('\\', "\\\\").replace('\'', "'\\''")
+		// 1. Happy path over custom RPC URL with path & query.
+		let (url, handle) = spawn_mock_rpc(vec![
+			json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":{
+				"lamports": 1_000_000,
+				"owner": PMP_PROGRAM_ID,
+				"executable": false,
+				"data": [base64::engine::general_purpose::STANDARD.encode(&acc_bytes), "base64"]
+			}}})
+			.to_string(),
+		]);
+		let fetched = fetch_idl(&ClientOptions { cluster: url }, program_id).unwrap();
+		let reqs = handle.join().unwrap();
+		assert_eq!(fetched, expected_idl);
+		assert!(reqs[0].0.contains("/rpc?api-key=mock-secret"));
+
+		// 2. Missing PDA returns NotFound.
+		let (url, handle) = spawn_mock_rpc(vec![
+			json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":null}})
+				.to_string(),
+		]);
+		assert!(matches!(
+			fetch_idl_with_timeout(
+				&ClientOptions { cluster: url },
+				program_id,
+				Duration::from_secs(5)
+			),
+			Err(IdlMetadataError::NotFound { .. })
+		));
+		handle.join().unwrap();
+
+		// 3. Wrong account owner returns Anchor(InvalidPmpAccount).
+		let (url, handle) = spawn_mock_rpc(vec![
+			json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":{
+				"lamports": 1,
+				"owner": "11111111111111111111111111111111",
+				"executable": false,
+				"data": [base64::engine::general_purpose::STANDARD.encode(&acc_bytes), "base64"]
+			}}})
+			.to_string(),
+		]);
+		assert!(matches!(
+			fetch_idl_with_timeout(
+				&ClientOptions { cluster: url },
+				program_id,
+				Duration::from_secs(5)
+			),
+			Err(IdlMetadataError::Anchor(
+				AnchorError::InvalidPmpAccount { .. }
+			))
+		));
+		handle.join().unwrap();
+
+		// 4. Invalid JSON payload returns Json error.
+		let bad_acc = make_idl_pmp_account(&prog_addr, &compress_zlib(b"not-json"));
+		let (url, handle) = spawn_mock_rpc(vec![
+			json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":{
+				"lamports": 1,
+				"owner": PMP_PROGRAM_ID,
+				"executable": false,
+				"data": [base64::engine::general_purpose::STANDARD.encode(&bad_acc), "base64"]
+			}}})
+			.to_string(),
+		]);
+		assert!(matches!(
+			fetch_idl_with_timeout(
+				&ClientOptions { cluster: url },
+				program_id,
+				Duration::from_secs(5)
+			),
+			Err(IdlMetadataError::Json { .. })
+		));
+		handle.join().unwrap();
+
+		// 5. Mismatched program ID in fetched JSON returns ProgramMismatch.
+		let other = idl(PMP_PROGRAM_ID);
+		let other_acc = make_idl_pmp_account(
+			&prog_addr,
+			&compress_zlib(&serde_json::to_vec(&other).unwrap()),
 		);
-
-		fake_runner_with_body(&runner, &body)
-	}
-
-	#[cfg(unix)]
-	fn fake_runner_script(directory: &Path, body: &str) -> PathBuf {
-		let runner = directory.join("fake-script.sh");
-		fake_runner_with_body(&runner, body)
-	}
-
-	#[cfg(unix)]
-	fn fake_runner_with_body(runner: &Path, body: &str) -> PathBuf {
-		crate::test_support::write_executable(runner, &format!("#!/bin/sh\n{body}\n")).unwrap();
-		runner.to_path_buf()
+		let (url, handle) = spawn_mock_rpc(vec![
+			json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":{
+				"lamports": 1,
+				"owner": PMP_PROGRAM_ID,
+				"executable": false,
+				"data": [base64::engine::general_purpose::STANDARD.encode(&other_acc), "base64"]
+			}}})
+			.to_string(),
+		]);
+		assert!(matches!(
+			fetch_idl_with_timeout(
+				&ClientOptions { cluster: url },
+				program_id,
+				Duration::from_secs(5)
+			),
+			Err(IdlMetadataError::ProgramMismatch { .. })
+		));
+		handle.join().unwrap();
 	}
 
 	#[test]
-	fn transaction_export_preserves_official_multi_transaction_framing() {
-		let output = b"Writing metadata account...\nExporting 2 transactions:\n[Transaction #1]\n3mJr7AoUXx2WqdTBLBvMtttP7aB9o8X\n[Transaction #2]\n4SUZkH3cK1vPabJv9RkWmN2CdEfGhL\n";
-		let exported = String::from_utf8(output.to_vec())
-			.unwrap_or_else(|error| panic!("fixture must be UTF-8: {error}"));
+	fn native_publish_idl_supports_export_direct_chunked_and_safety_gates() {
+		let dir = tempfile::tempdir().unwrap();
+		let program_id = "Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS";
+		let pd_addr = Address::new_from_array([42u8; 32]);
+		let blockhash_b58 = bs58::encode([9u8; 32]).into_string();
+		let (auth_path, auth_addr) = write_keypair(dir.path(), "auth.json", [1u8; 32]);
+		let (payer_path, _) = write_keypair(dir.path(), "payer.json", [2u8; 32]);
+		let local = LocalIdl {
+			path: dir.path().join("idl.json"),
+			program_id: program_id.to_owned(),
+			value: idl(program_id),
+		};
+
+		// Signer & mainnet & encoding validation errors.
+		let mainnet_client = ClientOptions {
+			cluster: "mainnet".to_owned(),
+		};
+		assert!(matches!(
+			publish_idl(
+				&mainnet_client,
+				&PublishOptions {
+					local: &local,
+					authority: Some(&auth_path),
+					payer: None,
+					priority_fee: 0,
+					export: false,
+					export_authority: None,
+					export_encoding: "base64",
+					allow_mainnet: false,
+				}
+			),
+			Err(IdlMetadataError::MainnetAcknowledgementRequired)
+		));
+		assert!(matches!(
+			publish_idl(
+				&mainnet_client,
+				&PublishOptions {
+					local: &local,
+					authority: Some(&auth_path),
+					payer: None,
+					priority_fee: 0,
+					export: false,
+					export_authority: None,
+					export_encoding: "hex",
+					allow_mainnet: true,
+				}
+			),
+			Err(IdlMetadataError::UnsupportedExportEncoding { .. })
+		));
+		// Invalid signer combinations.
+		for opts in [
+			PublishOptions {
+				local: &local,
+				authority: None,
+				payer: Some(&payer_path),
+				priority_fee: 0,
+				export: false,
+				export_authority: None,
+				export_encoding: "base64",
+				allow_mainnet: true,
+			},
+			PublishOptions {
+				local: &local,
+				authority: Some(&auth_path),
+				payer: None,
+				priority_fee: 0,
+				export: true,
+				export_authority: Some(PMP_PROGRAM_ID),
+				export_encoding: "base64",
+				allow_mainnet: false,
+			},
+			PublishOptions {
+				local: &local,
+				authority: None,
+				payer: None,
+				priority_fee: 0,
+				export: false,
+				export_authority: None,
+				export_encoding: "base64",
+				allow_mainnet: true,
+			},
+			PublishOptions {
+				local: &local,
+				authority: None,
+				payer: None,
+				priority_fee: 0,
+				export: true,
+				export_authority: None,
+				export_encoding: "base64",
+				allow_mainnet: false,
+			},
+		] {
+			assert!(matches!(
+				validate_publish_signers(&opts),
+				Err(IdlMetadataError::InvalidSignerConfiguration { .. })
+			));
+		}
+
+		// Program mismatch on LocalIdl struct itself.
+		let mismatched_local = LocalIdl {
+			path: dir.path().join("idl.json"),
+			program_id: PMP_PROGRAM_ID.to_owned(),
+			value: idl(program_id),
+		};
+		assert!(matches!(
+			publish_idl(
+				&mainnet_client,
+				&PublishOptions {
+					local: &mismatched_local,
+					authority: Some(&auth_path),
+					payer: None,
+					priority_fee: 0,
+					export: true,
+					export_authority: None,
+					export_encoding: "base64",
+					allow_mainnet: false,
+				}
+			),
+			Err(IdlMetadataError::ProgramMismatch { .. })
+		));
+
+		// 1. Export with bare export_authority (base64, inline 1 tx).
+		let (p1, p2) = program_and_programdata_responses(&pd_addr);
+		let (url, handle) = spawn_mock_rpc(vec![
+			p1,
+			p2,
+			json!({"jsonrpc":"2.0","id":3,"result":{"value":{"blockhash":blockhash_b58}}})
+				.to_string(),
+			json!({"jsonrpc":"2.0","id":4,"result":{"context":{"slot":1},"value":null}})
+				.to_string(),
+			json!({"jsonrpc":"2.0","id":5,"result":1_500_000}).to_string(),
+		]);
+		let exported = publish_idl_with_config(
+			&ClientOptions { cluster: url },
+			&PublishOptions {
+				local: &local,
+				authority: None,
+				payer: None,
+				priority_fee: 100,
+				export: true,
+				export_authority: Some(&auth_addr.to_string()),
+				export_encoding: "base64",
+				allow_mainnet: false,
+			},
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.unwrap()
+		.expect("export output");
+		handle.join().unwrap();
+		assert!(exported.contains("Exporting 1 transactions:"));
 		assert!(exported.contains("[Transaction #1]"));
-		assert!(exported.contains("[Transaction #2]"));
+
+		// 2. Export with local authority + separate payer in base58.
+		let (p1, p2) = program_and_programdata_responses(&pd_addr);
+		let (url, handle) = spawn_mock_rpc(vec![
+			p1,
+			p2,
+			json!({"jsonrpc":"2.0","id":3,"result":{"value":{"blockhash":blockhash_b58}}})
+				.to_string(),
+			json!({"jsonrpc":"2.0","id":4,"result":{"context":{"slot":1},"value":null}})
+				.to_string(),
+			json!({"jsonrpc":"2.0","id":5,"result":1_500_000}).to_string(),
+		]);
+		let exported_b58 = publish_idl_with_config(
+			&ClientOptions { cluster: url },
+			&PublishOptions {
+				local: &local,
+				authority: Some(&auth_path),
+				payer: Some(&payer_path),
+				priority_fee: 0,
+				export: true,
+				export_authority: None,
+				export_encoding: "base58",
+				allow_mainnet: false,
+			},
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.unwrap()
+		.expect("export b58");
+		handle.join().unwrap();
+		assert!(exported_b58.contains("[Transaction #1]"));
+
+		// 3. Direct publish with chunked multi-tx IDL (large uncompressible random-ish payload -> >1 tx)
+		//    and separate payer!
+		let mut large_idl = idl(program_id);
+		let mut docs = Vec::new();
+		let mut state: u64 = 0x1234_5678_9abc_def0;
+		for i in 0..80 {
+			let mut chunk = String::with_capacity(48);
+			for _ in 0..24 {
+				state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+				let byte = (state >> 56) as u8;
+				let _ = std::fmt::Write::write_fmt(&mut chunk, format_args!("{byte:02x}"));
+			}
+			docs.push(json!({
+				"kind": "instructionNode",
+				"name": format!("ix{i}"),
+				"docs": [chunk],
+				"accounts": [],
+				"arguments": []
+			}));
+		}
+		large_idl["program"]["instructions"] = Value::Array(docs);
+		let large_local = LocalIdl {
+			path: dir.path().join("large.json"),
+			program_id: program_id.to_owned(),
+			value: large_idl,
+		};
+		let compressed_len = compress_zlib(&serde_json::to_vec(&large_local.value).unwrap()).len();
+		assert!(
+			compressed_len > 1_232,
+			"compressed_len={compressed_len} must force chunking"
+		);
+		let expected_txs = 1 + compressed_len.div_ceil(800) + 1;
+
+		let (p1, p2) = program_and_programdata_responses(&pd_addr);
+		let mut rpc_resps = vec![
+			p1,
+			p2,
+			json!({"jsonrpc":"2.0","id":3,"result":{"value":{"blockhash":blockhash_b58}}})
+				.to_string(),
+			json!({"jsonrpc":"2.0","id":4,"result":{"context":{"slot":1},"value":null}})
+				.to_string(),
+			json!({"jsonrpc":"2.0","id":5,"result":5_000_000}).to_string(),
+		];
+		for tx_idx in 0..expected_txs {
+			if tx_idx > 0 {
+				rpc_resps.push(
+					json!({"jsonrpc":"2.0","id":10 + tx_idx,"result":{"value":{"blockhash":blockhash_b58}}})
+						.to_string(),
+				);
+			}
+			rpc_resps.push(
+				json!({"jsonrpc":"2.0","id":100 + tx_idx,"result":format!("sig{tx_idx}")})
+					.to_string(),
+			);
+			rpc_resps.push(
+				json!({"jsonrpc":"2.0","id":200 + tx_idx,"result":{"value":[{"err":null,"confirmationStatus":"confirmed"}]}})
+					.to_string(),
+			);
+		}
+		let (url, handle) = spawn_mock_rpc(rpc_resps);
+		let result = publish_idl_with_config(
+			&ClientOptions { cluster: url },
+			&PublishOptions {
+				local: &large_local,
+				authority: Some(&auth_path),
+				payer: Some(&payer_path),
+				priority_fee: 0,
+				export: false,
+				export_authority: None,
+				export_encoding: "base64",
+				allow_mainnet: false,
+			},
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.unwrap();
+		assert_eq!(result, None);
+		let reqs = handle.join().unwrap();
+		let send_count = reqs
+			.iter()
+			.filter(|(_, body)| body.contains("\"sendTransaction\""))
+			.count();
+		assert_eq!(send_count, expected_txs);
+	}
+
+	#[test]
+	fn oversized_idl_and_rpc_error_paths_are_handled() {
+		let temp = tempfile::tempdir().unwrap();
+		let huge = temp.path().join("huge.json");
+		std::fs::write(&huge, vec![b' '; (MAX_IDL_BYTES as usize) + 16]).unwrap();
+		let err = load_local_idl(temp.path(), Some(&huge)).unwrap_err();
+		assert!(err.to_string().contains("safety limit"));
+
+		let prog = Address::new_from_array([0x41u8; 32]);
+		let (auth_path, _) = write_keypair(temp.path(), "auth.json", [0x42; 32]);
+		let local = LocalIdl {
+			program_id: prog.to_string(),
+			value: idl(&prog.to_string()),
+			path: temp.path().join("idl.json"),
+		};
+
+		// RPC error on getAccountInfo in publish_idl_with_config.
+		let rpc_err =
+			json!({"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"boom"}}).to_string();
+		let (url, handle) = spawn_mock_rpc(vec![rpc_err.clone()]);
+		let err = publish_idl_with_config(
+			&ClientOptions { cluster: url },
+			&PublishOptions {
+				local: &local,
+				authority: Some(&auth_path),
+				payer: None,
+				priority_fee: 0,
+				export: false,
+				export_authority: None,
+				export_encoding: "base64",
+				allow_mainnet: true,
+			},
+			Duration::from_secs(5),
+			1,
+			Duration::ZERO,
+		)
+		.unwrap_err();
+		assert!(err.to_string().contains("getAccountInfo"));
+		handle.join().unwrap();
+
+		// RPC error on getAccountInfo in export_idl_transactions_with_config.
+		let (url, handle) = spawn_mock_rpc(vec![rpc_err]);
+		let target = Cluster::from_rpc_target(&url).unwrap();
+		let err = export_idl_transactions_with_config(
+			&target,
+			prog,
+			&local.value,
+			prog,
+			prog,
+			0,
+			ExportEncoding::Base64,
+			Duration::from_secs(5),
+		)
+		.unwrap_err();
+		assert!(err.to_string().contains("getAccountInfo"));
+		handle.join().unwrap();
 	}
 }

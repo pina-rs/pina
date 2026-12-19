@@ -30,22 +30,23 @@ use crate::idl_command;
 
 pub(crate) fn run(cli: Cli) {
 	match cli.command {
-		Commands::Build {
-			project,
-			features,
-			no_default_features,
-			no_lto,
-			no_size_profile,
-			overflow_checks,
-			verify,
-			solana_verify,
-			toolchain_catalog,
-			platform_tools,
-			agave,
-			sbpf_arch,
-			container_runtime,
-			local_builder,
-		} => {
+		Commands::Build(args) => {
+			let crate::cli::BuildArgs {
+				project,
+				features,
+				no_default_features,
+				no_lto,
+				no_size_profile,
+				overflow_checks,
+				verify,
+				solana_verify,
+				toolchain_catalog,
+				platform_tools,
+				agave,
+				sbpf_arch,
+				container_runtime,
+				local_builder,
+			} = *args;
 			let profile = size_profile(no_lto, no_size_profile, overflow_checks);
 			if verify && solana_verify.is_none() {
 				let mut native_verify =
@@ -97,7 +98,7 @@ pub(crate) fn run(cli: Cli) {
 			output,
 		} => run_spec(&project, format, instruction.as_deref(), output.as_deref()),
 		Commands::Snapshot { view, save } => run_snapshot(view, save),
-		Commands::Migrations { command } => run_migrations(command),
+		Commands::Migrations { command } => run_migrations(*command),
 		Commands::Abi { command } => run_abi(command),
 		Commands::Generate {
 			project,
@@ -256,24 +257,29 @@ pub(crate) fn run(cli: Cli) {
 				}
 			}
 		}
-		Commands::Rehearse {
-			project,
-			network,
-			rpc_url,
-			program,
-			build,
-			limit,
-			signatures,
-			json,
-			allow_changes,
-		} => {
+		Commands::Rehearse(args) => {
+			let crate::cli::RehearseArgs {
+				project,
+				env,
+				network,
+				rpc_url,
+				program,
+				build,
+				limit,
+				signatures,
+				json,
+				allow_changes,
+			} = *args;
+			let resolved_network = unwrap_or_exit(resolve_rehearse_network(
+				&project,
+				env.as_deref(),
+				network,
+				rpc_url,
+			));
 			run_rehearse(
 				&pina_cli::rehearse::RehearseOptions {
 					project,
-					network: unwrap_or_exit(pina_cli::rehearse::RehearseNetwork::from_flags(
-						network.map(SurfpoolCluster::as_str),
-						rpc_url,
-					)),
+					network: resolved_network,
 					program,
 					build,
 					limit: usize::from(limit),
@@ -286,40 +292,85 @@ pub(crate) fn run(cli: Cli) {
 		Commands::Verify {
 			command,
 			solana_verify,
-		} => run_verify(command, solana_verify),
-		Commands::Deploy {
-			project,
-			program,
-			build,
-			program_keypair,
-			upgrade_only,
-			upgrade_authority,
-			buffer_only,
-			immutable,
-			payer,
-			cluster,
-			dry_run,
-			json,
-			yes,
-			allow_mainnet,
-			record_publication,
-			remote_command,
-			rehearse,
-			rehearse_limit,
-			allow_rehearsal_changes,
-		} => {
+		} => run_verify(*command, solana_verify),
+		Commands::Deploy(args) => {
+			let crate::cli::DeployArgs {
+				project,
+				env,
+				program,
+				build,
+				verify,
+				program_keypair,
+				upgrade_only,
+				upgrade_authority,
+				buffer_only,
+				immutable,
+				payer,
+				cluster,
+				dry_run,
+				json,
+				yes,
+				allow_mainnet,
+				record_publication,
+				remote_command,
+				rehearse,
+				rehearse_limit,
+				allow_rehearsal_changes,
+			} = *args;
+			let env_resolved = env
+				.as_deref()
+				.map(|name| resolve_cli_environment(&project, name));
+			let cluster = resolve_cluster_or_env(cluster, env_resolved.as_ref());
+			let upgrade_authority_raw = unwrap_or_exit(
+				upgrade_authority
+					.or_else(|| {
+						env_resolved
+							.as_ref()
+							.and_then(|(_, cfg)| cfg.upgrade_authority.clone())
+					})
+					.ok_or(
+						"`--upgrade-authority` (or `upgrade_authority` under `[environments]`) is \
+						 required",
+					),
+			);
+			let payer = unwrap_or_exit(
+				payer
+					.or_else(|| {
+						env_resolved.as_ref().and_then(|(_, cfg)| {
+							cfg.payer
+								.as_deref()
+								.map(pina_cli::project::expand_user_path)
+						})
+					})
+					.ok_or("`--payer` (or `payer` under `[environments]`) is required"),
+			);
+			let buffer_only = buffer_only
+				|| env_resolved
+					.as_ref()
+					.is_some_and(|(_, cfg)| cfg.deploy_mode.uses_buffer());
+			let verify = verify || env_resolved.as_ref().is_some_and(|(_, cfg)| cfg.verifiable);
+			let freeze_migrations = env_resolved
+				.as_ref()
+				.is_none_or(|(_, cfg)| cfg.freezes_migrations());
+			let environment_name = env_resolved.map(|(name, _)| name);
+
 			// clap rejects --upgrade-only together with --program-keypair.
 			let program_address = match program_keypair {
 				_ if upgrade_only => pina_cli::deploy::ProgramAddress::DeclaredId,
 				Some(path) => pina_cli::deploy::ProgramAddress::Keypair(path),
 				None => pina_cli::deploy::ProgramAddress::ConventionalKeypair,
 			};
-			let upgrade_authority =
-				pina_cli::deploy::UpgradeAuthority::from_cli_arg(&upgrade_authority);
+			let expanded_auth = pina_cli::project::expand_user_path(&upgrade_authority_raw);
+			let upgrade_authority = if expanded_auth.exists() {
+				pina_cli::deploy::UpgradeAuthority::Keypair(expanded_auth)
+			} else {
+				pina_cli::deploy::UpgradeAuthority::from_cli_arg(&upgrade_authority_raw)
+			};
 			run_deploy(
 				project,
 				program,
 				build,
+				verify,
 				program_address,
 				upgrade_authority,
 				buffer_only,
@@ -331,6 +382,8 @@ pub(crate) fn run(cli: Cli) {
 				yes,
 				allow_mainnet,
 				record_publication,
+				freeze_migrations,
+				environment_name,
 				remote_command,
 				rehearse.then(|| {
 					DeployRehearsal {
@@ -1100,10 +1153,24 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 			program_id,
 			buffer,
 			cluster,
+			env,
 			program,
 			project,
 			json,
 		} => {
+			let env_resolved = env
+				.as_deref()
+				.map(|name| resolve_cli_environment(&project, name));
+			let cluster = resolve_cluster_or_env(cluster, env_resolved.as_ref());
+			let program_id = if buffer.is_some() {
+				None
+			} else {
+				program_id.or_else(|| {
+					env_resolved
+						.as_ref()
+						.and_then(|(_, cfg)| cfg.program_id.clone())
+				})
+			};
 			run_verify_check(
 				solana_verify,
 				program_id,
@@ -1115,6 +1182,8 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 			);
 		}
 		VerifyCommands::Record {
+			project,
+			env,
 			program_id,
 			cluster,
 			build_record,
@@ -1127,9 +1196,37 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 			output,
 			export_encoding,
 			yes,
-			acknowledge_mainnet,
+			allow_mainnet,
 			json,
 		} => {
+			let env_resolved = env
+				.as_deref()
+				.map(|name| resolve_cli_environment(&project, name));
+			let cluster = resolve_cluster_or_env(cluster, env_resolved.as_ref());
+			let program_id = resolve_program_id_or_env(program_id, env_resolved.as_ref());
+			let (authority, export) = match (
+				authority,
+				export,
+				env_resolved
+					.as_ref()
+					.and_then(|(_, cfg)| cfg.upgrade_authority.clone()),
+			) {
+				(None, Some(export_val), Some(env_auth))
+					if export_val.is_empty()
+						&& env_auth.parse::<solana_address::Address>().is_ok() =>
+				{
+					(None, Some(env_auth))
+				}
+				(None, export_opt, Some(env_auth))
+					if export_opt.as_deref().is_none_or(str::is_empty) =>
+				{
+					(
+						Some(pina_cli::project::expand_user_path(&env_auth)),
+						export_opt,
+					)
+				}
+				(authority, export_opt, _) => (authority, export_opt),
+			};
 			if let Some(executable) = solana_verify {
 				if let Err(msg) = validate_legacy_record_flags(
 					payer.is_some(),
@@ -1152,9 +1249,21 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 					output,
 					export_encoding,
 					yes,
-					acknowledge_mainnet,
+					allow_mainnet,
 				);
 			} else {
+				let has_explicit_export = export.as_deref().is_some_and(|value| !value.is_empty());
+				let payer = payer.or_else(|| {
+					(!has_explicit_export)
+						.then(|| {
+							env_resolved.as_ref().and_then(|(_, cfg)| {
+								cfg.payer
+									.as_deref()
+									.map(pina_cli::project::expand_user_path)
+							})
+						})
+						.flatten()
+				});
 				run_verify_record_native(
 					program_id,
 					&cluster,
@@ -1168,18 +1277,25 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 					output,
 					export_encoding,
 					yes,
-					acknowledge_mainnet,
+					allow_mainnet,
 					json,
 				);
 			}
 		}
 		VerifyCommands::Submit {
+			project,
+			env,
 			program_id,
 			uploader,
 			cluster,
 			remote_url,
 			json,
 		} => {
+			let env_resolved = env
+				.as_deref()
+				.map(|name| resolve_cli_environment(&project, name));
+			let program_id = resolve_program_id_or_env(program_id, env_resolved.as_ref());
+			let cluster = resolve_remote_cluster_or_env(cluster, env_resolved.as_ref());
 			if let Some(executable) = solana_verify {
 				if let Err(msg) = validate_legacy_remote_flags(&cluster, remote_url.is_some(), json)
 				{
@@ -1202,11 +1318,18 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 			}
 		}
 		VerifyCommands::Status {
+			project,
+			env,
 			program_id,
 			cluster,
 			remote_url,
 			json,
 		} => {
+			let env_resolved = env
+				.as_deref()
+				.map(|name| resolve_cli_environment(&project, name));
+			let program_id = resolve_program_id_or_env(program_id, env_resolved.as_ref());
+			let cluster = resolve_remote_cluster_or_env(cluster, env_resolved.as_ref());
 			if let Some(executable) = solana_verify {
 				if let Err(msg) = validate_legacy_remote_flags(&cluster, remote_url.is_some(), json)
 				{
@@ -1281,8 +1404,7 @@ fn run_verify_program(
 	sign_vsa: Option<PathBuf>,
 	json: bool,
 ) {
-	let cluster = cluster
-		.parse::<pina_cli::verification::Cluster>()
+	let cluster = pina_cli::verification::Cluster::from_rpc_target(cluster)
 		.unwrap_or_else(|error| exit_verify_error(error));
 	let parsed_mode = pina_cli::verify_program::parse_verdict_mode(mode).unwrap_or_else(|error| {
 		eprintln!("{} {error}", "Error".red().bold());
@@ -1373,8 +1495,7 @@ fn run_verify_record_native(
 	acknowledge_mainnet: bool,
 	json: bool,
 ) {
-	let cluster = cluster
-		.parse::<pina_cli::verification::Cluster>()
+	let cluster = pina_cli::verification::Cluster::from_rpc_target(cluster)
 		.unwrap_or_else(|error| exit_verify_error(error));
 	let backend = match compat {
 		Some(raw) => {
@@ -1574,11 +1695,10 @@ fn run_verify_check(
 	project: PathBuf,
 	json: bool,
 ) {
-	let cluster = cluster
-		.parse::<pina_cli::verification::Cluster>()
-		.unwrap_or_else(|error| exit_verify_error(error));
-
 	if let Some(executable) = solana_verify {
+		let cluster = cluster
+			.parse::<pina_cli::verification::Cluster>()
+			.unwrap_or_else(|error| exit_verify_error(error));
 		if buffer.is_some() || json {
 			eprintln!(
 				"{} --buffer and --json require Pina's native verifier; omit --solana-verify",
@@ -1615,6 +1735,9 @@ fn run_verify_check(
 
 		return;
 	}
+
+	let cluster = pina_cli::verification::Cluster::from_rpc_target(cluster)
+		.unwrap_or_else(|error| exit_verify_error(error));
 
 	let (target_address, is_buffer) = if let Some(address) = buffer {
 		(address, true)
@@ -2172,8 +2295,16 @@ fn run_rehearse(options: &pina_cli::rehearse::RehearseOptions, json: bool, allow
 		}
 	};
 
+	finish_rehearse_report(&report, json, allow_changes);
+}
+
+fn finish_rehearse_report(
+	report: &pina_cli::rehearse::RehearsalReport,
+	json: bool,
+	allow_changes: bool,
+) {
 	if json {
-		print_json(&report);
+		print_json(report);
 	} else {
 		print!("{}", report.render_text());
 	}
@@ -2197,6 +2328,7 @@ fn run_deploy(
 	project: PathBuf,
 	program: Option<PathBuf>,
 	build: bool,
+	verify: bool,
 	program_address: pina_cli::deploy::ProgramAddress,
 	upgrade_authority: pina_cli::deploy::UpgradeAuthority,
 	buffer_only: bool,
@@ -2208,6 +2340,8 @@ fn run_deploy(
 	yes: bool,
 	allow_mainnet: bool,
 	record_publication: bool,
+	freeze_migrations: bool,
+	environment: Option<String>,
 	remote_command: Option<String>,
 	rehearsal: Option<DeployRehearsal>,
 ) {
@@ -2229,9 +2363,27 @@ fn run_deploy(
 		std::process::exit(1);
 	}
 
-	if build && let Err(error) = pina_cli::deploy::build_deployment_program(&request.project) {
-		eprintln!("{} {}", "Error".red().bold(), error);
-		std::process::exit(1);
+	if build {
+		let exit_build_error = |error: &dyn std::fmt::Display| -> ! {
+			eprintln!("{} {}", "Error".red().bold(), error);
+			std::process::exit(1);
+		};
+		if verify {
+			let build_opts = pina_cli::build::BuildOptions {
+				project_dir: request.project.clone(),
+				features: Vec::new(),
+				no_default_features: false,
+				size_profile: pina_cli::build::SizeProfile::default(),
+			};
+			let _ = pina_cli::build::build_project_verified_native(
+				&build_opts,
+				&pina_cli::verify_builder::NativeVerifyBuildOptions::default(),
+			)
+			.unwrap_or_else(|error| exit_build_error(&error));
+		} else {
+			pina_cli::deploy::build_deployment_program(&request.project)
+				.unwrap_or_else(|error| exit_build_error(&error));
+		}
 	}
 
 	let plan = match pina_cli::deploy::prepare_deployment(&request) {
@@ -2310,16 +2462,22 @@ fn run_deploy(
 	// answers again before anything is reserved or sent.
 	unwrap_or_exit(plan.verify_target_unchanged());
 
-	let pending_publication = if plan.buffer_only() || (plan.is_local() && !record_publication) {
+	let pending_publication = if plan.is_local() && !record_publication {
 		None
 	} else {
-		match pina_cli::migrations::begin_publication_attempt(
+		let pub_options = pina_cli::migrations::PublicationOptions {
+			freezes: freeze_migrations,
+			buffer_address: None,
+			environment,
+		};
+		match pina_cli::migrations::begin_publication_attempt_with_options(
 			Path::new(plan.project_root()),
 			plan.cluster(),
 			plan.rpc_url(),
 			plan.program_id(),
 			Path::new(plan.program()),
 			plan.program_digest(),
+			&pub_options,
 		) {
 			Ok(pending) => pending,
 			Err(error) => {
@@ -2362,27 +2520,35 @@ fn run_deploy(
 	}
 
 	if pending_publication.is_some() {
-		if let Err(error) = plan.verify_inputs_unchanged() {
+		if plan.buffer_only() {
 			eprintln!(
-				"{} Deployment succeeded, but its inputs changed before migration publication \
-				 could be recorded: {}",
-				"Error".red().bold(),
-				error
+				"{} Pending migration publication recorded for staged buffer; reconcile \
+				 migration publications once the upgrade authority executes the upgrade.",
+				"Note".cyan().bold()
 			);
-			std::process::exit(1);
+		} else {
+			if let Err(error) = plan.verify_inputs_unchanged() {
+				eprintln!(
+					"{} Deployment succeeded, but its inputs changed before migration publication \
+					 could be recorded: {}",
+					"Error".red().bold(),
+					error
+				);
+				std::process::exit(1);
+			}
+			unwrap_or_exit(plan.verify_publication());
+			unwrap_or_exit(
+				pina_cli::migrations::record_publication(
+					Path::new(plan.project_root()),
+					plan.cluster(),
+					plan.rpc_url(),
+					plan.program_id(),
+					Path::new(plan.program()),
+					plan.program_digest(),
+				)
+				.map_err(publication_record_error),
+			);
 		}
-		unwrap_or_exit(plan.verify_publication());
-		unwrap_or_exit(
-			pina_cli::migrations::record_publication(
-				Path::new(plan.project_root()),
-				plan.cluster(),
-				plan.rpc_url(),
-				plan.program_id(),
-				Path::new(plan.program()),
-				plan.program_digest(),
-			)
-			.map_err(publication_record_error),
-		);
 	}
 
 	println!("{} Deployment complete", "✔".green());
@@ -2406,6 +2572,99 @@ impl pina_cli::deploy::DeploymentConfirmer for StdinDeploymentConfirmer {
 			&mut stderr.lock(),
 		)
 	}
+}
+
+fn resolve_cli_environment(
+	project: &Path,
+	env_name: &str,
+) -> (String, pina_cli::project::EnvironmentConfig) {
+	let discovered = unwrap_or_exit(pina_cli::project::Project::discover(project));
+	unwrap_or_exit(discovered.resolve_environment(Some(env_name)))
+}
+
+fn resolve_cluster_or_env(
+	cluster: Option<String>,
+	env_resolved: Option<&(String, pina_cli::project::EnvironmentConfig)>,
+) -> String {
+	if let Some(explicit) = cluster {
+		explicit
+	} else {
+		let (name, cfg) = env_resolved.expect("clap requires --cluster or --env");
+		unwrap_or_exit(cfg.resolve_cluster_target(name))
+	}
+}
+
+fn resolve_program_id_or_env(
+	program_id: Option<String>,
+	env_resolved: Option<&(String, pina_cli::project::EnvironmentConfig)>,
+) -> String {
+	unwrap_or_exit(
+		program_id
+			.or_else(|| {
+				env_resolved
+					.as_ref()
+					.and_then(|(_, cfg)| cfg.program_id.clone())
+			})
+			.ok_or("`--program-id` (or `program_id` under `[environments]`) is required"),
+	)
+}
+
+fn resolve_remote_cluster_or_env(
+	cluster: Option<String>,
+	env_resolved: Option<&(String, pina_cli::project::EnvironmentConfig)>,
+) -> String {
+	if let Some(explicit) = cluster {
+		return explicit;
+	}
+	if let Some((env_name, cfg)) = env_resolved {
+		return unwrap_or_exit(cfg.cluster.clone().ok_or_else(|| {
+			format!(
+				"`[environments.{env_name}]` does not set a named `cluster`; pass `--cluster` \
+				 explicitly for remote verifier queries"
+			)
+		}));
+	}
+	"mainnet".to_owned()
+}
+
+fn resolve_rehearse_network(
+	project: &Path,
+	env: Option<&str>,
+	network: Option<SurfpoolCluster>,
+	rpc_url: Option<String>,
+) -> Result<pina_cli::rehearse::RehearseNetwork, String> {
+	if let Some(env_name) = env {
+		let discovered =
+			pina_cli::project::Project::discover(project).map_err(|error| error.to_string())?;
+		let (name, env_cfg) = discovered
+			.resolve_environment(Some(env_name))
+			.map_err(|error| error.to_string())?;
+		if network.is_none() && rpc_url.is_none() {
+			let target = env_cfg
+				.resolve_cluster_target(&name)
+				.map_err(|error| error.to_string())?;
+			return Ok(match target.as_str() {
+				"mainnet" | "mainnet-beta" => {
+					pina_cli::rehearse::RehearseNetwork::Cluster(
+						pina_cli::rehearse::RehearseCluster::Mainnet,
+					)
+				}
+				"devnet" => {
+					pina_cli::rehearse::RehearseNetwork::Cluster(
+						pina_cli::rehearse::RehearseCluster::Devnet,
+					)
+				}
+				"testnet" => {
+					pina_cli::rehearse::RehearseNetwork::Cluster(
+						pina_cli::rehearse::RehearseCluster::Testnet,
+					)
+				}
+				other => pina_cli::rehearse::RehearseNetwork::RpcUrl(other.to_owned()),
+			});
+		}
+	}
+	pina_cli::rehearse::RehearseNetwork::from_flags(network.map(SurfpoolCluster::as_str), rpc_url)
+		.map_err(|error| error.to_string())
 }
 
 pub(crate) fn run_idl(path: &Path, output: Option<&Path>, name: Option<&str>, pretty: bool) {
@@ -4265,5 +4524,85 @@ mod native_verify_command_render_tests {
 		mutable_no_auth.mutable = true;
 		let rendered_no_auth = format_native_check_report(&mutable_no_auth, false);
 		assert!(rendered_no_auth.contains("Authority none"));
+	}
+
+	#[test]
+	fn resolves_rehearse_network_from_environments_and_overrides() {
+		let temp = tempfile::TempDir::new().unwrap_or_else(|e| panic!("tempdir: {e}"));
+		let root = temp.path();
+		fs::create_dir_all(root.join("src")).unwrap();
+		fs::write(
+			root.join("Cargo.toml"),
+			"[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+		)
+		.unwrap();
+		fs::write(root.join("src/lib.rs"), "").unwrap();
+		fs::write(
+			root.join("pina.toml"),
+			r#"
+[project]
+program = "."
+
+[environments.main]
+cluster = "mainnet"
+
+[environments.dev]
+cluster = "devnet"
+
+[environments.test]
+cluster = "testnet"
+
+[environments.custom]
+cluster = "http://127.0.0.1:8899"
+
+[environments.empty]
+"#,
+		)
+		.unwrap();
+
+		assert!(matches!(
+			resolve_rehearse_network(root, Some("main"), None, None).unwrap(),
+			pina_cli::rehearse::RehearseNetwork::Cluster(
+				pina_cli::rehearse::RehearseCluster::Mainnet
+			)
+		));
+		assert!(matches!(
+			resolve_rehearse_network(root, Some("dev"), None, None).unwrap(),
+			pina_cli::rehearse::RehearseNetwork::Cluster(
+				pina_cli::rehearse::RehearseCluster::Devnet
+			)
+		));
+		assert!(matches!(
+			resolve_rehearse_network(root, Some("test"), None, None).unwrap(),
+			pina_cli::rehearse::RehearseNetwork::Cluster(
+				pina_cli::rehearse::RehearseCluster::Testnet
+			)
+		));
+		assert!(matches!(
+			resolve_rehearse_network(root, Some("custom"), None, None).unwrap(),
+			pina_cli::rehearse::RehearseNetwork::RpcUrl(_)
+		));
+		// Explicit --network / --rpc-url overrides --env.
+		assert!(matches!(
+			resolve_rehearse_network(root, Some("main"), Some(SurfpoolCluster::Devnet), None)
+				.unwrap(),
+			pina_cli::rehearse::RehearseNetwork::Cluster(
+				pina_cli::rehearse::RehearseCluster::Devnet
+			)
+		));
+		assert!(matches!(
+			resolve_rehearse_network(
+				root,
+				Some("main"),
+				None,
+				Some("http://127.0.0.1:8899".to_owned()),
+			)
+			.unwrap(),
+			pina_cli::rehearse::RehearseNetwork::RpcUrl(_)
+		));
+		assert!(resolve_rehearse_network(root, Some("empty"), None, None).is_err());
+		assert!(resolve_rehearse_network(root, Some("missing"), None, None).is_err());
+		assert!(resolve_rehearse_network(&root.join("nope"), Some("main"), None, None).is_err());
+		assert!(resolve_rehearse_network(root, None, None, None).is_err());
 	}
 }

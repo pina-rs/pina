@@ -14,16 +14,20 @@ Read the remote-verifier status for a program.
 
 Queries the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
 
-Usage: pina verify status [OPTIONS] --program-id <ADDRESS>
+Usage: pina verify status [OPTIONS]
 
 Options:
+  -p, --project <DIR>
+          Directory used for `pina.toml` environment discovery when `--env` is set
+
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`
+
       --program-id <ADDRESS>
           Program address to inspect
 
       --cluster <CLUSTER>
-          Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet`
-          
-          [default: mainnet]
+          Target Solana cluster (`mainnet` or `devnet`). Defaults to `mainnet` (or `--env`)
 
       --remote-url <URL>
           Optional credential-free HTTPS (or loopback HTTP) remote verifier base URL
@@ -36,7 +40,7 @@ Options:
 
 Examples:
   pina verify status --program-id <ADDRESS>
-  pina verify status --program-id <ADDRESS> --cluster devnet --json
+  pina verify status --env devnet --json
 
 This command is read-only.
 

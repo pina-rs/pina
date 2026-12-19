@@ -12,13 +12,15 @@ exit_code: 0
 ----- stdout -----
 Create or update the canonical on-chain IDL metadata account
 
-Usage: pina idl publish [OPTIONS] --cluster <CLUSTER>
+Usage: pina idl publish [OPTIONS]
 
 Options:
       --cluster <CLUSTER>
-          Solana cluster moniker or HTTP(S) RPC URL. This is always explicit
+          Solana cluster moniker or HTTP(S) RPC URL. Explicit unless `--env` is passed
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`
       --program-id <ADDRESS>
-          Deployed program address. Inferred from the local IDL when omitted
+          Deployed program address. Inferred from `--env` or the local IDL when omitted
   -p, --project <DIR>
           Directory inside the local project used for IDL generation and discovery
       --file <FILE>
@@ -35,21 +37,21 @@ Options:
           Encoding for an exported multisig transaction [default: base64] [possible values: base58, base64]
       --yes
           Skip the interactive publication confirmation
+      --allow-mainnet
+          Acknowledge publishing canonical IDL metadata on mainnet or a custom remote RPC
       --json
           Emit a machine-readable result envelope
       --priority-fee <MICROLAMPORTS>
           Priority fee in micro-lamports per compute unit [default: 100000]
-      --npx <COMMAND>
-          npx-compatible runner for the pinned official package. May download version 0.9.0
   -h, --help
           Print help
 
 Examples:
   pina idl publish --cluster devnet --authority ~/.config/solana/id.json --yes
-  pina idl publish --cluster mainnet-beta --program-id <ADDRESS> --file ./idl.json --authority ./upgrade-authority.json --export --output ./idl-plan.txt
-  pina idl publish --cluster mainnet-beta --program-id <ADDRESS> --file ./idl.json --export <MULTISIG> --output ./idl-update.txt
+  pina idl publish --env mainnet --export <MULTISIG> --output ./idl-update.txt
+  pina idl publish --cluster mainnet --authority ./upgrade-authority.json --allow-mainnet --yes
 
 Safety:
-  Publication is canonical, uses compressed inline JSON under the fixed 'idl' seed, and requires explicit confirmation. --export plans every required transaction without submitting any. An optional --export authority supports multisigs.
+  Publication runs natively in Rust over JSON-RPC under the fixed 'idl' seed, automatically chunking large IDLs through a PDA staging buffer. Direct mainnet publication requires `--allow-mainnet`. `--export` plans every required unsigned transaction without submitting.
 
 ----- stderr -----

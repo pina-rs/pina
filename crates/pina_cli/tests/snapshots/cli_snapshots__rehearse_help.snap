@@ -19,6 +19,9 @@ Options:
   -p, --project <DIR>
           Directory used for pina.toml or Cargo metadata project discovery
 
+      --env <NAME>
+          Named environment from `[environments.<name>]` in `pina.toml`
+
       --network <CLUSTER>
           Rehearse against mainnet, devnet, or testnet
 
