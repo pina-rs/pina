@@ -157,34 +157,6 @@ These settings pin the decoupled SBF toolchain used by `pina build --verify` wit
 
 Command-line overrides on `pina build --verify` (`--platform-tools`, `--agave`, `--sbpf-arch`, `--toolchain-catalog`, `--container-runtime`, `--local-builder`) override `[verify]` for a single invocation. See [`pina build`](./build.md#deterministic-verified-build-artifacts) and [`pina verify`](./verify.md) for the complete verification workflow.
 
-## `[environments.<name>]` fields
-
-Declare named deployment environments (such as `devnet`, `staging`, `mainnet`) once in `pina.toml` and pass `--env <NAME>` to `pina release`, `pina deploy`, `pina rehearse`, `pina verify`, and `pina idl`.
-
-| Field               | Required | Default                                                   | Meaning                                                                                                                                                              |
-| ------------------- | -------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cluster`           | no       | —                                                         | Named cluster (`localnet`, `devnet`, `testnet`, `mainnet`) or RPC URL.                                                                                               |
-| `rpc_env`           | no       | —                                                         | Environment variable name holding an HTTPS RPC URL (including provider API-key paths/queries); takes precedence over `cluster` when set so secrets stay out of Git.  |
-| `program_id`        | no       | declared ID                                               | Expected Solana program ID; `pina release prepare` fails closed if `declare_id!` differs.                                                                            |
-| `upgrade_authority` | no       | —                                                         | Keypair path (`~/` supported) or bare base58 multisig/Squads PDA address.                                                                                            |
-| `payer`             | no       | upgrade authority                                         | Fee-payer keypair path (`~/` supported).                                                                                                                             |
-| `deploy_mode`       | no       | `"direct"`                                                | `"direct"` (EOA `solana program deploy`), `"buffer"` (`write-buffer` + unsigned Squads export), or `"squads"` (same buffer + full Squads transaction bundle export). |
-| `freeze_migrations` | no       | `false` on local/devnet/testnet, `true` on mainnet/custom | Whether shipping freezes ABI versions in `migrations/publications.json`.                                                                                             |
-| `verifiable`        | no       | `false`                                                   | Require `pina build --verify` (or explicit `--build-record`) when preparing releases or deploying with `--build`.                                                    |
-| `publish_idl`       | no       | `false`                                                   | Publish `idl.json` to Solana's Program Metadata Program (or export unsigned transactions in `buffer`/`squads` modes).                                                |
-| `anchor_verify`     | no       | `[]`                                                      | Verification backends to anchor (`"pmp"`, `"otter-verify"`).                                                                                                         |
-
-## `[release]` fields
-
-Controls project-wide defaults for [`pina release`](./release.md):
-
-| Field                      | Required | Default                | Meaning                                                                   |
-| -------------------------- | -------- | ---------------------- | ------------------------------------------------------------------------- |
-| `default_env`              | no       | —                      | Environment used when `--env` is omitted from `pina release`.             |
-| `output_dir`               | no       | `target/pina/releases` | Directory where content-addressed `<git-short>-<elf-sha8>/` bundles live. |
-| `require_migrations_check` | no       | `true`                 | Run `pina migrations check` during `pina release prepare`.                |
-| `require_locks`            | no       | `true`                 | Run `pina locks --deny-hotspots` during `pina release prepare`.           |
-
 ## Generation modes
 
 Generation defaults to `mode = "auto"`: it initializes an empty target, then updates only renderer-owned source directories on later runs. Use `mode = "create"` or `mode = "update"` to enforce the expected state. The CLI equivalents are `--mode` and `--no-scaffold`.
