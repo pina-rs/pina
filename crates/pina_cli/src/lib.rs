@@ -188,6 +188,18 @@ pub(crate) fn parse_codama_root(input: &str) -> Result<RootNode, serde_json::Err
 	serde_json::from_str(input)
 }
 
+/// Deserialize JSON bytes through `serde_json::from_str` (`StrRead`) so the CLI
+/// binary does not instantiate a second full `serde_json::Deserializer` for
+/// `SliceRead`.
+pub(crate) fn json_from_slice<T: serde::de::DeserializeOwned>(
+	bytes: &[u8],
+) -> Result<T, serde_json::Error> {
+	match std::str::from_utf8(bytes) {
+		Ok(text) => serde_json::from_str(text),
+		Err(err) => Err(<serde_json::Error as serde::de::Error>::custom(err)),
+	}
+}
+
 /// Parse a TOML document into a [`toml::Value`] through a single
 /// monomorphization so callers do not instantiate separate `toml::Table` and
 /// `toml::Value` deserializers.
@@ -321,7 +333,7 @@ pub(crate) fn codama_root_to_value(
 	serde::Deserialize::deserialize(&mut deserializer)
 }
 
-fn compact_json(pretty: &str) -> String {
+pub(crate) fn compact_json(pretty: &str) -> String {
 	let mut out = String::with_capacity(pretty.len());
 	let mut in_string = false;
 	let mut escaped = false;
@@ -418,5 +430,12 @@ mod codama_serde_tests {
 		assert_eq!(format_toml_float(f64::INFINITY), "inf");
 		assert_eq!(format_toml_float(f64::NEG_INFINITY), "-inf");
 		assert_eq!(format_toml_float(f64::NAN), "nan");
+	}
+
+	#[test]
+	fn json_from_slice_parses_utf8_and_rejects_invalid_utf8() {
+		let parsed: serde_json::Value = json_from_slice(br#"{"ok":true}"#).expect("valid json");
+		assert_eq!(parsed["ok"], true);
+		assert!(json_from_slice::<serde_json::Value>(&[0xff, 0xfe]).is_err());
 	}
 }

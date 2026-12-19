@@ -117,16 +117,34 @@ pub struct LadderCost {
 }
 
 /// One account ladder reached from an instruction process.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstructionLadder {
 	/// Manifest contract key of the account.
 	pub account_identity: String,
 	/// Current Rust source name of the account.
 	pub account_rust_name: String,
 	/// Ladder estimate for the account.
-	#[serde(flatten)]
 	pub ladder: LadderCost,
+}
+
+impl Serialize for InstructionLadder {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: serde::Serializer,
+	{
+		use serde::ser::SerializeStruct as _;
+
+		let mut state = serializer.serialize_struct("InstructionLadder", 8)?;
+		state.serialize_field("accountIdentity", &self.account_identity)?;
+		state.serialize_field("accountRustName", &self.account_rust_name)?;
+		state.serialize_field("fromVersion", &self.ladder.from_version)?;
+		state.serialize_field("toVersion", &self.ladder.to_version)?;
+		state.serialize_field("steps", &self.ladder.steps)?;
+		state.serialize_field("dayOne", &self.ladder.day_one)?;
+		state.serialize_field("rentDeficitLamports", &self.ladder.rent_deficit_lamports)?;
+		state.serialize_field("staticCu", &self.ladder.static_cu)?;
+		state.end()
+	}
 }
 
 /// Worst-case cost of one instruction process touching stale accounts.

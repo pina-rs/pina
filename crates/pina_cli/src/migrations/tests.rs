@@ -5788,14 +5788,10 @@ fn publication_options_support_non_freezing_devnet_and_staged_buffer_finalizatio
 	.expect("resumed attempt");
 	assert!(!retry.fresh);
 
-	// Differing freezes, buffer_address, or environment rejects while pending.
+	// Differing freezes or environment rejects while pending.
 	for bad_opts in [
 		PublicationOptions {
 			freezes: true,
-			..devnet_opts.clone()
-		},
-		PublicationOptions {
-			buffer_address: Some("11111111111111111111111111111111".to_owned()),
 			..devnet_opts.clone()
 		},
 		PublicationOptions {
@@ -5896,4 +5892,151 @@ fn publication_options_support_non_freezing_devnet_and_staged_buffer_finalizatio
 	assert!(ledger.pending.is_none());
 	assert!(ledger.frozen.contains_key("account:1:01"));
 	assert_eq!(ledger.receipts.len(), 2);
+
+	// 3) Buffer staging with buffer_address = None followed by retry attaching Some(buffer_addr),
+	//    then target-bound finalize_pending_publication_for_target rejecting cluster/rpc/env mismatches.
+	let stage_none = PublicationOptions {
+		freezes: false,
+		buffer_address: None,
+		environment: Some("staging".to_owned()),
+	};
+	let first = begin_publication_attempt_with_options(
+		&fixture.root,
+		"devnet",
+		"devnet",
+		fixture.program_id,
+		&fixture.artifact,
+		digest,
+		&stage_none,
+	)
+	.expect("reserve without buffer")
+	.expect("pending");
+	assert!(first.fresh);
+	assert!(first.pending.buffer_address.is_none());
+
+	// Invalid buffer addresses must be rejected before persisting and preserve the original reservation.
+	for invalid_buf in ["", "bad\nbuffer"] {
+		let bad_opts = PublicationOptions {
+			freezes: false,
+			buffer_address: Some(invalid_buf.to_owned()),
+			environment: Some("staging".to_owned()),
+		};
+		assert!(matches!(
+			begin_publication_attempt_with_options(
+				&fixture.root,
+				"devnet",
+				"devnet",
+				fixture.program_id,
+				&fixture.artifact,
+				digest,
+				&bad_opts,
+			),
+			Err(MigrationError::InvalidHistory(_))
+		));
+		let persisted =
+			load_publication_ledger(&fixture.root.join(PUBLICATIONS_PATH)).expect("ledger");
+		assert_eq!(
+			persisted
+				.pending
+				.as_ref()
+				.and_then(|pending| pending.buffer_address.as_deref()),
+			None
+		);
+	}
+
+	let attach_opts = PublicationOptions {
+		freezes: false,
+		buffer_address: Some(buffer_addr.clone()),
+		environment: Some("staging".to_owned()),
+	};
+	let attached = begin_publication_attempt_with_options(
+		&fixture.root,
+		"devnet",
+		"devnet",
+		fixture.program_id,
+		&fixture.artifact,
+		digest,
+		&attach_opts,
+	)
+	.expect("attach buffer address to pending reservation")
+	.expect("attached pending");
+	assert!(!attached.fresh);
+	assert_eq!(
+		attached.pending.buffer_address.as_deref(),
+		Some(buffer_addr.as_str())
+	);
+	// Different buffer address or None after attachment conflicts!
+	for conflicting in [
+		PublicationOptions {
+			freezes: false,
+			buffer_address: Some("22222222222222222222222222222222".to_owned()),
+			environment: Some("staging".to_owned()),
+		},
+		PublicationOptions {
+			freezes: false,
+			buffer_address: None,
+			environment: Some("staging".to_owned()),
+		},
+	] {
+		assert!(matches!(
+			begin_publication_attempt_with_options(
+				&fixture.root,
+				"devnet",
+				"devnet",
+				fixture.program_id,
+				&fixture.artifact,
+				digest,
+				&conflicting,
+			),
+			Err(MigrationError::PublicationPending { .. })
+		));
+	}
+
+	// Target-bound finalization rejects mismatched cluster, rpc_url, or environment.
+	assert!(matches!(
+		finalize_pending_publication_for_target(
+			&fixture.root,
+			"mainnet",
+			"devnet",
+			Some("staging"),
+			fixture.program_id,
+			&hex_sha,
+		),
+		Err(MigrationError::MissingPendingPublication)
+	));
+	assert!(matches!(
+		finalize_pending_publication_for_target(
+			&fixture.root,
+			"devnet",
+			"mainnet",
+			Some("staging"),
+			fixture.program_id,
+			&hex_sha,
+		),
+		Err(MigrationError::MissingPendingPublication)
+	));
+	assert!(matches!(
+		finalize_pending_publication_for_target(
+			&fixture.root,
+			"devnet",
+			"devnet",
+			Some("mainnet"),
+			fixture.program_id,
+			&hex_sha,
+		),
+		Err(MigrationError::MissingPendingPublication)
+	));
+	// Exact matching target promotes the pending publication cleanly.
+	let promoted = finalize_pending_publication_for_target(
+		&fixture.root,
+		"devnet",
+		"devnet",
+		Some("staging"),
+		fixture.program_id,
+		&hex_sha,
+	)
+	.expect("finalize matching target")
+	.expect("promoted receipt");
+	assert_eq!(promoted.environment.as_deref(), Some("staging"));
+	assert!(!promoted.freezes);
 }

@@ -393,7 +393,7 @@ fn ensure_source_identity(
 
 pub(crate) fn read_keypair_program_id(path: &Path) -> Result<String, KeysError> {
 	let contents = read_keypair_file(path)?;
-	let bytes: Vec<u8> = serde_json::from_slice(&contents).map_err(|source| {
+	let bytes: Vec<u8> = crate::json_from_slice(&contents).map_err(|source| {
 		KeysError::KeypairJson {
 			path: path.to_path_buf(),
 			source,

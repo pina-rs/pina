@@ -795,7 +795,9 @@ pub fn render_html(
 		warnings,
 		sources,
 	};
-	let json = serde_json::to_string(&data).map_err(TraceError::SerializeReport)?;
+	let json = crate::compact_json(
+		&serde_json::to_string_pretty(&data).map_err(TraceError::SerializeReport)?,
+	);
 
 	Ok(HTML_TEMPLATE.replacen(HTML_DATA_MARKER, &escape_script_json(&json), 1))
 }

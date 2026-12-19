@@ -197,6 +197,12 @@ pub struct BuildTimeAuditReport {
 }
 
 impl BuildTimeAuditReport {
+	/// Render this build-time audit report as pretty-printed JSON.
+	#[inline(never)]
+	pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+		serde_json::to_string_pretty(self)
+	}
+
 	/// Project this full report into the compact [`BuildSurfaceDimension`] used
 	/// inside a Multidimensional Trust Verdict.
 	#[must_use]
@@ -1427,6 +1433,11 @@ mod tests {
 		assert!(report.patches.is_empty());
 
 		let json_val = serde_json::to_value(&report).unwrap();
+		let pretty = report.to_json_pretty().unwrap();
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&pretty).unwrap(),
+			json_val
+		);
 		validate_json_schema_header(VerifySchemaKind::BuildAudit, &json_val).unwrap();
 	}
 }

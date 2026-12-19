@@ -239,7 +239,7 @@ pub fn normalize_idl(input: &[u8], path: &Path, npx: &str) -> Result<RootNode, C
 }
 
 fn parse_json(input: &[u8], path: &Path) -> Result<Value, CpiGenerateError> {
-	serde_json::from_slice(input).map_err(|source| {
+	crate::json_from_slice(input).map_err(|source| {
 		CpiGenerateError::InvalidJson {
 			path: path.to_path_buf(),
 			source,

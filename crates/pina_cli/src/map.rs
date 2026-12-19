@@ -38,16 +38,35 @@ const DATA_PLACEHOLDER: &str = "@@DATA@@";
 ///
 /// Serialized, it is the locks schema-version-1 document with two more
 /// top-level fields, `instructionDetails` and `accountTypes`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ProgramMap {
-	#[serde(flatten)]
 	pub locks: LockReport,
 	/// Every instruction in declaration order.
 	pub instruction_details: Vec<InstructionDetail>,
 	/// Every `#[account]` type, with the PDA it declares.
 	pub account_types: Vec<AccountTypeDetail>,
+}
+
+impl Serialize for ProgramMap {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: serde::Serializer,
+	{
+		use serde::ser::SerializeStruct as _;
+
+		let mut state = serializer.serialize_struct("ProgramMap", 9)?;
+		state.serialize_field("schemaVersion", &self.locks.schema_version)?;
+		state.serialize_field("program", &self.locks.program)?;
+		state.serialize_field("programId", &self.locks.program_id)?;
+		state.serialize_field("nodes", &self.locks.nodes)?;
+		state.serialize_field("instructions", &self.locks.instructions)?;
+		state.serialize_field("conflicts", &self.locks.conflicts)?;
+		state.serialize_field("hotspots", &self.locks.hotspots)?;
+		state.serialize_field("instructionDetails", &self.instruction_details)?;
+		state.serialize_field("accountTypes", &self.account_types)?;
+		state.end()
+	}
 }
 
 /// An instruction's docs, arguments, and accounts in slot order.
@@ -220,7 +239,7 @@ fn field_detail(field: &FieldIr) -> FieldDetail {
 ///
 /// Returns an error when the map cannot be serialized.
 pub fn render_html(map: &ProgramMap) -> Result<String, serde_json::Error> {
-	let json = serde_json::to_string(map)?;
+	let json = crate::compact_json(&serde_json::to_string_pretty(map)?);
 
 	Ok(MAP_TEMPLATE
 		.replacen(TITLE_PLACEHOLDER, &escape_html(&map.locks.program), 1)

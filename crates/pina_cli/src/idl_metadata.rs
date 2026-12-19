@@ -191,7 +191,7 @@ pub fn load_local_idl(
 
 		ensure_safe_path(path, true)?;
 		let bytes = std::fs::read(path).map_err(read_error(path))?;
-		let value = serde_json::from_slice(&bytes).map_err(json_error(path))?;
+		let value = crate::json_from_slice(&bytes).map_err(json_error(path))?;
 
 		(path.to_path_buf(), value)
 	} else {
@@ -308,7 +308,7 @@ fn validated_signing_key(path: &Path) -> Result<(Address, SigningKey), IdlMetada
 
 	ensure_safe_path(path, true)?;
 	let source = std::fs::read(path).map_err(read_error(path))?;
-	let bytes: Vec<u8> = serde_json::from_slice(&source).map_err(|_| {
+	let bytes: Vec<u8> = crate::json_from_slice(&source).map_err(|_| {
 		IdlMetadataError::InvalidKeypair {
 			path: path.to_path_buf(),
 			reason: "expected a JSON array of 64 byte values".to_owned(),
@@ -367,7 +367,7 @@ pub(crate) fn fetch_idl_with_timeout(
 		.into());
 	}
 	let parsed = parse_pmp_metadata_bytes(pda, &account.data, &PMP_IDL_SEED, MAX_IDL_BYTES)?;
-	let value: Value = serde_json::from_slice(&parsed.data).map_err(|source| {
+	let value: Value = crate::json_from_slice(&parsed.data).map_err(|source| {
 		IdlMetadataError::Json {
 			path: PathBuf::from("<on-chain IDL>"),
 			source,

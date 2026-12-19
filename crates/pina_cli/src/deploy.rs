@@ -473,30 +473,63 @@ fn validate_snapshot_matches_plan(
 	Ok(())
 }
 
-#[allow(clippy::struct_excessive_bools)]
-#[derive(Serialize)]
-struct SerializableDeploymentPlan<'a> {
-	project_root: &'a str,
-	program: &'a str,
-	program_keypair: Option<&'a str>,
-	upgrade_authority: &'a str,
-	#[serde(skip_serializing_if = "std::ops::Not::not")]
-	buffer_only: bool,
-	#[serde(skip_serializing_if = "std::ops::Not::not")]
-	immutable: bool,
-	payer: &'a str,
-	program_id: &'a str,
-	cluster: &'a str,
-	rpc_url: &'a str,
-	is_local: bool,
-	requires_mainnet_acknowledgement: bool,
-	commands: Vec<CommandPlan>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	handoff_command: Option<CommandPlan>,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	upgrade_proposal: Option<UpgradeProposalPlan>,
-	#[serde(skip_serializing_if = "<[String]>::is_empty")]
-	warnings: &'a [String],
+impl DeploymentPlan {
+	fn serialize_with_rehearsal<S: Serializer>(
+		&self,
+		name: &'static str,
+		rehearsal: Option<&RehearsalReport>,
+		serializer: S,
+	) -> Result<S::Ok, S::Error> {
+		use serde::ser::SerializeStruct as _;
+
+		let buffer_only = self.buffer_only();
+		let immutable = self.immutable();
+		let handoff = self.handoff_command();
+		let proposal = self.upgrade_proposal();
+		let has_warnings = !self.warnings.is_empty();
+		let field_count = 11
+			+ usize::from(buffer_only)
+			+ usize::from(immutable)
+			+ usize::from(handoff.is_some())
+			+ usize::from(proposal.is_some())
+			+ usize::from(has_warnings)
+			+ usize::from(rehearsal.is_some());
+
+		let mut state = serializer.serialize_struct(name, field_count)?;
+		state.serialize_field("project_root", self.project_root())?;
+		state.serialize_field("program", self.program())?;
+		state.serialize_field("program_keypair", &self.program_keypair())?;
+		state.serialize_field("upgrade_authority", self.upgrade_authority())?;
+		if buffer_only {
+			state.serialize_field("buffer_only", &true)?;
+		}
+		if immutable {
+			state.serialize_field("immutable", &true)?;
+		}
+		state.serialize_field("payer", self.payer())?;
+		state.serialize_field("program_id", self.program_id())?;
+		state.serialize_field("cluster", self.cluster())?;
+		state.serialize_field("rpc_url", self.rpc_url())?;
+		state.serialize_field("is_local", &self.is_local())?;
+		state.serialize_field(
+			"requires_mainnet_acknowledgement",
+			&self.requires_mainnet_acknowledgement(),
+		)?;
+		state.serialize_field("commands", &self.commands())?;
+		if let Some(handoff) = handoff {
+			state.serialize_field("handoff_command", &handoff)?;
+		}
+		if let Some(proposal) = proposal {
+			state.serialize_field("upgrade_proposal", &proposal)?;
+		}
+		if has_warnings {
+			state.serialize_field("warnings", &self.warnings)?;
+		}
+		if let Some(rehearsal) = rehearsal {
+			state.serialize_field("rehearsal", rehearsal)?;
+		}
+		state.end()
+	}
 }
 
 impl Serialize for DeploymentPlan {
@@ -504,7 +537,7 @@ impl Serialize for DeploymentPlan {
 	where
 		S: Serializer,
 	{
-		self.serializable().serialize(serializer)
+		self.serialize_with_rehearsal("DeploymentPlan", None, serializer)
 	}
 }
 
@@ -730,27 +763,6 @@ impl DeploymentPlan {
 	/// exists on the selected cluster. Failure leaves publication pending.
 	pub fn verify_publication(&self) -> Result<(), DeployError> {
 		publication::verify(self)
-	}
-
-	fn serializable(&self) -> SerializableDeploymentPlan<'_> {
-		SerializableDeploymentPlan {
-			project_root: self.project_root(),
-			program: self.program(),
-			program_keypair: self.program_keypair(),
-			upgrade_authority: self.upgrade_authority(),
-			buffer_only: self.buffer_only(),
-			immutable: self.immutable(),
-			payer: self.payer(),
-			program_id: self.program_id(),
-			cluster: self.cluster(),
-			rpc_url: self.rpc_url(),
-			is_local: self.is_local(),
-			requires_mainnet_acknowledgement: self.requires_mainnet_acknowledgement(),
-			commands: self.commands(),
-			handoff_command: self.handoff_command(),
-			upgrade_proposal: self.upgrade_proposal(),
-			warnings: &self.warnings,
-		}
 	}
 
 	fn revalidate(&self) -> Result<(), DeployError> {
@@ -1227,11 +1239,39 @@ pub fn rehearse_deployment(
 /// `pina deploy --dry-run --json --rehearse` prints. The plan's own keys are
 /// unchanged, and `rehearsal` is the complete `pina rehearse --json` report
 /// (`schemaVersion` 1).
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct RehearsedDeploymentPlan<'a> {
-	#[serde(flatten)]
 	pub plan: &'a DeploymentPlan,
 	pub rehearsal: &'a RehearsalReport,
+}
+
+impl Serialize for RehearsedDeploymentPlan<'_> {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: Serializer,
+	{
+		self.plan.serialize_with_rehearsal(
+			"RehearsedDeploymentPlan",
+			Some(self.rehearsal),
+			serializer,
+		)
+	}
+}
+
+impl RehearsedDeploymentPlan<'_> {
+	/// Render this rehearsed deployment plan as pretty-printed JSON.
+	#[inline(never)]
+	pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+		serde_json::to_string_pretty(self)
+	}
+}
+
+impl DeploymentPlan {
+	/// Render this deployment plan as pretty-printed JSON.
+	#[inline(never)]
+	pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+		serde_json::to_string_pretty(self)
+	}
 }
 
 /// Resolve and validate an inspectable deployment plan without executing it.
@@ -1488,12 +1528,21 @@ fn set_buffer_authority_handoff_command(
 	payer: &str,
 	rpc_url: &str,
 ) -> CommandPlan {
+	buffer_authority_handoff_command("<BUFFER_PUBKEY>", upgrade_authority, payer, rpc_url)
+}
+
+pub(crate) fn buffer_authority_handoff_command(
+	buffer: &str,
+	upgrade_authority: &str,
+	payer: &str,
+	rpc_url: &str,
+) -> CommandPlan {
 	CommandPlan {
 		program: "solana".to_owned(),
 		args: vec![
 			"program".to_owned(),
 			"set-buffer-authority".to_owned(),
-			"<BUFFER_PUBKEY>".to_owned(),
+			buffer.to_owned(),
 			"--new-buffer-authority".to_owned(),
 			upgrade_authority.to_owned(),
 			"--buffer-authority".to_owned(),
@@ -2119,7 +2168,7 @@ fn read_keypair_with_digest(
 	validate_keypair_permissions(path, kind, &metadata)?;
 
 	let bytes = read_keypair_content(file, path, kind)?;
-	let keypair = serde_json::from_slice::<Vec<u8>>(&bytes).map_err(|_| {
+	let keypair = crate::json_from_slice::<Vec<u8>>(&bytes).map_err(|_| {
 		DeployError::InvalidKeypair {
 			kind,
 			path: path.to_path_buf(),
@@ -2571,6 +2620,33 @@ mod tests {
 		request.program_address = ProgramAddress::DeclaredId;
 		let plan = prepare_deployment(&request).expect("prepare upgrade");
 		let json = serde_json::to_value(&plan).expect("serialize upgrade plan");
+		let plan_pretty = plan.to_json_pretty().expect("pretty plan");
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&plan_pretty).expect("parse pretty plan"),
+			json
+		);
+		let rehearsal = RehearsalReport {
+			schema_version: 1,
+			cluster: "devnet".to_owned(),
+			program_id: plan.program_id().to_owned(),
+			deployed_sha256: "a".repeat(64),
+			candidate_sha256: "b".repeat(64),
+			slot: 1,
+			summary: crate::rehearse::RehearsalSummary::default(),
+			instructions: Vec::new(),
+			transactions: Vec::new(),
+		};
+		let rehearsed_pretty = RehearsedDeploymentPlan {
+			plan: &plan,
+			rehearsal: &rehearsal,
+		}
+		.to_json_pretty()
+		.expect("pretty rehearsed plan");
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&rehearsed_pretty).expect("parse")["rehearsal"]
+				["cluster"],
+			"devnet"
+		);
 
 		assert_eq!(plan.program_keypair(), None);
 		assert_eq!(json["program_keypair"], serde_json::Value::Null);
@@ -4165,6 +4241,356 @@ mod tests {
 		assert_eq!(runner.calls[0].1[1], "deploy");
 		assert_eq!(runner.calls[1].1[1], "set-upgrade-authority");
 		assert_eq!(runner.calls[1].1[3], "--final");
+	}
+
+	#[test]
+	fn deployment_plan_and_rehearsed_plan_declare_exact_serde_struct_lengths() {
+		use serde::Serializer as _;
+		use serde::ser::Error as _;
+		use serde::ser::Impossible;
+		use serde::ser::SerializeStruct;
+
+		#[derive(Debug)]
+		struct LenErr;
+
+		impl fmt::Display for LenErr {
+			fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+				f.write_str("struct-only serializer")
+			}
+		}
+
+		impl std::error::Error for LenErr {}
+
+		impl serde::ser::Error for LenErr {
+			fn custom<T: fmt::Display>(_msg: T) -> Self {
+				Self
+			}
+		}
+
+		struct LenRecorder {
+			declared: usize,
+			actual: usize,
+		}
+
+		impl SerializeStruct for LenRecorder {
+			type Error = LenErr;
+			type Ok = usize;
+
+			fn serialize_field<T: ?Sized + Serialize>(
+				&mut self,
+				_key: &'static str,
+				_value: &T,
+			) -> Result<(), LenErr> {
+				self.actual += 1;
+				Ok(())
+			}
+
+			fn end(self) -> Result<usize, LenErr> {
+				assert_eq!(
+					self.actual, self.declared,
+					"serialize_struct declared {} fields but emitted {}",
+					self.declared, self.actual
+				);
+				Ok(self.declared)
+			}
+		}
+
+		struct StructLenSerializer;
+
+		impl serde::Serializer for StructLenSerializer {
+			type Error = LenErr;
+			type Ok = usize;
+			type SerializeMap = Impossible<usize, LenErr>;
+			type SerializeSeq = Impossible<usize, LenErr>;
+			type SerializeStruct = LenRecorder;
+			type SerializeStructVariant = Impossible<usize, LenErr>;
+			type SerializeTuple = Impossible<usize, LenErr>;
+			type SerializeTupleStruct = Impossible<usize, LenErr>;
+			type SerializeTupleVariant = Impossible<usize, LenErr>;
+
+			fn serialize_bool(self, _: bool) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_i8(self, _: i8) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_i16(self, _: i16) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_i32(self, _: i32) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_i64(self, _: i64) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_u8(self, _: u8) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_u16(self, _: u16) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_u32(self, _: u32) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_u64(self, _: u64) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_f32(self, _: f32) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_f64(self, _: f64) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_char(self, _: char) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_str(self, _: &str) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_bytes(self, _: &[u8]) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_none(self) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_unit(self) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_unit_struct(self, _: &'static str) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_unit_variant(
+				self,
+				_: &'static str,
+				_: u32,
+				_: &'static str,
+			) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_newtype_struct<T: ?Sized + Serialize>(
+				self,
+				_: &'static str,
+				_: &T,
+			) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_newtype_variant<T: ?Sized + Serialize>(
+				self,
+				_: &'static str,
+				_: u32,
+				_: &'static str,
+				_: &T,
+			) -> Result<usize, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_tuple_struct(
+				self,
+				_: &'static str,
+				_: usize,
+			) -> Result<Self::SerializeTupleStruct, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_tuple_variant(
+				self,
+				_: &'static str,
+				_: u32,
+				_: &'static str,
+				_: usize,
+			) -> Result<Self::SerializeTupleVariant, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, LenErr> {
+				Err(LenErr)
+			}
+
+			fn serialize_struct(
+				self,
+				_: &'static str,
+				len: usize,
+			) -> Result<Self::SerializeStruct, LenErr> {
+				Ok(LenRecorder {
+					declared: len,
+					actual: 0,
+				})
+			}
+
+			fn serialize_struct_variant(
+				self,
+				_: &'static str,
+				_: u32,
+				_: &'static str,
+				_: usize,
+			) -> Result<Self::SerializeStructVariant, LenErr> {
+				Err(LenErr)
+			}
+		}
+
+		// Exercise LenErr & non-struct paths of the test harness.
+		assert_eq!(format!("{}", LenErr::custom("x")), "struct-only serializer");
+		assert!(StructLenSerializer.serialize_bool(false).is_err());
+		assert!(StructLenSerializer.serialize_i8(0).is_err());
+		assert!(StructLenSerializer.serialize_i16(0).is_err());
+		assert!(StructLenSerializer.serialize_i32(0).is_err());
+		assert!(StructLenSerializer.serialize_i64(0).is_err());
+		assert!(StructLenSerializer.serialize_u8(0).is_err());
+		assert!(StructLenSerializer.serialize_u16(0).is_err());
+		assert!(StructLenSerializer.serialize_u32(0).is_err());
+		assert!(StructLenSerializer.serialize_u64(0).is_err());
+		assert!(StructLenSerializer.serialize_f32(0.0).is_err());
+		assert!(StructLenSerializer.serialize_f64(0.0).is_err());
+		assert!(StructLenSerializer.serialize_char('a').is_err());
+		assert!(StructLenSerializer.serialize_str("").is_err());
+		assert!(StructLenSerializer.serialize_bytes(&[]).is_err());
+		assert!(StructLenSerializer.serialize_none().is_err());
+		assert!(StructLenSerializer.serialize_some(&1u8).is_err());
+		assert!(StructLenSerializer.serialize_unit().is_err());
+		assert!(StructLenSerializer.serialize_unit_struct("U").is_err());
+		assert!(
+			StructLenSerializer
+				.serialize_unit_variant("E", 0, "V")
+				.is_err()
+		);
+		assert!(
+			StructLenSerializer
+				.serialize_newtype_struct("N", &1u8)
+				.is_err()
+		);
+		assert!(
+			StructLenSerializer
+				.serialize_newtype_variant("E", 0, "V", &1u8)
+				.is_err()
+		);
+		assert!(StructLenSerializer.serialize_seq(None).is_err());
+		assert!(StructLenSerializer.serialize_tuple(0).is_err());
+		assert!(StructLenSerializer.serialize_tuple_struct("T", 0).is_err());
+		assert!(
+			StructLenSerializer
+				.serialize_tuple_variant("E", 0, "V", 0)
+				.is_err()
+		);
+		assert!(StructLenSerializer.serialize_map(None).is_err());
+		assert!(
+			StructLenSerializer
+				.serialize_struct_variant("E", 0, "V", 0)
+				.is_err()
+		);
+
+		let fixture = Fixture::new();
+		fs::write(&fixture.program, b"\x7fELF\x02\x01\x01\x00").expect("write elf header");
+		let distinct_authority = SigningKey::from_bytes(&[9u8; 32]);
+		let mut authority_bytes = distinct_authority.to_bytes().to_vec();
+		authority_bytes.extend_from_slice(&distinct_authority.verifying_key().to_bytes());
+		fs::write(
+			&fixture.authority,
+			serde_json::to_vec(&authority_bytes).expect("serialize distinct authority"),
+		)
+		.expect("write distinct authority");
+		let minimal =
+			prepare_deployment(&fixture.request(DeploymentTarget::Cluster(Cluster::Devnet)))
+				.expect("minimal devnet plan");
+		let mainnet_eoa =
+			prepare_deployment(&fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta)))
+				.expect("mainnet EOA plan");
+		let immutable_plan = prepare_deployment(&DeploymentRequest {
+			immutable: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta))
+		})
+		.expect("immutable plan");
+		let program_addr: solana_address::Address =
+			minimal.program_id().parse().expect("program id");
+		let (pda_authority, _) =
+			solana_address::Address::find_program_address(&[b"authority"], &program_addr);
+		let pda_buffer_plan = prepare_deployment(&DeploymentRequest {
+			upgrade_authority: UpgradeAuthority::Address(pda_authority.to_string()),
+			buffer_only: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta))
+		})
+		.expect("pda buffer plan");
+		let eoa_buffer_plan = prepare_deployment(&DeploymentRequest {
+			buffer_only: true,
+			..fixture.request(DeploymentTarget::Cluster(Cluster::MainnetBeta))
+		})
+		.expect("eoa buffer plan");
+
+		let rehearsal = RehearsalReport {
+			schema_version: 1,
+			cluster: "devnet".to_owned(),
+			program_id: minimal.program_id().to_owned(),
+			deployed_sha256: "a".repeat(64),
+			candidate_sha256: "b".repeat(64),
+			slot: 1,
+			summary: crate::rehearse::RehearsalSummary::default(),
+			instructions: Vec::new(),
+			transactions: Vec::new(),
+		};
+
+		for (plan, expected_len) in [
+			(&minimal, 11),
+			(&mainnet_eoa, 12),
+			(&immutable_plan, 13),
+			(&pda_buffer_plan, 14),
+			(&eoa_buffer_plan, 15),
+		] {
+			let declared = plan
+				.serialize(StructLenSerializer)
+				.expect("exact DeploymentPlan struct length");
+			assert_eq!(declared, expected_len);
+			let json_len = serde_json::to_value(plan)
+				.expect("json value")
+				.as_object()
+				.expect("json object")
+				.len();
+			assert_eq!(declared, json_len);
+
+			let rehearsed = RehearsedDeploymentPlan {
+				plan,
+				rehearsal: &rehearsal,
+			};
+			let rehearsed_declared = rehearsed
+				.serialize(StructLenSerializer)
+				.expect("exact RehearsedDeploymentPlan struct length");
+			assert_eq!(rehearsed_declared, expected_len + 1);
+			let rehearsed_json_len = serde_json::to_value(&rehearsed)
+				.expect("rehearsed json value")
+				.as_object()
+				.expect("rehearsed json object")
+				.len();
+			assert_eq!(rehearsed_declared, rehearsed_json_len);
+		}
 	}
 }
 

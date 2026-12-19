@@ -38,6 +38,7 @@ pub use ledger::begin_publication_attempt;
 pub use ledger::begin_publication_attempt_with_options;
 pub use ledger::discard_unsent_publication;
 pub use ledger::finalize_pending_publication;
+pub use ledger::finalize_pending_publication_for_target;
 use ledger::load_manifest;
 use ledger::load_publication_ledger_for_manifest;
 pub use ledger::reconcile_publication;
