@@ -328,7 +328,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "pina"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "pina_macros",
  "pinapod",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "pina_abi"
-version = "0.21.2"
+version = "0.22.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "pina_macros"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "darling",
  "heck",

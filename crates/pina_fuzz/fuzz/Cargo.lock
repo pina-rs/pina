@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "pina"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "pina_macros",
  "pinapod",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "pina_abi"
-version = "0.21.2"
+version = "0.22.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "pina_macros"
-version = "0.26.1"
+version = "0.27.0"
 dependencies = [
  "darling",
  "heck",
