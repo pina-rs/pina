@@ -1723,9 +1723,13 @@ fn verify_subcommands_resolve_project_environments() {
 			"[project]\nprogram = \".\"\n\n\
 			 [environments.bad]\ncluster = \"ftp://invalid\"\nprogram_id = \"{PROGRAM_ID}\"\n\n\
 			 [environments.staging]\ncluster = \"devnet\"\nprogram_id = \"{PROGRAM_ID}\"\n\
-			 upgrade_authority = \"{}\"\npayer = \"{}\"\n",
-			auth_kp.display(),
-			payer_kp.display(),
+			 upgrade_authority = \"{}\"\npayer = \"{}\"\n\n\
+			 [environments.multisig]\ncluster = \"devnet\"\nprogram_id = \"{PROGRAM_ID}\"\n\
+			 upgrade_authority = \"{auth_pubkey}\"\n\n\
+			 [environments.rpc_only]\nrpc_env = \"PINA_TEST_VERIFY_RPC\"\nprogram_id = \
+			 \"{PROGRAM_ID}\"\n",
+			auth_kp.display().to_string().replace('\\', "\\\\"),
+			payer_kp.display().to_string().replace('\\', "\\\\"),
 		),
 	)
 	.unwrap();
@@ -1889,5 +1893,53 @@ fn verify_subcommands_resolve_project_environments() {
 		!String::from_utf8_lossy(&sub_env.stderr).contains("--program-id"),
 		"stderr: {}",
 		String::from_utf8_lossy(&sub_env.stderr)
+	);
+
+	// 5. Bare `--export` with a pubkey `upgrade_authority` normalizes to export authority
+	//    instead of attempting to open the pubkey as a local keypair file.
+	let rec_multisig = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"record",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"multisig",
+			"--cluster",
+			&closed_url,
+			"--build-record",
+			build_record.to_str().unwrap(),
+			"--export",
+			"",
+			"--output",
+			temp.path().join("out-multisig.tx").to_str().unwrap(),
+		])
+		.output()
+		.unwrap();
+	assert_eq!(rec_multisig.status.code(), Some(1));
+	let multisig_err = String::from_utf8_lossy(&rec_multisig.stderr);
+	assert!(
+		!multisig_err.contains("keypair") && !multisig_err.contains("No such file"),
+		"pubkey env authority should normalize to export authority; stderr: {multisig_err}"
+	);
+
+	// 6. `--env rpc_only` (no named `cluster`) fails closed on remote verifier queries
+	//    instead of silently defaulting to mainnet.
+	let rpc_only_status = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"verify",
+			"status",
+			"--project",
+			project.to_str().unwrap(),
+			"--env",
+			"rpc_only",
+		])
+		.output()
+		.unwrap();
+	assert_eq!(rpc_only_status.status.code(), Some(1));
+	let rpc_only_err = String::from_utf8_lossy(&rpc_only_status.stderr);
+	assert!(
+		rpc_only_err.contains("does not set a named `cluster`"),
+		"expected fail-closed cluster error; stderr: {rpc_only_err}"
 	);
 }

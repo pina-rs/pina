@@ -1204,18 +1204,30 @@ fn run_verify(command: VerifyCommands, solana_verify: Option<std::ffi::OsString>
 				.map(|name| resolve_cli_environment(&project, name));
 			let cluster = resolve_cluster_or_env(cluster, env_resolved.as_ref());
 			let program_id = resolve_program_id_or_env(program_id, env_resolved.as_ref());
+			let (authority, export) = match (
+				authority,
+				export,
+				env_resolved
+					.as_ref()
+					.and_then(|(_, cfg)| cfg.upgrade_authority.clone()),
+			) {
+				(None, Some(export_val), Some(env_auth))
+					if export_val.is_empty()
+						&& env_auth.parse::<solana_address::Address>().is_ok() =>
+				{
+					(None, Some(env_auth))
+				}
+				(None, export_opt, Some(env_auth))
+					if export_opt.as_deref().is_none_or(str::is_empty) =>
+				{
+					(
+						Some(pina_cli::project::expand_user_path(&env_auth)),
+						export_opt,
+					)
+				}
+				(authority, export_opt, _) => (authority, export_opt),
+			};
 			let has_explicit_export = export.as_deref().is_some_and(|value| !value.is_empty());
-			let authority = authority.or_else(|| {
-				(!has_explicit_export)
-					.then(|| {
-						env_resolved.as_ref().and_then(|(_, cfg)| {
-							cfg.upgrade_authority
-								.as_deref()
-								.map(pina_cli::project::expand_user_path)
-						})
-					})
-					.flatten()
-			});
 			let payer = payer.or_else(|| {
 				(!has_explicit_export)
 					.then(|| {
@@ -2601,13 +2613,18 @@ fn resolve_remote_cluster_or_env(
 	cluster: Option<String>,
 	env_resolved: Option<&(String, pina_cli::project::EnvironmentConfig)>,
 ) -> String {
-	cluster
-		.or_else(|| {
-			env_resolved
-				.as_ref()
-				.and_then(|(_, cfg)| cfg.cluster.clone())
-		})
-		.unwrap_or_else(|| "mainnet".to_owned())
+	if let Some(explicit) = cluster {
+		return explicit;
+	}
+	if let Some((env_name, cfg)) = env_resolved {
+		return unwrap_or_exit(cfg.cluster.clone().ok_or_else(|| {
+			format!(
+				"`[environments.{env_name}]` does not set a named `cluster`; pass `--cluster` \
+				 explicitly for remote verifier queries"
+			)
+		}));
+	}
+	"mainnet".to_owned()
 }
 
 fn resolve_rehearse_network(

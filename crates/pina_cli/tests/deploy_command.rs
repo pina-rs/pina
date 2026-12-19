@@ -1203,8 +1203,12 @@ fn deploy_env_verifiable_and_buffer_publication_work() {
 			"[project]\nprogram = \".\"\n\n\
 			 [environments.staging]\ncluster = \"devnet\"\nupgrade_authority = \"{}\"\npayer = \"{}\"\n\
 			 deploy_mode = \"buffer\"\nfreeze_migrations = false\nverifiable = true\n",
-			fixture.authority.display(),
-			fixture.payer.display()
+			fixture
+				.authority
+				.display()
+				.to_string()
+				.replace('\\', "\\\\"),
+			fixture.payer.display().to_string().replace('\\', "\\\\")
 		),
 	)
 	.expect("write pina.toml with staging env");

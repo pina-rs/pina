@@ -55,7 +55,12 @@ impl ImportSource {
 			Self::Cluster {
 				cluster,
 				program_id,
-			} => format!("canonical program metadata for `{program_id}` on `{cluster}`"),
+			} => {
+				format!(
+					"canonical program metadata for `{program_id}` on `{}`",
+					crate::idl_metadata::cluster_display(cluster)
+				)
+			}
 		}
 	}
 
@@ -782,6 +787,13 @@ mod coverage {
 			.describe()
 			.contains("canonical program metadata")
 		);
+		let redacted = ImportSource::Cluster {
+			cluster: "https://mainnet.helius-rpc.com/?api-key=secret-token".to_string(),
+			program_id: "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf".to_string(),
+		}
+		.describe();
+		assert!(redacted.contains("https://mainnet.helius-rpc.com"));
+		assert!(!redacted.contains("secret-token"));
 	}
 
 	#[test]

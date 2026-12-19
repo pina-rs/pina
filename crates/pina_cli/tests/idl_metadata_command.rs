@@ -642,8 +642,8 @@ fn publish_export_direct_env_and_safety_gates_work_natively() {
 			 \"{PROGRAM_ID}\"\nupgrade_authority = \"{PMP_PROGRAM_ID}\"\n\n\
 			 [environments.local_kp]\nrpc_env = \"PINA_TEST_IDL_KP_RPC\"\nprogram_id = \
 			 \"{PROGRAM_ID}\"\nupgrade_authority = \"{}\"\npayer = \"{}\"\n",
-			authority.display(),
-			payer_path.display()
+			authority.display().to_string().replace('\\', "\\\\"),
+			payer_path.display().to_string().replace('\\', "\\\\")
 		),
 	)
 	.expect("rewrite pina.toml");

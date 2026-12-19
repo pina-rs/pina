@@ -90,7 +90,8 @@ The canonical PDA is derived from the program address and the fixed `idl` seed. 
 ### Native chunking and staging
 
 - Small compressed IDLs write in a single legacy transaction (inline `Write`).
-- Larger compressed IDLs automatically plan multi-transaction chunked writes (`Allocate` / `Extend` + `Write` chunks + `SetData` + `Close`) using deterministic staging PDAs (`[program, "idl-stage"]`) so zero ephemeral buffer keypairs are needed and multi-transaction Squads exports remain completely deterministic.
+- Large first-time publications stream chunked `Write` / `Extend` transactions directly to the canonical PDA (`[program, "idl"]` or `[program, authority, "idl"]`) and finish with `Initialize`.
+- Large updates stage bytes in an authority-scoped deterministic staging PDA (`[program, authority, "pina-staging\0\0\0\0"]`) via `Write` / `Extend`, atomically swap the canonical metadata via `SetData`, and reclaim rent via `Close`, so zero ephemeral buffer keypairs are needed and multi-transaction Squads exports remain completely deterministic.
 
 ## Clusters, environments, and RPC safety
 
