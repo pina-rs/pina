@@ -320,13 +320,14 @@ pub(crate) fn expand_with_envelope_gate(
 	has_envelope_gate: bool,
 ) -> syn::Result<EntrypointExpansion> {
 	let enum_name = item_enum.ident.clone();
-	let migration_ladder = resolve_migration_ladder(args, &enum_name)?;
+	let (migration_ladder, all_v0_migrations) = resolve_migration_ladder(args, &enum_name)?;
 	let enveloped = crate::migration::manifest_enveloped_instructions(&enum_name)?;
 	expand_with_resolved_migrations(
 		args,
 		item_enum,
 		has_envelope_gate,
 		&migration_ladder,
+		all_v0_migrations,
 		&enveloped,
 	)
 }
@@ -336,6 +337,7 @@ fn expand_with_resolved_migrations(
 	item_enum: &mut ItemEnum,
 	has_envelope_gate: bool,
 	migration_ladder: &[proc_macro2::TokenStream],
+	all_v0_migrations: bool,
 	enveloped: &[(u64, Ident)],
 ) -> syn::Result<EntrypointExpansion> {
 	let crate_path = &args.crate_path;
@@ -353,6 +355,9 @@ fn expand_with_resolved_migrations(
 	};
 
 	let routes = resolve_routes(item_enum)?;
+	let shared_walk = routes.len() > INLINE_ACCOUNT_ROUTES;
+	let shared_error = routes.len() > INLINE_ERROR_ROUTES;
+	let error_to_u64 = quote!(#crate_path::__error_to_u64);
 
 	// The per-variant attributes belong to this macro's grammar, not to the
 	// enum's own API, so they must not survive into the emitted enum.
@@ -446,14 +451,14 @@ fn expand_with_resolved_migrations(
 						route,
 					) {
 						::core::result::Result::Ok(accounts) => accounts,
-						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+						::core::result::Result::Err(err) => return #error_to_u64(err),
 					}
 				} else {
 					let route = match input
 						.parse_route::<SLOTS, MODE, NEEDS_DUP_CHECK, SHARED_WALK>()
 					{
 						::core::result::Result::Ok(route) => route,
-						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+						::core::result::Result::Err(err) => return #error_to_u64(err),
 					};
 					let parsed = if const {
 						<#accounts as #crate_path::TryFromAccountInfos>::__USES_DERIVED_ROUTE
@@ -470,7 +475,7 @@ fn expand_with_resolved_migrations(
 					};
 					match parsed {
 						::core::result::Result::Ok(accounts) => accounts,
-						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+						::core::result::Result::Err(err) => return #error_to_u64(err),
 					}
 				};
 			}
@@ -491,12 +496,12 @@ fn expand_with_resolved_migrations(
 						route,
 					) {
 						::core::result::Result::Ok(accounts) => accounts,
-						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+						::core::result::Result::Err(err) => return #error_to_u64(err),
 					}
 				} else {
 					let route = match input.parse_route::<SLOTS, MODE, SHARED_WALK>(&mut slots) {
 						::core::result::Result::Ok(route) => route,
-						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+						::core::result::Result::Err(err) => return #error_to_u64(err),
 					};
 					let parsed = if const {
 						<#accounts as #crate_path::TryFromAccountInfos>::__USES_DERIVED_ROUTE
@@ -513,7 +518,7 @@ fn expand_with_resolved_migrations(
 					};
 					match parsed {
 						::core::result::Result::Ok(accounts) => accounts,
-						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+						::core::result::Result::Err(err) => return #error_to_u64(err),
 					}
 				};
 			}
@@ -723,11 +728,10 @@ fn expand_with_resolved_migrations(
 			}
 		});
 
-	let shared_walk = routes.len() > INLINE_ACCOUNT_ROUTES;
-	let shared_error = routes.len() > INLINE_ERROR_ROUTES;
 	let migration_route = migrate_route_for_args(
 		args,
 		migration_ladder,
+		all_v0_migrations,
 		use_parse_instruction,
 		has_envelope_gate,
 	);
@@ -865,7 +869,7 @@ fn expand_with_resolved_migrations(
 							data,
 						) {
 							::core::result::Result::Ok(instruction) => instruction,
-							::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+							::core::result::Result::Err(err) => return #error_to_u64(err),
 						};
 						#resolve_input
 						match instruction {
@@ -889,7 +893,7 @@ fn expand_with_resolved_migrations(
 					#program_id_check_dispatch
 					let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
 						::core::result::Result::Ok(disc) => disc,
-						::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+						::core::result::Result::Err(err) => return #error_to_u64(err),
 					};
 					#resolve_input
 					#(#primitive_disc_consts)*
@@ -1086,7 +1090,8 @@ struct MigrateRouterShape {
 	has_envelope_gate: bool,
 }
 
-/// Resolve the optional reserved-`Migrate` contract ladder.
+/// Resolve the optional reserved-`Migrate` contract ladder and whether every
+/// contract in it is at version `0`.
 ///
 /// The ladder is derived from the checked-in manifest: every enveloped account
 /// contract becomes an optional reserved-instruction slot, in the manifest's
@@ -1095,7 +1100,21 @@ struct MigrateRouterShape {
 fn resolve_migration_ladder(
 	args: &DiscriminatorArgs,
 	enum_name: &Ident,
-) -> syn::Result<Vec<proc_macro2::TokenStream>> {
+) -> syn::Result<(Vec<proc_macro2::TokenStream>, bool)> {
+	resolve_migration_ladder_with(
+		args,
+		enum_name,
+		crate::migration::verify_migration_contracts,
+		crate::migration::manifest_account_ladder,
+	)
+}
+
+fn resolve_migration_ladder_with(
+	args: &DiscriminatorArgs,
+	enum_name: &Ident,
+	verify: impl FnOnce(&Ident, &[Path]) -> syn::Result<bool>,
+	derive: impl FnOnce(&Ident) -> syn::Result<(Vec<Ident>, bool)>,
+) -> syn::Result<(Vec<proc_macro2::TokenStream>, bool)> {
 	let declared_ladder = &args.migrations;
 
 	// An explicit list overrides the derived ladder: it is the only way to
@@ -1103,8 +1122,8 @@ fn resolve_migration_ladder(
 	// manifest records contracts, not account instances. Without a list, the
 	// ladder is derived from the manifest — one slot per enveloped account
 	// contract, in the identity-sorted order generated clients compose.
-	let ladder: Vec<proc_macro2::TokenStream> = match declared_ladder {
-		Some(ladder) => {
+	let (ladder, all_v0): (Vec<proc_macro2::TokenStream>, bool) =
+		if let Some(ladder) = declared_ladder {
 			if ladder.is_empty() {
 				return Err(syn::Error::new_spanned(
 					enum_name,
@@ -1113,26 +1132,28 @@ fn resolve_migration_ladder(
 			}
 			// A named contract without a checked-in history would fail later as
 			// an unsatisfied trait bound; report the remedy here instead.
-			crate::migration::verify_migration_contracts(enum_name, ladder)?;
-			ladder
+			let all_v0 = verify(enum_name, ladder)?;
+			let tokens = ladder
 				.iter()
 				.map(::quote::ToTokens::to_token_stream)
-				.collect()
-		}
-		None => {
-			crate::migration::manifest_account_ladder(enum_name)?
+				.collect();
+			(tokens, all_v0)
+		} else {
+			let (idents, all_v0) = derive(enum_name)?;
+			let tokens = idents
 				.into_iter()
 				.map(|ident| ::quote::ToTokens::to_token_stream(&ident))
-				.collect()
-		}
-	};
+				.collect();
+			(tokens, all_v0)
+		};
 
-	Ok(ladder)
+	Ok((ladder, all_v0))
 }
 
 fn migrate_route_for_args(
 	args: &DiscriminatorArgs,
 	ladder: &[proc_macro2::TokenStream],
+	all_v0: bool,
 	use_parse_instruction: bool,
 	has_envelope_gate: bool,
 ) -> Option<MigrateRoute> {
@@ -1148,6 +1169,7 @@ fn migrate_route_for_args(
 		&args.crate_path,
 		args.primitive,
 		ladder,
+		all_v0,
 		args.migrations_max_lamports.as_ref(),
 		&program_id,
 		args.skip_program_id_check.is_present(),
@@ -1162,13 +1184,18 @@ fn migrate_route_for_args(
 /// validated ladder.
 ///
 /// `max_lamports` caps the route's payer transfers; omission defaults to zero.
+/// When `all_v0` is `true`, emits the zero-resize v0-only table verifier so
+/// `Rent::get`, `SystemTransfer`, `AccountView::resize`, and the step executor
+/// are dead-code-eliminated and `account-resize` is not required.
 ///
 /// Split from [`resolve_migration_ladder`] so the emitted shape is
 /// unit-testable without a manifest on disk.
+#[allow(clippy::too_many_arguments)]
 fn migrate_emission(
 	crate_path: &Path,
 	primitive: Primitive,
 	ladder: &[proc_macro2::TokenStream],
+	all_v0: bool,
 	max_lamports: Option<&Expr>,
 	program_id: &Expr,
 	skip_program_id_check: bool,
@@ -1181,7 +1208,7 @@ fn migrate_emission(
 
 	// Deduplicate repeated contract entries in an explicit `migrations(...)`
 	// list: self-describing dispatch handles arbitrary counts of any account
-	// type, so each contract only needs one discriminator check.
+	// type, so each contract only needs one table entry.
 	let mut seen = std::collections::BTreeSet::new();
 	let mut unique_ladder = Vec::with_capacity(ladder.len());
 	for account in ladder {
@@ -1190,24 +1217,6 @@ fn migrate_emission(
 			unique_ladder.push(account);
 		}
 	}
-
-	let match_checks = unique_ladder.iter().enumerate().map(|(index, account)| {
-		let index = Literal::usize_unsuffixed(index);
-		quote! {
-			if <#account as #crate_path::HasDiscriminator>::matches_discriminator(bytes) {
-				return #index;
-			}
-		}
-	});
-	let dispatch_arms = unique_ladder.iter().enumerate().map(|(index, account)| {
-		let index = Literal::usize_unsuffixed(index);
-		quote! {
-			#index => {
-				slot.migrate::<#account>()?;
-				::core::result::Result::Ok(())
-			}
-		}
-	});
 
 	// The reserved value is the all-ones value of the instruction
 	// discriminator's own width, so the guard must test the same width. A
@@ -1221,13 +1230,13 @@ fn migrate_emission(
 	};
 	let disc_bytes = Literal::usize_unsuffixed(disc_bytes);
 	let (
-		migrate_program_id_check,
+		expected_program_id_arg,
 		fallback_program_id_param,
 		fallback_program_id_arg,
 		fallback_program_id_ref,
 	) = if skip_program_id_check {
 		(
-			quote! {},
+			quote!(::core::option::Option::None),
 			quote!(program_id: & #crate_path::Address,),
 			quote!(program_id,),
 			quote!(program_id),
@@ -1237,15 +1246,67 @@ fn migrate_emission(
 		// passing `program_id` into the cold fallback so LLVM can kill the
 		// `program_id` register before entering the hot discriminator switch.
 		(
-			quote! {
-				if #crate_path::pinocchio::hint::unlikely(program_id.ne(&#program_id)) {
-					return ::core::result::Result::Err(#crate_path::ProgramError::IncorrectProgramId);
-				}
-			},
+			quote!(::core::option::Option::Some(&#program_id)),
 			quote! {},
 			quote! {},
 			quote!(&#program_id),
 		)
+	};
+
+	let process_migrate_body = if all_v0 {
+		let arms = unique_ladder.iter().map(|account| {
+			quote! {
+				if <#account as #crate_path::HasDiscriminator>::matches_discriminator(&bytes) {
+					<#account as #crate_path::MigratableAccount>::validate_current_migration(&bytes)?;
+					continue;
+				}
+			}
+		});
+		quote! {
+			let _: ::core::option::Option<u64> = #budget;
+			let migratable = #crate_path::__validate_migrate_request_v0(
+				program_id,
+				#expected_program_id_arg,
+				accounts,
+				data,
+				#disc_bytes,
+			)?;
+			for account in migratable {
+				if account.address() == program_id {
+					continue;
+				}
+				let bytes = account.try_borrow()?;
+				#(#arms)*
+				return ::core::result::Result::Err(
+					#crate_path::PinaProgramError::InvalidDiscriminator.into(),
+				);
+			}
+			::core::result::Result::Ok(())
+		}
+	} else {
+		quote! {
+			// Multi-version migrations call the `account-resize` executor, so
+			// assert the feature is on. The constant is named after the remedy,
+			// which makes an unresolved symbol say what to enable instead of
+			// reporting a bare `MigrateVtable` lookup failure.
+			const _: () = #crate_path::ACCOUNT_RESIZE_FEATURE_REQUIRED_FOR_MIGRATE_ROUTE;
+
+			static VTABLES: &[#crate_path::MigrateVtable] = &[
+				#(#crate_path::__migrate_vtable_for_const::<#unique_ladder>(
+					<#unique_ladder as #crate_path::HasDiscriminator>::VALUE as u64,
+					<#unique_ladder as #crate_path::HasMigrationVersion>::CURRENT_VERSION as u32,
+				),)*
+			];
+			#crate_path::__dispatch_migrate_table(
+				program_id,
+				#expected_program_id_arg,
+				accounts,
+				data,
+				#disc_bytes,
+				#budget,
+				VTABLES,
+			)
+		}
 	};
 
 	let process_fallback_helper = if shape.use_parse_instruction {
@@ -1344,31 +1405,7 @@ fn migrate_emission(
 			accounts: &mut [#crate_path::AccountView],
 			data: &[u8],
 		) -> #crate_path::ProgramResult {
-			// The route calls the `account-resize` executor, so assert the
-			// feature is on. The constant is named after the remedy, which
-			// makes an unresolved symbol say what to enable instead of
-			// reporting a bare `MigrateContext` lookup failure.
-			const _: () = #crate_path::ACCOUNT_RESIZE_FEATURE_REQUIRED_FOR_MIGRATE_ROUTE;
-
-			// The reserved path bypasses `parse_instruction`, so the configured
-			// program ID policy is applied here before any account is migrated.
-			#migrate_program_id_check
-
-			let max_steps = #crate_path::parse_migrate_max_steps(data, #disc_bytes)?;
-			let mut migrate = #crate_path::MigrateContext::new(program_id, accounts, #budget)?
-				.with_max_steps(max_steps);
-			migrate.for_each_account(|slot| {
-				let matched = slot.with_data(|bytes| {
-					#(#match_checks)*
-					::core::primitive::usize::MAX
-				})?;
-				match matched {
-					#(#dispatch_arms)*
-					_ => ::core::result::Result::Err(
-						#crate_path::PinaProgramError::InvalidDiscriminator.into(),
-					),
-				}
-			})
+			#process_migrate_body
 		}
 
 		#process_fallback_helper
@@ -1390,7 +1427,9 @@ fn migrate_emission(
 					.parse_leading::<{ #crate_path::pinocchio::MAX_TX_ACCOUNTS }, SHARED_WALK>(&mut slots)
 				{
 					::core::result::Result::Ok(accounts) => accounts,
-					::core::result::Result::Err(err) => return #crate_path::__error_to_u64(err),
+					::core::result::Result::Err(err) => {
+						return #crate_path::__error_to_u64(err);
+					}
 				};
 				return #crate_path::__result_to_u64::<SHARED_ERROR>(Self::process_migrate(
 					#fallback_program_id_ref,
@@ -1832,6 +1871,7 @@ mod tests {
 			&crate_path,
 			Primitive::U8,
 			&ladder,
+			false,
 			Some(&budget),
 			&program_id,
 			false,
@@ -1841,40 +1881,27 @@ mod tests {
 		let prelude = squeezed(&prelude.to_string());
 
 		assert!(helper.contains("pubfnprocess_migrate("));
-		// The route depends on the `account-resize` executor, and the constant
-		// it references is named after the feature so a missing one is
-		// self-describing.
+		// The multi-version route depends on the `account-resize` executor,
+		// and the constant it references is named after the feature so a
+		// missing one is self-describing.
 		assert!(
 			helper.contains("ACCOUNT_RESIZE_FEATURE_REQUIRED_FOR_MIGRATE_ROUTE"),
 			"the route must declare its `account-resize` dependency: {helper}"
 		);
-		// The route parses the optional trailing `max_steps` cap and passes the
-		// declared budget through as `Some`.
-		assert!(helper.contains("parse_migrate_max_steps(data,1)?"));
-		assert!(helper.contains(
-			"MigrateContext::new(program_id,accounts,::core::option::Option::Some(BUDGET))?.with_max_steps(max_steps)"
-		));
-		// Self-describing discriminator dispatch checks each unique contract once.
+		// Multi-version dispatch routes through the non-generic MigrateVtable
+		// loop with deduplicated `.rodata` static entries and passes the declared budget through.
+		assert!(helper.contains("::pina::__dispatch_migrate_table("));
+		assert!(helper.contains("::core::option::Option::Some(&ID)"));
+		assert!(helper.contains("::core::option::Option::Some(BUDGET)"));
+		assert!(helper.contains("staticVTABLES:&[::pina::MigrateVtable]=&["));
 		assert_eq!(
 			helper
-				.matches("<Stateas::pina::HasDiscriminator>::matches_discriminator(bytes)")
+				.matches("::pina::__migrate_vtable_for_const::<State>(")
 				.count(),
 			1
 		);
-		assert!(
-			helper
-				.contains("<ManualStateas::pina::HasDiscriminator>::matches_discriminator(bytes)")
-		);
-		assert!(
-			helper
-				.contains("<CompactStateas::pina::HasDiscriminator>::matches_discriminator(bytes)")
-		);
-		assert!(helper.contains("slot.migrate::<State>()?"));
-		assert!(helper.contains("slot.migrate::<ManualState>()?"));
-		assert!(helper.contains("slot.migrate::<CompactState>()?"));
-		assert!(helper.contains("PinaProgramError::InvalidDiscriminator"));
-		// The reserved path validates the program id before migrating anything.
-		assert!(helper.contains("ProgramError::IncorrectProgramId"));
+		assert!(helper.contains("::pina::__migrate_vtable_for_const::<ManualState>("));
+		assert!(helper.contains("::pina::__migrate_vtable_for_const::<CompactState>("));
 		// Cold fallback helpers keep `is_migrate_instruction` and `parse_leading`
 		// out of the hot discriminator switches.
 		assert!(helper.contains("fn__process_migrate_fallback("));
@@ -1905,20 +1932,51 @@ mod tests {
 		);
 		assert!(helper.contains("Self::process_migrate(&ID,accounts,data)"));
 
+		// v0-only ladders emit the zero-resize verifier table without the
+		// `account-resize` feature gate.
+		let v0_only = migrate_emission(
+			&crate_path,
+			Primitive::U8,
+			&ladder,
+			true,
+			Some(&budget),
+			&program_id,
+			false,
+			default_shape,
+		);
+		let v0_helper = squeezed(&v0_only.helper.to_string());
+		assert!(!v0_helper.contains("ACCOUNT_RESIZE_FEATURE_REQUIRED_FOR_MIGRATE_ROUTE"));
+		assert!(
+			v0_helper.contains("let_:::core::option::Option<u64>=::core::option::Option::Some(")
+		);
+		assert!(v0_helper.contains("::pina::__validate_migrate_request_v0("));
+		assert_eq!(
+			v0_helper
+				.matches("<Stateas::pina::MigratableAccount>::validate_current_migration(&bytes)")
+				.count(),
+			1
+		);
+		assert!(v0_helper.contains(
+			"<ManualStateas::pina::MigratableAccount>::validate_current_migration(&bytes)"
+		));
+		assert!(v0_helper.contains(
+			"<CompactStateas::pina::MigratableAccount>::validate_current_migration(&bytes)"
+		));
+
 		// `skip_program_id_check` suppresses the program ID comparison in
 		// `process_migrate` and forwards the runtime `program_id` into legacy fallbacks.
 		let skipped = migrate_emission(
 			&crate_path,
 			Primitive::U8,
 			&ladder,
+			false,
 			Some(&budget),
 			&program_id,
 			true,
 			default_shape,
 		);
 		let skipped_helper = squeezed(&skipped.helper.to_string());
-		assert!(helper.contains("program_id.ne(&ID)"));
-		assert!(!skipped_helper.contains("program_id.ne("));
+		assert!(skipped_helper.contains("::core::option::Option::None"));
 		assert_eq!(
 			squeezed(&skipped.prelude.to_string()),
 			"Self::__process_migrate_fallback(program_id,accounts,data)"
@@ -1966,6 +2024,7 @@ mod tests {
 				&crate_path,
 				primitive,
 				&ladder,
+				false,
 				Some(&budget),
 				&program_id,
 				false,
@@ -1978,9 +2037,7 @@ mod tests {
 				"`{primitive:?}` must guard with `{expected}`; got: {helper}"
 			);
 			assert!(
-				helper.contains(&format!(
-					"parse_migrate_max_steps(data,{expected_disc_bytes})?"
-				)),
+				helper.contains(&format!(",data,{expected_disc_bytes},")),
 				"`{primitive:?}` must pass disc_bytes={expected_disc_bytes}; got: {helper}"
 			);
 			// Exact spelling only: the wider helper names contain the one-byte
@@ -2003,6 +2060,7 @@ mod tests {
 			&crate_path,
 			Primitive::U8,
 			&ladder,
+			false,
 			None,
 			&program_id,
 			false,
@@ -2015,12 +2073,10 @@ mod tests {
 
 		// The ladder still routes, but payer funding requires an explicit budget.
 		assert!(
-			helper.contains(
-				"MigrateContext::new(program_id,accounts,::core::option::Option::Some(0))"
-			),
+			helper.contains(",1,::core::option::Option::Some(0),VTABLES,)"),
 			"helper: {helper}"
 		);
-		assert!(helper.contains("slot.migrate::<State>()?"));
+		assert!(helper.contains("::pina::__migrate_vtable_for_const::<State>("));
 	}
 
 	#[test]
@@ -2354,12 +2410,12 @@ mod tests {
 	fn migrate_fallback_lives_on_cold_error_arm() {
 		let ladder = vec![quote!(State)];
 		let default_args = args(quote!(entrypoint));
-		assert!(migrate_route_for_args(&default_args, &[], false, false).is_none());
+		assert!(migrate_route_for_args(&default_args, &[], false, false, false).is_none());
 
 		let skip_args = args(quote!(entrypoint, skip_program_id_check));
-		let skip_route = migrate_route_for_args(&skip_args, &ladder, false, false)
+		let skip_route = migrate_route_for_args(&skip_args, &ladder, false, false, false)
 			.expect("non-empty ladder emits migrate route");
-		assert!(!squeezed(&skip_route.helper.to_string()).contains("program_id.ne("));
+		assert!(squeezed(&skip_route.helper.to_string()).contains("::core::option::Option::None"));
 
 		for (has_envelope_gate, multi_route) in [(false, false), (false, true), (true, true)] {
 			let parsed_args = args(quote!(entrypoint));
@@ -2383,6 +2439,7 @@ mod tests {
 				&mut item_enum,
 				has_envelope_gate,
 				&ladder,
+				false,
 				&[],
 			)
 			.expect("expansion failed");
@@ -2430,6 +2487,30 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	#[test]
+	fn resolve_migration_ladder_returns_all_v0_for_explicit_and_derived_ladders() {
+		let enum_ident: Ident = syn::parse_quote!(Instruction);
+		let verify = |_ident: &Ident, ladder: &[Path]| {
+			assert_eq!(ladder.len(), 2);
+			Ok(true)
+		};
+		let derive = |_ident: &Ident| Ok((vec![syn::parse_quote!(State)], false));
+
+		let explicit_args = args(quote!(entrypoint, migrations(State, Vault)));
+		let (explicit_tokens, explicit_all_v0) =
+			resolve_migration_ladder_with(&explicit_args, &enum_ident, verify, derive)
+				.expect("explicit ladder succeeds");
+		assert_eq!(explicit_tokens.len(), 2);
+		assert!(explicit_all_v0);
+
+		let derived_args = args(quote!(entrypoint));
+		let (derived_tokens, derived_all_v0) =
+			resolve_migration_ladder_with(&derived_args, &enum_ident, verify, derive)
+				.expect("derived ladder succeeds");
+		assert_eq!(derived_tokens.len(), 1);
+		assert!(!derived_all_v0);
 	}
 
 	fn ladder_of(name: &str) -> Path {

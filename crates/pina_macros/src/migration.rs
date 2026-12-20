@@ -2224,7 +2224,21 @@ pub(crate) fn read_manifest(
 /// lookup would miss the manifest and silently compile the program
 /// unenveloped. Returns the discovered directory and the `../` prefix that
 /// resolves generated file paths from the expanding crate.
+#[cfg(test)]
+std::thread_local! {
+	static TEST_MANIFEST_DIR: std::cell::RefCell<Option<PathBuf>> =
+		const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn discover_program_dir() -> Option<(PathBuf, String)> {
+	#[cfg(test)]
+	let start = TEST_MANIFEST_DIR.with(|override_dir| {
+		override_dir
+			.borrow()
+			.clone()
+			.or_else(|| std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from))
+	})?;
+	#[cfg(not(test))]
 	let start = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
 	let mut current = start.clone();
 	let mut prefix = String::new();
@@ -2448,9 +2462,9 @@ fn verify_snapshot(
 /// opted into migrations).
 pub(crate) fn manifest_account_ladder(
 	enum_name: &syn::Ident,
-) -> syn::Result<Vec<proc_macro2::Ident>> {
+) -> syn::Result<(Vec<proc_macro2::Ident>, bool)> {
 	let Some((program_dir, _prefix)) = discover_program_dir() else {
-		return Ok(Vec::new());
+		return Ok((Vec::new(), true));
 	};
 	manifest_account_ladder_at(enum_name, &program_dir.join(MANIFEST_PATH))
 }
@@ -2529,26 +2543,34 @@ fn manifest_enveloped_instructions_in(
 	Ok(routed)
 }
 
-/// Pure variant for tests: derive the ladder from the manifest at `path`.
+/// Pure variant for tests: derive the ladder and whether every contract in it
+/// is at version `0` from the manifest at `path`.
 fn manifest_account_ladder_at(
 	enum_name: &syn::Ident,
 	path: &std::path::Path,
-) -> syn::Result<Vec<proc_macro2::Ident>> {
+) -> syn::Result<(Vec<proc_macro2::Ident>, bool)> {
 	let Some(manifest) = read_validated_manifest(enum_name, path)? else {
-		return Ok(Vec::new());
+		return Ok((Vec::new(), true));
 	};
 
-	let ladder = manifest
+	let mut ladder = Vec::new();
+	let mut all_v0 = true;
+	for history in manifest
 		.contracts
 		.values()
 		.filter(|history| history.identity.kind == ContractKind::Account)
-		.map(|history| syn::Ident::new(&history.rust_name, enum_name.span()))
-		.collect();
-	Ok(ladder)
+	{
+		if history.current_version() != Some(0) {
+			all_v0 = false;
+		}
+		ladder.push(syn::Ident::new(&history.rust_name, enum_name.span()));
+	}
+	Ok((ladder, all_v0))
 }
 
 /// Verify that every contract named by a dispatch migration ladder is
-/// recorded in the checked-in manifest.
+/// recorded in the checked-in manifest, returning `true` when every named
+/// contract is at version `0`.
 ///
 /// The generated ladder calls `MigratableAccount`, so a contract with no
 /// snapshot would otherwise fail later as an unsatisfied trait bound. Reporting
@@ -2557,7 +2579,7 @@ fn manifest_account_ladder_at(
 pub(crate) fn verify_migration_contracts(
 	enum_name: &syn::Ident,
 	ladder: &[syn::Path],
-) -> syn::Result<()> {
+) -> syn::Result<bool> {
 	// Discover rather than trusting `CARGO_MANIFEST_DIR`: a Surfpool harness
 	// that source-includes a cdylib-only program expands this macro with the
 	// harness's manifest directory, so the raw environment value misses the
@@ -2569,7 +2591,8 @@ pub(crate) fn verify_migration_contracts(
 }
 
 /// Verify a dispatch migration ladder against the manifest under
-/// `program_dir`.
+/// `program_dir`, returning `true` when every contract in `ladder` is at
+/// version `0`.
 ///
 /// The manifest location is passed in rather than read from the environment so
 /// every failure mode stays unit-testable.
@@ -2577,7 +2600,7 @@ fn verify_ladder(
 	enum_name: &syn::Ident,
 	ladder: &[syn::Path],
 	program_dir: Option<&std::path::Path>,
-) -> syn::Result<()> {
+) -> syn::Result<bool> {
 	let Some(program_dir) = program_dir else {
 		return Err(syn::Error::new_spanned(
 			enum_name,
@@ -2618,8 +2641,13 @@ fn verify_ladder(
 	require_ladder_contracts(&manifest, ladder)
 }
 
-/// Require every ladder entry to be a recorded migratable account contract.
-fn require_ladder_contracts(manifest: &MigrationManifest, ladder: &[syn::Path]) -> syn::Result<()> {
+/// Require every ladder entry to be a recorded migratable account contract,
+/// returning `true` when every named contract is at version `0`.
+fn require_ladder_contracts(
+	manifest: &MigrationManifest,
+	ladder: &[syn::Path],
+) -> syn::Result<bool> {
+	let mut all_v0 = true;
 	for account in ladder {
 		let name = account
 			.segments
@@ -2628,12 +2656,15 @@ fn require_ladder_contracts(manifest: &MigrationManifest, ladder: &[syn::Path]) 
 			.ident
 			.to_string();
 
-		manifest
+		let history = manifest
 			.contract_for_source(ContractKind::Account, &name)
 			.map_err(|error| syn::Error::new_spanned(account, error))?;
+		if history.current_version() != Some(0) {
+			all_v0 = false;
+		}
 	}
 
-	Ok(())
+	Ok(all_v0)
 }
 
 fn verify_transition_files(
@@ -4114,11 +4145,12 @@ mod tests {
 		}
 		let path = write_manifest(&root, &encode(&manifest));
 		let enum_name = syn::Ident::new("Instruction", proc_macro2::Span::call_site());
-		let ladder = manifest_account_ladder_at(&enum_name, &path)
+		let (ladder, all_v0) = manifest_account_ladder_at(&enum_name, &path)
 			.unwrap_or_else(|error| panic!("derive ladder: {error}"));
 
 		let names: Vec<String> = ladder.iter().map(ToString::to_string).collect();
 		assert_eq!(names, vec!["Zebra".to_owned(), "Alpha".to_owned()]);
+		assert!(all_v0);
 	}
 
 	#[test]
@@ -4128,10 +4160,11 @@ mod tests {
 			.unwrap_or_else(|error| panic!("canonical temp: {error}"));
 		let enum_name = syn::Ident::new("Instruction", proc_macro2::Span::call_site());
 		let path = root.join(MANIFEST_PATH);
-		let ladder = manifest_account_ladder_at(&enum_name, &path)
+		let (ladder, all_v0) = manifest_account_ladder_at(&enum_name, &path)
 			.unwrap_or_else(|error| panic!("derive ladder: {error}"));
 
 		assert!(ladder.is_empty());
+		assert!(all_v0);
 	}
 
 	#[test]
@@ -4429,18 +4462,31 @@ mod tests {
 
 	#[test]
 	fn ladder_fully_recorded_in_the_manifest_passes() {
-		let dir = TempDir::new().unwrap_or_else(|error| panic!("tempdir: {error}"));
+		let dir = TempDir::new().expect("tempdir");
 		let item = item_struct("State");
 		let manifest = manifest_for(&item, ContractKind::Account, MigrationAuto::none());
 		write_manifest(dir.path(), &encode(&manifest));
 
-		verify_ladder(
-			&syn::parse_str::<syn::Ident>("Instruction")
-				.unwrap_or_else(|error| panic!("ident: {error}")),
-			&[ladder_path("State")],
-			Some(dir.path()),
-		)
-		.unwrap_or_else(|error| panic!("recorded contract: {error}"));
+		let enum_ident = syn::parse_str::<syn::Ident>("Instruction").expect("ident");
+		let all_v0 = verify_ladder(&enum_ident, &[ladder_path("State")], Some(dir.path()))
+			.expect("recorded contract");
+		assert!(all_v0);
+
+		// A multi-version contract (current_version >= 1) sets `all_v0 = false`
+		// in both `manifest_account_ladder_at` and `verify_ladder`.
+		let multi_dir = TempDir::new().expect("tempdir");
+		let multi_history = ContractHistory {
+			rust_name: "State".to_owned(),
+			..gate_contract(ContractKind::Account, 1, 2)
+		};
+		let path = write_gate_manifest(multi_dir.path(), &[multi_history]);
+		let (_ladder, derived_all_v0) =
+			manifest_account_ladder_at(&enum_ident, &path).expect("multi-version ladder");
+		assert!(!derived_all_v0);
+		let explicit_all_v0 =
+			verify_ladder(&enum_ident, &[ladder_path("State")], Some(multi_dir.path()))
+				.expect("multi-version explicit ladder");
+		assert!(!explicit_all_v0);
 	}
 
 	#[test]
@@ -5327,5 +5373,50 @@ mod tests {
 			load_cached_manifest(&blocker.join("manifest.json")),
 			Err(ManifestLoadError::Io(_))
 		));
+	}
+
+	#[test]
+	fn manifest_account_ladder_discovers_v0_and_multiversion_manifests() {
+		struct ManifestDirGuard;
+		impl Drop for ManifestDirGuard {
+			fn drop(&mut self) {
+				TEST_MANIFEST_DIR.with(|dir| *dir.borrow_mut() = None);
+			}
+		}
+		let _guard = ManifestDirGuard;
+		let enum_name: syn::Ident = syn::parse_quote!(ProgramIx);
+
+		// 1. Directory with no manifest returns an empty v0-only ladder.
+		let empty_dir = TempDir::new().expect("empty tempdir");
+		TEST_MANIFEST_DIR.with(|dir| *dir.borrow_mut() = Some(empty_dir.path().to_path_buf()));
+		let (ladder, all_v0) = manifest_account_ladder(&enum_name).expect("empty ladder");
+		assert!(ladder.is_empty());
+		assert!(all_v0);
+
+		// 2. Manifest with a single v0 account reports its ident and `all_v0 == true`.
+		let item = item_struct("State");
+		let mut manifest = manifest_for(&item, ContractKind::Account, MigrationAuto::all());
+		let v0_dir = TempDir::new().expect("v0 tempdir");
+		write_manifest(v0_dir.path(), &encode(&manifest));
+		TEST_MANIFEST_DIR.with(|dir| *dir.borrow_mut() = Some(v0_dir.path().to_path_buf()));
+		let (ladder, all_v0) = manifest_account_ladder(&enum_name).expect("v0 ladder");
+		assert_eq!(ladder.len(), 1);
+		assert_eq!(ladder[0], "State");
+		assert!(all_v0);
+
+		// 3. Advancing the account to v1 flips `all_v0` to `false`.
+		for history in manifest.contracts.values_mut() {
+			history.versions.push(automatic_version(schema_of(
+				LayoutKind::Fixed,
+				&[("value", "u64"), ("extra", "u8")],
+			)));
+		}
+		let v1_dir = TempDir::new().expect("v1 tempdir");
+		write_manifest(v1_dir.path(), &encode(&manifest));
+		TEST_MANIFEST_DIR.with(|dir| *dir.borrow_mut() = Some(v1_dir.path().to_path_buf()));
+		let (ladder, all_v0) = manifest_account_ladder(&enum_name).expect("v1 ladder");
+		assert_eq!(ladder.len(), 1);
+		assert_eq!(ladder[0], "State");
+		assert!(!all_v0);
 	}
 }
