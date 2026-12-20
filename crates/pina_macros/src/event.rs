@@ -139,9 +139,11 @@ pub(crate) fn expand(
 			),
 		);
 	};
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 	let implementations = quote! {
 		#stack_budget_assertion
 
+		#allow_large_stack
 		impl #struct_name {
 			#view_helpers
 			#emit_helper

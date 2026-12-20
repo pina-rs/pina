@@ -520,6 +520,7 @@ pub(crate) fn expand(
 		}
 	});
 
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 	let generated = quote! {
 		#[doc = #seeds_doc]
 		#[derive(Clone, Copy)]
@@ -535,6 +536,7 @@ pub(crate) fn expand(
 			_bump: [u8; 1],
 		}
 
+		#allow_large_stack
 		impl #struct_name {
 			/// Build the PDA seeds for this account.
 			pub fn seeds<'a>(#(#constructor_seed_params,)*) -> #seeds_name<'a> {

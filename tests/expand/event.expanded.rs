@@ -586,6 +586,7 @@ const _: () = if !(TransferEvent::SIZE <= pina::MAX_EVENT_RECORD_BYTES) {
         );
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl TransferEvent {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -675,6 +676,7 @@ impl pina::HasDiscriminator for TransferEvent {
     type Type = EventDisc;
     const VALUE: Self::Type = EventDisc::TransferEvent;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for TransferEventZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
@@ -963,6 +965,7 @@ const _: () = if !(InitEvent::SIZE <= pina::MAX_EVENT_RECORD_BYTES) {
         );
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl InitEvent {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1052,6 +1055,7 @@ impl pina::HasDiscriminator for InitEvent {
     type Type = EventDisc;
     const VALUE: Self::Type = EventDisc::InitializeEvent;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for InitEventZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
@@ -1269,6 +1273,7 @@ const _: () = if !(EmptyEvent::SIZE <= pina::MAX_EVENT_RECORD_BYTES) {
         );
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl EmptyEvent {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1358,6 +1363,7 @@ impl pina::HasDiscriminator for EmptyEvent {
     type Type = EventDisc;
     const VALUE: Self::Type = EventDisc::EmptyEvent;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for EmptyEventZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
@@ -1731,6 +1737,7 @@ const _: () = if !(AuditEvent::SIZE <= pina::MAX_EVENT_RECORD_BYTES) {
         );
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl AuditEvent {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1820,6 +1827,7 @@ impl pina::HasDiscriminator for AuditEvent {
     type Type = EventDisc;
     const VALUE: Self::Type = EventDisc::AuditEvent;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for AuditEventZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {

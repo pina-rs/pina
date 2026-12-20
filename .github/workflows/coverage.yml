@@ -93,7 +93,7 @@ jobs:
       - name: setup Rust
         uses: $/.github/actions/setup-rust
         with:
-          components: llvm-tools,rustc-dev
+          components: clippy,llvm-tools,rustc-dev
           cache-key: coverage
           # `CARGO_INCREMENTAL=0` (set by `dtolnay/rust-toolchain` and sccache)
           # causes rustc + llvm-cov to emit mismatched coverage hashes across

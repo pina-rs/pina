@@ -592,9 +592,11 @@ pub(crate) fn generate_value_validation(
 		quote! { #with(self)?; }
 	});
 
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 	match target {
 		ValueTarget::Fixed(target) => {
 			quote! {
+				#allow_large_stack
 				impl #crate_path::PinaValidate for #target {
 					#[inline]
 					fn validate(&self) -> #crate_path::ProgramResult {
@@ -608,6 +610,7 @@ pub(crate) fn generate_value_validation(
 		}
 		ValueTarget::Compact { target, .. } => {
 			quote! {
+				#allow_large_stack
 				impl<'__pina_validation> #crate_path::PinaValidate
 					for #target<'__pina_validation>
 				{

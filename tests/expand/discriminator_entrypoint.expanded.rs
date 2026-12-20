@@ -123,6 +123,7 @@ impl ::pina::IntoDiscriminator for CounterInstruction {
         (*self as u8).matches_discriminator(bytes)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl CounterInstruction {
     /// Upper bound on the accounts this program reads in one instruction.
     ///
@@ -956,6 +957,7 @@ impl ::pina::IntoDiscriminator for OverrideInstruction {
         (*self as u8).matches_discriminator(bytes)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl OverrideInstruction {
     /// Upper bound on the accounts this program reads in one instruction.
     ///
@@ -1671,6 +1673,7 @@ pub struct InitializeAccounts<'a> {
     pub counter: &'a mut AccountView,
     pub system_program: &'a AccountView,
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for InitializeAccounts<'a> {
     const ACCOUNT_BOUND: usize = 3usize;
     const ACCOUNT_LIMIT: usize = 3usize;
@@ -1741,6 +1744,7 @@ impl<'a> pina::ParseAccounts<'a> for InitializeAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for InitializeAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -1774,6 +1778,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for InitializeAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for InitializeAccounts<'a> {
     type Error = pina::ProgramError;
@@ -1783,6 +1788,7 @@ for InitializeAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for InitializeAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {
@@ -1810,6 +1816,7 @@ pub struct IncrementAccounts<'a> {
     pub authority: &'a AccountView,
     pub counter: &'a mut AccountView,
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for IncrementAccounts<'a> {
     const ACCOUNT_BOUND: usize = 2usize;
     const ACCOUNT_LIMIT: usize = 2usize;
@@ -1872,6 +1879,7 @@ impl<'a> pina::ParseAccounts<'a> for IncrementAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for IncrementAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -1905,6 +1913,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for IncrementAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for IncrementAccounts<'a> {
     type Error = pina::ProgramError;
@@ -1914,6 +1923,7 @@ for IncrementAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for IncrementAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {

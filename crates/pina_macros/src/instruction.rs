@@ -205,8 +205,10 @@ fn expand_with_resolver(
 	#[cfg(not(feature = "validation"))]
 	let value_validation_impl = quote! {};
 
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 	let compact_instruction_impl = compact.then(|| {
 		quote! {
+			#allow_large_stack
 			impl #crate_path::PinaCompactInstruction for #struct_name {
 				type Ref<'data> = #ref_name<'data>;
 				type Patch<'patch> = #patch_name<'patch>;
@@ -243,6 +245,7 @@ fn expand_with_resolver(
 		None => None,
 	};
 	let implementations = quote! {
+		#allow_large_stack
 		impl #struct_name {
 			#view_helpers
 		}

@@ -383,6 +383,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl Initialize {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -433,6 +434,7 @@ impl pina::HasDiscriminator for Initialize {
     type Type = InstructionDisc;
     const VALUE: Self::Type = InstructionDisc::Initialize;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for InitializeZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
@@ -920,6 +922,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl FlipBit {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -970,6 +973,7 @@ impl pina::HasDiscriminator for FlipBit {
     type Type = InstructionDisc;
     const VALUE: Self::Type = InstructionDisc::FlipBit;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for FlipBitZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
@@ -1249,6 +1253,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl Transfer {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1299,6 +1304,7 @@ impl pina::HasDiscriminator for Transfer {
     type Type = InstructionDisc;
     const VALUE: Self::Type = InstructionDisc::Transfer;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for TransferZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
@@ -1649,6 +1655,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl CustomTransferData {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1699,6 +1706,7 @@ impl pina::HasDiscriminator for CustomTransferData {
     type Type = InstructionDisc;
     const VALUE: Self::Type = InstructionDisc::TransferData;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for CustomTransferDataZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
@@ -2187,6 +2195,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl ComplexInstruction {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -2237,6 +2246,7 @@ impl pina::HasDiscriminator for ComplexInstruction {
     type Type = InstructionDisc;
     const VALUE: Self::Type = InstructionDisc::ComplexInstruction;
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for ComplexInstructionZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {

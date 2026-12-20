@@ -537,6 +537,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl ConfigState {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -591,6 +592,7 @@ impl pina::ClosableAccount for ConfigState {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountDisc_ConfigState: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for ConfigStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -645,12 +647,14 @@ impl pina::AccountValidation for ConfigStateZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for ConfigStateZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for ConfigState {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -1025,6 +1029,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl GameState {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1079,6 +1084,7 @@ impl pina::ClosableAccount for GameState {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountDisc_GameState: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for GameStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -1133,12 +1139,14 @@ impl pina::AccountValidation for GameStateZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for GameStateZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for GameState {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -1567,6 +1575,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl DataAccount {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1621,6 +1630,7 @@ impl pina::ClosableAccount for DataAccount {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountDisc_DataAccount: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for DataAccountZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -1675,12 +1685,14 @@ impl pina::AccountValidation for DataAccountZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for DataAccountZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for DataAccount {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -2179,6 +2191,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl BalanceAccount {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -2234,6 +2247,7 @@ impl pina::ClosableAccount for BalanceAccount {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountDisc_BalanceAccount: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for BalanceAccountZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -2288,12 +2302,14 @@ impl pina::AccountValidation for BalanceAccountZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for BalanceAccountZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for BalanceAccount {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -2583,6 +2599,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl MyStruct {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -2637,6 +2654,7 @@ impl pina::ClosableAccount for MyStruct {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountDisc_Custom: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for MyStructZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -2691,12 +2709,14 @@ impl pina::AccountValidation for MyStructZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for MyStructZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for MyStruct {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -3470,6 +3490,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl LargeState {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -3524,6 +3545,7 @@ impl pina::ClosableAccount for LargeState {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_AccountDisc_LargeState: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for LargeStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -3578,12 +3600,14 @@ impl pina::AccountValidation for LargeStateZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for LargeStateZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for LargeState {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
