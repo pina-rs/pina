@@ -318,6 +318,12 @@ mod tests {
 			fixed_account.contains(EXPECTED_ALLOW),
 			"fixed account: {fixed_account}"
 		);
+		assert!(
+			fixed_account.contains(&format!(
+				"# [{EXPECTED_ALLOW}] impl :: pina :: AccountValidation for FixedAccZc"
+			)),
+			"fixed account missing AccountValidation allow: {fixed_account}"
+		);
 
 		#[cfg(feature = "compact")]
 		{

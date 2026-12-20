@@ -5432,4 +5432,46 @@ mod tests {
 		assert_eq!(ladder[0], "State");
 		assert!(!all_v0);
 	}
+
+	#[test]
+	fn versioned_view_implementation_emits_enum_and_host_stack_frame_allow() {
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let name: syn::Ident = syn::parse_quote!(Vault);
+		let visibility: syn::Visibility = syn::parse_quote!(pub);
+		let expansion = make_expansion(
+			ContractKind::Account,
+			"Vault",
+			vec![
+				SchemaVersion {
+					schema: schema_of(LayoutKind::Fixed, &[("amount", "u64")]),
+					process: None,
+					transition: None,
+				},
+				automatic_version(schema_of(
+					LayoutKind::Fixed,
+					&[("amount", "u64"), ("bump", "u8")],
+				)),
+			],
+		);
+		let rendered: String = expansion
+			.versioned_view_implementation(&crate_path, &name, &visibility)
+			.to_string()
+			.chars()
+			.filter(|ch| !ch.is_whitespace())
+			.collect();
+		assert!(
+			rendered.contains("pubenumVaultVersioned"),
+			"expected versioned view enum: {rendered}"
+		);
+		assert!(
+			rendered.contains("fntry_from_bytes_versioned"),
+			"expected try_from_bytes_versioned helper: {rendered}"
+		);
+		assert!(
+			rendered.contains(
+				r#"#[cfg_attr(not(target_arch="bpf"),allow(clippy::large_stack_frames))]implVault{"#
+			),
+			"expected host-only large_stack_frames allow on versioned view impl: {rendered}"
+		);
+	}
 }
