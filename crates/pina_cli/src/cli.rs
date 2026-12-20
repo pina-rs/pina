@@ -862,6 +862,14 @@ pub(crate) enum Commands {
 		#[arg(short, long, value_name = "FILE")]
 		output: Option<PathBuf>,
 
+		/// Per-function SBF stack frame limit in bytes for warnings and overflow checks.
+		#[arg(long, default_value_t = pina_profile::DEFAULT_SBF_STACK_LIMIT, value_name = "BYTES")]
+		stack_limit: u64,
+
+		/// Exit with status 2 when any function exceeds `--stack-limit`.
+		#[arg(long)]
+		deny_stack_overflow: bool,
+
 		/// Compare against a saved baseline, or trace executed compute units.
 		#[command(subcommand)]
 		command: Option<ProfileCommands>,
@@ -1039,6 +1047,31 @@ pub(crate) struct BuildArgs {
 	#[arg(long)]
 	pub(crate) no_default_features: bool,
 
+	/// Size optimization profile to apply (`production`, `compact`, or `none`).
+	///
+	/// `compact` keeps `opt-level = 3` (never `"s"` or `"z"`), enables fat LTO,
+	/// `codegen-units = 1`, and `panic = "abort"`, and passes SBF-proven LLVM
+	/// outlining and linker ICF flags. Overrides `[build] profile` in `pina.toml`.
+	#[arg(
+		long,
+		value_enum,
+		value_name = "PROFILE",
+		conflicts_with = "no_size_profile"
+	)]
+	pub(crate) profile: Option<BuildProfileArg>,
+
+	/// Enable `<pina>/outlined-spines` when the program crate depends on `pina`.
+	#[arg(long)]
+	pub(crate) outlined_spines: bool,
+
+	/// Maximum allowed per-function SBF stack frame size in bytes (default: 4096).
+	#[arg(long, value_name = "BYTES")]
+	pub(crate) stack_limit: Option<u64>,
+
+	/// Warn instead of failing when a function exceeds the SBF stack frame limit.
+	#[arg(long)]
+	pub(crate) allow_stack_overflow: bool,
+
 	/// Skip the default fat-LTO link for the deployed program.
 	#[arg(long)]
 	pub(crate) no_lto: bool,
@@ -1123,6 +1156,17 @@ pub(crate) struct BuildArgs {
 	/// Synthesize and cache the deterministic builder image locally instead of pulling.
 	#[arg(long, requires = "verify", conflicts_with = "solana_verify")]
 	pub(crate) local_builder: bool,
+}
+
+/// Release size profile selectable via `pina build --profile <PROFILE>`.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildProfileArg {
+	/// Default production SBF profile (`opt-level = 3`, fat LTO, `codegen-units = 1`).
+	Production,
+	/// Compact SBF size profile (`opt-level = 3`, fat LTO, `panic = "abort"`, LLVM outlining & ICF).
+	Compact,
+	/// Leave `[profile.release]` untouched without CLI overrides.
+	None,
 }
 
 /// Arguments for `pina rehearse`.

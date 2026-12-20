@@ -90,6 +90,12 @@ pub fn known_syscall_base_cu(syscall_name: &str) -> u64 {
 	}
 }
 
+/// Default per-function SBF stack frame limit in bytes (4 KiB).
+pub const DEFAULT_SBF_STACK_LIMIT: u64 = 4096;
+
+/// Default stack frame warning threshold in bytes (75% of [`DEFAULT_SBF_STACK_LIMIT`]).
+pub const DEFAULT_SBF_STACK_WARN_THRESHOLD: u64 = 3072;
+
 /// Per-function CU profile.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FunctionProfile {
@@ -105,6 +111,9 @@ pub struct FunctionProfile {
 	pub syscall_count: u64,
 	/// Estimated CU cost (sum of per-instruction costs).
 	pub estimated_cu: u64,
+	/// Estimated peak SBF stack frame usage in bytes.
+	#[serde(default)]
+	pub stack_bytes: u64,
 }
 
 /// Complete profile for a program binary.
@@ -122,8 +131,31 @@ pub struct ProgramProfile {
 	pub total_syscalls: u64,
 	/// Total estimated CU across all functions.
 	pub total_cu: u64,
+	/// Maximum estimated stack frame size in bytes across all functions.
+	#[serde(default)]
+	pub max_stack_bytes: u64,
+	/// Names of functions whose estimated stack frame exceeds the default 4 KiB SBF limit.
+	#[serde(default)]
+	pub stack_overflow_functions: Vec<String>,
 	/// Per-function profiles, sorted by estimated CU (descending).
 	pub functions: Vec<FunctionProfile>,
+}
+
+/// Return all functions in `profile` whose estimated stack frame exceeds `limit`,
+/// sorted by `stack_bytes` descending then `name` ascending.
+#[must_use]
+pub fn check_stack_frames(profile: &ProgramProfile, limit: u64) -> Vec<&FunctionProfile> {
+	let mut overflowing: Vec<&FunctionProfile> = profile
+		.functions
+		.iter()
+		.filter(|function| function.stack_bytes > limit)
+		.collect();
+	overflowing.sort_by(|a, b| {
+		b.stack_bytes
+			.cmp(&a.stack_bytes)
+			.then_with(|| a.name.cmp(&b.name))
+	});
+	overflowing
 }
 
 #[cfg(test)]
@@ -183,5 +215,95 @@ mod tests {
 		);
 		assert_eq!(known_syscall_base_cu("sol_log_"), CU_PER_SYSCALL);
 		assert_eq!(CU_SOL_KECCAK_P1600_12_ROUNDS, 70);
+	}
+
+	#[test]
+	fn check_stack_frames_filters_and_sorts_overflowing_functions() {
+		let profile = ProgramProfile {
+			program_name: "demo".to_owned(),
+			binary_size: 100,
+			text_size: 80,
+			total_instructions: 10,
+			total_syscalls: 0,
+			total_cu: 10,
+			max_stack_bytes: 5184,
+			stack_overflow_functions: vec!["big".to_owned(), "also_big".to_owned()],
+			functions: vec![
+				FunctionProfile {
+					name: "safe".to_owned(),
+					offset: 0,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: DEFAULT_SBF_STACK_LIMIT,
+				},
+				FunctionProfile {
+					name: "z_tie".to_owned(),
+					offset: 16,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: 4200,
+				},
+				FunctionProfile {
+					name: "a_tie".to_owned(),
+					offset: 32,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: 4200,
+				},
+				FunctionProfile {
+					name: "huge".to_owned(),
+					offset: 48,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: 5184,
+				},
+			],
+		};
+
+		let overflows = check_stack_frames(&profile, DEFAULT_SBF_STACK_LIMIT);
+		let summary: Vec<(&str, u64)> = overflows
+			.into_iter()
+			.map(|function| (function.name.as_str(), function.stack_bytes))
+			.collect();
+		assert_eq!(
+			summary,
+			vec![("huge", 5184), ("a_tie", 4200), ("z_tie", 4200)]
+		);
+		assert_eq!(DEFAULT_SBF_STACK_WARN_THRESHOLD, 3072);
+	}
+
+	#[test]
+	fn legacy_profile_json_without_stack_fields_deserializes_with_defaults() {
+		let legacy = r#"{
+			"program_name": "legacy",
+			"binary_size": 512,
+			"text_size": 256,
+			"total_instructions": 32,
+			"total_syscalls": 0,
+			"total_cu": 32,
+			"functions": [
+				{
+					"name": "entrypoint",
+					"offset": 0,
+					"size": 256,
+					"instruction_count": 32,
+					"syscall_count": 0,
+					"estimated_cu": 32
+				}
+			]
+		}"#;
+		let profile: ProgramProfile =
+			serde_json::from_str(legacy).expect("legacy baseline JSON should deserialize");
+		assert_eq!(profile.max_stack_bytes, 0);
+		assert_eq!(profile.stack_overflow_functions, Vec::<String>::new());
+		assert_eq!(profile.functions[0].stack_bytes, 0);
 	}
 }

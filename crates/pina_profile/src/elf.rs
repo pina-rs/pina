@@ -76,6 +76,10 @@ pub struct ElfInfo {
 	pub symbols: Vec<Symbol>,
 	/// Which table supplied `symbols`.
 	pub symbol_table: SymbolTable,
+	/// ELF header `e_flags` encoding the SBPF CPU version (`0` for v0, `1..=4` for v1..=v4).
+	pub sbpf_version: u32,
+	/// Virtual address of the ELF entry point (`e_entry`).
+	pub entry_vaddr: u64,
 }
 
 /// Parse a 64-bit ELF object directly, rejecting non-ELF inputs without
@@ -169,6 +173,9 @@ pub(crate) fn parse_elf_from_object(
 		.unwrap_or("unknown")
 		.to_owned();
 
+	let sbpf_version = obj.elf_header().e_flags.get(obj.endian()).0;
+	let entry_vaddr = obj.entry();
+
 	Ok(ElfInfo {
 		program_name,
 		text_bytes,
@@ -176,6 +183,8 @@ pub(crate) fn parse_elf_from_object(
 		text_size,
 		symbols,
 		symbol_table,
+		sbpf_version,
+		entry_vaddr,
 	})
 }
 
@@ -513,10 +522,23 @@ mod tests {
 			text_size: 0,
 			symbols: Vec::new(),
 			symbol_table: SymbolTable::Dynamic,
+			sbpf_version: 0,
+			entry_vaddr: 0,
 		};
 
 		assert!(unstripped_symbols(Path::new("demo.so"), &stripped).is_none());
 		assert!(unstripped_symbols(Path::new("/"), &stripped).is_none());
+	}
+
+	#[test]
+	fn parse_elf_records_sbpf_version_from_e_flags() {
+		let text = [0x95u8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+		let mut elf = phdr_only_elf(1, &text);
+		// Patch e_flags (bytes 48..52 in ELF64 header) to SBPF v3.
+		elf[48..52].copy_from_slice(&3u32.to_le_bytes());
+		let info = parse_elf(&elf, Path::new("v3.so")).expect("parse v3 ELF failed");
+		assert_eq!(info.sbpf_version, 3);
+		assert_eq!(info.entry_vaddr, info.text_vaddr);
 	}
 
 	#[test]

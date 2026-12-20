@@ -36,7 +36,6 @@ use serde::Serialize;
 use crate::build::BuildError;
 use crate::build::BuildOptions;
 use crate::build::SbfCompilation;
-use crate::build::SizeProfile;
 use crate::build::compile_sbf;
 use crate::build::unstripped_artifact;
 use crate::ir::InstructionIr;
@@ -286,12 +285,7 @@ pub fn trace_project(options: &TraceOptions) -> Result<TraceRun, TraceError> {
 }
 
 fn build_traceable(project: &Project, layout: &TraceLayout) -> Result<(), TraceError> {
-	let options = BuildOptions {
-		project_dir: project.root.clone(),
-		features: Vec::new(),
-		no_default_features: false,
-		size_profile: SizeProfile::default(),
-	};
+	let options = BuildOptions::for_project(&project.root);
 
 	std::fs::create_dir_all(&layout.root).map_err(prepare_error(&layout.root))?;
 	compile_sbf(
@@ -1436,5 +1430,25 @@ mod tests {
 				.expect_err("symlinked export dir must be refused");
 			assert!(matches!(refused, TraceError::UnsafeOutput { .. }));
 		}
+	}
+
+	#[test]
+	fn build_traceable_returns_prepare_error_when_layout_root_is_a_file() {
+		let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.parent()
+			.and_then(Path::parent)
+			.expect("workspace root");
+		let counter_dir = workspace_root.join("examples/counter_program");
+		let temp = tempfile::tempdir().expect("temp dir");
+		let mut project = Project::discover(&counter_dir).expect("discover");
+		project.target_dir = temp.path().join("target");
+		let layout = TraceLayout::new(&project);
+		let parent = layout.root.parent().expect("layout parent");
+		fs::create_dir_all(parent).expect("create layout parent");
+		fs::write(&layout.root, b"occupied").expect("block layout root with file");
+
+		let err = build_traceable(&project, &layout)
+			.expect_err("build_traceable must fail when layout.root is a file");
+		assert!(matches!(err, TraceError::Prepare { .. }), "{err}");
 	}
 }

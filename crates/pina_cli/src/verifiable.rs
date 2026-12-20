@@ -32,12 +32,18 @@ const MAX_DIAGNOSTIC_BYTES: usize = 512;
 pub struct VerifyBuildOptions {
 	/// `solana-verify` executable to invoke. Pina never installs this tool.
 	pub executable: OsString,
+	/// Optional override for the maximum per-function SBF stack frame limit in bytes.
+	pub stack_limit: Option<u64>,
+	/// Warn instead of failing when LLVM reports an SBF stack-frame overflow.
+	pub allow_stack_overflow: bool,
 }
 
 impl Default for VerifyBuildOptions {
 	fn default() -> Self {
 		Self {
 			executable: OsString::from("solana-verify"),
+			stack_limit: None,
+			allow_stack_overflow: false,
 		}
 	}
 }
@@ -58,6 +64,12 @@ pub enum VerifyBuildError {
 
 	#[error("`solana-verify build` failed ({status})")]
 	BuildFailed { status: String },
+
+	#[error(
+		"SBF stack frame limit ({limit} bytes) exceeded during verified build: {summary}. \
+		 Inspect with `pina profile <program.so>` or pass `--allow-stack-overflow` to override."
+	)]
+	StackFrameOverflow { summary: String, limit: u64 },
 
 	#[error("A verifiable build requires Cargo.lock at the source root: {path}")]
 	MissingRootLockfile { path: PathBuf },
@@ -306,6 +318,7 @@ struct CommandOutput {
 	success: bool,
 	status: String,
 	stdout: Vec<u8>,
+	stack_overflows: Vec<crate::build::StackOverflowRecord>,
 }
 
 trait CommandRunner {
@@ -348,6 +361,7 @@ impl CommandRunner for ProcessRunner {
 			success: output.status.success(),
 			status: output.status.to_string(),
 			stdout: output.stdout,
+			stack_overflows: Vec::new(),
 		})
 	}
 
@@ -357,18 +371,19 @@ impl CommandRunner for ProcessRunner {
 		args: &[OsString],
 		cwd: &Path,
 	) -> Result<CommandOutput, std::io::Error> {
-		let status = Command::new(program)
+		let mut command = Command::new(program);
+		command
 			.args(args)
 			.current_dir(cwd)
 			.stdin(Stdio::null())
-			.stdout(Stdio::inherit())
-			.stderr(Stdio::inherit())
-			.status()?;
+			.stdout(Stdio::inherit());
+		let (status, stack_overflows) = crate::build::spawn_and_tee_stderr(&mut command)?;
 
 		Ok(CommandOutput {
 			success: status.success(),
 			status: status.to_string(),
 			stdout: Vec::new(),
+			stack_overflows,
 		})
 	}
 }
@@ -948,6 +963,17 @@ fn build_on_supported_host(
 		return Err(VerifyBuildError::BuildFailed {
 			status: output.status,
 		});
+	}
+
+	let stack_limit = options
+		.stack_limit
+		.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT);
+	if let Err((summary, limit)) = crate::build::check_compiler_stack_overflows(
+		&output.stack_overflows,
+		stack_limit,
+		options.allow_stack_overflow,
+	) {
+		return Err(VerifyBuildError::StackFrameOverflow { summary, limit });
 	}
 
 	let artifact = snapshot_workspace
@@ -1572,6 +1598,7 @@ mod tests {
 			success,
 			status: if success { "ok" } else { "failed" }.to_owned(),
 			stdout: stdout.to_vec(),
+			stack_overflows: Vec::new(),
 		})
 	}
 
@@ -2310,6 +2337,31 @@ mod tests {
 		assert!(matches!(
 			build_on_supported_host(&project, &features, false, &options, &runner),
 			Err(VerifyBuildError::MissingArtifact { .. })
+		));
+
+		let mut overflow_outputs = vec![output(true, b"solana-verify 0.5.2")];
+		overflow_outputs.extend(git_inspection_outputs(
+			&canonical_temp,
+			b"0000000000000000000000000000000000000000",
+			b"https://github.com/pina-rs/program",
+			output(true, b""),
+		));
+		overflow_outputs.push(output(true, b""));
+		overflow_outputs.push(output(true, b""));
+		overflow_outputs.push(Ok(CommandOutput {
+			success: true,
+			status: "ok".to_owned(),
+			stdout: Vec::new(),
+			stack_overflows: vec![crate::build::StackOverflowRecord {
+				function: Some("entrypoint".to_owned()),
+				estimated_bytes: Some(5184),
+				limit_bytes: Some(4096),
+			}],
+		}));
+		let overflow_runner = FakeRunner::with_outputs(overflow_outputs);
+		assert!(matches!(
+			build_on_supported_host(&project, &features, false, &options, &overflow_runner),
+			Err(VerifyBuildError::StackFrameOverflow { limit: 4096, .. })
 		));
 
 		let without_lock =

@@ -667,6 +667,7 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 		});
 	}
 
+	let build_opts = crate::build::BuildOptions::from_project(&project)?;
 	let (program_path, build_record_path) = if let Some(explicit_so) = &options.program {
 		if env_cfg.verifiable && options.build_record.is_none() {
 			return Err(ReleaseError::InvalidConfiguration {
@@ -678,12 +679,6 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 		}
 		(explicit_so.clone(), options.build_record.clone())
 	} else if env_cfg.verifiable {
-		let build_opts = crate::build::BuildOptions {
-			project_dir: project.program_dir.clone(),
-			features: Vec::new(),
-			no_default_features: false,
-			size_profile: crate::build::SizeProfile::default(),
-		};
 		let verify_opts = crate::verify_builder::NativeVerifyBuildOptions {
 			quiet_stdout: options.quiet_stdout,
 			..crate::verify_builder::NativeVerifyBuildOptions::default()
@@ -699,8 +694,8 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 			Some(verified.verification_manifest),
 		)
 	} else {
-		let built = crate::build::build_project_with_quiet_stdout(
-			&project.program_dir,
+		let built = crate::build::build_project_with_options_and_quiet_stdout(
+			&build_opts,
 			options.quiet_stdout,
 		)
 		.map_err(|err| {
@@ -718,6 +713,19 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 			reason: err.to_string(),
 		}
 	})?;
+	if !options.skip_checks {
+		crate::build::check_artifact_bytes_stack_frames(
+			&program_bytes,
+			&program_path,
+			build_opts.stack_limit,
+			false,
+		)
+		.map_err(|err| {
+			ReleaseError::PreflightFailed {
+				reason: err.to_string(),
+			}
+		})?;
+	}
 	let elf_sha256 = executable_hash_bytes(&program_bytes);
 	let elf_file_sha256 = sha256_hex(&program_bytes);
 
@@ -6273,5 +6281,92 @@ mod tests {
 				.finalized
 		);
 		srv.join().unwrap();
+	}
+
+	#[test]
+	fn prepare_release_rejects_stack_frame_overflow_unless_skip_checks() {
+		use object::Architecture;
+		use object::BinaryFormat;
+		use object::Endianness;
+		use object::SectionKind;
+		use object::SymbolFlags;
+		use object::SymbolKind;
+		use object::SymbolScope;
+		use object::write::Object;
+		use object::write::Symbol;
+		use object::write::SymbolSection;
+
+		let temp = tempfile::TempDir::new().unwrap();
+		let proj = make_release_project(temp.path(), TEST_PROGRAM_ID, TEST_PROGRAM_ID);
+		// Disable migration check so only our stack-frame preflight triggers.
+		let mut pina_toml = fs::read_to_string(proj.join("pina.toml")).unwrap();
+		pina_toml = pina_toml.replacen(
+			"[release]\n",
+			"[release]\nrequire_migrations_check = false\nrequire_locks = false\n",
+			1,
+		);
+		fs::write(proj.join("pina.toml"), pina_toml).unwrap();
+
+		let mut obj = Object::new(BinaryFormat::Elf, Architecture::Sbf, Endianness::Little);
+		let section = obj.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+		let off: i16 = -5184;
+		let text = vec![
+			0x7b,
+			0x1a,
+			off.to_le_bytes()[0],
+			off.to_le_bytes()[1],
+			0,
+			0,
+			0,
+			0,
+			0x95,
+			0x00,
+			0x00,
+			0x00,
+			0,
+			0,
+			0,
+			0,
+		];
+		obj.set_section_data(section, text, 8);
+		obj.add_symbol(Symbol {
+			name: b"entrypoint".to_vec(),
+			value: 0,
+			size: 16,
+			kind: SymbolKind::Text,
+			scope: SymbolScope::Dynamic,
+			weak: false,
+			section: SymbolSection::Section(section),
+			flags: SymbolFlags::None,
+		});
+		let program_so = temp.path().join("overflow.so");
+		fs::write(&program_so, obj.write().unwrap()).unwrap();
+
+		let err = prepare_release(&ReleasePrepareOptions {
+			project: proj.clone(),
+			env: Some("devnet".to_owned()),
+			program: Some(program_so.clone()),
+			build_record: None,
+			skip_checks: false,
+			quiet_stdout: false,
+		})
+		.expect_err("overflowing ELF must fail release prepare preflight");
+		assert!(
+			matches!(err, ReleaseError::PreflightFailed { ref reason } if reason.contains("5184 bytes")),
+			"unexpected error: {err:?}"
+		);
+
+		let ok = prepare_release(&ReleasePrepareOptions {
+			project: proj,
+			env: Some("devnet".to_owned()),
+			program: Some(program_so),
+			build_record: None,
+			skip_checks: true,
+			quiet_stdout: false,
+		});
+		assert!(
+			ok.is_ok(),
+			"skip_checks should bypass stack preflight: {ok:?}"
+		);
 	}
 }

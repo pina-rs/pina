@@ -25,6 +25,25 @@ Options:
       --no-default-features
           Disable the program crate's default features for the SBF build
 
+      --profile <PROFILE>
+          Size optimization profile to apply (`production`, `compact`, or `none`).
+          
+          `compact` keeps `opt-level = 3` (never `"s"` or `"z"`), enables fat LTO, `codegen-units = 1`, and `panic = "abort"`, and passes SBF-proven LLVM outlining and linker ICF flags. Overrides `[build] profile` in `pina.toml`.
+
+          Possible values:
+          - production: Default production SBF profile (`opt-level = 3`, fat LTO, `codegen-units = 1`)
+          - compact:    Compact SBF size profile (`opt-level = 3`, fat LTO, `panic = "abort"`, LLVM outlining & ICF)
+          - none:       Leave `[profile.release]` untouched without CLI overrides
+
+      --outlined-spines
+          Enable `<pina>/outlined-spines` when the program crate depends on `pina`
+
+      --stack-limit <BYTES>
+          Maximum allowed per-function SBF stack frame size in bytes (default: 4096)
+
+      --allow-stack-overflow
+          Warn instead of failing when a function exceeds the SBF stack frame limit
+
       --no-lto
           Skip the default fat-LTO link for the deployed program
 

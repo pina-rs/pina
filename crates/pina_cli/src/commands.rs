@@ -37,6 +37,10 @@ pub(crate) fn run(cli: Cli) {
 				project,
 				features,
 				no_default_features,
+				profile,
+				outlined_spines,
+				stack_limit,
+				allow_stack_overflow,
 				no_lto,
 				no_size_profile,
 				overflow_checks,
@@ -49,7 +53,20 @@ pub(crate) fn run(cli: Cli) {
 				container_runtime,
 				local_builder,
 			} = *args;
-			let profile = size_profile(no_lto, no_size_profile, overflow_checks);
+			let build_cfg = pina_cli::project::build_config_at(&project).unwrap_or_default();
+			let options = resolve_build_options(
+				project,
+				features,
+				no_default_features,
+				profile,
+				outlined_spines,
+				stack_limit,
+				allow_stack_overflow,
+				no_lto,
+				no_size_profile,
+				overflow_checks,
+				&build_cfg,
+			);
 			if verify && solana_verify.is_none() {
 				let mut native_verify =
 					pina_cli::verify_builder::NativeVerifyBuildOptions::default();
@@ -59,19 +76,13 @@ pub(crate) fn run(cli: Cli) {
 				native_verify.sbpf_arch = sbpf_arch;
 				native_verify.container_runtime = container_runtime;
 				native_verify.local_builder = local_builder;
-				run_native_verified_build(
-					project,
-					features,
-					no_default_features,
-					profile,
-					&native_verify,
-				);
+				native_verify.compact = options.size_profile.is_compact();
+				native_verify.stack_limit = Some(options.stack_limit);
+				native_verify.allow_stack_overflow = options.allow_stack_overflow;
+				run_native_verified_build(&options, &native_verify);
 			} else {
 				run_build(
-					project,
-					features,
-					no_default_features,
-					profile,
+					&options,
 					verify,
 					solana_verify.unwrap_or_else(|| std::ffi::OsString::from("solana-verify")),
 				);
@@ -212,10 +223,21 @@ pub(crate) fn run(cli: Cli) {
 			project,
 			json,
 			output,
+			stack_limit,
+			deny_stack_overflow,
 			command,
 		} => {
 			match command {
-				None => run_profile(path.as_deref(), &project, json, output.as_deref()),
+				None => {
+					run_profile(
+						path.as_deref(),
+						&project,
+						json,
+						output.as_deref(),
+						stack_limit,
+						deny_stack_overflow,
+					);
+				}
 				Some(ProfileCommands::Compare {
 					baseline,
 					path,
@@ -479,10 +501,7 @@ fn run_migrations(command: MigrationCommands) {
 			}
 			print_migration_notices(&output);
 			run_build(
-				project.clone(),
-				Vec::new(),
-				false,
-				pina_cli::build::SizeProfile::default(),
+				&pina_cli::build::BuildOptions::from_project_path(project.clone()),
 				false,
 				std::ffi::OsString::from("solana"),
 			);
@@ -2017,20 +2036,60 @@ fn size_profile(
 	SizeProfile::Production
 }
 
-fn run_native_verified_build(
-	project: PathBuf,
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+fn resolve_build_options(
+	project_dir: PathBuf,
 	features: Vec<String>,
 	no_default_features: bool,
-	size_profile: pina_cli::build::SizeProfile,
-	native_verify: &pina_cli::verify_builder::NativeVerifyBuildOptions,
-) {
-	let options = pina_cli::build::BuildOptions {
-		project_dir: project,
+	cli_profile: Option<crate::cli::BuildProfileArg>,
+	cli_outlined_spines: bool,
+	cli_stack_limit: Option<u64>,
+	allow_stack_overflow: bool,
+	no_lto: bool,
+	no_size_profile: bool,
+	overflow_checks: bool,
+	build_cfg: &pina_cli::project::BuildConfig,
+) -> pina_cli::build::BuildOptions {
+	use pina_cli::build::SizeProfile;
+
+	use crate::cli::BuildProfileArg;
+
+	let resolved_profile = if no_size_profile {
+		SizeProfile::None
+	} else if let Some(explicit) = cli_profile {
+		match explicit {
+			BuildProfileArg::Compact => SizeProfile::Compact,
+			BuildProfileArg::None => SizeProfile::None,
+			BuildProfileArg::Production => size_profile(no_lto, false, overflow_checks),
+		}
+	} else {
+		match build_cfg.profile.as_deref() {
+			Some("compact") => SizeProfile::Compact,
+			Some("none") => SizeProfile::None,
+			_ => size_profile(no_lto, false, overflow_checks),
+		}
+	};
+
+	pina_cli::build::BuildOptions {
+		project_dir,
 		features,
 		no_default_features,
-		size_profile,
-	};
-	let verified = match pina_cli::build::build_project_verified_native(&options, native_verify) {
+		size_profile: resolved_profile,
+		no_lto,
+		overflow_checks,
+		outlined_spines: cli_outlined_spines || build_cfg.outlined_spines,
+		stack_limit: cli_stack_limit
+			.or(build_cfg.max_stack_bytes)
+			.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT),
+		allow_stack_overflow,
+	}
+}
+
+fn run_native_verified_build(
+	options: &pina_cli::build::BuildOptions,
+	native_verify: &pina_cli::verify_builder::NativeVerifyBuildOptions,
+) {
+	let verified = match pina_cli::build::build_project_verified_native(options, native_verify) {
 		Ok(verified) => verified,
 		Err(error) => {
 			eprintln!("{} {}", "Error".red().bold(), error);
@@ -2048,24 +2107,17 @@ fn run_native_verified_build(
 }
 
 fn run_build(
-	project: PathBuf,
-	features: Vec<String>,
-	no_default_features: bool,
-	size_profile: pina_cli::build::SizeProfile,
+	options: &pina_cli::build::BuildOptions,
 	verify: bool,
 	solana_verify: std::ffi::OsString,
 ) {
-	let options = pina_cli::build::BuildOptions {
-		project_dir: project,
-		features,
-		no_default_features,
-		size_profile,
-	};
 	let output = if verify {
 		pina_cli::build::build_project_verified_with_options(
-			&options,
+			options,
 			&pina_cli::build::VerifyBuildOptions {
 				executable: solana_verify,
+				stack_limit: Some(options.stack_limit),
+				allow_stack_overflow: options.allow_stack_overflow,
 			},
 		)
 		.map(|verified| {
@@ -2075,7 +2127,7 @@ fn run_build(
 			)
 		})
 	} else {
-		pina_cli::build::build_project_with_options(&options).map(|build| (build, None))
+		pina_cli::build::build_project_with_options(options).map(|build| (build, None))
 	};
 	let (output, verification_manifest) = match output {
 		Ok(output) => output,
@@ -2372,12 +2424,8 @@ fn run_deploy(
 			std::process::exit(1);
 		};
 		if verify {
-			let build_opts = pina_cli::build::BuildOptions {
-				project_dir: request.project.clone(),
-				features: Vec::new(),
-				no_default_features: false,
-				size_profile: pina_cli::build::SizeProfile::default(),
-			};
+			let build_opts =
+				pina_cli::build::BuildOptions::from_project_path(request.project.clone());
 			let _ = pina_cli::build::build_project_verified_native(
 				&build_opts,
 				&pina_cli::verify_builder::NativeVerifyBuildOptions::default(),
@@ -3116,18 +3164,29 @@ fn run_init(name: &str, path: Option<&Path>, force: bool, sbpf_linker: bool) {
 	pina_cli::print_next_steps_with_options(&project_path, name, &options);
 }
 
-fn run_profile(explicit_path: Option<&Path>, project: &Path, json: bool, output: Option<&Path>) {
+fn run_profile(
+	explicit_path: Option<&Path>,
+	project: &Path,
+	json: bool,
+	output: Option<&Path>,
+	stack_limit: u64,
+	deny_stack_overflow: bool,
+) {
 	let path = unwrap_or_exit(pina_cli::profile::resolve_profile_input(
 		explicit_path,
 		project,
 	));
-	let profile = match pina_profile::profile_program(&path) {
+	let mut profile = match pina_profile::profile_program(&path) {
 		Ok(p) => p,
 		Err(e) => {
 			eprintln!("{} {}", "Error".red().bold(), e);
 			std::process::exit(1);
 		}
 	};
+	profile.stack_overflow_functions = pina_profile::check_stack_frames(&profile, stack_limit)
+		.into_iter()
+		.map(|function| function.name.clone())
+		.collect();
 
 	let format = if json {
 		pina_profile::OutputFormat::Json
@@ -3136,23 +3195,33 @@ fn run_profile(explicit_path: Option<&Path>, project: &Path, json: bool, output:
 	};
 
 	if let Some(output_path) = output {
-		unwrap_or_exit(pina_cli::profile::write_profile_output(
+		unwrap_or_exit(pina_cli::profile::write_profile_output_with_stack_limit(
 			&profile,
 			format,
+			stack_limit,
 			&path,
 			output_path,
 		));
+	} else {
+		let mut stdout = std::io::stdout().lock();
 
-		return;
+		unwrap_or_exit(pina_profile::output::write_profile_with_stack_limit(
+			&profile,
+			format,
+			stack_limit,
+			&mut stdout,
+		));
 	}
 
-	let mut stdout = std::io::stdout().lock();
-
-	unwrap_or_exit(pina_profile::output::write_profile(
-		&profile,
-		format,
-		&mut stdout,
-	));
+	if deny_stack_overflow && !profile.stack_overflow_functions.is_empty() {
+		eprintln!(
+			"{} {} function(s) exceed the {stack_limit}-byte SBF stack frame limit: {}",
+			"Error".red().bold(),
+			profile.stack_overflow_functions.len(),
+			profile.stack_overflow_functions.join(", "),
+		);
+		std::process::exit(2);
+	}
 }
 
 fn run_profile_compare(
@@ -4368,6 +4437,194 @@ mod size_profile_tests {
 	fn no_size_profile_skips_every_override() {
 		// `--no-size-profile` leaves the program's own release profile alone.
 		assert_eq!(size_profile(false, true, false), SizeProfile::None);
+	}
+
+	#[test]
+	fn resolve_build_options_merges_cli_flags_and_pina_toml_build_config() {
+		use std::path::PathBuf;
+
+		use pina_cli::project::BuildConfig;
+
+		use super::resolve_build_options;
+		use crate::cli::BuildProfileArg;
+
+		let mut cfg = BuildConfig::default();
+		cfg.profile = Some("compact".to_owned());
+		cfg.outlined_spines = true;
+		cfg.max_stack_bytes = Some(3584);
+
+		// Config defaults apply when CLI flags are omitted.
+		let from_cfg = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			None,
+			false,
+			None,
+			false,
+			false,
+			false,
+			false,
+			&cfg,
+		);
+		assert_eq!(from_cfg.size_profile, SizeProfile::Compact);
+		assert!(from_cfg.outlined_spines);
+		assert_eq!(from_cfg.stack_limit, 3584);
+
+		// Explicit CLI `--profile`, `--stack-limit`, and `--no-size-profile` override config.
+		let cli_none = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			Some(BuildProfileArg::None),
+			false,
+			Some(8192),
+			true,
+			false,
+			false,
+			false,
+			&cfg,
+		);
+		assert_eq!(cli_none.size_profile, SizeProfile::None);
+		assert_eq!(cli_none.stack_limit, 8192);
+		assert!(cli_none.allow_stack_overflow);
+
+		let cli_prod = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			Some(BuildProfileArg::Production),
+			false,
+			None,
+			false,
+			false,
+			false,
+			true,
+			&cfg,
+		);
+		assert_eq!(
+			cli_prod.size_profile,
+			SizeProfile::ProductionWithOverflowChecks
+		);
+
+		let cli_compact = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			Some(BuildProfileArg::Compact),
+			true,
+			None,
+			false,
+			false,
+			false,
+			false,
+			&BuildConfig::default(),
+		);
+		assert_eq!(cli_compact.size_profile, SizeProfile::Compact);
+		assert!(cli_compact.outlined_spines);
+		assert_eq!(
+			cli_compact.stack_limit,
+			pina_profile::DEFAULT_SBF_STACK_LIMIT
+		);
+
+		let no_size = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			None,
+			false,
+			None,
+			false,
+			false,
+			true,
+			false,
+			&cfg,
+		);
+		assert_eq!(no_size.size_profile, SizeProfile::None);
+
+		let compact_with_switches = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			Some(BuildProfileArg::Compact),
+			false,
+			None,
+			false,
+			true,
+			false,
+			true,
+			&BuildConfig::default(),
+		);
+		assert_eq!(compact_with_switches.size_profile, SizeProfile::Compact);
+		assert!(compact_with_switches.no_lto);
+		assert!(compact_with_switches.overflow_checks);
+
+		let cfg_compact_no_lto = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			None,
+			false,
+			None,
+			false,
+			true,
+			false,
+			false,
+			&cfg,
+		);
+		assert_eq!(cfg_compact_no_lto.size_profile, SizeProfile::Compact);
+		assert!(cfg_compact_no_lto.no_lto);
+
+		let default_no_lto = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			None,
+			false,
+			None,
+			false,
+			true,
+			false,
+			false,
+			&BuildConfig::default(),
+		);
+		assert_eq!(
+			default_no_lto.size_profile,
+			SizeProfile::ProductionWithoutLto
+		);
+		assert!(default_no_lto.no_lto);
+
+		let mut none_cfg = BuildConfig::default();
+		none_cfg.profile = Some("none".to_owned());
+		let from_none_cfg = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			None,
+			false,
+			None,
+			false,
+			false,
+			false,
+			false,
+			&none_cfg,
+		);
+		assert_eq!(from_none_cfg.size_profile, SizeProfile::None);
+
+		let default_cfg = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			None,
+			false,
+			None,
+			false,
+			false,
+			false,
+			false,
+			&BuildConfig::default(),
+		);
+		assert_eq!(default_cfg.size_profile, SizeProfile::Production);
 	}
 }
 

@@ -82,7 +82,8 @@
         "libraryName": { "type": "string" },
         "features": { "type": "array", "items": { "type": "string" } },
         "defaultFeatures": { "type": "boolean" },
-        "cargoLockSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        "cargoLockSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "compact": { "type": "boolean" }
       }
     },
     "source": {
