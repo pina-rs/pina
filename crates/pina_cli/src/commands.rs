@@ -3012,7 +3012,7 @@ pub(crate) fn run_docs(topic: Option<&str>) {
 	}
 
 	if let Some(content) = bundled_docs(topic) {
-		render_docs(content);
+		render_docs(&content);
 		return;
 	}
 
@@ -3048,13 +3048,32 @@ const BUNDLED_DOC_TOPICS: &[(&str, &str)] = &[
 	),
 ];
 
-fn bundled_docs(topic: &str) -> Option<&'static str> {
-	match topic {
-		"pina-idl" => Some(include_str!("../templates/pina-idl.md")),
-		"pina-overview" => Some(include_str!("../templates/pina-overview.md")),
-		"pina-validation" => Some(include_str!("../templates/pina-validation.md")),
-		_ => None,
-	}
+fn bundled_docs(topic: &str) -> Option<String> {
+	let compressed: &[u8] = match topic {
+		"pina-idl" => {
+			include_bytes!(concat!(
+				env!("OUT_DIR"),
+				"/embedded/doc_pina-idl.md.deflate"
+			))
+		}
+		"pina-overview" => {
+			include_bytes!(concat!(
+				env!("OUT_DIR"),
+				"/embedded/doc_pina-overview.md.deflate"
+			))
+		}
+		"pina-validation" => {
+			include_bytes!(concat!(
+				env!("OUT_DIR"),
+				"/embedded/doc_pina-validation.md.deflate"
+			))
+		}
+		_ => return None,
+	};
+	let mut decoder = flate2::read::DeflateDecoder::new(compressed);
+	let mut content = String::new();
+	let _ = std::io::Read::read_to_string(&mut decoder, &mut content);
+	Some(content)
 }
 
 /// Reduces a user-supplied topic to its final file-name component.

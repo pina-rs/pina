@@ -134,11 +134,11 @@ test("minifyStandaloneHtml preserves .cmd and .tree line breaks in flow-interact
 	const out = minifyStandaloneHtml(flowHtml);
 	assert.match(
 		out,
-		/<div class="cmd"><span class="prompt">\$ <\/span>pina build\n<span class="prompt">\$ <\/span>pina deploy/,
+		/<div class="cmd"><span class="prompt">\$ <\/span>BUNDLE=\$\(pina release prepare <span class="flag">--env<\/span> mainnet <span class="flag">--json<\/span> \| jq -r \.dir\)\n<span class="prompt">\$ <\/span>pina release rehearse/,
 	);
 	assert.match(
 		out,
-		/<div class="cmd"><span class="comment">\/\/ TODO\(pina-manual-migration\):[^\n]*\npub\(crate\) fn migrate\(from: &amp;From, to: &amp;mut To\) \{/,
+		/<div class="cmd"><span class="comment">\/\/ Fixed → Fixed account \(total conversion\):\npub\(crate\) fn migrate\(from: &amp;From, to: &amp;mut To\) \{/,
 	);
 	assert.match(out, /<div class="tree"><span class="d">migrations\/<\/span>\n/);
 });
@@ -364,7 +364,7 @@ test("optimizeBook bundles CSS, preserves custom external CSS, supports idempote
 	);
 	assert.match(
 		outFlow,
-		/<div class="cmd"><span class="prompt">\$ <\/span>pina build\n<span class="prompt">\$ <\/span>pina deploy/,
+		/<div class="cmd"><span class="prompt">\$ <\/span>BUNDLE=\$\(pina release prepare <span class="flag">--env<\/span> mainnet <span class="flag">--json<\/span> \| jq -r \.dir\)\n<span class="prompt">\$ <\/span>pina release rehearse/,
 	);
 
 	assert.equal(existsSync(join(dir, "highlight-bbbbbbbb.js")), false);

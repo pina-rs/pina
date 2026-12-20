@@ -22,8 +22,17 @@ use cap_std::fs::Dir;
 use cap_std::fs::OpenOptions;
 use owo_colors::OwoColorize;
 
-/// The entrypoint document agents load first.
-const SKILL_ENTRY: &str = include_str!("../skill/SKILL.md");
+/// The entrypoint document agents load first, compressed at build time.
+const SKILL_ENTRY_DEFLATED: &[u8] =
+	include_bytes!(concat!(env!("OUT_DIR"), "/embedded/skill_entry.md.deflate"));
+
+/// Decompress a build-time deflated UTF-8 asset bundled into the binary.
+fn inflate_embedded_utf8(compressed: &[u8]) -> String {
+	let mut decoder = flate2::read::DeflateDecoder::new(compressed);
+	let mut content = String::new();
+	let _ = io::Read::read_to_string(&mut decoder, &mut content);
+	content
+}
 
 /// A skill document resolved by topic name.
 struct Topic {
@@ -33,7 +42,13 @@ struct Topic {
 	file: &'static str,
 	/// Description shown by the listing.
 	description: &'static str,
-	content: &'static str,
+	compressed: &'static [u8],
+}
+
+impl Topic {
+	fn content(&self) -> String {
+		inflate_embedded_utf8(self.compressed)
+	}
 }
 
 /// Every topic the CLI can serve, entrypoint first.
@@ -42,37 +57,52 @@ const TOPICS: &[Topic] = &[
 		name: "pina",
 		file: "SKILL.md",
 		description: "entrypoint: routing, invariants, and where each task is covered",
-		content: SKILL_ENTRY,
+		compressed: SKILL_ENTRY_DEFLATED,
 	},
 	Topic {
 		name: "cli-and-codegen",
 		file: "references/cli-and-codegen.md",
 		description: "CLI discovery, diagnostics, keys, IDL and client generation, profiling",
-		content: include_str!("../skill/references/cli-and-codegen.md"),
+		compressed: include_bytes!(concat!(
+			env!("OUT_DIR"),
+			"/embedded/skill_cli-and-codegen.md.deflate"
+		)),
 	},
 	Topic {
 		name: "migrations",
 		file: "references/migrations.md",
 		description: "version envelopes, the create/check loop, transitions, budget failures",
-		content: include_str!("../skill/references/migrations.md"),
+		compressed: include_bytes!(concat!(
+			env!("OUT_DIR"),
+			"/embedded/skill_migrations.md.deflate"
+		)),
 	},
 	Topic {
 		name: "program-authoring",
 		file: "references/program-authoring.md",
 		description: "accounts, instructions, validation, PDAs, CPI, resize, and close",
-		content: include_str!("../skill/references/program-authoring.md"),
+		compressed: include_bytes!(concat!(
+			env!("OUT_DIR"),
+			"/embedded/skill_program-authoring.md.deflate"
+		)),
 	},
 	Topic {
 		name: "project-setup",
 		file: "references/project-setup.md",
 		description: "project creation, features, and workspace layout",
-		content: include_str!("../skill/references/project-setup.md"),
+		compressed: include_bytes!(concat!(
+			env!("OUT_DIR"),
+			"/embedded/skill_project-setup.md.deflate"
+		)),
 	},
 	Topic {
 		name: "testing",
 		file: "references/testing.md",
 		description: "unit, Mollusk, SBF, and generated-artifact checks",
-		content: include_str!("../skill/references/testing.md"),
+		compressed: include_bytes!(concat!(
+			env!("OUT_DIR"),
+			"/embedded/skill_testing.md.deflate"
+		)),
 	},
 ];
 
@@ -215,7 +245,7 @@ fn read(topic: Option<&str>) -> Result<SkillOutcome, SkillError> {
 		});
 	};
 
-	print!("{}", matched.content);
+	print!("{}", matched.content());
 	Ok(SkillOutcome::Read {
 		topic: matched.name,
 	})
@@ -274,14 +304,14 @@ fn write_tree(directory: &Path, force: bool) -> io::Result<usize> {
 			Err(error) => return Err(error),
 		}
 
-		outputs.push((parent, name, topic.content));
+		outputs.push((parent, name, topic.content()));
 	}
 
 	// SKILL.md goes last so a failed fresh install can be retried. Replace
 	// directory entries rather than truncating existing (possibly hard-linked)
 	// files; exclusive creation refuses any link introduced concurrently.
 	for (parent, name, content) in outputs {
-		write_document(parent, Path::new(name), content, force)?;
+		write_document(parent, Path::new(name), &content, force)?;
 	}
 
 	Ok(TOPICS.len())
@@ -454,7 +484,7 @@ mod tests {
 		);
 		assert_eq!(
 			std::fs::read_to_string(root.path().join("pina/SKILL.md")).unwrap(),
-			SKILL_ENTRY
+			inflate_embedded_utf8(SKILL_ENTRY_DEFLATED)
 		);
 	}
 
@@ -619,7 +649,7 @@ mod tests {
 				);
 			}
 			assert!(
-				topic.content.len() > 1000,
+				topic.content().len() > 1000,
 				"`{}` looks truncated",
 				topic.file
 			);
@@ -630,10 +660,11 @@ mod tests {
 	fn entrypoint_is_the_bundled_skill_md() {
 		// Git checks text out with CRLF on Windows, so assert on the logical
 		// lines rather than the byte sequence an LF checkout happens to have.
-		let mut lines = SKILL_ENTRY.lines();
+		let entry = inflate_embedded_utf8(SKILL_ENTRY_DEFLATED);
+		let mut lines = entry.lines();
 		assert_eq!(lines.next(), Some("---"));
 		assert_eq!(lines.next(), Some("name: pina"));
-		assert!(SKILL_ENTRY.contains("Task routing"));
+		assert!(entry.contains("Task routing"));
 	}
 
 	#[test]
@@ -719,7 +750,7 @@ mod tests {
 			let written = std::fs::read_to_string(&path);
 			assert_eq!(
 				written.ok().as_deref(),
-				Some(topic.content),
+				Some(topic.content().as_str()),
 				"{}",
 				topic.file
 			);
