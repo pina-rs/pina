@@ -575,15 +575,11 @@ fn tee_and_scan_stderr<R: std::io::Read, W: Write>(
 	let mut scanner = StackOverflowScanner::default();
 	let mut reader = std::io::BufReader::new(reader);
 	let mut line = Vec::new();
-	loop {
-		line.clear();
-		let read = reader.read_until(b'\n', &mut line)?;
-		if read == 0 {
-			break;
-		}
+	while let Some(_read) = std::num::NonZeroUsize::new(reader.read_until(b'\n', &mut line)?) {
 		let _ = sink.write_all(&line);
 		let decoded = String::from_utf8_lossy(&line);
 		scanner.scan_line(&decoded);
+		line.clear();
 	}
 	Ok(scanner.into_records())
 }
@@ -4047,6 +4043,20 @@ exec "{cargo}" "$@"
 			&prod,
 			DeclaredReleaseProfile::default()
 		));
+
+		assert_eq!(append_rustflags(None, "-C a"), OsString::from("-C a"));
+		assert_eq!(
+			append_rustflags(Some(OsStr::new("")), "-C a"),
+			OsString::from("-C a")
+		);
+		assert_eq!(
+			append_rustflags(Some(OsStr::new("   ")), "-C a"),
+			OsString::from("-C a")
+		);
+		assert_eq!(
+			append_rustflags(Some(OsStr::new("-C opt-level=3")), "-C a"),
+			OsString::from("-C opt-level=3 -C a")
+		);
 	}
 
 	#[test]

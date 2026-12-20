@@ -6,6 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::collections::BinaryHeap;
 
 use crate::cost::BPF_CALL_IMM;
 use crate::cost::FunctionProfile;
@@ -137,23 +138,47 @@ fn merge_reg(cur: RegState, inc: RegState, allow_range_join: bool) -> Option<Reg
 	}
 }
 
-/// Merge `incoming` into `slot`, returning `true` when `slot` changed and
-/// `target` must be queued for re-analysis.
-fn merge_state(slot: &mut Option<RegFile>, incoming: &RegFile, allow_range_join: bool) -> bool {
-	match slot {
-		None => {
-			*slot = Some(*incoming);
-			true
+/// Reusable scratch buffers for intra-function CFG stack-frame analysis.
+///
+/// Storing reached `(pc, RegFile)` pairs densely and indexing them via
+/// `slot_of` keeps per-function work proportional to the instructions actually
+/// reachable from `entry_pc` rather than the entire `.text` section.
+struct StackWorkspace {
+	slot_of: Vec<usize>,
+	states: Vec<(usize, RegFile)>,
+	worklist: BinaryHeap<Reverse<usize>>,
+}
+
+impl StackWorkspace {
+	fn new(len: usize) -> Self {
+		Self {
+			slot_of: vec![usize::MAX; len],
+			states: Vec::new(),
+			worklist: BinaryHeap::new(),
 		}
-		Some(current) => {
-			let mut changed = false;
-			for (cur, &inc) in current.iter_mut().zip(incoming) {
-				if let Some(next) = merge_reg(*cur, inc, allow_range_join) {
-					*cur = next;
-					changed = true;
-				}
+	}
+
+	/// Merge `incoming` into `target`'s state along the CFG edge
+	/// `from_pc -> target`, queueing `target` if it was newly reached or
+	/// strictly widened.
+	fn enqueue(&mut self, from_pc: usize, target: usize, incoming: &RegFile) {
+		let slot = self.slot_of[target];
+		if slot == usize::MAX {
+			self.slot_of[target] = self.states.len();
+			self.states.push((target, *incoming));
+			self.worklist.push(Reverse(target));
+			return;
+		}
+		let is_forward = matches!(target.cmp(&from_pc), std::cmp::Ordering::Greater);
+		let mut changed = false;
+		for (cur, &inc) in self.states[slot].1.iter_mut().zip(incoming) {
+			if let Some(next) = merge_reg(*cur, inc, is_forward) {
+				*cur = next;
+				changed = true;
 			}
-			changed
+		}
+		if changed {
+			self.worklist.push(Reverse(target));
 		}
 	}
 }
@@ -322,6 +347,7 @@ fn estimate_function_stack_bytes(
 	instructions: &[[u8; 8]],
 	entry_pc: usize,
 	sbpf_version: u32,
+	workspace: &mut StackWorkspace,
 	visited: Option<&mut [bool]>,
 ) -> u64 {
 	let len = instructions.len();
@@ -329,24 +355,24 @@ fn estimate_function_stack_bytes(
 		return 0;
 	}
 
-	let mut in_states: Vec<Option<RegFile>> = vec![None; len];
 	let mut entry_state = [RegState::Unknown; 11];
 	entry_state[10] = RegState::exact(0);
-	in_states[entry_pc] = Some(entry_state);
-	let mut worklist = BTreeSet::from([entry_pc]);
+	workspace.slot_of[entry_pc] = 0;
+	workspace.states.push((entry_pc, entry_state));
+	workspace.worklist.push(Reverse(entry_pc));
 
-	while let Some(pc) = worklist.pop_first() {
-		let mut out = in_states[pc].unwrap_or(entry_state);
+	while let Some(Reverse(pc)) = workspace.worklist.pop() {
+		let slot = workspace.slot_of[pc];
+		let mut out = workspace.states[slot].1;
 		let insn = instructions[pc];
 		let opcode = insn[0];
 		transfer_instruction(insn, &mut out, None);
 
 		// LDDW consumes two 8-byte slots.
 		if opcode == 0x18 {
-			if let Some(next_pc) = relative_target(pc, 1, len)
-				&& merge_state(&mut in_states[next_pc], &out, true)
-			{
-				worklist.insert(next_pc);
+			let next_pc = pc + 2;
+			if next_pc < len {
+				workspace.enqueue(pc, next_pc, &out);
 			}
 			continue;
 		}
@@ -360,10 +386,7 @@ fn estimate_function_stack_bytes(
 		if opcode == 0x05 {
 			let off = i16::from_le_bytes([insn[2], insn[3]]) as isize;
 			if let Some(target) = relative_target(pc, off, len) {
-				let is_forward = matches!(target.cmp(&pc), std::cmp::Ordering::Greater);
-				if merge_state(&mut in_states[target], &out, is_forward) {
-					worklist.insert(target);
-				}
+				workspace.enqueue(pc, target, &out);
 			}
 			continue;
 		}
@@ -372,17 +395,13 @@ fn estimate_function_stack_bytes(
 		if is_conditional_jump(opcode) {
 			let off = i16::from_le_bytes([insn[2], insn[3]]) as isize;
 			if let Some(target) = relative_target(pc, off, len) {
-				let is_forward = matches!(target.cmp(&pc), std::cmp::Ordering::Greater);
-				if merge_state(&mut in_states[target], &out, is_forward) {
-					worklist.insert(target);
-				}
+				workspace.enqueue(pc, target, &out);
 			}
 		}
 
-		if let Some(next_pc) = relative_target(pc, 0, len)
-			&& merge_state(&mut in_states[next_pc], &out, true)
-		{
-			worklist.insert(next_pc);
+		let next_pc = pc + 1;
+		if next_pc < len {
+			workspace.enqueue(pc, next_pc, &out);
 		}
 	}
 
@@ -391,10 +410,8 @@ fn estimate_function_stack_bytes(
 	let mut max_dynamic_frame: u64 = 0;
 
 	let mut visited = visited;
-	for (pc, state) in in_states.into_iter().enumerate() {
-		let Some(mut regs) = state else {
-			continue;
-		};
+	for (pc, mut regs) in workspace.states.drain(..) {
+		workspace.slot_of[pc] = usize::MAX;
 		if let Some(flags) = visited.as_deref_mut() {
 			flags[pc] = true;
 		}
@@ -483,6 +500,7 @@ fn estimate_multi_function_stack_bytes(
 		}
 	}
 
+	let mut workspace = StackWorkspace::new(instructions.len());
 	let mut visited = vec![false; instructions.len()];
 	let mut peak_stack = 0u64;
 
@@ -491,6 +509,7 @@ fn estimate_multi_function_stack_bytes(
 			instructions,
 			entry,
 			sbpf_version,
+			&mut workspace,
 			Some(&mut visited),
 		));
 	}
@@ -504,6 +523,7 @@ fn estimate_multi_function_stack_bytes(
 				instructions,
 				entry,
 				sbpf_version,
+				&mut workspace,
 				Some(&mut visited),
 			));
 		}
@@ -530,7 +550,8 @@ pub fn estimate_stack_bytes(text_bytes: &[u8], start: u64, size: u64, sbpf_versi
 	let (instructions, _) =
 		text_bytes[start as usize..end as usize].as_chunks::<{ SBF_INSTRUCTION_SIZE as usize }>();
 
-	estimate_function_stack_bytes(instructions, 0, sbpf_version, None)
+	let mut workspace = StackWorkspace::new(instructions.len());
+	estimate_function_stack_bytes(instructions, 0, sbpf_version, &mut workspace, None)
 }
 
 /// Profile an uncovered range if it contains at least one complete instruction.
@@ -1488,6 +1509,9 @@ mod tests {
 			}
 			out
 		};
+
+		// Negative target index returns None instead of wrapping.
+		assert_eq!(relative_target(0, -2, 4), None);
 
 		// Jump targeting `index == len` (off = 0 at last instruction) must not panic,
 		// and LDDW at pc = 0 must skip its tail slot and advance to pc = 2.
