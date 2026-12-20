@@ -26,12 +26,6 @@ const BUNDLED_ASSETS: &[(&str, &str)] = &[
 		"skill_project-setup.md.deflate",
 	),
 	("skill/references/testing.md", "skill_testing.md.deflate"),
-	("templates/pina-idl.md", "doc_pina-idl.md.deflate"),
-	("templates/pina-overview.md", "doc_pina-overview.md.deflate"),
-	(
-		"templates/pina-validation.md",
-		"doc_pina-validation.md.deflate",
-	),
 ];
 
 fn main() {
