@@ -247,8 +247,10 @@ pub(crate) fn expand(
 			const #slot_ident: () = ();
 		}
 	});
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 	let account_impl = if compact {
 		quote! {
+			#allow_large_stack
 			impl #crate_path::PinaCompactAccount for #struct_name {
 				type Ref<'data> = #ref_name<'data>;
 				type Patch<'patch> = #patch_name<'patch>;
@@ -320,6 +322,7 @@ pub(crate) fn expand(
 		let require_current_envelope =
 			emit_require_current_envelope(&crate_path, migration.as_ref());
 		quote! {
+			#allow_large_stack
 			impl #crate_path::PinaAccount for #struct_name {
 				#application_validation_hook
 
@@ -360,6 +363,7 @@ pub(crate) fn expand(
 	};
 
 	let implementations = quote! {
+		#allow_large_stack
 		impl #struct_name {
 			#view_helpers
 		}
@@ -405,8 +409,10 @@ fn generate_validation_impl(
 	let track_caller = quote!(#[track_caller]);
 	#[cfg(not(feature = "verbose-logs"))]
 	let track_caller = quote!();
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 
 	quote! {
+		#allow_large_stack
 		impl #crate_path::AccountValidation for #validation_type {
 			#track_caller
 			fn assert<F>(&self, condition: F) -> Result<&Self, #crate_path::ProgramError>

@@ -913,7 +913,9 @@ fn expand_with_resolved_migrations(
 		migrate_dispatch_direct_prelude,
 	);
 
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 	let implementation = quote! {
+		#allow_large_stack
 		impl #enum_name {
 			/// Upper bound on the accounts this program reads in one instruction.
 			///

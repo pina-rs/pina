@@ -543,7 +543,9 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 		}
 	});
 
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
 	quote! {
+		#allow_large_stack
 		impl #impl_generics #crate_path::ParseAccounts #ty_generics for #struct_name #ty_generics #where_clause {
 			#account_bound
 
@@ -570,6 +572,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			#validate_accounts
 		}
 
+		#allow_large_stack
 		impl #impl_generics #crate_path::TryFromAccountInfos #ty_generics for #struct_name #ty_generics #where_clause {
 			const __USES_DERIVED_ROUTE: bool = true;
 
@@ -614,6 +617,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			}
 		}
 
+		#allow_large_stack
 		impl #impl_generics ::core::convert::TryFrom<(& #lifetime #crate_path::Address, & #lifetime mut [#crate_path::AccountView])> for #struct_name #ty_generics #where_clause {
 			type Error = #crate_path::ProgramError;
 
@@ -806,7 +810,10 @@ fn generate_validation_impl(
 		}
 	});
 
+	let allow_large_stack = crate::support::host_allow_large_stack_frames();
+
 	Ok(quote! {
+		#allow_large_stack
 		impl #impl_generics #crate_path::PinaValidate for #struct_name #ty_generics #where_clause {
 			#[inline(always)]
 			fn validate(&self) -> #crate_path::ProgramResult {

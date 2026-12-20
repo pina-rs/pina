@@ -649,8 +649,10 @@ impl MigrationExpansion {
 				}
 			});
 		}
+		let allow_large_stack = crate::support::host_allow_large_stack_frames();
 		let max_inline = current.min(u32::from(MAX_INLINE_STEPS)) as u16;
 		let consumer_impl = quote! {
+			#allow_large_stack
 			impl #struct_name {
 				/// Normalize historical instruction data and run a current-data
 				/// handler with the version the client wrote.
@@ -700,6 +702,7 @@ impl MigrationExpansion {
 				),
 			);
 
+			#allow_large_stack
 			impl #crate_path::MigratableInstruction for #struct_name {
 				const CURRENT_SIZE: usize = #current_size;
 				const WORKING_SIZE: usize = #working_size;
@@ -1071,11 +1074,14 @@ impl MigrationExpansion {
 			}
 		};
 
+		let allow_large_stack = crate::support::host_allow_large_stack_frames();
+
 		Ok(Some(quote! {
 			#transition_mod_block
 
 			#(#historical_structs)*
 
+			#allow_large_stack
 			impl #crate_path::MigratableAccount for #struct_name {
 				type Plan = #plan_ty;
 
@@ -1223,6 +1229,8 @@ impl MigrationExpansion {
 			Self::Current(_) => <#struct_name as #crate_path::HasMigrationVersion>::CURRENT_VERSION,
 		});
 
+		let allow_large_stack = crate::support::host_allow_large_stack_frames();
+
 		quote! {
 			/// A read-only view of stored account bytes, dispatched by the version envelope.
 			///
@@ -1250,6 +1258,7 @@ impl MigrationExpansion {
 				}
 			}
 
+			#allow_large_stack
 			impl #struct_name {
 				/// Check account ownership and read its stored version without migrating.
 				///
@@ -1805,12 +1814,14 @@ impl MigrationExpansion {
 			}
 		});
 		let max_inline = current.min(u32::from(MAX_INLINE_STEPS)) as u16;
+		let allow_large_stack = crate::support::host_allow_large_stack_frames();
 
 		Ok(quote! {
 			#transition_mod_block
 
 			#(#historical_structs)*
 
+			#allow_large_stack
 			impl #crate_path::MigratableAccount for #struct_name {
 				type Plan = (u32, usize, usize);
 
@@ -2928,8 +2939,10 @@ fn historical_struct(
 						}
 					})
 					.collect();
+				let allow_large_stack = crate::support::host_allow_large_stack_frames();
 				quote! {
 					#[allow(dead_code)]
+					#allow_large_stack
 					impl #name {
 						pub fn projected_bytes(
 							#(#count_args: usize),*

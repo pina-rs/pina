@@ -10,6 +10,19 @@ use syn::punctuated::Punctuated;
 
 use crate::migration::MigrationExpansion;
 
+/// Suppress `clippy::large_stack_frames` on macro-generated sibling `impl`
+/// blocks during host builds without affecting BPF targets or user-written
+/// handlers.
+///
+/// Using only the built-in `target_arch = "bpf"` predicate avoids triggering
+/// `unexpected_cfgs` in downstream crates (including `trybuild` fixtures) that
+/// do not register custom `cfg` values.
+pub(crate) fn host_allow_large_stack_frames() -> proc_macro2::TokenStream {
+	quote! {
+		#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]
+	}
+}
+
 /// Add derives to an item without duplicating an existing derive name.
 pub(crate) fn add_derives(attributes: &mut Vec<Attribute>, additions: &[Path]) -> syn::Result<()> {
 	if let Some(attribute) = attributes
@@ -257,4 +270,126 @@ pub(crate) fn resolve_discriminator_variant(
 	}
 
 	split_discriminator_path(discriminator)
+}
+
+#[cfg(test)]
+mod tests {
+	use quote::quote;
+
+	const EXPECTED_ALLOW: &str =
+		r#"cfg_attr (not (target_arch = "bpf") , allow (clippy :: large_stack_frames))"#;
+
+	#[test]
+	fn host_allow_large_stack_frames_uses_builtin_bpf_cfg_only() {
+		let tokens = super::host_allow_large_stack_frames().to_string();
+		assert!(tokens.contains(EXPECTED_ALLOW), "got: {tokens}");
+		assert!(
+			!tokens.contains("solana"),
+			"must not emit custom target_os = \"solana\" cfg: {tokens}"
+		);
+	}
+
+	#[test]
+	fn macro_expanders_emit_host_large_stack_frames_allow_on_generated_impls() {
+		let entrypoint = crate::discriminator::expand(
+			quote!(entrypoint),
+			quote! {
+				pub enum Ix {
+					Run = 0,
+				}
+			},
+		)
+		.to_string();
+		assert!(
+			entrypoint.contains(EXPECTED_ALLOW),
+			"entrypoint: {entrypoint}"
+		);
+
+		let fixed_account = crate::account::expand(
+			quote!(discriminator = Acc::Fixed),
+			quote! {
+				pub struct FixedAcc {
+					pub amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(
+			fixed_account.contains(EXPECTED_ALLOW),
+			"fixed account: {fixed_account}"
+		);
+
+		#[cfg(feature = "compact")]
+		{
+			let compact_account = crate::account::expand(
+				quote!(discriminator = Acc::Compact, compact),
+				quote! {
+					pub struct CompactAcc {
+						pub label: pina::String<16>,
+					}
+				},
+			)
+			.to_string();
+			assert!(
+				compact_account.contains(EXPECTED_ALLOW),
+				"compact account: {compact_account}"
+			);
+
+			let compact_ix = crate::instruction::expand(
+				quote!(discriminator = Ix::Compact, compact),
+				quote! {
+					pub struct CompactIx {
+						pub label: pina::String<16>,
+					}
+				},
+			)
+			.to_string();
+			assert!(
+				compact_ix.contains(EXPECTED_ALLOW),
+				"compact ix: {compact_ix}"
+			);
+		}
+
+		let ix = crate::instruction::expand(
+			quote!(discriminator = Ix::Run),
+			quote! {
+				pub struct RunIx {
+					pub amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(ix.contains(EXPECTED_ALLOW), "instruction: {ix}");
+
+		let event = crate::event::expand(
+			quote!(discriminator = Evt::Done),
+			quote! {
+				pub struct DoneEvent {
+					pub amount: u64,
+				}
+			},
+		)
+		.to_string();
+		assert!(event.contains(EXPECTED_ALLOW), "event: {event}");
+
+		let pda = crate::pda::expand(
+			quote!(seeds = [b"state", authority: Address], bump = bump),
+			quote! {
+				pub struct State {
+					pub authority: Address,
+					pub bump: u8,
+				}
+			},
+		)
+		.to_string();
+		assert!(pda.contains(EXPECTED_ALLOW), "pda: {pda}");
+
+		let accounts = crate::accounts::expand(quote! {
+			pub struct RunAccounts<'a> {
+				pub payer: &'a AccountView,
+			}
+		})
+		.to_string();
+		assert!(accounts.contains(EXPECTED_ALLOW), "accounts: {accounts}");
+	}
 }

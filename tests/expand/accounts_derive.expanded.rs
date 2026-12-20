@@ -5,6 +5,7 @@ pub struct InitAccounts<'a> {
     pub config: &'a AccountView,
     pub system_program: &'a AccountView,
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for InitAccounts<'a> {
     const ACCOUNT_BOUND: usize = 3usize;
     const ACCOUNT_LIMIT: usize = 3usize;
@@ -72,6 +73,7 @@ impl<'a> pina::ParseAccounts<'a> for InitAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for InitAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -105,6 +107,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for InitAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for InitAccounts<'a> {
     type Error = pina::ProgramError;
@@ -114,6 +117,7 @@ for InitAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for InitAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {
@@ -144,6 +148,7 @@ pub struct TransferAccounts<'a> {
     #[pina(remaining)]
     pub extra: &'a [AccountView],
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for TransferAccounts<'a> {
     const ACCOUNT_BOUND: usize = 4usize;
     const ACCOUNT_LIMIT: usize = <Self as pina::ParseAccounts<'a>>::UNBOUNDED;
@@ -213,6 +218,7 @@ impl<'a> pina::ParseAccounts<'a> for TransferAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for TransferAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -249,6 +255,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for TransferAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for TransferAccounts<'a> {
     type Error = pina::ProgramError;
@@ -258,6 +265,7 @@ for TransferAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for TransferAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {
@@ -288,6 +296,7 @@ pub struct MutableTransferAccounts<'a> {
     #[pina(remaining)]
     pub extra: &'a mut [AccountView],
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for MutableTransferAccounts<'a> {
     const ACCOUNT_BOUND: usize = 2usize;
     const ACCOUNT_LIMIT: usize = <Self as pina::ParseAccounts<'a>>::UNBOUNDED;
@@ -347,6 +356,7 @@ impl<'a> pina::ParseAccounts<'a> for MutableTransferAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for MutableTransferAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -383,6 +393,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for MutableTransferAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for MutableTransferAccounts<'a> {
     type Error = pina::ProgramError;
@@ -392,6 +403,7 @@ for MutableTransferAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for MutableTransferAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {
@@ -419,6 +431,7 @@ pub struct DuplicateMutableRemainingAccounts<'a> {
     #[pina(remaining, distinct = false)]
     pub extra: &'a mut [AccountView],
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for DuplicateMutableRemainingAccounts<'a> {
     const ACCOUNT_BOUND: usize = 2usize;
     const ACCOUNT_LIMIT: usize = <Self as pina::ParseAccounts<'a>>::UNBOUNDED;
@@ -477,6 +490,7 @@ impl<'a> pina::ParseAccounts<'a> for DuplicateMutableRemainingAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for DuplicateMutableRemainingAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -519,6 +533,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for DuplicateMutableRemainingAccounts<'a>
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for DuplicateMutableRemainingAccounts<'a> {
     type Error = pina::ProgramError;
@@ -528,6 +543,7 @@ for DuplicateMutableRemainingAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for DuplicateMutableRemainingAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {
@@ -552,6 +568,7 @@ impl<'a> ::core::fmt::Debug for DuplicateMutableRemainingAccounts<'a> {
 pub struct SingleAccount<'a> {
     pub account: &'a AccountView,
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for SingleAccount<'a> {
     const ACCOUNT_BOUND: usize = 1usize;
     const ACCOUNT_LIMIT: usize = 1usize;
@@ -605,6 +622,7 @@ impl<'a> pina::ParseAccounts<'a> for SingleAccount<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for SingleAccount<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -638,6 +656,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for SingleAccount<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for SingleAccount<'a> {
     type Error = pina::ProgramError;
@@ -647,6 +666,7 @@ for SingleAccount<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for SingleAccount<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {
@@ -677,6 +697,7 @@ pub struct EscrowAccounts<'a> {
     pub associated_token_program: &'a AccountView,
     pub system_program: &'a AccountView,
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for EscrowAccounts<'a> {
     const ACCOUNT_BOUND: usize = 9usize;
     const ACCOUNT_LIMIT: usize = 9usize;
@@ -780,6 +801,7 @@ impl<'a> pina::ParseAccounts<'a> for EscrowAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for EscrowAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -813,6 +835,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for EscrowAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for EscrowAccounts<'a> {
     type Error = pina::ProgramError;
@@ -822,6 +845,7 @@ for EscrowAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for EscrowAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {
@@ -866,6 +890,7 @@ pub struct DefaultCrateAccounts<'a> {
     pub authority: &'a AccountView,
     pub data: &'a AccountView,
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::pina::ParseAccounts<'a> for DefaultCrateAccounts<'a> {
     const ACCOUNT_BOUND: usize = 2usize;
     const ACCOUNT_LIMIT: usize = 2usize;
@@ -924,6 +949,7 @@ impl<'a> ::pina::ParseAccounts<'a> for DefaultCrateAccounts<'a> {
         <Self as ::pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::pina::TryFromAccountInfos<'a> for DefaultCrateAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -960,6 +986,7 @@ impl<'a> ::pina::TryFromAccountInfos<'a> for DefaultCrateAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a ::pina::Address, &'a mut [::pina::AccountView])>
 for DefaultCrateAccounts<'a> {
     type Error = ::pina::ProgramError;
@@ -972,6 +999,7 @@ for DefaultCrateAccounts<'a> {
         )
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::pina::PinaValidate for DefaultCrateAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> ::pina::ProgramResult {
@@ -999,6 +1027,7 @@ pub struct MakeAccounts<'a> {
     pub escrow: Option<&'a mut AccountView>,
     pub witness: Option<&'a AccountView>,
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::ParseAccounts<'a> for MakeAccounts<'a> {
     const ACCOUNT_BOUND: usize = 4usize;
     const ACCOUNT_LIMIT: usize = 4usize;
@@ -1076,6 +1105,7 @@ impl<'a> pina::ParseAccounts<'a> for MakeAccounts<'a> {
         <Self as pina::PinaValidate>::validate(self)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::TryFromAccountInfos<'a> for MakeAccounts<'a> {
     const __USES_DERIVED_ROUTE: bool = true;
     fn try_from_account_infos(
@@ -1109,6 +1139,7 @@ impl<'a> pina::TryFromAccountInfos<'a> for MakeAccounts<'a> {
         Ok(parsed)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> ::core::convert::TryFrom<(&'a pina::Address, &'a mut [pina::AccountView])>
 for MakeAccounts<'a> {
     type Error = pina::ProgramError;
@@ -1118,6 +1149,7 @@ for MakeAccounts<'a> {
         <Self as pina::TryFromAccountInfos>::try_from_account_infos(program_id, accounts)
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'a> pina::PinaValidate for MakeAccounts<'a> {
     #[inline(always)]
     fn validate(&self) -> pina::ProgramResult {

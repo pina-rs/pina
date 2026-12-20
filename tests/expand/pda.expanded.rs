@@ -484,6 +484,7 @@ pub struct CounterStateSeedsWithBump<'a> {
     inner: CounterStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl CounterState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>(authority: &'a pina::Address) -> CounterStateSeeds<'a> {
@@ -720,6 +721,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl CounterState {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -774,6 +776,7 @@ impl pina::ClosableAccount for CounterState {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_CounterState: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for CounterStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -828,12 +831,14 @@ impl pina::AccountValidation for CounterStateZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for CounterStateZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for CounterState {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -1452,6 +1457,7 @@ pub struct AllSeedStateSeedsWithBump<'a> {
     inner: AllSeedStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl AllSeedState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>(
@@ -1845,6 +1851,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl AllSeedState {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -1899,6 +1906,7 @@ impl pina::ClosableAccount for AllSeedState {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_AllSeedState: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for AllSeedStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -1953,12 +1961,14 @@ impl pina::AccountValidation for AllSeedStateZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for AllSeedStateZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for AllSeedState {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -2002,6 +2012,7 @@ pub struct VaultStateSeedsWithBump<'a> {
     inner: VaultStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl VaultState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>(user: &'a pina::Address) -> VaultStateSeeds<'a> {
@@ -2090,6 +2101,7 @@ pub struct InterleavedSeedStateSeedsWithBump<'a> {
     inner: InterleavedSeedStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl InterleavedSeedState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>(user: &'a pina::Address) -> InterleavedSeedStateSeeds<'a> {
@@ -2466,6 +2478,7 @@ pub struct TodoStateSeedsWithBump<'a> {
     inner: TodoStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl TodoState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>(owner: &'a ::pina::Address) -> TodoStateSeeds<'a> {
@@ -2703,6 +2716,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl TodoState {
     /// The exact number of bytes required by the `PinaPod` representation.
     pub const SIZE: usize = ::core::mem::size_of::<<Self as pina::PinaPodFixed>::Zc>();
@@ -2757,6 +2771,7 @@ impl pina::ClosableAccount for TodoState {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_TodoState: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for TodoStateZc {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -2811,12 +2826,14 @@ impl pina::AccountValidation for TodoStateZc {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaValidate for TodoStateZc {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaAccount for TodoState {
     fn write_zc_discriminator(value: &mut <Self as pina::PinaPodFixed>::Zc) {
         <Self as pina::HasDiscriminator>::write_discriminator(&mut value.discriminator);
@@ -3966,6 +3983,7 @@ pub struct CompactStateSeedsWithBump<'a> {
     inner: CompactStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl CompactState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>(authority: &'a pina::Address) -> CompactStateSeeds<'a> {
@@ -4259,6 +4277,7 @@ const _: () = {
         )
     }
 };
+#[allow(clippy::large_stack_frames)]
 impl CompactState {
     /// The fixed header size, including the discriminator and tail length prefix.
     pub const HEADER_SIZE: usize = <Self as pina::PinaPodCompact>::HEADER_SIZE;
@@ -4387,6 +4406,7 @@ impl pina::ClosableAccount for CompactState {
 #[doc(hidden)]
 #[allow(dead_code, non_upper_case_globals)]
 const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_PdaDisc_Compact: () = ();
+#[allow(clippy::large_stack_frames)]
 impl pina::AccountValidation for CompactStateHeader {
     fn assert<F>(&self, condition: F) -> Result<&Self, pina::ProgramError>
     where
@@ -4441,12 +4461,14 @@ impl pina::AccountValidation for CompactStateHeader {
         }
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl<'__pina_validation> pina::PinaValidate for CompactStateRef<'__pina_validation> {
     #[inline]
     fn validate(&self) -> pina::ProgramResult {
         Ok(())
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::PinaCompactAccount for CompactState {
     type Ref<'data> = CompactStateRef<'data>;
     type Patch<'patch> = CompactStatePatch<'patch>;
@@ -4518,6 +4540,7 @@ pub struct AuthorityStateSeedsWithBump<'a> {
     inner: AuthorityStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl AuthorityState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>() -> AuthorityStateSeeds<'a> {
@@ -4619,6 +4642,7 @@ pub struct NumericStateSeedsWithBump<'a> {
     inner: NumericStateSeeds<'a>,
     _bump: [u8; 1],
 }
+#[allow(clippy::large_stack_frames)]
 impl NumericState {
     /// Build the PDA seeds for this account.
     pub fn seeds<'a>(nonce: u64, tag: [u8; 8usize]) -> NumericStateSeeds<'a> {
