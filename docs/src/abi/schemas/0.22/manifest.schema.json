@@ -52,7 +52,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "Unit-only `#[derive(PinaPod)]` enum with explicit integer representation.",
+          "description": "Unit-only `#[pod]` or `#[derive(PinaPod)]` enum with explicit integer representation.",
           "properties": {
             "kind": {
               "const": "enum",
@@ -76,11 +76,33 @@
             "variants"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Reusable fixed-layout `#[pod]` struct with named fields in wire order.",
+          "properties": {
+            "fields": {
+              "description": "Named fields in physical declaration order.",
+              "items": {
+                "$ref": "#/$defs/FieldSchema"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "struct",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fields"
+          ],
+          "type": "object"
         }
       ]
     },
     "EnumRepr": {
-      "description": "Backing unsigned integer width of a `#[derive(PinaPod)]` enum.",
+      "description": "Backing unsigned integer width of a `#[pod]` or `#[derive(PinaPod)]` enum.",
       "oneOf": [
         {
           "const": "u8",
@@ -106,7 +128,7 @@
     },
     "EnumVariantSchema": {
       "additionalProperties": false,
-      "description": "One unit variant of a `#[derive(PinaPod)]` enum in the ABI manifest.",
+      "description": "One unit variant of a `#[pod]` or `#[derive(PinaPod)]` enum in the ABI manifest.",
       "properties": {
         "name": {
           "description": "Rust variant name.",

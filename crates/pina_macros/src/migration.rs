@@ -5474,4 +5474,146 @@ mod tests {
 			"expected host-only large_stack_frames allow on versioned view impl: {rendered}"
 		);
 	}
+
+	#[test]
+	fn defined_struct_migrations_expand_fixed_compact_and_event_contracts() {
+		fn squeeze(tokens: proc_macro2::TokenStream) -> String {
+			tokens
+				.to_string()
+				.chars()
+				.filter(|ch| !ch.is_whitespace())
+				.collect()
+		}
+
+		let crate_path: syn::Path = syn::parse_quote!(::pina);
+		let mut defined = BTreeMap::new();
+		defined.insert(
+			"OrderSide".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: pina_abi::EnumRepr::U8,
+				variants: vec![
+					pina_abi::EnumVariantSchema {
+						name: "Bid".to_owned(),
+						value: 0,
+					},
+					pina_abi::EnumVariantSchema {
+						name: "Ask".to_owned(),
+						value: 1,
+					},
+				],
+			},
+		);
+		defined.insert(
+			"FeeTier".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![
+					pina_abi::FieldSchema {
+						name: "bps".to_owned(),
+						rust_type: "u16".to_owned(),
+					},
+					pina_abi::FieldSchema {
+						name: "side".to_owned(),
+						rust_type: "OrderSide".to_owned(),
+					},
+				],
+			},
+		);
+
+		let v0 = DataSchema::try_new_with_defined(
+			LayoutKind::Fixed,
+			vec![pina_abi::FieldSchema {
+				name: "authority".to_owned(),
+				rust_type: "Address".to_owned(),
+			}],
+			&defined,
+		)
+		.expect("v0 schema");
+		let v1 = DataSchema::try_new_with_defined(
+			LayoutKind::Fixed,
+			vec![
+				pina_abi::FieldSchema {
+					name: "authority".to_owned(),
+					rust_type: "Address".to_owned(),
+				},
+				pina_abi::FieldSchema {
+					name: "tier".to_owned(),
+					rust_type: "FeeTier".to_owned(),
+				},
+			],
+			&defined,
+		)
+		.expect("v1 schema");
+
+		let expansion = MigrationExpansion {
+			current_version: 1,
+			version_type: MigrationVersionType::U8,
+			discriminator_bytes: 1,
+			discriminator_value: 1,
+			history: ContractHistory {
+				identity: ContractIdentity::try_new(ContractKind::Account, 1, 1)
+					.expect("account identity"),
+				rust_name: "MarketState".to_owned(),
+				envelope: true,
+				versions: vec![
+					SchemaVersion {
+						schema: v0,
+						process: None,
+						transition: None,
+					},
+					SchemaVersion {
+						schema: v1,
+						process: None,
+						transition: Some(Transition {
+							mode: TransitionMode::Automatic,
+							renames: Vec::new(),
+							implementation_sha256: None,
+						}),
+					},
+				],
+			},
+			defined_types: defined.clone(),
+			manifest_prefix: String::new(),
+		};
+
+		let struct_name: syn::Ident = syn::parse_quote!(MarketState);
+		let vis: syn::Visibility = syn::parse_quote!(pub);
+		let account_tokens = squeeze(
+			expansion
+				.account_implementation(&crate_path, &struct_name, &vis)
+				.expect("fixed account with defined struct should expand")
+				.expect("multi-version account emits migration impl"),
+		);
+		// v0 is 1 (disc) + 1 (ver) + 32 (Address) = 34; v1 adds 3-byte FeeTier = 37.
+		assert!(account_tokens.contains("34usize"));
+		assert!(account_tokens.contains("37usize"));
+
+		// Compact layout proof with a Vec<FeeTier, 4> tail resolves 3-byte element size.
+		let compact_schema = DataSchema::try_new_with_defined(
+			LayoutKind::Compact,
+			vec![
+				pina_abi::FieldSchema {
+					name: "primary".to_owned(),
+					rust_type: "FeeTier".to_owned(),
+				},
+				pina_abi::FieldSchema {
+					name: "tiers".to_owned(),
+					rust_type: "Vec<FeeTier, 4>".to_owned(),
+				},
+			],
+			&defined,
+		)
+		.expect("compact schema");
+		let compact_proof = squeeze(layout_proof_tokens(
+			&crate_path,
+			&struct_name,
+			&compact_schema,
+			&defined,
+			1,
+			1,
+		));
+		// Header: 1 (disc) + 1 (ver) + 3 (primary) + 2 (vec prefix) = 7.
+		// Max: 7 + 4 * 3 = 19.
+		assert!(compact_proof.contains("HEADER_SIZE==7usize"));
+		assert!(compact_proof.contains("MAX_SIZE==19usize"));
+	}
 }
