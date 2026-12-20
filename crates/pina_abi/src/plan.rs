@@ -25,6 +25,7 @@ use crate::MAX_MIGRATION_WORKSPACE;
 use crate::RenameMapping;
 use crate::SchemaVersion;
 use crate::TransitionMode;
+use crate::WireType;
 use crate::wire_type;
 
 /// One atomic payload-relative byte operation emitted for an automatic
@@ -145,6 +146,12 @@ pub fn plan_automatic_transition(
 			.find(|mapping| mapping.to == field.name)
 			.map_or(field.name.as_str(), |mapping| mapping.from.as_str());
 		let Some(&(src_offset, src_size)) = source_offsets.get(stored_name) else {
+			if !WireType::parse(&field.rust_type)
+				.ok()?
+				.allows_zero_bytes(defined_types)
+			{
+				return None;
+			}
 			zero_fills.push((dst_offset, dst_size));
 			continue;
 		};
@@ -242,6 +249,12 @@ pub fn collapse_automatic_chain(
 				let origin = provenance.get(prev_name).cloned().flatten();
 				next_provenance.insert(field.name.clone(), origin);
 			} else {
+				if !WireType::parse(&field.rust_type)
+					.is_ok_and(|wire| wire.allows_zero_bytes(defined_types))
+				{
+					valid_hop = false;
+					break;
+				}
 				next_provenance.insert(field.name.clone(), None);
 			}
 		}
@@ -818,5 +831,140 @@ mod tests {
 		)
 		.expect("exact workspace cap swap must succeed");
 		assert_eq!(exact_cap.temp_bytes, MAX_MIGRATION_WORKSPACE);
+	}
+
+	#[test]
+	fn automatic_zero_fill_rejects_added_fields_without_zero_representation() {
+		let mut defined = BTreeMap::new();
+		defined.insert(
+			"ZeroEnum".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: crate::EnumRepr::U8,
+				variants: vec![
+					crate::EnumVariantSchema {
+						name: "Default".to_owned(),
+						value: 0,
+					},
+					crate::EnumVariantSchema {
+						name: "Active".to_owned(),
+						value: 1,
+					},
+				],
+			},
+		);
+		defined.insert(
+			"NonZeroEnum".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: crate::EnumRepr::U16,
+				variants: vec![
+					crate::EnumVariantSchema {
+						name: "Low".to_owned(),
+						value: 1,
+					},
+					crate::EnumVariantSchema {
+						name: "High".to_owned(),
+						value: 10,
+					},
+				],
+			},
+		);
+		defined.insert(
+			"SafeConfig".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![
+					FieldSchema {
+						name: "bps".to_owned(),
+						rust_type: "u16".to_owned(),
+					},
+					FieldSchema {
+						name: "state".to_owned(),
+						rust_type: "ZeroEnum".to_owned(),
+					},
+					FieldSchema {
+						name: "optional_priority".to_owned(),
+						rust_type: "Option<NonZeroEnum>".to_owned(),
+					},
+				],
+			},
+		);
+		defined.insert(
+			"UnsafeConfig".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![
+					FieldSchema {
+						name: "bps".to_owned(),
+						rust_type: "u16".to_owned(),
+					},
+					FieldSchema {
+						name: "priority".to_owned(),
+						rust_type: "NonZeroEnum".to_owned(),
+					},
+				],
+			},
+		);
+
+		let base = fixed(&[("authority", "Address")]);
+
+		// Adding a zero-safe struct, Option<NonZeroEnum>, Vec<NonZeroEnum, 4>, or
+		// empty [NonZeroEnum; 0] is valid to zero-fill automatically.
+		let safe_dst = fixed(&[
+			("authority", "Address"),
+			("cfg", "SafeConfig"),
+			("opt_prio", "Option<NonZeroEnum>"),
+			("vec_prio", "Vec<NonZeroEnum, 4>"),
+			("empty_arr", "[NonZeroEnum; 0]"),
+		]);
+		let safe_plan =
+			plan_automatic_transition(&base, &safe_dst, &[], &BTreeSet::new(), &defined)
+				.expect("zero-safe added defined types must plan automatically");
+		assert_eq!(safe_plan.source_size, 32);
+		assert_eq!(safe_plan.destination_size, 32 + 6 + 3 + (2 + 8));
+
+		// Adding NonZeroEnum directly, inside UnsafeConfig, or inside a non-empty
+		// array must refuse automatic zero-fill so migrations require manual code.
+		for field_ty in ["NonZeroEnum", "UnsafeConfig", "[NonZeroEnum; 2]"] {
+			let unsafe_dst = fixed(&[("authority", "Address"), ("added", field_ty)]);
+			assert!(
+				plan_automatic_transition(&base, &unsafe_dst, &[], &BTreeSet::new(), &defined)
+					.is_none(),
+				"adding `{field_ty}` must require a manual transition"
+			);
+
+			let chain = vec![
+				SchemaVersion {
+					schema: base.clone(),
+					process: None,
+					transition: None,
+				},
+				SchemaVersion {
+					schema: unsafe_dst,
+					process: None,
+					transition: Some(Transition {
+						mode: TransitionMode::Automatic,
+						renames: Vec::new(),
+						implementation_sha256: None,
+					}),
+				},
+			];
+			assert!(
+				collapse_automatic_chain(&chain, 0, 1, &defined).is_none(),
+				"collapsing an automatic hop that zero-fills `{field_ty}` must fail closed"
+			);
+		}
+
+		// Copying an already-existing UnsafeConfig across versions (reorder/add
+		// other zero-safe field) remains automatic because existing bytes are valid.
+		let existing_unsafe = fixed(&[("cfg", "UnsafeConfig")]);
+		let reordered_unsafe = fixed(&[("extra", "u64"), ("cfg", "UnsafeConfig")]);
+		let copied_plan = plan_automatic_transition(
+			&existing_unsafe,
+			&reordered_unsafe,
+			&[],
+			&BTreeSet::new(),
+			&defined,
+		)
+		.expect("copying an existing non-zero struct must stay automatic");
+		assert_eq!(copied_plan.source_size, 4);
+		assert_eq!(copied_plan.destination_size, 12);
 	}
 }

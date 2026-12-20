@@ -748,20 +748,65 @@ struct CanonicalFieldPreimage<'a> {
 	rust_type: String,
 }
 
+/// Canonical preimage for one [`DefinedTypeSchema`] entry inside
+/// [`SchemaHashPreimage`].
+///
+/// `Enum` serializes identically to [`DefinedTypeSchema::Enum`] so existing
+/// hashes stay bit-for-bit unchanged; `Struct` normalizes every field type
+/// through [`wire_type`] so equivalent spellings (`u64` vs `PodU64`) inside a
+/// `#[pod]` struct hash identically.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum CanonicalDefinedTypePreimage<'a> {
+	Enum {
+		repr: EnumRepr,
+		variants: &'a [EnumVariantSchema],
+	},
+	Struct {
+		fields: Vec<CanonicalFieldPreimage<'a>>,
+	},
+}
+
+impl<'a> CanonicalDefinedTypePreimage<'a> {
+	fn from_defined(defined: &'a DefinedTypeSchema) -> Self {
+		match defined {
+			DefinedTypeSchema::Enum { repr, variants } => {
+				Self::Enum {
+					repr: *repr,
+					variants: variants.as_slice(),
+				}
+			}
+			DefinedTypeSchema::Struct { fields } => {
+				Self::Struct {
+					fields: fields
+						.iter()
+						.map(|field| {
+							CanonicalFieldPreimage {
+								name: field.name.as_str(),
+								rust_type: wire_type(&field.rust_type),
+							}
+						})
+						.collect(),
+				}
+			}
+		}
+	}
+}
+
 /// The exact bytes a schema hash covers.
 ///
 /// The hash canonicalizes every field type through [`wire_type`] so equivalent
 /// surface spellings (`PodU64` vs `u64`, `PodBool` vs `bool`, `Address` vs
-/// `Pubkey`) hash identically, includes any referenced [`DefinedTypeSchema`]
-/// definitions so enum discriminant changes alter the hash, and includes
-/// [`SCHEMA_CODEC`].
+/// `Pubkey`) hash identically, includes any transitively referenced
+/// [`DefinedTypeSchema`] definitions so enum discriminant or nested struct
+/// changes alter the hash, and includes [`SCHEMA_CODEC`].
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SchemaHashPreimage<'a> {
 	layout: LayoutKind,
 	fields: Vec<CanonicalFieldPreimage<'a>>,
 	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
-	defined_types: BTreeMap<&'a str, &'a DefinedTypeSchema>,
+	defined_types: BTreeMap<&'a str, CanonicalDefinedTypePreimage<'a>>,
 	codec: &'static str,
 }
 
@@ -786,7 +831,7 @@ impl DataSchema {
 		Self::try_new_with_defined(layout, fields, &BTreeMap::new())
 	}
 
-	/// Construct a schema using `defined_types` to resolve named `PinaPod` enums.
+	/// Construct a schema using `defined_types` to resolve named `PinaPod` types.
 	pub fn try_new_with_defined(
 		layout: LayoutKind,
 		fields: Vec<FieldSchema>,
@@ -840,26 +885,25 @@ impl DataSchema {
 	}
 
 	/// SHA-256 of the canonical wire schema under [`SCHEMA_CODEC`], including
-	/// every referenced [`DefinedTypeSchema`] from `defined_types`.
+	/// every transitively referenced [`DefinedTypeSchema`] from `defined_types`.
 	#[must_use]
 	pub fn sha256_with_defined(
 		&self,
 		defined_types: &BTreeMap<String, DefinedTypeSchema>,
 	) -> String {
 		let mut referenced_keys = BTreeSet::new();
-		let mut parsed_types = Vec::with_capacity(self.fields.len());
 		for field in &self.fields {
 			if let Ok(parsed) = WireType::parse(&field.rust_type) {
-				parsed_types.push(parsed);
+				parsed.collect_defined_type_refs_transitive(defined_types, &mut referenced_keys);
 			}
-		}
-		for parsed in &parsed_types {
-			parsed.collect_defined_type_refs(&mut referenced_keys);
 		}
 		let mut used_defined = BTreeMap::new();
 		for key in referenced_keys {
 			if let Some((stored_key, definition)) = defined_types.get_key_value(key) {
-				used_defined.insert(stored_key.as_str(), definition);
+				used_defined.insert(
+					stored_key.as_str(),
+					CanonicalDefinedTypePreimage::from_defined(definition),
+				);
 			}
 		}
 		let canonical_fields = self
@@ -949,7 +993,7 @@ impl DataSchema {
 }
 
 /// One named ABI field.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
@@ -1687,7 +1731,7 @@ impl MigrationManifest {
 	/// Validate every defined type and contract independently of the document version.
 	pub fn validate_contracts(&self) -> Result<(), String> {
 		for (name, defined) in &self.defined_types {
-			defined.validate(name)?;
+			defined.validate_with_defined(name, &self.defined_types)?;
 		}
 		for (key, history) in &self.contracts {
 			if *key != history.identity.key() {
@@ -5061,6 +5105,96 @@ mod tests {
 		assert_ne!(
 			enum_schema.sha256_with_defined(&defined_a),
 			enum_schema.sha256_with_defined(&defined_b)
+		);
+
+		// Nested DefinedTypeSchema::Struct hashing is canonical (u64 == PodU64) and
+		// transitive (changing an inner enum changes the outer schema hash).
+		let outer_schema = DataSchema {
+			layout: LayoutKind::Fixed,
+			fields: vec![FieldSchema {
+				name: "cfg".to_owned(),
+				rust_type: "OuterCfg".to_owned(),
+			}],
+		};
+		let mut struct_a = defined_a.clone();
+		struct_a.insert(
+			"InnerCfg".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![
+					FieldSchema {
+						name: "fee".to_owned(),
+						rust_type: "u64".to_owned(),
+					},
+					FieldSchema {
+						name: "status".to_owned(),
+						rust_type: "OrderStatus".to_owned(),
+					},
+				],
+			},
+		);
+		struct_a.insert(
+			"OuterCfg".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![FieldSchema {
+					name: "inner".to_owned(),
+					rust_type: "InnerCfg".to_owned(),
+				}],
+			},
+		);
+
+		let mut struct_respelt = struct_a.clone();
+		struct_respelt.insert(
+			"InnerCfg".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![
+					FieldSchema {
+						name: "fee".to_owned(),
+						rust_type: "PodU64".to_owned(),
+					},
+					FieldSchema {
+						name: "status".to_owned(),
+						rust_type: "types::OrderStatus".to_owned(),
+					},
+				],
+			},
+		);
+		assert_eq!(
+			outer_schema.sha256_with_defined(&struct_a),
+			outer_schema.sha256_with_defined(&struct_respelt)
+		);
+
+		let mut struct_inner_changed = struct_a.clone();
+		struct_inner_changed.insert("OrderStatus".to_owned(), defined_b["OrderStatus"].clone());
+		assert_ne!(
+			outer_schema.sha256_with_defined(&struct_a),
+			outer_schema.sha256_with_defined(&struct_inner_changed)
+		);
+
+		// Manifest validation validates nested defined structs and rejects cycles.
+		let mut manifest = MigrationManifest::new(
+			"Program11111111111111111111111111111111111".to_owned(),
+			MigrationVersionType::U8,
+		);
+		manifest.defined_types = struct_a.clone();
+		assert_eq!(manifest.validate(), Ok(()));
+		let encoded = serde_json::to_vec(&manifest).unwrap();
+		let decoded = decode_manifest(&encoded).unwrap();
+		assert_eq!(decoded.defined_types, struct_a);
+
+		manifest.defined_types.insert(
+			"CycleA".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![FieldSchema {
+					name: "b".to_owned(),
+					rust_type: "CycleA".to_owned(),
+				}],
+			},
+		);
+		assert!(
+			manifest
+				.validate()
+				.unwrap_err()
+				.contains("cyclic reference")
 		);
 	}
 
