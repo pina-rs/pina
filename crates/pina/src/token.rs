@@ -11,6 +11,21 @@ use crate::ReadonlyAccount;
 use crate::Ref;
 use crate::Signer;
 
+#[inline]
+fn extensions_in_allowlist(
+	extensions: &[crate::token_2022::state::ExtensionType],
+	allowed: &[crate::token_2022::state::ExtensionType],
+) -> ProgramResult {
+	if extensions
+		.iter()
+		.all(|extension| allowed.contains(extension))
+	{
+		return Ok(());
+	}
+
+	Err(ProgramError::InvalidAccountData)
+}
+
 fn validate_extensions_allowed<B>(
 	state: &crate::token_2022::state::StateWithExtensions<B>,
 	allowed: &[crate::token_2022::state::ExtensionType],
@@ -29,14 +44,7 @@ where
 		crate::token_2022::state::MAX_EXTENSIONS];
 	let count = state.write_extension_types(&mut extensions)?;
 
-	if extensions[..count]
-		.iter()
-		.all(|extension| allowed.contains(extension))
-	{
-		return Ok(());
-	}
-
-	Err(ProgramError::InvalidAccountData)
+	extensions_in_allowlist(&extensions[..count], allowed)
 }
 
 /// SPL Token state re-exports with pina compatibility aliases.
@@ -956,5 +964,30 @@ pub mod verified {
 		}
 
 		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::token_2022::state::ExtensionType;
+
+	#[test]
+	fn extensions_in_allowlist_accepts_subset_and_rejects_disallowed() {
+		assert_eq!(extensions_in_allowlist(&[], ATA_DEFAULT_EXTENSIONS), Ok(()));
+		assert_eq!(
+			extensions_in_allowlist(&[ExtensionType::ImmutableOwner], ATA_DEFAULT_EXTENSIONS),
+			Ok(())
+		);
+		assert_eq!(
+			extensions_in_allowlist(
+				&[
+					ExtensionType::ImmutableOwner,
+					ExtensionType::TransferFeeAmount
+				],
+				ATA_DEFAULT_EXTENSIONS,
+			),
+			Err(ProgramError::InvalidAccountData)
+		);
 	}
 }

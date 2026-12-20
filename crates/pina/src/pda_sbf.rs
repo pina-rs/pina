@@ -376,13 +376,14 @@ pub(crate) fn sbf_derive_pda(
 /// `max(10, 0) + max(10, 16) = 26 CU` on every bump iteration (-10 CU/bump)
 /// without seed-length loops or intermediate slice copies.
 #[cfg(feature = "token")]
-#[inline(never)]
+#[inline(always)]
 #[allow(unsafe_code)]
-pub(crate) fn sbf_derive_ata(
+fn sbf_derive_ata_raw(
 	wallet_address: &Address,
 	token_mint_address: &Address,
 	token_program_id: &Address,
-) -> Option<(Address, u8)> {
+	out: &mut core::mem::MaybeUninit<[u8; crate::ADDRESS_BYTES]>,
+) -> Option<u8> {
 	const TAIL_LEN: usize = 1 + crate::ADDRESS_BYTES;
 	const INITIAL_TAIL: [u8; TAIL_LEN] = {
 		let mut buf = [0_u8; TAIL_LEN];
@@ -420,7 +421,6 @@ pub(crate) fn sbf_derive_ata(
 			len: solana_address::PDA_MARKER.len() as u64,
 		},
 	];
-	let mut out = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
 	let mut bump = u8::MAX as u64;
 
 	// SAFETY: All 5 `SolBytes` descriptors point to valid memory for the
@@ -433,7 +433,7 @@ pub(crate) fn sbf_derive_ata(
 		loop {
 			solana_sha256_hasher::sol_sha256(inputs_ptr, inputs.len() as u64, out_ptr);
 			if !solana_address::bytes_are_curve_point(out.assume_init_ref()) {
-				return Some((Address::new_from_array(out.assume_init()), bump as u8));
+				return Some(bump as u8);
 			}
 
 			if bump <= 1 {
@@ -443,6 +443,27 @@ pub(crate) fn sbf_derive_ata(
 			*bump_ptr = bump as u8;
 		}
 	}
+}
+
+#[cfg(feature = "token")]
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) fn sbf_derive_ata(
+	wallet_address: &Address,
+	token_mint_address: &Address,
+	token_program_id: &Address,
+) -> Option<(Address, u8)> {
+	let mut out = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
+	let bump = sbf_derive_ata_raw(
+		wallet_address,
+		token_mint_address,
+		token_program_id,
+		&mut out,
+	)?;
+
+	// SAFETY: `sbf_derive_ata_raw` only returns `Some` after `sol_sha256`
+	// initialized all 32 bytes of `out`.
+	Some((Address::new_from_array(unsafe { out.assume_init() }), bump))
 }
 
 #[cfg(feature = "token")]
@@ -457,7 +478,8 @@ pub(crate) const ATA_NOT_FOUND: u8 = 2;
 ///
 /// Avoids returning a 40-byte `Option<(Address, u8)>` through stack memory and
 /// repeating the 32-byte address comparison at every
-/// `assert_associated_token_address` call site.
+/// `assert_associated_token_address` call site, while sharing the underlying
+/// SHA-256 derivation loop with [`sbf_derive_ata`].
 #[cfg(feature = "token")]
 #[inline(never)]
 #[allow(unsafe_code)]
@@ -467,69 +489,24 @@ pub(crate) fn sbf_verify_ata(
 	token_mint_address: &Address,
 	token_program_id: &Address,
 ) -> u8 {
-	const TAIL_LEN: usize = 1 + crate::ADDRESS_BYTES;
-	const INITIAL_TAIL: [u8; TAIL_LEN] = {
-		let mut buf = [0_u8; TAIL_LEN];
-		buf[0] = u8::MAX;
-		let id = pinocchio_associated_token_account::ID.as_array();
-		let mut i = 0;
-		while i < crate::ADDRESS_BYTES {
-			buf[i + 1] = id[i];
-			i += 1;
-		}
-		buf
-	};
-
-	let mut tail = INITIAL_TAIL;
-	let bump_ptr = tail.as_mut_ptr();
-	let inputs = [
-		SolBytes {
-			addr: wallet_address.as_ref().as_ptr(),
-			len: crate::ADDRESS_BYTES as u64,
-		},
-		SolBytes {
-			addr: token_program_id.as_ref().as_ptr(),
-			len: crate::ADDRESS_BYTES as u64,
-		},
-		SolBytes {
-			addr: token_mint_address.as_ref().as_ptr(),
-			len: crate::ADDRESS_BYTES as u64,
-		},
-		SolBytes {
-			addr: bump_ptr.cast_const(),
-			len: TAIL_LEN as u64,
-		},
-		SolBytes {
-			addr: solana_address::PDA_MARKER.as_ptr(),
-			len: solana_address::PDA_MARKER.len() as u64,
-		},
-	];
 	let mut out = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
-	let mut bump = u8::MAX as u64;
+	if sbf_derive_ata_raw(
+		wallet_address,
+		token_mint_address,
+		token_program_id,
+		&mut out,
+	)
+	.is_none()
+	{
+		return ATA_NOT_FOUND;
+	}
 
-	// SAFETY: All 5 `SolBytes` descriptors point to valid memory for the
-	// lifetime of this function; `bump_ptr` is the sole pointer provenance for
-	// `tail`, and `sol_sha256` initializes all 32 bytes of `out`.
-	unsafe {
-		let inputs_ptr = inputs.as_ptr().cast::<u8>();
-		let out_ptr = out.as_mut_ptr().cast::<u8>();
-
-		loop {
-			solana_sha256_hasher::sol_sha256(inputs_ptr, inputs.len() as u64, out_ptr);
-			if !solana_address::bytes_are_curve_point(out.assume_init_ref()) {
-				return if out.assume_init_ref() == expected_address.as_array() {
-					ATA_MATCH
-				} else {
-					ATA_MISMATCH
-				};
-			}
-
-			if bump <= 1 {
-				return ATA_NOT_FOUND;
-			}
-			bump -= 1;
-			*bump_ptr = bump as u8;
-		}
+	// SAFETY: `sbf_derive_ata_raw` only returns `Some` after `sol_sha256`
+	// initialized all 32 bytes of `out`.
+	if unsafe { out.assume_init_ref() } == expected_address.as_array() {
+		ATA_MATCH
+	} else {
+		ATA_MISMATCH
 	}
 }
 

@@ -13,11 +13,38 @@ use crate::ProgramError;
 use crate::ProgramResult;
 
 mod private {
-	pub trait Sealed {}
+	pub trait Sealed: Sized {
+		fn from_u32_lossy(value: u32) -> Self;
+	}
 
-	impl Sealed for u8 {}
-	impl Sealed for u16 {}
-	impl Sealed for u32 {}
+	impl Sealed for u8 {
+		#[inline(always)]
+		#[allow(
+			clippy::cast_possible_truncation,
+			reason = "callers only convert values already decoded from or bounded by u8"
+		)]
+		fn from_u32_lossy(value: u32) -> Self {
+			value as Self
+		}
+	}
+
+	impl Sealed for u16 {
+		#[inline(always)]
+		#[allow(
+			clippy::cast_possible_truncation,
+			reason = "callers only convert values already decoded from or bounded by u16"
+		)]
+		fn from_u32_lossy(value: u32) -> Self {
+			value as Self
+		}
+	}
+
+	impl Sealed for u32 {
+		#[inline(always)]
+		fn from_u32_lossy(value: u32) -> Self {
+			value
+		}
+	}
 }
 
 /// Largest caller-owned migration workspace generated on the SBF stack.
@@ -764,6 +791,151 @@ impl<'a, T: crate::PinaPodCompact> CompactMigrationWriter<'a, T> {
 	}
 }
 
+/// Decode a little-endian migration version of width `bytes` (`1`, `2`, or `4`)
+/// starting at `offset` in `data`.
+#[cfg(any(feature = "account-resize", test))]
+#[inline]
+pub(crate) fn read_version_le(data: &[u8], offset: usize, bytes: u8) -> Result<u32, ProgramError> {
+	match bytes {
+		1 => {
+			data.get(offset)
+				.copied()
+				.map(u32::from)
+				.ok_or_else(|| PinaProgramError::DataTooShort.into())
+		}
+		2 => {
+			let slice = data
+				.get(offset..offset.saturating_add(2))
+				.ok_or(PinaProgramError::DataTooShort)?;
+			Ok(u32::from(u16::from_le_bytes([slice[0], slice[1]])))
+		}
+		_ => {
+			let slice = data
+				.get(offset..offset.saturating_add(4))
+				.ok_or(PinaProgramError::DataTooShort)?;
+			Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+		}
+	}
+}
+
+/// Validate the reserved `Migrate` instruction account layout:
+/// `[payer, systemProgram, ...migratable]`.
+///
+/// Shared between [`__validate_migrate_request_v0`] and [`MigrateContext::new`]
+/// so v0-only programs do not need the `account-resize` feature and multi-version
+/// programs share one copy of the validation loop.
+fn validate_migrate_accounts_layout<'account>(
+	program_id: &'account crate::Address,
+	accounts: &'account mut [crate::AccountView],
+) -> Result<
+	(
+		Option<&'account crate::AccountView>,
+		&'account mut [crate::AccountView],
+	),
+	ProgramError,
+> {
+	use crate::AccountInfoValidation;
+
+	let Some((payer, rest)) = accounts.split_first_mut() else {
+		return Err(ProgramError::NotEnoughAccountKeys);
+	};
+	// Slot 1 is the system program: rent transfers invoke it, so the runtime
+	// requires it in the instruction's account list.
+	let Some((system_program, migratable)) = rest.split_first_mut() else {
+		return Err(ProgramError::NotEnoughAccountKeys);
+	};
+	system_program.assert_address(&crate::system::ID)?;
+	// The program-address filler marks an absent payer. A present payer must
+	// be writable because it is the only account that can fund a rent deficit.
+	let payer = if payer.address() == program_id {
+		None
+	} else {
+		payer.assert_writable()?;
+		Some(&*payer)
+	};
+	for (position, account) in migratable.iter().enumerate() {
+		if account.address() == program_id {
+			continue;
+		}
+		if payer.is_some_and(|payer| payer.address() == account.address()) {
+			return Err(PinaProgramError::DuplicateMutableAccount.into());
+		}
+		crate::impls::validate_writable(*account)?;
+		crate::impls::validate_owner(*account, program_id)?;
+		// The same account may appear once: a second slot would let one
+		// invocation mutate shared bytes twice.
+		if migratable
+			.iter()
+			.skip(position + 1)
+			.any(|other| other.address() == account.address())
+		{
+			return Err(PinaProgramError::DuplicateMutableAccount.into());
+		}
+	}
+
+	Ok((payer, migratable))
+}
+
+#[cfg(feature = "account-resize")]
+#[inline]
+fn matches_disc_le(bytes: &[u8], disc_le: u64, disc_len: u8) -> bool {
+	match disc_len {
+		1 => bytes.first().copied().map(u64::from) == Some(disc_le),
+		2 => {
+			bytes
+				.get(..2)
+				.is_some_and(|slice| u64::from(u16::from_le_bytes([slice[0], slice[1]])) == disc_le)
+		}
+		4 => {
+			bytes.get(..4).is_some_and(|slice| {
+				u64::from(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]])) == disc_le
+			})
+		}
+		8 => {
+			bytes.get(..8).is_some_and(|slice| {
+				u64::from_le_bytes([
+					slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+				]) == disc_le
+			})
+		}
+		_ => {
+			let len = usize::from(disc_len);
+			let expected = disc_le.to_le_bytes();
+			expected
+				.get(..len)
+				.is_some_and(|prefix| bytes.get(..len) == Some(prefix))
+		}
+	}
+}
+
+/// Validate the reserved `Migrate` instruction header and account layout for
+/// programs whose migratable accounts are all at version `0`, returning the
+/// migratable account slice (`accounts[2..]`).
+///
+/// Lives outside `#[cfg(feature = "account-resize")]` so v0-only programs keep
+/// the exact `Migrate` wire and client contract without enabling
+/// `account-resize` or linking `Rent::get`, `SystemTransfer`, `resize`, or the
+/// multi-step migration executor.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __validate_migrate_request_v0<'account>(
+	program_id: &'account crate::Address,
+	expected_program_id: Option<&crate::Address>,
+	accounts: &'account mut [crate::AccountView],
+	data: &[u8],
+	disc_bytes: usize,
+) -> Result<&'account [crate::AccountView], ProgramError> {
+	if let Some(expected) = expected_program_id
+		&& pinocchio::hint::unlikely(program_id.ne(expected))
+	{
+		return Err(ProgramError::IncorrectProgramId);
+	}
+
+	let _max_steps = parse_migrate_max_steps(data, disc_bytes)?;
+	let (_payer, migratable) = validate_migrate_accounts_layout(program_id, accounts)?;
+	Ok(&*migratable)
+}
+
 #[cfg(feature = "account-resize")]
 mod executor {
 	use pinocchio::Resize;
@@ -775,7 +947,10 @@ mod executor {
 	use super::AccountMigrationOutcome;
 	use super::MigratableAccount;
 	use super::MigrationVersion;
-	use super::StoredVersion;
+	use super::matches_disc_le;
+	use super::parse_migrate_max_steps;
+	use super::read_version_le;
+	use super::validate_migrate_accounts_layout;
 	use crate::AccountInfoValidation;
 	use crate::AccountView;
 	use crate::Address;
@@ -827,100 +1002,318 @@ mod executor {
 		from: u32,
 	}
 
-	/// Effects planned for one adjacent transition, validated but not yet
-	/// applied.
-	struct PlannedStep<P> {
-		payload: Option<P>,
+	/// Type-erased metadata extracted from an [`super::AccountMigrationPlan`].
+	#[derive(Clone, Copy)]
+	struct PlannedStepMeta {
+		from: u32,
 		to: u32,
+		steps: u16,
 		target_size: usize,
-		allocated_working_size: usize,
 		working_size: usize,
-		funding: u64,
 	}
 
-	/// Plan the next transition (one adjacent step or a collapsed automatic
-	/// chain within `target_version`) without producing any effect.
-	///
-	/// Every check here is effect-free, so [`Preflight`] may surface failures
-	/// as ordinary errors while [`Mutating`] must abort on them instead.
-	fn plan_next_step<T>(
-		ctx: &mut MigrationCtx<'_, '_, '_>,
+	/// Non-generic runner passed into a contract's single-step callback so
+	/// `T::Plan` stays typed on the stack (zero `unsafe`) while all preflight,
+	/// rent, transfer, and working-buffer preparation compiles once across all
+	/// migratable account types.
+	#[doc(hidden)]
+	pub struct MigrationStepRunner<'a, 'account, 'payer, 'signers> {
+		ctx: &'a mut MigrationCtx<'account, 'payer, 'signers>,
+		ops: &'a MigrateOps,
 		target_version: u32,
-	) -> Result<PlannedStep<T::Plan>, ProgramError>
-	where
-		T: MigratableAccount,
-	{
-		#[allow(
-			clippy::cast_possible_truncation,
-			reason = "Preflight::open bounds `target_version - ctx.from` by `MAX_INLINE_STEPS <= u16::MAX`"
-		)]
-		let remaining_steps = (target_version - ctx.from) as u16;
-		let plan = {
-			let data = ctx.account.try_borrow()?;
-			T::plan_migration_bounded(&data, remaining_steps)?
+		is_first_step: bool,
+	}
+
+	impl MigrationStepRunner<'_, '_, '_, '_> {
+		#[inline]
+		fn remaining_steps(&self) -> u16 {
+			#[allow(
+				clippy::cast_possible_truncation,
+				reason = "invoke_ops bounds `target_version - ctx.from` by `MAX_INLINE_STEPS <= u16::MAX` or `max_steps: u16`"
+			)]
+			{
+				(self.target_version - self.ctx.from) as u16
+			}
+		}
+
+		#[inline]
+		fn gate_result<R>(&self, result: Result<R, ProgramError>) -> Result<R, ProgramError> {
+			if self.is_first_step {
+				result
+			} else {
+				Ok(finish_after_mutation(result))
+			}
+		}
+
+		/// Validate a planned step's version bounds, growth limit, rent budget,
+		/// and funding payer, then apply its first effect (catchable on the
+		/// first step) and prepare the working buffer.
+		///
+		/// Returns `allocated_working_size` for post-apply shrink checks.
+		#[inline(never)]
+		fn preflight_and_prepare(&mut self, meta: &PlannedStepMeta) -> Result<usize, ProgramError> {
+			let header_size = self.ops.header_size;
+			let preflight = (|| {
+				if meta.from != self.ctx.from
+					|| meta.to > self.target_version
+					|| meta.to - self.ctx.from != u32::from(meta.steps)
+					|| meta.target_size < header_size
+				{
+					return Err(PinaProgramError::MigrationUnavailable.into());
+				}
+
+				let current_size = self.ctx.account.data_len();
+				let allocated_working_size = current_size.max(meta.working_size);
+				if allocated_working_size
+					.checked_sub(self.ctx.original_size)
+					.is_some_and(|growth| growth > MAX_PERMITTED_DATA_INCREASE)
+				{
+					return Err(PinaProgramError::MigrationAccountGrowthExceeded.into());
+				}
+
+				let funding = if meta.working_size > current_size {
+					#[cfg(test)]
+					let rent = match self.ctx.rent {
+						Some(rent) => rent,
+						None => Rent::get()?,
+					};
+					#[cfg(not(test))]
+					let rent = Rent::get()?;
+					let target_minimum = rent.try_minimum_balance(meta.working_size)?;
+					target_minimum.saturating_sub(self.ctx.account.lamports())
+				} else {
+					0
+				};
+				let next_transferred = self.ctx.transferred.checked_add(funding);
+				// Growth limits bound new bytes, not the existing account's
+				// rent deficit. Funding therefore requires an explicit ceiling
+				// even for one-byte growth.
+				if next_transferred.is_none_or(|total| total > self.ctx.max_lamports) {
+					return Err(PinaProgramError::MigrationLamportBudgetExceeded.into());
+				}
+				// Account for the planned funding up front so the post-mutation
+				// tail carries no budget bookkeeping after the transfer call:
+				// on the host the transfer CPI can never succeed, and any
+				// statement after it would be unreachable in coverage.
+				// `apply_first_effect` rolls this back when the first step
+				// fails before producing an effect.
+				self.ctx.transferred = next_transferred.unwrap_or(u64::MAX);
+
+				if funding > 0 {
+					let payer = self
+						.ctx
+						.payer
+						.ok_or_else(|| ProgramError::from(PinaProgramError::MigrationRequired))?;
+					validate_funding_payer(payer, self.ctx.account, !self.ctx.signers.is_empty())?;
+				}
+
+				Ok((allocated_working_size, funding))
+			})();
+			let (allocated_working_size, mut funding) = self.gate_result(preflight)?;
+
+			if self.is_first_step {
+				self.ctx
+					.apply_first_effect(&mut funding, meta.working_size)?;
+			}
+			self.ctx.prepare_working_buffer(funding, meta.working_size);
+
+			Ok(allocated_working_size)
+		}
+	}
+
+	/// Compile-time-constant operation metadata for one [`MigratableAccount`]
+	/// contract.
+	///
+	/// Stored in `.rodata` both inline inside [`MigrateVtable`] and via
+	/// `const` promotion in [`MigrateAccount::invoke_signed`], avoiding runtime
+	/// stack vtable construction at every inline migration call site.
+	#[derive(Clone, Copy)]
+	pub(super) struct MigrateOps {
+		/// Byte length of the discriminator (`1`, `2`, `4`, or `8`).
+		pub(super) disc_len: u8,
+		/// Byte offset of the version envelope immediately after the discriminator.
+		pub(super) version_offset: usize,
+		/// Byte width of the version integer (`1`, `2`, or `4`).
+		pub(super) version_bytes: u8,
+		/// Total byte length of discriminator + version header.
+		pub(super) header_size: usize,
+		/// Maximum adjacent versions migrated inline without an explicit cap.
+		pub(super) max_inline_steps: u16,
+		/// Validates the complete current representation.
+		pub(super) validate_current: fn(&[u8]) -> ProgramResult,
+		/// Executes one planned step for `T`; `None` for v0-only contracts so
+		/// they link no plan/apply code in mixed migration rosters.
+		pub(super) run_one_step:
+			Option<fn(&mut MigrationStepRunner<'_, '_, '_, '_>) -> ProgramResult>,
+	}
+
+	/// Type-erased vtable for one [`MigratableAccount`] contract.
+	///
+	/// Placed directly in `.rodata` by `#[discriminator(entrypoint)]` and
+	/// consumed by [`__dispatch_migrate_table`], so every program compiles only
+	/// one copy of the migration executor regardless of how many migratable
+	/// accounts it defines.
+	#[doc(hidden)]
+	#[derive(Clone, Copy)]
+	pub struct MigrateVtable {
+		/// Little-endian discriminator value (active prefix is `..ops.disc_len`).
+		pub(super) disc_le: u64,
+		/// Current schema version compiled into the program.
+		pub(super) current_version: u32,
+		/// Compile-time-constant operations and layout offsets.
+		pub(super) ops: MigrateOps,
+	}
+
+	fn run_one_step_for<T: MigratableAccount>(
+		runner: &mut MigrationStepRunner<'_, '_, '_, '_>,
+	) -> ProgramResult {
+		let remaining_steps = runner.remaining_steps();
+		let plan = runner.gate_result(
+			runner
+				.ctx
+				.account
+				.try_borrow()
+				.and_then(|data| T::plan_migration_bounded(&data, remaining_steps)),
+		)?;
+
+		let meta = PlannedStepMeta {
+			from: plan.from_version(),
+			to: plan.to_version(),
+			steps: plan.steps(),
+			target_size: plan.target_size(),
+			working_size: plan.working_size(),
 		};
+		let payload = plan.into_payload();
+		let allocated_working_size = runner.preflight_and_prepare(&meta)?;
 
-		let to = plan.to_version();
-		if plan.from_version() != ctx.from
-			|| to > target_version
-			|| to - ctx.from != u32::from(plan.steps())
-			|| plan.target_size() < T::MIGRATION_HEADER_SIZE
-		{
-			return Err(PinaProgramError::MigrationUnavailable.into());
+		let mut data = finish_after_mutation(runner.ctx.account.try_borrow_mut());
+		T::apply_migration(payload, &mut data);
+		if allocated_working_size.saturating_sub(meta.target_size) != 0 {
+			drop(data);
+			finish_after_mutation(runner.ctx.account.resize(meta.target_size));
+			data = finish_after_mutation(runner.ctx.account.try_borrow_mut());
 		}
-
-		let current_size = ctx.account.data_len();
-		let target_size = plan.target_size();
-		let working_size = plan.working_size();
-		let allocated_working_size = current_size.max(working_size);
-		if allocated_working_size
-			.checked_sub(ctx.original_size)
-			.is_some_and(|growth| growth > MAX_PERMITTED_DATA_INCREASE)
-		{
-			return Err(PinaProgramError::MigrationAccountGrowthExceeded.into());
-		}
-
-		let funding = if working_size > current_size {
-			#[cfg(test)]
-			let rent = match ctx.rent {
-				Some(rent) => rent,
-				None => Rent::get()?,
-			};
-			#[cfg(not(test))]
-			let rent = Rent::get()?;
-			let target_minimum = rent.try_minimum_balance(working_size)?;
-			target_minimum.saturating_sub(ctx.account.lamports())
+		finish_after_mutation(T::write_migration_version(
+			<T::Version as super::private::Sealed>::from_u32_lossy(meta.to),
+			&mut data,
+		));
+		if meta.to == T::CURRENT_VERSION.into_u32() {
+			finish_after_mutation(T::validate_current_migration(&data));
 		} else {
-			0
-		};
-		let next_transferred = ctx.transferred.checked_add(funding);
-		// Growth limits bound new bytes, not the existing account's rent deficit.
-		// Funding therefore requires an explicit ceiling even for one-byte growth.
-		if next_transferred.is_none_or(|total| total > ctx.max_lamports) {
-			return Err(PinaProgramError::MigrationLamportBudgetExceeded.into());
+			finish_after_mutation(T::validate_migration_destination(meta.to, &data));
 		}
-		// Account for the planned funding up front so the post-mutation tail
-		// carries no budget bookkeeping after the transfer call: on the host
-		// the transfer CPI can never succeed, and any statement after it would
-		// be unreachable in coverage. [`Preflight`] rolls this back when the
-		// step fails before its first effect.
-		ctx.transferred = next_transferred.unwrap_or(u64::MAX);
+		runner.ctx.from = meta.to;
 
-		if funding > 0 {
-			let payer = ctx
-				.payer
-				.ok_or_else(|| ProgramError::from(PinaProgramError::MigrationRequired))?;
-			validate_funding_payer(payer, ctx.account, !ctx.signers.is_empty())?;
+		Ok(())
+	}
+
+	#[inline(always)]
+	#[allow(
+		clippy::cast_possible_truncation,
+		reason = "Solana account discriminators are <= 8 bytes and migration version widths are <= 4 bytes"
+	)]
+	fn static_ops_for<T: MigratableAccount>() -> &'static MigrateOps {
+		const {
+			&MigrateOps {
+				disc_len: <T::Type as crate::IntoDiscriminator>::BYTES as u8,
+				version_offset: T::VERSION_OFFSET,
+				version_bytes: <T::Version as MigrationVersion>::BYTES as u8,
+				header_size: T::MIGRATION_HEADER_SIZE,
+				max_inline_steps: T::MAX_INLINE_STEPS,
+				validate_current: T::validate_current_migration,
+				run_one_step: Some(run_one_step_for::<T>),
+			}
 		}
+	}
 
-		Ok(PlannedStep {
-			payload: Some(plan.into_payload()),
-			to,
-			target_size,
-			allocated_working_size,
-			working_size,
-			funding,
-		})
+	#[inline(always)]
+	fn disc_le_u64_for<T: MigratableAccount>() -> u64 {
+		let mut disc_le = [0_u8; 8];
+		let disc_len = <T::Type as crate::IntoDiscriminator>::BYTES;
+		T::write_discriminator(&mut disc_le[..disc_len]);
+		u64::from_le_bytes(disc_le)
+	}
+
+	/// Build a compile-time [`MigrateVtable`] for contract `T` placed directly
+	/// in `.rodata` by `#[discriminator(entrypoint)]`.
+	#[doc(hidden)]
+	#[inline(always)]
+	#[must_use]
+	#[allow(
+		clippy::cast_possible_truncation,
+		reason = "Solana account discriminators are <= 8 bytes and migration version widths are <= 4 bytes"
+	)]
+	pub const fn __migrate_vtable_for_const<T: MigratableAccount>(
+		disc_value: u64,
+		current_version: u32,
+	) -> MigrateVtable {
+		MigrateVtable {
+			disc_le: disc_value,
+			current_version,
+			ops: MigrateOps {
+				disc_len: <T::Type as crate::IntoDiscriminator>::BYTES as u8,
+				version_offset: T::VERSION_OFFSET,
+				version_bytes: <T::Version as MigrationVersion>::BYTES as u8,
+				header_size: T::MIGRATION_HEADER_SIZE,
+				max_inline_steps: T::MAX_INLINE_STEPS,
+				validate_current: T::validate_current_migration,
+				run_one_step: if current_version == 0 {
+					None
+				} else {
+					Some(run_one_step_for::<T>)
+				},
+			},
+		}
+	}
+
+	pub(super) enum ErasedMigrationOutcome {
+		AlreadyCurrent {
+			version: u32,
+		},
+		Migrated {
+			from: u32,
+			to: u32,
+			steps: u16,
+		},
+		PartiallyMigrated {
+			from: u32,
+			to: u32,
+			current: u32,
+			steps: u16,
+		},
+	}
+
+	impl ErasedMigrationOutcome {
+		#[inline(always)]
+		fn into_typed<V: MigrationVersion>(self) -> AccountMigrationOutcome<V> {
+			match self {
+				Self::AlreadyCurrent { version } => {
+					AccountMigrationOutcome::AlreadyCurrent {
+						version: V::from_u32_lossy(version),
+					}
+				}
+				Self::Migrated { from, to, steps } => {
+					AccountMigrationOutcome::Migrated {
+						from: V::from_u32_lossy(from),
+						to: V::from_u32_lossy(to),
+						steps,
+					}
+				}
+				Self::PartiallyMigrated {
+					from,
+					to,
+					current,
+					steps,
+				} => {
+					AccountMigrationOutcome::PartiallyMigrated {
+						from: V::from_u32_lossy(from),
+						to: V::from_u32_lossy(to),
+						current: V::from_u32_lossy(current),
+						steps,
+					}
+				}
+			}
+		}
 	}
 
 	impl MigrationCtx<'_, '_, '_> {
@@ -936,7 +1329,7 @@ mod executor {
 			.invoke_signed(self.signers)
 		}
 
-		#[inline(never)]
+		#[inline]
 		fn prepare_working_buffer(&mut self, funding: u64, working_size: usize) {
 			if funding > 0 {
 				finish_after_mutation(self.execute_funding_transfer(funding));
@@ -949,7 +1342,7 @@ mod executor {
 			}
 		}
 
-		#[inline(never)]
+		#[inline]
 		fn apply_first_effect(&mut self, funding: &mut u64, working_size: usize) -> ProgramResult {
 			if *funding > 0 {
 				// The transfer is the first effect; its failure leaves the
@@ -969,90 +1362,6 @@ mod executor {
 			}
 
 			Ok(())
-		}
-
-		/// Apply one planned transition. Only reachable after the first
-		/// effect, so every failure aborts the instruction.
-		fn complete_step_after_effect<T>(&mut self, step: &mut PlannedStep<T::Plan>)
-		where
-			T: MigratableAccount,
-		{
-			self.prepare_working_buffer(step.funding, step.working_size);
-			if let Some(payload) = step.payload.take() {
-				let mut data = finish_after_mutation(self.account.try_borrow_mut());
-				T::apply_migration(payload, &mut data);
-			}
-			if step.target_size < step.allocated_working_size {
-				finish_after_mutation(self.account.resize(step.target_size));
-			}
-			{
-				let mut data = finish_after_mutation(self.account.try_borrow_mut());
-				let version = finish_after_mutation(T::Version::try_from_u32(step.to));
-				finish_after_mutation(T::write_migration_version(version, &mut data));
-				if step.to == T::CURRENT_VERSION.into_u32() {
-					finish_after_mutation(T::validate_current_migration(&data));
-				} else {
-					finish_after_mutation(T::validate_migration_destination(step.to, &data));
-				}
-			}
-
-			self.from = step.to;
-		}
-	}
-
-	/// Ladder state before any effect has occurred.
-	///
-	/// Fallible operations surface as ordinary errors: the caller may catch
-	/// them and continue without migrating.
-	struct Preflight<'account, 'payer, 'signers> {
-		ctx: MigrationCtx<'account, 'payer, 'signers>,
-	}
-
-	impl<'account, 'payer, 'signers> Preflight<'account, 'payer, 'signers> {
-		/// Attempt the first adjacent transition.
-		///
-		/// Returns `Err` only when the step failed before producing any
-		/// effect. The first effect itself is the boundary: once the funding
-		/// transfer, resize, or rewrite has succeeded, every later failure
-		/// aborts the instruction through [`Mutating`], so a partial
-		/// migration can never be caught and committed.
-		fn first_step<T>(
-			mut self,
-			target_version: u32,
-		) -> Result<Mutating<'account, 'payer, 'signers>, ProgramError>
-		where
-			T: MigratableAccount,
-		{
-			let mut step = plan_next_step::<T>(&mut self.ctx, target_version)?;
-			self.ctx
-				.apply_first_effect(&mut step.funding, step.working_size)?;
-
-			let mut mutating = Mutating { ctx: self.ctx };
-			mutating.ctx.complete_step_after_effect::<T>(&mut step);
-			Ok(mutating)
-		}
-	}
-
-	/// Ladder state after at least one effect has occurred.
-	///
-	/// No method returns `Result`: any failure from here on aborts the whole
-	/// instruction, which makes a catchable partial migration unrepresentable.
-	struct Mutating<'account, 'payer, 'signers> {
-		ctx: MigrationCtx<'account, 'payer, 'signers>,
-	}
-
-	impl Mutating<'_, '_, '_> {
-		/// Run every remaining planned transition (single hop or collapsed
-		/// automatic run) until `target_version`, aborting on failure.
-		fn finish<T>(mut self, target_version: u32)
-		where
-			T: MigratableAccount,
-		{
-			while self.ctx.from < target_version {
-				let mut planned =
-					finish_after_mutation(plan_next_step::<T>(&mut self.ctx, target_version));
-				self.ctx.complete_step_after_effect::<T>(&mut planned);
-			}
 		}
 	}
 
@@ -1111,6 +1420,7 @@ mod executor {
 		/// `T::MAX_INLINE_STEPS` versions behind `T::CURRENT_VERSION`; use
 		/// [`Self::invoke_chunked`] or the reserved `Migrate` instruction to
 		/// advance such accounts across multiple transactions.
+		#[inline(always)]
 		pub fn invoke<T>(&mut self) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
 		where
 			T: MigratableAccount,
@@ -1120,6 +1430,7 @@ mod executor {
 
 		/// Migrate all the way to `T::CURRENT_VERSION` with additional PDA
 		/// signer seeds for the configured payer.
+		#[inline(always)]
 		pub fn invoke_signed<T>(
 			&mut self,
 			signers: &[Signer<'_, '_>],
@@ -1127,17 +1438,23 @@ mod executor {
 		where
 			T: MigratableAccount,
 		{
-			self.invoke_signed_inner::<T>(
+			self.invoke_ops(
+				static_ops_for::<T>(),
+				disc_le_u64_for::<T>(),
+				T::CURRENT_VERSION.into_u32(),
 				signers,
 				#[cfg(test)]
 				None,
 				None,
+				false,
 			)
+			.map(ErasedMigrationOutcome::into_typed)
 		}
 
 		/// Advance at most `max_steps` adjacent transitions using
 		/// transaction-level signatures, committing a valid intermediate version
 		/// when the account remains behind `T::CURRENT_VERSION`.
+		#[inline(always)]
 		pub fn invoke_chunked<T>(
 			&mut self,
 			max_steps: u16,
@@ -1151,6 +1468,7 @@ mod executor {
 		/// Advance at most `max_steps` adjacent transitions with PDA signer
 		/// seeds, committing a valid intermediate version when the account
 		/// remains behind `T::CURRENT_VERSION`.
+		#[inline(always)]
 		pub fn invoke_signed_chunked<T>(
 			&mut self,
 			signers: &[Signer<'_, '_>],
@@ -1159,12 +1477,17 @@ mod executor {
 		where
 			T: MigratableAccount,
 		{
-			self.invoke_signed_inner::<T>(
+			self.invoke_ops(
+				static_ops_for::<T>(),
+				disc_le_u64_for::<T>(),
+				T::CURRENT_VERSION.into_u32(),
 				signers,
 				#[cfg(test)]
 				None,
 				Some(max_steps),
+				false,
 			)
+			.map(ErasedMigrationOutcome::into_typed)
 		}
 
 		#[cfg(test)]
@@ -1175,7 +1498,37 @@ mod executor {
 		where
 			T: MigratableAccount,
 		{
-			self.invoke_signed_inner::<T>(&[], Some(rent), None)
+			self.invoke_ops(
+				static_ops_for::<T>(),
+				disc_le_u64_for::<T>(),
+				T::CURRENT_VERSION.into_u32(),
+				&[],
+				Some(rent),
+				None,
+				false,
+			)
+			.map(ErasedMigrationOutcome::into_typed)
+		}
+
+		#[cfg(test)]
+		pub(super) fn invoke_signed_with_rent<T>(
+			&mut self,
+			signers: &[Signer<'_, '_>],
+			rent: Rent,
+		) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
+		where
+			T: MigratableAccount,
+		{
+			self.invoke_ops(
+				static_ops_for::<T>(),
+				disc_le_u64_for::<T>(),
+				T::CURRENT_VERSION.into_u32(),
+				signers,
+				Some(rent),
+				None,
+				false,
+			)
+			.map(ErasedMigrationOutcome::into_typed)
 		}
 
 		#[cfg(test)]
@@ -1187,60 +1540,75 @@ mod executor {
 		where
 			T: MigratableAccount,
 		{
-			self.invoke_signed_inner::<T>(&[], Some(rent), Some(max_steps))
+			self.invoke_ops(
+				static_ops_for::<T>(),
+				disc_le_u64_for::<T>(),
+				T::CURRENT_VERSION.into_u32(),
+				&[],
+				Some(rent),
+				Some(max_steps),
+				false,
+			)
+			.map(ErasedMigrationOutcome::into_typed)
 		}
 
-		fn invoke_signed_inner<T>(
+		#[inline(never)]
+		#[allow(
+			clippy::too_many_arguments,
+			reason = "internal type-erased migration dispatch boundary"
+		)]
+		pub(super) fn invoke_ops(
 			&mut self,
+			ops: &MigrateOps,
+			disc_le: u64,
+			current_version: u32,
 			signers: &[Signer<'_, '_>],
 			#[cfg(test)] rent: Option<Rent>,
 			chunk_max_steps: Option<u16>,
-		) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
-		where
-			T: MigratableAccount,
-		{
-			crate::impls::validate_writable(*self.account)?;
-			crate::impls::validate_owner(*self.account, self.program_id)?;
+			prevalidated: bool,
+		) -> Result<ErasedMigrationOutcome, ProgramError> {
+			if !prevalidated {
+				crate::impls::validate_writable(*self.account)?;
+				crate::impls::validate_owner(*self.account, self.program_id)?;
+			}
 
-			let stored = {
+			let stored_u32 = {
 				let data = self.account.try_borrow()?;
-				if !T::matches_discriminator(&data) {
+				if !prevalidated && !matches_disc_le(&data, disc_le, ops.disc_len) {
 					return Err(ProgramError::InvalidAccountData);
 				}
 
-				match T::inspect_migration_version(&data)? {
-					StoredVersion::Current(version) => {
-						T::validate_current_migration(&data)?;
-
-						return Ok(AccountMigrationOutcome::AlreadyCurrent { version });
+				let stored = read_version_le(&data, ops.version_offset, ops.version_bytes)?;
+				match stored.cmp(&current_version) {
+					core::cmp::Ordering::Equal => {
+						(ops.validate_current)(&data)?;
+						return Ok(ErasedMigrationOutcome::AlreadyCurrent { version: stored });
 					}
-					StoredVersion::Future { .. } => {
+					core::cmp::Ordering::Greater => {
 						return Err(PinaProgramError::InvalidMigrationVersion.into());
 					}
-					StoredVersion::Stale { stored, .. } => stored,
+					core::cmp::Ordering::Less => stored,
 				}
 			};
 
-			let current = T::CURRENT_VERSION;
-			let stored_u32 = stored.into_u32();
-			let current_u32 = current.into_u32();
 			let target_version = match chunk_max_steps {
 				Some(0) => return Err(PinaProgramError::MigrationUnavailable.into()),
 				Some(max_steps) => {
 					stored_u32
 						.saturating_add(u32::from(max_steps))
-						.min(current_u32)
+						.min(current_version)
 				}
 				None => {
-					let steps = current_u32.saturating_sub(stored_u32);
-					if steps > u32::from(T::MAX_INLINE_STEPS) {
+					let steps = current_version.saturating_sub(stored_u32);
+					if steps > u32::from(ops.max_inline_steps) {
 						return Err(PinaProgramError::MigrationUnavailable.into());
 					}
-					current_u32
+					current_version
 				}
 			};
 
-			self.migrate_stale_account::<T>(
+			self.migrate_stale_ops(
+				ops,
 				signers,
 				#[cfg(test)]
 				rent,
@@ -1248,66 +1616,73 @@ mod executor {
 				target_version,
 			)?;
 
-			// Every step increments `from` by 1 from `stored_u32` to
+			// Every step advances `from` monotonically from `stored_u32` to
 			// `target_version`, and preflight bounded the span to `u16`.
 			#[allow(
 				clippy::cast_possible_truncation,
-				reason = "target_version - stored_u32 is bounded by max_steps: u16 or MAX_INLINE_STEPS: u16"
+				reason = "target_version - stored_u32 is bounded by max_steps: u16 or max_inline_steps: u16"
 			)]
 			let completed_steps = (target_version - stored_u32) as u16;
-			if target_version == current_u32 {
-				Ok(AccountMigrationOutcome::Migrated {
-					from: stored,
-					to: current,
+			if target_version == current_version {
+				Ok(ErasedMigrationOutcome::Migrated {
+					from: stored_u32,
+					to: current_version,
 					steps: completed_steps,
 				})
 			} else {
-				let to = finish_after_mutation(T::Version::try_from_u32(target_version));
-				Ok(AccountMigrationOutcome::PartiallyMigrated {
-					from: stored,
-					to,
-					current,
+				Ok(ErasedMigrationOutcome::PartiallyMigrated {
+					from: stored_u32,
+					to: target_version,
+					current: current_version,
 					steps: completed_steps,
 				})
 			}
 		}
 
 		#[cold]
-		#[inline(never)]
-		fn migrate_stale_account<T>(
+		#[inline]
+		fn migrate_stale_ops(
 			&mut self,
+			ops: &MigrateOps,
 			signers: &[Signer<'_, '_>],
 			#[cfg(test)] rent: Option<Rent>,
 			stored: u32,
 			target_version: u32,
-		) -> ProgramResult
-		where
-			T: MigratableAccount,
-		{
-			// Preflight the mutable borrow before funding. `Preflight` keeps
-			// every failure before the first effect catchable; once the first
-			// effect succeeds, `Mutating` aborts on any failure so a partial
-			// migration can never be caught and committed. This lets
-			// variable-length migrations derive each next allocation from the
-			// representation produced by the preceding step.
-			self.account.check_borrow_mut()?;
-			let original_size = self.account.data_len();
-			let ladder = Preflight {
-				ctx: MigrationCtx {
-					account: self.account,
-					payer: self.payer,
-					signers,
-					#[cfg(test)]
-					rent,
-					max_lamports: self.max_lamports.unwrap_or(0),
-					original_size,
-					transferred: 0,
-					from: stored,
-				},
+		) -> ProgramResult {
+			let Some(run_one_step) = ops.run_one_step else {
+				return Err(PinaProgramError::MigrationUnavailable.into());
 			};
 
-			let mutating = ladder.first_step::<T>(target_version)?;
-			mutating.finish::<T>(target_version);
+			// Preflight the mutable borrow before funding. Step 0 stays
+			// catchable before the first effect; once the first effect
+			// succeeds, every later failure aborts the instruction so a
+			// partial migration can never be caught and committed.
+			self.account.check_borrow_mut()?;
+			let original_size = self.account.data_len();
+			let mut ctx = MigrationCtx {
+				account: self.account,
+				payer: self.payer,
+				signers,
+				#[cfg(test)]
+				rent,
+				max_lamports: self.max_lamports.unwrap_or(0),
+				original_size,
+				transferred: 0,
+				from: stored,
+			};
+
+			let mut runner = MigrationStepRunner {
+				ctx: &mut ctx,
+				ops,
+				target_version,
+				is_first_step: true,
+			};
+			run_one_step(&mut runner)?;
+			runner.is_first_step = false;
+
+			while runner.ctx.from < target_version {
+				let _ = run_one_step(&mut runner);
+			}
 
 			Ok(())
 		}
@@ -1338,13 +1713,17 @@ mod executor {
 			Ok(inspect(&data))
 		}
 
-		/// Migrate this account as `T`, advancing up to `max_steps` (or
-		/// `T::MAX_INLINE_STEPS` when no explicit cap was sent) and charging
-		/// the instruction-wide lamport budget.
-		pub fn migrate<T>(&mut self) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
-		where
-			T: MigratableAccount,
-		{
+		/// Migrate this account using `ops`, advancing up to `max_steps`
+		/// (or `ops.max_inline_steps` when no explicit cap was sent) and
+		/// charging the instruction-wide lamport budget.
+		#[inline]
+		fn migrate_ops(
+			&mut self,
+			ops: &MigrateOps,
+			disc_le: u64,
+			current_version: u32,
+			prevalidated: bool,
+		) -> Result<ErasedMigrationOutcome, ProgramError> {
 			let payer_lamports_before = self.payer.map_or(0, AccountView::lamports);
 			let mut executor = MigrateAccount {
 				account: self.account,
@@ -1352,12 +1731,16 @@ mod executor {
 				program_id: self.program_id,
 				max_lamports: Some(*self.remaining_lamports),
 			};
-			let step_limit = self.max_steps.unwrap_or(T::MAX_INLINE_STEPS);
-			let outcome = executor.invoke_signed_inner::<T>(
+			let step_limit = self.max_steps.unwrap_or(ops.max_inline_steps);
+			let outcome = executor.invoke_ops(
+				ops,
+				disc_le,
+				current_version,
 				&[],
 				#[cfg(test)]
 				self.rent,
 				Some(step_limit),
+				prevalidated,
 			)?;
 			let spent = self.payer.map_or(0, |payer| {
 				payer_lamports_before.saturating_sub(payer.lamports())
@@ -1365,6 +1748,23 @@ mod executor {
 			*self.remaining_lamports = self.remaining_lamports.saturating_sub(spent);
 			*self.migrated_any = true;
 			Ok(outcome)
+		}
+
+		/// Migrate this account as `T`, advancing up to `max_steps` (or
+		/// `T::MAX_INLINE_STEPS` when no explicit cap was sent) and charging
+		/// the instruction-wide lamport budget.
+		#[inline(always)]
+		pub fn migrate<T>(&mut self) -> Result<AccountMigrationOutcome<T::Version>, ProgramError>
+		where
+			T: MigratableAccount,
+		{
+			self.migrate_ops(
+				static_ops_for::<T>(),
+				disc_le_u64_for::<T>(),
+				T::CURRENT_VERSION.into_u32(),
+				false,
+			)
+			.map(ErasedMigrationOutcome::into_typed)
 		}
 	}
 
@@ -1413,43 +1813,7 @@ mod executor {
 			accounts: &'account mut [AccountView],
 			max_lamports: Option<u64>,
 		) -> Result<Self, ProgramError> {
-			let Some((payer, rest)) = accounts.split_first_mut() else {
-				return Err(ProgramError::NotEnoughAccountKeys);
-			};
-			// Slot 1 is the system program: the rent transfers invoke it, so
-			// the runtime requires it in the instruction's account list.
-			let Some((system_program, migratable)) = rest.split_first_mut() else {
-				return Err(ProgramError::NotEnoughAccountKeys);
-			};
-			system_program.assert_address(&crate::system::ID)?;
-			// The program-address filler marks an absent payer. A present payer
-			// must be writable because it is the only account that can fund a
-			// rent deficit.
-			let payer = if payer.address() == program_id {
-				None
-			} else {
-				payer.assert_writable()?;
-				Some(&*payer)
-			};
-			for (position, account) in migratable.iter().enumerate() {
-				if account.address() == program_id {
-					continue;
-				}
-				if payer.is_some_and(|payer| payer.address() == account.address()) {
-					return Err(PinaProgramError::DuplicateMutableAccount.into());
-				}
-				crate::impls::validate_writable(*account)?;
-				crate::impls::validate_owner(*account, program_id)?;
-				// The same account may appear once: a second slot would let
-				// one invocation mutate shared bytes twice.
-				if migratable
-					.iter()
-					.skip(position + 1)
-					.any(|other| other.address() == account.address())
-				{
-					return Err(PinaProgramError::DuplicateMutableAccount.into());
-				}
-			}
+			let (payer, migratable) = validate_migrate_accounts_layout(program_id, accounts)?;
 
 			Ok(Self {
 				program_id,
@@ -1521,23 +1885,74 @@ mod executor {
 			self.migrated_any
 		}
 	}
+
+	/// Non-generic reserved-`Migrate` dispatcher driven by a [`MigrateVtable`]
+	/// slice for programs with at least one multi-version account.
+	#[doc(hidden)]
+	#[cold]
+	#[inline(never)]
+	pub fn __dispatch_migrate_table(
+		program_id: &Address,
+		expected_program_id: Option<&Address>,
+		accounts: &mut [AccountView],
+		data: &[u8],
+		disc_bytes: usize,
+		max_lamports: Option<u64>,
+		vtables: &[MigrateVtable],
+	) -> ProgramResult {
+		if let Some(expected) = expected_program_id
+			&& pinocchio::hint::unlikely(program_id.ne(expected))
+		{
+			return Err(ProgramError::IncorrectProgramId);
+		}
+
+		let max_steps = parse_migrate_max_steps(data, disc_bytes)?;
+		let mut migrate =
+			MigrateContext::new(program_id, accounts, max_lamports)?.with_max_steps(max_steps);
+
+		migrate.for_each_account(|slot| {
+			let matched = slot.with_data(|bytes| {
+				vtables
+					.iter()
+					.position(|vtable| matches_disc_le(bytes, vtable.disc_le, vtable.ops.disc_len))
+			})?;
+			let Some(index) = matched else {
+				return Err(PinaProgramError::InvalidDiscriminator.into());
+			};
+			let vtable = &vtables[index];
+			slot.migrate_ops(&vtable.ops, vtable.disc_le, vtable.current_version, true)?;
+			Ok(())
+		})
+	}
 }
 
+#[cfg(feature = "account-resize")]
+#[doc(hidden)]
+pub use executor::__dispatch_migrate_table;
+#[cfg(feature = "account-resize")]
+#[doc(hidden)]
+pub use executor::__migrate_vtable_for_const;
 #[cfg(feature = "account-resize")]
 pub use executor::MigrateAccount;
 #[cfg(feature = "account-resize")]
 pub use executor::MigrateContext;
 #[cfg(feature = "account-resize")]
 pub use executor::MigrateSlot;
+#[cfg(feature = "account-resize")]
+#[doc(hidden)]
+pub use executor::MigrateVtable;
+#[cfg(feature = "account-resize")]
+#[doc(hidden)]
+pub use executor::MigrationStepRunner;
 
 /// Capability marker for the reserved `Migrate` route.
 ///
 /// Deliberately named after the remedy: `#[discriminator(entrypoint)]` emits a
-/// reference to it, so a program that enables the route without the
+/// reference to it when a program has multi-version accounts (`current_version > 0`),
+/// so a program that enables multi-version migrations without the
 /// `account-resize` feature fails to resolve a symbol that spells out the
-/// feature to enable. Enabling the route without the executor it calls cannot
-/// work, and the feature is the only switch for it, so this constant is the
-/// macro's compile-time dependency declaration.
+/// feature to enable. Programs whose migratable accounts are all at version `0`
+/// route through [`__validate_migrate_request_v0`] and do not need `account-resize`.
 #[cfg(feature = "account-resize")]
 pub const ACCOUNT_RESIZE_FEATURE_REQUIRED_FOR_MIGRATE_ROUTE: () = ();
 
@@ -2143,6 +2558,16 @@ mod tests {
 						1,
 						3,
 						MAX_PERMITTED_DATA_INCREASE + 4,
+						1,
+						(),
+					)
+				}
+				[Self::VALUE, 0, 4] => {
+					AccountMigrationPlan::try_with_working_size(
+						0,
+						1,
+						3,
+						MAX_PERMITTED_DATA_INCREASE + 3,
 						1,
 						(),
 					)
@@ -4541,5 +4966,400 @@ mod tests {
 		);
 		assert_eq!(&*dirty_view.try_borrow().unwrap(), &[60, 1, 42, 0, 0]);
 		assert_eq!(SparseGrower::validate_migration_destination(0, &[]), Ok(()));
+	}
+
+	#[test]
+	fn read_version_le_covers_all_widths_and_bounds() {
+		let mut buf = [0_u8; 8];
+		buf[1] = 7;
+		assert_eq!(read_version_le(&buf, 1, 1), Ok(7));
+
+		buf[2..4].copy_from_slice(&0x1234_u16.to_le_bytes());
+		assert_eq!(read_version_le(&buf, 2, 2), Ok(0x1234));
+
+		buf[4..8].copy_from_slice(&0x1234_5678_u32.to_le_bytes());
+		assert_eq!(read_version_le(&buf, 4, 4), Ok(0x1234_5678));
+
+		assert_eq!(
+			read_version_le(&[1], 1, 1),
+			Err(PinaProgramError::DataTooShort.into())
+		);
+		assert_eq!(
+			read_version_le(&[1, 2], 1, 2),
+			Err(PinaProgramError::DataTooShort.into())
+		);
+		assert_eq!(
+			read_version_le(&[1, 2, 3, 4], 1, 4),
+			Err(PinaProgramError::DataTooShort.into())
+		);
+	}
+
+	#[cfg(feature = "account-resize")]
+	#[test]
+	fn dispatch_migrate_table_v0_and_vtable_cover_all_branches() {
+		struct V0Contract;
+		impl HasDiscriminator for V0Contract {
+			type Type = u8;
+
+			const VALUE: Self::Type = 71;
+		}
+		impl HasMigrationVersion for V0Contract {
+			type Version = u8;
+
+			const CURRENT_VERSION: Self::Version = 0;
+		}
+		impl MigratableAccount for V0Contract {
+			type Plan = ();
+
+			const MAX_INLINE_STEPS: u16 = 0;
+
+			fn plan_migration(
+				_data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				Err(PinaProgramError::MigrationUnavailable.into())
+			}
+
+			fn apply_migration(_plan: Self::Plan, _destination: &mut [u8]) {}
+
+			fn validate_migration_destination(_version: u32, data: &[u8]) -> ProgramResult {
+				if data.len() == 4 {
+					Ok(())
+				} else {
+					Err(PinaProgramError::InvalidAccountSize.into())
+				}
+			}
+		}
+
+		// Custom non-Copy Plan proves zero-unsafe callback inversion preserves
+		// arbitrary user Plan types without Copy/Clone bounds.
+		struct NonCopyPlan(u8);
+		struct MultiStepCustom;
+		impl HasDiscriminator for MultiStepCustom {
+			type Type = u8;
+
+			const VALUE: Self::Type = 72;
+		}
+		impl HasMigrationVersion for MultiStepCustom {
+			type Version = u16;
+
+			const CURRENT_VERSION: Self::Version = 2;
+		}
+		impl MigratableAccount for MultiStepCustom {
+			type Plan = NonCopyPlan;
+
+			const MAX_INLINE_STEPS: u16 = 2;
+
+			fn plan_migration(
+				data: &[u8],
+			) -> Result<AccountMigrationPlan<Self::Plan>, ProgramError> {
+				let v = Self::read_migration_version(data)?;
+				match v {
+					0 => AccountMigrationPlan::try_new(0, 1, 4, 1, NonCopyPlan(0x55)),
+					1 => AccountMigrationPlan::try_new(1, 2, 4, 1, NonCopyPlan(0xAA)),
+					_ => Err(PinaProgramError::MigrationUnavailable.into()),
+				}
+			}
+
+			fn apply_migration(plan: Self::Plan, destination: &mut [u8]) {
+				destination[3] = plan.0;
+			}
+
+			fn validate_migration_destination(_version: u32, data: &[u8]) -> ProgramResult {
+				if data.len() == 4 {
+					Ok(())
+				} else {
+					Err(PinaProgramError::InvalidAccountSize.into())
+				}
+			}
+		}
+
+		// Exercise mock trait hooks so test-only helpers stay 100% covered.
+		assert!(V0Contract::plan_migration(&[]).is_err());
+		V0Contract::apply_migration((), &mut []);
+		assert!(V0Contract::validate_migration_destination(0, &[0; 3]).is_err());
+		assert!(MultiStepCustom::plan_migration(&[72, 9, 0, 0]).is_err());
+		assert!(MultiStepCustom::validate_migration_destination(1, &[0; 3]).is_err());
+
+		let program_id = Address::new_from_array([9; 32]);
+		let wrong_program = Address::new_from_array([8; 32]);
+
+		// Exercise all discriminator widths (1, 2, 4, 8) and invalid width.
+		assert!(matches_disc_le(&[0x42, 0], 0x42, 1));
+		assert!(!matches_disc_le(&[], 0x42, 1));
+		assert!(matches_disc_le(&[0x34, 0x12, 0], 0x1234, 2));
+		assert!(!matches_disc_le(&[0x34], 0x1234, 2));
+		assert!(matches_disc_le(&[0x78, 0x56, 0x34, 0x12], 0x1234_5678, 4));
+		assert!(!matches_disc_le(&[0x78, 0x56], 0x1234_5678, 4));
+		assert!(matches_disc_le(
+			&[0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
+			0x0102_0304_0506_0708,
+			8,
+		));
+		assert!(!matches_disc_le(&[0x08, 0x07], 0x0102_0304_0506_0708, 8));
+		assert!(matches_disc_le(&[0x01, 0x02, 0x03, 0x04], 0x0003_0201, 3));
+		assert!(!matches_disc_le(&[0x01, 0x02, 0x09, 0x04], 0x0003_0201, 3));
+		assert!(!matches_disc_le(&[0x01, 0x02], 0x0003_0201, 3));
+		assert!(!matches_disc_le(&[1, 2], 0x0201, 9));
+
+		// Exercise read_version_le across 1/2/4-byte widths at an offset >= 256
+		// so wide header offsets never truncate.
+		let mut wide_buf = [0_u8; 270];
+		wide_buf[260] = 7;
+		assert_eq!(read_version_le(&wide_buf, 260, 1), Ok(7));
+		wide_buf[260..262].copy_from_slice(&0x0302_u16.to_le_bytes());
+		assert_eq!(read_version_le(&wide_buf, 260, 2), Ok(0x0302));
+		wide_buf[260..264].copy_from_slice(&0x0403_0201_u32.to_le_bytes());
+		assert_eq!(read_version_le(&wide_buf, 260, 4), Ok(0x0403_0201));
+		assert_eq!(
+			read_version_le(&wide_buf[..260], 260, 1),
+			Err(PinaProgramError::DataTooShort.into())
+		);
+		assert_eq!(
+			read_version_le(&wide_buf[..261], 260, 2),
+			Err(PinaProgramError::DataTooShort.into())
+		);
+		assert_eq!(
+			read_version_le(&wide_buf[..263], 260, 4),
+			Err(PinaProgramError::DataTooShort.into())
+		);
+
+		// Exercise `private::Sealed::from_u32_lossy` across all three version widths.
+		assert_eq!(<u8 as private::Sealed>::from_u32_lossy(3), 3_u8);
+		assert_eq!(<u16 as private::Sealed>::from_u32_lossy(300), 300_u16);
+		assert_eq!(<u32 as private::Sealed>::from_u32_lossy(70_000), 70_000_u32);
+
+		let mut payer = TestAccount::<0>::new(
+			Address::new_from_array([1; 32]),
+			crate::system::ID,
+			10_000,
+			&[],
+		);
+		let mut sys = TestAccount::<0>::new(crate::system::ID, crate::system::ID, 1, &[]);
+		let mut placeholder = TestAccount::<0>::new(program_id, program_id, 1, &[]);
+		let mut v0_acc = TestAccount::<8>::new(
+			Address::new_from_array([2; 32]),
+			program_id,
+			10_000,
+			&[71, 0, 1, 2],
+		);
+		let mut unknown_acc = TestAccount::<8>::new(
+			Address::new_from_array([3; 32]),
+			program_id,
+			10_000,
+			&[99, 0, 1, 2],
+		);
+		let mut multi_acc = TestAccount::<8>::new(
+			Address::new_from_array([5; 32]),
+			program_id,
+			10_000,
+			&[72, 0, 0, 0],
+		);
+
+		// Program ID mismatch rejected before touching accounts.
+		let mut views = [payer.view(), sys.view(), v0_acc.view()];
+		assert_eq!(
+			__validate_migrate_request_v0(
+				&wrong_program,
+				Some(&program_id),
+				&mut views,
+				&[MIGRATE_DISCRIMINATOR_U8],
+				1,
+			)
+			.err(),
+			Some(ProgramError::IncorrectProgramId)
+		);
+
+		// Valid v0 request returns the migratable slice for both checked and skipped IDs.
+		let mut views = [payer.view(), sys.view(), placeholder.view(), v0_acc.view()];
+		let migratable = __validate_migrate_request_v0(
+			&program_id,
+			Some(&program_id),
+			&mut views,
+			&[MIGRATE_DISCRIMINATOR_U8],
+			1,
+		)
+		.expect("valid v0 request");
+		assert_eq!(migratable.len(), 2);
+
+		let migratable = __validate_migrate_request_v0(
+			&program_id,
+			None,
+			&mut views,
+			&[MIGRATE_DISCRIMINATOR_U8, 1],
+			1,
+		)
+		.expect("valid v0 request without program_id check");
+		assert_eq!(migratable.len(), 2);
+
+		// Full vtable dispatch with const-constructed mixed roster (v0 + v0->v2 non-Copy Plan):
+		let vtables = [
+			__migrate_vtable_for_const::<V0Contract>(
+				u64::from(V0Contract::VALUE),
+				u32::from(V0Contract::CURRENT_VERSION),
+			),
+			__migrate_vtable_for_const::<MultiStepCustom>(
+				u64::from(MultiStepCustom::VALUE),
+				u32::from(MultiStepCustom::CURRENT_VERSION),
+			),
+		];
+		assert!(vtables[0].ops.run_one_step.is_none());
+		assert!(vtables[1].ops.run_one_step.is_some());
+
+		// Inline `MigrateAccount::invoke` rejects mismatched discriminators
+		// (`!prevalidated` path).
+		let mut wrong_disc_view = unknown_acc.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut wrong_disc_view,
+				payer: None,
+				program_id: &program_id,
+				max_lamports: Some(0),
+			}
+			.invoke::<MultiStepCustom>(),
+			Err(ProgramError::InvalidAccountData)
+		);
+
+		// Exact `MAX_PERMITTED_DATA_INCREASE` growth passes the growth guard and
+		// proceeds to the lamport-budget check rather than reporting growth exceeded.
+		let mut exact_growth =
+			TestAccount::<8>::new(Address::new_from_array([10; 32]), program_id, 0, &[9, 0, 4]);
+		let mut exact_growth_view = exact_growth.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut exact_growth_view,
+				payer: None,
+				program_id: &program_id,
+				max_lamports: Some(0),
+			}
+			.invoke_with_rent::<AdversarialPlanAccount>(test_rent()),
+			Err(PinaProgramError::MigrationLamportBudgetExceeded.into())
+		);
+
+		// Writable non-signer payer is rejected without PDA signers, but passes
+		// payer validation when PDA signers are provided (hitting the host CPI stub).
+		let mut unsigned_payer = TestAccount::<0>::new(
+			Address::new_from_array([11; 32]),
+			crate::system::ID,
+			100_000,
+			&[],
+		);
+		unsigned_payer.header.is_signer = 0;
+		let mut underfunded = TestAccount::<8>::new(
+			Address::new_from_array([12; 32]),
+			program_id,
+			0,
+			&[7, 0, 42],
+		);
+		let unsigned_payer_view = unsigned_payer.view();
+		let mut underfunded_view = underfunded.view();
+		assert_eq!(
+			MigrateAccount {
+				account: &mut underfunded_view,
+				payer: Some(&unsigned_payer_view),
+				program_id: &program_id,
+				max_lamports: Some(u64::MAX),
+			}
+			.invoke_with_rent::<GrowingAccount>(test_rent()),
+			Err(ProgramError::MissingRequiredSignature)
+		);
+		let seeds = [pinocchio::cpi::Seed::from(b"payer".as_slice())];
+		let signer = pinocchio::cpi::Signer::from(&seeds);
+		let mut underfunded_view_signed = underfunded.view();
+		let signed_result = MigrateAccount {
+			account: &mut underfunded_view_signed,
+			payer: Some(&unsigned_payer_view),
+			program_id: &program_id,
+			max_lamports: Some(u64::MAX),
+		}
+		.invoke_signed_with_rent::<GrowingAccount>(&[signer], test_rent());
+		assert_ne!(signed_result, Err(ProgramError::MissingRequiredSignature));
+
+		// Program ID mismatch on full vtable dispatch.
+		let mut views = [payer.view(), sys.view(), v0_acc.view()];
+		assert_eq!(
+			__dispatch_migrate_table(
+				&wrong_program,
+				Some(&program_id),
+				&mut views,
+				&[MIGRATE_DISCRIMINATOR_U8],
+				1,
+				Some(0),
+				&vtables,
+			),
+			Err(ProgramError::IncorrectProgramId)
+		);
+
+		// Unknown discriminator on full vtable dispatch.
+		let mut views = [payer.view(), sys.view(), unknown_acc.view()];
+		assert_eq!(
+			__dispatch_migrate_table(
+				&program_id,
+				Some(&program_id),
+				&mut views,
+				&[MIGRATE_DISCRIMINATOR_U8],
+				1,
+				Some(0),
+				&vtables,
+			),
+			Err(PinaProgramError::InvalidDiscriminator.into())
+		);
+
+		// Chunked 1-step then finish on mixed roster (v0 current + v0->v1->v2).
+		let mut views = [
+			payer.view(),
+			sys.view(),
+			placeholder.view(),
+			v0_acc.view(),
+			multi_acc.view(),
+		];
+		assert_eq!(
+			__dispatch_migrate_table(
+				&program_id,
+				Some(&program_id),
+				&mut views,
+				&[MIGRATE_DISCRIMINATOR_U8, 1],
+				1,
+				Some(0),
+				&vtables,
+			),
+			Ok(())
+		);
+		assert_eq!(&*multi_acc.view().try_borrow().unwrap(), &[72, 1, 0, 0x55]);
+
+		let mut views = [payer.view(), sys.view(), multi_acc.view()];
+		assert_eq!(
+			__dispatch_migrate_table(
+				&program_id,
+				None,
+				&mut views,
+				&[MIGRATE_DISCRIMINATOR_U8],
+				1,
+				Some(0),
+				&vtables,
+			),
+			Ok(())
+		);
+		assert_eq!(&*multi_acc.view().try_borrow().unwrap(), &[72, 2, 0, 0xAA]);
+
+		// Defensive `run_one_step: None` on a stale account returns MigrationUnavailable.
+		let mut stale = TestAccount::<8>::new(
+			Address::new_from_array([6; 32]),
+			program_id,
+			10_000,
+			&[72, 0, 0, 0],
+		);
+		let mut no_step_ops = vtables[1].ops;
+		no_step_ops.run_one_step = None;
+		let mut stale_view = stale.view();
+		let mut exec = MigrateAccount {
+			account: &mut stale_view,
+			payer: None,
+			program_id: &program_id,
+			max_lamports: Some(0),
+		};
+		assert!(matches!(
+			exec.invoke_ops(&no_step_ops, u64::from(MultiStepCustom::VALUE), 2, &[], None, None, false),
+			Err(error) if error == ProgramError::from(PinaProgramError::MigrationUnavailable)
+		));
 	}
 }
