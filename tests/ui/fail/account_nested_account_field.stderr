@@ -1,0 +1,21 @@
+error[E0277]: `Inner` is not an audited Pina zero-copy field type
+  --> tests/ui/fail/account_nested_account_field.rs:16:13
+   |
+16 |     pub inner: Inner,
+   |                ^^^^^ mark custom fixed structs and unit enums with `#[pod]` before using them in a Pina schema
+   |
+help: the trait `pina::__PinaPodType` is not implemented for `Inner`
+  --> tests/ui/fail/account_nested_account_field.rs:10:1
+   |
+10 | pub struct Inner {
+   | ^^^^^^^^^^^^^^^^
+   = note: Pina rejects raw `#[derive(PinaPod)]` types and manual `ZcField` implementations at account, instruction, and event boundaries; annotate the struct or unit enum with `#[pod]` instead
+note: required by a bound in `assert_pod_type`
+  --> tests/ui/fail/account_nested_account_field.rs:14:1
+   |
+14 | #[account(discriminator = Kind)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_pod_type`
+15 | pub struct Outer {
+16 |     pub inner: Inner,
+   |                ----- required by a bound in this function
+   = note: this error originates in the attribute macro `account` (in Nightly builds, run with -Z macro-backtrace for more info)

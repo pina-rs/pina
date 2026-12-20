@@ -181,6 +181,19 @@ pub enum VaultError {
 	ZeroAmount = 0,
 }
 
+#[pod]
+pub enum VaultTier {
+	Standard = 0,
+	Pro = 1,
+}
+
+#[pod]
+pub struct VaultFee {
+	pub bps: u16,
+	pub tier: VaultTier,
+	pub label: [u8; 64],
+}
+
 #[account(discriminator = VaultAccount::Vault)]
 #[pda(seeds = [VAULT_SEED, authority: Address], bump = bump)]
 pub struct Vault {

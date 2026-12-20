@@ -1,0 +1,5 @@
+error: `#[pod]` enums only support unit variants with explicit integer discriminants; for payload-bearing state machines, pair a `#[pod]` status enum with `#[pod]` structs or separate `#[account]` discriminators
+ --> tests/ui/fail/pod_data_enum.rs:6:2
+  |
+6 |     Active(u64) = 1,
+  |     ^^^^^^^^^^^^^^^

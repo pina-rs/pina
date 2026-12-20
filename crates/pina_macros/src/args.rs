@@ -137,6 +137,14 @@ pub(crate) struct ErrorArgs {
 	pub(crate) is_final: Flag,
 }
 
+/// Arguments for the `#[pod]` attribute macro.
+#[derive(Debug, FromMeta)]
+pub(crate) struct PodArgs {
+	/// Set the path to the crate.
+	#[darling(default = "default_crate_path", rename = "crate")]
+	pub(crate) crate_path: Path,
+}
+
 /// Arguments for the `#[pda(...)]` attribute macro.
 ///
 /// The seed list is capped at [`SeedType::MAX_SEEDS_BEFORE_BUMP`] entries. The

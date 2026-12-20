@@ -7,6 +7,7 @@
 //! - [`macro@instruction`] defines fixed or compact instruction data (and optional `migrations`).
 //! - [`macro@event`] defines event data.
 //! - [`derive@Accounts`] parses instruction accounts into capability handles (or raw `AccountView` references), including optional, nested, and `remaining` fields.
+//! - [`macro@pod`] defines reusable fixed structs and unit enums embeddable inside Pina schemas.
 //! - [`macro@discriminator`] defines typed discriminator enums, optional `entrypoint` routing, and auto-derived chunkable `Migrate` dispatch.
 //! - [`macro@pda`] defines typed PDA seeds and checked loaders.
 //! - [`macro@error`] maps custom errors to Solana program errors with reserved-range checks.
@@ -31,6 +32,7 @@ mod event;
 mod instruction;
 mod migration;
 mod pda;
+mod pod;
 mod schema;
 mod support;
 // See the note on `mod args` above.
@@ -343,4 +345,48 @@ pub fn event(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn error(args: TokenStream, input: TokenStream) -> TokenStream {
 	error::expand(args.into(), input.into()).into()
+}
+
+/// Defines a reusable, fixed-size `PinaPod` struct or unit enum that can be
+/// embedded inside `#[account]`, `#[instruction]`, `#[event]`, or other
+/// `#[pod]` schemas.
+///
+/// `#[pod]` enforces Pina's closed zero-copy grammar, resolves crate-local
+/// `const` capacities, generates the alignment-1 zero-copy companion (`*Zc`),
+/// and marks the type as audited for nesting inside Pina schemas.
+///
+/// For named-field structs, `#[pod]` also generates `From<T> for TZc`, so
+/// native struct values work directly with `.into()` and compact patch
+/// builders (including `Option<T>` and `[T; N]`).
+///
+/// For unit enums, every variant must carry an explicit non-negative integer
+/// discriminant. `#[repr(...)]` defaults to `u8` and may be set to `u8`,
+/// `u16`, `u32`, or `u64`. Use contiguous zero-based discriminants (`0, 1, 2,
+/// ...`) when generating JavaScript Codama clients.
+///
+/// # Example
+///
+/// ```ignore
+/// #[pod]
+/// pub enum OrderSide {
+///     Bid = 0,
+///     Ask = 1,
+/// }
+///
+/// #[pod]
+/// pub struct FeeConfig {
+///     pub maker_bps: u16,
+///     pub taker_bps: u16,
+///     pub side: OrderSide,
+/// }
+///
+/// #[account(discriminator = AccountType::Market)]
+/// pub struct Market {
+///     pub authority: Address,
+///     pub fees: FeeConfig,
+/// }
+/// ```
+#[proc_macro_attribute]
+pub fn pod(args: TokenStream, input: TokenStream) -> TokenStream {
+	pod::expand(args.into(), input.into()).into()
 }

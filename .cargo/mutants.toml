@@ -47,6 +47,11 @@ minimum_test_timeout = 120
 # kernels compiled exclusively under `any(target_os = "solana", target_arch =
 # "bpf")`. Host `cargo test` never builds them; the real-runtime Mollusk and
 # Surfpool SBF suites verify them instead.
+# `crates/pina_macros/src/lib.rs` holds only one-line `#[proc_macro_attribute]`
+# and `#[proc_macro_derive]` forwarding entrypoints. Rust forbids invoking
+# proc-macro entrypoints from unit tests inside the proc-macro crate itself, so
+# `cargo test -p pina_macros` exercises the `*::expand` modules directly while
+# downstream `pina` and `pina_root` suites test the macro attributes end to end.
 exclude_globs = [
 	"codama/**",
 	"examples/**",
@@ -61,6 +66,7 @@ exclude_globs = [
 	"crates/pina/src/sha512_sbf.rs",
 	"crates/pina/src/verification.rs",
 	"crates/pina/src/verification/**",
+	"crates/pina_macros/src/lib.rs",
 ]
 
 # `log_remap_custom_error`, `__log_remap_custom_error`, and `log_invalid_ata_state`

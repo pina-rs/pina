@@ -1,0 +1,5 @@
+error: invalid `#[pod(...)]` arguments: Unknown field: `compact`. Available values: `crate`. Supported arguments are `crate = path`. `#[pod]` types always use a fixed alignment-1 layout; apply `compact` on the enclosing `#[account]` or `#[instruction]` instead
+ --> tests/ui/fail/pod_compact_arg.rs:3:7
+  |
+3 | #[pod(compact)]
+  |       ^^^^^^^

@@ -10,6 +10,7 @@
 
 use pina_abi::SchemaConsts;
 use quote::quote;
+use quote::quote_spanned;
 use syn::Expr;
 use syn::ExprLit;
 use syn::Field;
@@ -157,47 +158,57 @@ pub(crate) fn validate_fixed_schema(
 	zc_name: &syn::Ident,
 	extra_header_bytes: usize,
 ) -> syn::Result<proc_macro2::TokenStream> {
-	if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
-		return Err(syn::Error::new_spanned(
-			&item.generics,
-			"Pina zero-copy schemas cannot be generic; use concrete audited field types",
-		));
-	}
+	validate_schema_container(item)?;
 
-	if item.attrs.iter().any(is_pinapod_attribute) {
-		return Err(syn::Error::new_spanned(
-			item,
-			"`#[pinapod(...)]` cannot override a Pina account, instruction, or event layout",
-		));
-	}
+	let (field_proofs, field_sizes) = collect_fixed_field_proofs(item, crate_path, false)?;
+	let expected_size = quote!(#discriminator::BYTES + #extra_header_bytes #(+ #field_sizes)*);
 
-	for attribute in item
-		.attrs
-		.iter()
-		.filter(|attribute| attribute.path().is_ident("derive"))
-	{
-		let derives =
-			attribute.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)?;
-		if let Some(derive) = derives.iter().find(|derive| {
-			derive
-				.segments
-				.last()
-				.is_some_and(|segment| segment.ident == "PinaPod")
-		}) {
-			return Err(syn::Error::new_spanned(
-				derive,
-				"Pina owns the `PinaPod` derive for account, instruction, and event schemas; \
-				 remove the manual derive",
-			));
-		}
-	}
+	Ok(fixed_layout_proofs(
+		crate_path,
+		zc_name,
+		&field_proofs,
+		&expected_size,
+	))
+}
 
+/// Validate a reusable `#[pod]` struct and emit compile-time type and layout
+/// proofs without a discriminator header.
+pub(crate) fn validate_pod_struct_schema(
+	item: &ItemStruct,
+	crate_path: &syn::Path,
+	zc_name: &syn::Ident,
+) -> syn::Result<proc_macro2::TokenStream> {
+	validate_schema_container(item)?;
+
+	let (field_proofs, field_sizes) = collect_fixed_field_proofs(item, crate_path, true)?;
+	let expected_size = quote!(0usize #(+ #field_sizes)*);
+
+	Ok(fixed_layout_proofs(
+		crate_path,
+		zc_name,
+		&field_proofs,
+		&expected_size,
+	))
+}
+
+fn collect_fixed_field_proofs(
+	item: &ItemStruct,
+	crate_path: &syn::Path,
+	require_non_empty: bool,
+) -> syn::Result<(Vec<proc_macro2::TokenStream>, Vec<proc_macro2::TokenStream>)> {
 	let Fields::Named(fields) = &item.fields else {
 		return Err(syn::Error::new_spanned(
 			item,
 			"Pina zero-copy schemas must have named fields",
 		));
 	};
+	if require_non_empty && fields.named.is_empty() {
+		return Err(syn::Error::new_spanned(
+			item,
+			"`#[pod]` structs must declare at least one field",
+		));
+	}
+
 	let mut field_proofs = Vec::with_capacity(fields.named.len());
 	let mut field_sizes = Vec::with_capacity(fields.named.len());
 
@@ -207,13 +218,26 @@ pub(crate) fn validate_fixed_schema(
 		let native = &audited.native;
 		let pod = &audited.pod;
 
-		field_proofs.push(mapping_proof(source, native, pod, crate_path));
+		field_proofs.push(mapping_proof(
+			source,
+			native,
+			pod,
+			crate_path,
+			&audited.pod_types,
+		));
 		field_sizes.push(quote!(::core::mem::size_of::<#pod>()));
 	}
 
-	let expected_size = quote!(#discriminator::BYTES + #extra_header_bytes #(+ #field_sizes)*);
+	Ok((field_proofs, field_sizes))
+}
 
-	Ok(quote! {
+fn fixed_layout_proofs(
+	crate_path: &syn::Path,
+	zc_name: &syn::Ident,
+	field_proofs: &[proc_macro2::TokenStream],
+	expected_size: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+	quote! {
 		#(#field_proofs)*
 
 		const _: fn() = || {
@@ -226,7 +250,7 @@ pub(crate) fn validate_fixed_schema(
 			::core::assert!(::core::mem::align_of::<#zc_name>() == 1);
 			::core::assert!(::core::mem::size_of::<#zc_name>() == #expected_size);
 		};
-	})
+	}
 }
 
 /// Compile-time proofs and size metadata for a compact account schema.
@@ -303,7 +327,13 @@ pub(crate) fn validate_compact_schema(
 
 				let source = &field.ty;
 				let pod = &audited.pod;
-				field_proofs.push(mapping_proof(source, &audited.native, pod, crate_path));
+				field_proofs.push(mapping_proof(
+					source,
+					&audited.native,
+					pod,
+					crate_path,
+					&audited.pod_types,
+				));
 				header_sizes.push(quote!(::core::mem::size_of::<#pod>()));
 			}
 			CompactField::String {
@@ -319,6 +349,7 @@ pub(crate) fn validate_compact_schema(
 					&audited.native,
 					&audited.pod,
 					crate_path,
+					&audited.pod_types,
 				));
 				header_sizes.push(if optional {
 					quote!(1usize)
@@ -355,6 +386,7 @@ pub(crate) fn validate_compact_schema(
 					&element.native,
 					pod,
 					crate_path,
+					&element.pod_types,
 				));
 				header_sizes.push(if optional {
 					quote!(1usize)
@@ -677,11 +709,25 @@ fn mapping_proof(
 	native: &proc_macro2::TokenStream,
 	pod: &proc_macro2::TokenStream,
 	crate_path: &syn::Path,
+	pod_types: &[Type],
 ) -> proc_macro2::TokenStream {
+	let pod_type_proofs = pod_types.iter().map(|pod_ty| {
+		let span = syn::spanned::Spanned::span(pod_ty);
+		quote_spanned! {span=>
+			const _: fn() = || {
+				fn assert_pod_type<T: #crate_path::__PinaPodType>() {}
+
+				assert_pod_type::<#pod_ty>();
+			};
+		}
+	});
+
 	// `pinapod` implements `ZcField` for every accepted field type, including
 	// the `f32`/`f64` primitives, so each field keeps its own spelling all the
 	// way to the derive.
 	quote! {
+		#(#pod_type_proofs)*
+
 		const _: fn(#source) -> #native = |value| value;
 
 		const _: fn() = || {
@@ -788,11 +834,36 @@ fn compact_vec_proof(
 struct AuditedField {
 	native: proc_macro2::TokenStream,
 	pod: proc_macro2::TokenStream,
+	pod_types: Vec<Type>,
 }
 
 impl AuditedField {
 	fn new(native: proc_macro2::TokenStream, pod: proc_macro2::TokenStream) -> Self {
-		Self { native, pod }
+		Self {
+			native,
+			pod,
+			pod_types: Vec::new(),
+		}
+	}
+
+	fn with_pod_types(
+		native: proc_macro2::TokenStream,
+		pod: proc_macro2::TokenStream,
+		pod_types: Vec<Type>,
+	) -> Self {
+		Self {
+			native,
+			pod,
+			pod_types,
+		}
+	}
+
+	fn pod_type(ty: &Type, crate_path: &syn::Path) -> Self {
+		Self {
+			native: quote!(#ty),
+			pod: quote!(<#ty as #crate_path::ZcField>::Pod),
+			pod_types: vec![ty.clone()],
+		}
 	}
 }
 
@@ -827,9 +898,9 @@ fn classify_fixed_array(
 	}
 
 	// The element classifies through the same closed grammar, so audited
-	// scalars, `Address`, nested byte arrays, and dynamic-free collections
-	// compose: `[u64; 8]` stores `[PodU64; 8]` little-endian with no length
-	// prefix, and validation recurses per element.
+	// scalars, `Address`, nested byte arrays, `#[pod]` types, and dynamic-free
+	// collections compose: `[u64; 8]` stores `[PodU64; 8]` little-endian with
+	// no length prefix, and validation recurses per element.
 	let element = classify_fixed_type(&array.elem, crate_path).map_err(|error| {
 		syn::Error::new(
 			syn::spanned::Spanned::span(array.elem.as_ref()),
@@ -840,9 +911,10 @@ fn classify_fixed_array(
 	let pod_element = &element.pod;
 	let length = &array.len;
 
-	Ok(AuditedField::new(
+	Ok(AuditedField::with_pod_types(
 		quote!([#native_element; #length]),
 		quote!([#pod_element; #length]),
+		element.pod_types,
 	))
 }
 
@@ -854,6 +926,16 @@ fn classify_path(
 	let Some(segment) = type_path.path.segments.last() else {
 		return Err(unsupported(ty));
 	};
+
+	if type_path
+		.path
+		.segments
+		.iter()
+		.take(type_path.path.segments.len() - 1)
+		.any(|prefix| !prefix.arguments.is_empty())
+	{
+		return Err(custom_mapping(ty));
+	}
 
 	if segment.arguments.is_empty() {
 		return classify_plain_path(ty, segment, crate_path);
@@ -897,11 +979,40 @@ fn classify_plain_path(
 				"`char` is not a zero-copy field: not every 32-bit pattern is a valid character",
 			))
 		}
-		name if name.starts_with("NonZero") => {
+		"NonZero" | "NonZeroU8" | "NonZeroU16" | "NonZeroU32" | "NonZeroU64" | "NonZeroU128"
+		| "NonZeroUsize" | "NonZeroI8" | "NonZeroI16" | "NonZeroI32" | "NonZeroI64"
+		| "NonZeroI128" | "NonZeroIsize" => {
 			Err(syn::Error::new_spanned(
 				ty,
 				"`NonZero*` types are not zero-copy fields because an all-zero bit pattern is \
 				 invalid",
+			))
+		}
+		"String" | "PodString" => {
+			Err(syn::Error::new_spanned(
+				ty,
+				"`String<N>` requires a capacity, for example `String<32>` (dynamic \
+				 `alloc::string::String` is not zero-copy)",
+			))
+		}
+		"Vec" | "PodVec" => {
+			Err(syn::Error::new_spanned(
+				ty,
+				"`Vec<T, N>` requires an element type and capacity, for example `Vec<u64, 16>` \
+				 (dynamic `alloc::vec::Vec` is not zero-copy)",
+			))
+		}
+		"Option" => {
+			Err(syn::Error::new_spanned(
+				ty,
+				"`Option<T>` requires an inner fixed type, for example `Option<u64>`",
+			))
+		}
+		"PodOption" => {
+			Err(syn::Error::new_spanned(
+				ty,
+				"raw `PodOption` fields are unsupported; use semantic `Option<T>` so Pina can \
+				 prove the exact storage mapping",
 			))
 		}
 		name if fixed_point_pod_name(name).is_some() => {
@@ -913,7 +1024,7 @@ fn classify_plain_path(
 				),
 			))
 		}
-		_ => Err(custom_mapping(ty)),
+		_ => Ok(AuditedField::pod_type(ty, crate_path)),
 	}
 }
 
@@ -929,8 +1040,8 @@ fn classify_parameterized_path(
 		"PodOption" => {
 			Err(syn::Error::new_spanned(
 				ty,
-				"raw `PodOption` fields are unsupported; use semantic `Option<scalar>` so Pina \
-				 can prove the exact storage mapping",
+				"raw `PodOption` fields are unsupported; use semantic `Option<T>` so Pina can \
+				 prove the exact storage mapping",
 			))
 		}
 		// `FixedI*`/`FixedU*` types land here; every other parameterized name
@@ -946,7 +1057,7 @@ fn classify_parameterized_path(
 /// `FixedI*`/`FixedU*`: every bit pattern of the backing little-endian
 /// integer is a valid fixed-point value, so storage needs no validity
 /// metadata beyond the pod itself.
-fn fixed_point_pod_name(name: &str) -> Option<&'static str> {
+pub(crate) fn fixed_point_pod_name(name: &str) -> Option<&'static str> {
 	match name {
 		"FixedI8" => Some("i8"),
 		"FixedI16" => Some("PodI16"),
@@ -1065,7 +1176,8 @@ fn classify_vec(
 	let Some(GenericArgument::Type(element)) = arguments.args.first() else {
 		return Err(unsupported(ty));
 	};
-	let element_native = classify_fixed_type(element, crate_path)?.native;
+	let element_audited = classify_fixed_type(element, crate_path)?;
+	let element_native = element_audited.native;
 	let capacity = literal_const_argument(arguments.args.iter().nth(1), ty, "vector capacity")?;
 	let prefix_size = if is_alias {
 		2
@@ -1081,10 +1193,11 @@ fn classify_vec(
 		quote!(#crate_path::PodVec<#element_native, #capacity, #prefix_size>)
 	};
 
-	Ok(AuditedField {
-		native: native.clone(),
-		pod: native,
-	})
+	Ok(AuditedField::with_pod_types(
+		native.clone(),
+		native,
+		element_audited.pod_types,
+	))
 }
 
 fn classify_option(
@@ -1112,10 +1225,11 @@ fn classify_option(
 	let native_inner = audited.native;
 	let pod_inner = audited.pod;
 
-	Ok(AuditedField {
-		native: quote!(::core::option::Option<#native_inner>),
-		pod: quote!(#crate_path::PodOption<#pod_inner>),
-	})
+	Ok(AuditedField::with_pod_types(
+		quote!(::core::option::Option<#native_inner>),
+		quote!(#crate_path::PodOption<#pod_inner>),
+		audited.pod_types,
+	))
 }
 
 fn classify_scalar(segment: &syn::PathSegment, crate_path: &syn::Path) -> Option<AuditedField> {
@@ -1211,19 +1325,21 @@ fn literal_prefix_argument(
 fn custom_mapping(ty: &Type) -> syn::Error {
 	syn::Error::new_spanned(
 		ty,
-		"custom `ZcField` mappings and nested schema types are unsupported because Pina cannot \
-		 prove their alignment and bit validity; use an audited scalar, `Address`, `[T; N]` where \
-		 `T` is a fixed type, `FixedI*<Frac>`, `FixedU*<Frac>`, `String<N>`, `Vec<T, N>`, or \
-		 `Option<T>` where `T` is one of these fixed types",
+		"custom `ZcField` mappings and generic schema types are unsupported because Pina cannot \
+		 prove their alignment and bit validity; use an audited scalar, `Address`, a `#[pod]` \
+		 struct or unit enum, `[T; N]` where `T` is a fixed type, `FixedI*<Frac>`, \
+		 `FixedU*<Frac>`, `String<N>`, `Vec<T, N>`, or `Option<T>` where `T` is one of these \
+		 fixed types",
 	)
 }
 
 fn unsupported(ty: &Type) -> syn::Error {
 	syn::Error::new_spanned(
 		ty,
-		"unsupported Pina zero-copy field; expected an audited scalar, `Address`, `[T; N]` where \
-		 `T` is a fixed type, `FixedI*<Frac>`, `FixedU*<Frac>`, `String<N>`, `Vec<T, N>`, or \
-		 `Option<T>` where `T` is one of these fixed types",
+		"unsupported Pina zero-copy field; expected an audited scalar, `Address`, a `#[pod]` \
+		 struct or unit enum, `[T; N]` where `T` is a fixed type, `FixedI*<Frac>`, \
+		 `FixedU*<Frac>`, `String<N>`, `Vec<T, N>`, or `Option<T>` where `T` is one of these \
+		 fixed types",
 	)
 }
 
@@ -1566,5 +1682,83 @@ mod tests {
 		assert_eq!(third.resolve_path(&syn::parse_quote!(CAP)), Some(16));
 
 		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn classifies_pod_types_and_rejects_bare_containers_and_generic_prefixes() {
+		let plain = classify_spelled("FeeConfig").expect("plain #[pod] type should classify");
+		assert_eq!(plain.native.to_string(), "FeeConfig");
+		assert_eq!(
+			plain.pod.to_string(),
+			"< FeeConfig as pina :: ZcField > :: Pod"
+		);
+		assert_eq!(plain.pod_types.len(), 1);
+
+		let qualified =
+			classify_spelled("types::OrderSide").expect("qualified #[pod] type should classify");
+		assert_eq!(qualified.native.to_string(), "types :: OrderSide");
+		assert_eq!(
+			qualified.pod.to_string(),
+			"< types :: OrderSide as pina :: ZcField > :: Pod"
+		);
+		assert_eq!(qualified.pod_types.len(), 1);
+
+		let array = classify_spelled("[FeeConfig; 2]").expect("array of #[pod] should classify");
+		assert_eq!(array.pod_types.len(), 1);
+
+		let option = classify_spelled("Option<FeeConfig>").expect("option of #[pod] should work");
+		assert_eq!(option.pod_types.len(), 1);
+
+		let vec = classify_spelled("Vec<FeeConfig, 4>").expect("vec of #[pod] should work");
+		assert_eq!(vec.pod_types.len(), 1);
+
+		let prefix_generic = classify_spelled("Holder::<u8>::Inner")
+			.expect_err("generic path prefix must be rejected");
+		assert!(
+			prefix_generic
+				.to_string()
+				.contains("custom `ZcField` mappings")
+		);
+
+		for (bare, expected) in [
+			("String", "`String<N>` requires a capacity"),
+			("PodString", "`String<N>` requires a capacity"),
+			("Vec", "`Vec<T, N>` requires an element type and capacity"),
+			(
+				"PodVec",
+				"`Vec<T, N>` requires an element type and capacity",
+			),
+			("Option", "`Option<T>` requires an inner fixed type"),
+			("PodOption", "raw `PodOption` fields are unsupported"),
+			("NonZero", "`NonZero*` types are not zero-copy fields"),
+			("NonZeroU64", "`NonZero*` types are not zero-copy fields"),
+			("NonZeroI32", "`NonZero*` types are not zero-copy fields"),
+		] {
+			let error =
+				classify_spelled(bare).expect_err(&format!("bare `{bare}` must be rejected"));
+			assert!(
+				error.to_string().contains(expected),
+				"unexpected error for `{bare}`: {error}"
+			);
+		}
+
+		let user_nonzero = classify_spelled("NonZeroFees")
+			.expect("user `#[pod]` type starting with NonZero prefix must classify");
+		assert_eq!(user_nonzero.pod_types.len(), 1);
+
+		let pod_option =
+			classify_spelled("PodOption<u64>").expect_err("raw PodOption<T> must be rejected");
+		assert!(
+			pod_option
+				.to_string()
+				.contains("raw `PodOption` fields are unsupported")
+		);
+
+		let tuple = classify_spelled("(u8, u16)").expect_err("tuple types must be rejected");
+		assert!(
+			tuple
+				.to_string()
+				.contains("unsupported Pina zero-copy field")
+		);
 	}
 }

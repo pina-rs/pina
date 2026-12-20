@@ -241,6 +241,21 @@ pub trait __AccountDiscriminatorKey: HasDiscriminator {
 	const DISCRIMINATOR_LE: [u8; 8];
 }
 
+/// Marker trait emitted exclusively by `#[pod]` for audited reusable fixed
+/// structs and unit enums.
+///
+/// Pina's closed schema grammar checks this bound on every user-defined type
+/// referenced inside `#[account]`, `#[instruction]`, `#[event]`, or another
+/// `#[pod]` struct so raw `#[derive(PinaPod)]` items and manual `ZcField`
+/// implementations stay rejected at compile time.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+	message = "`{Self}` is not an audited Pina zero-copy field type",
+	label = "mark custom fixed structs and unit enums with `#[pod]` before using them in a Pina schema",
+	note = "Pina rejects raw `#[derive(PinaPod)]` types and manual `ZcField` implementations at account, instruction, and event boundaries; annotate the struct or unit enum with `#[pod]` instead"
+)]
+pub trait __PinaPodType: crate::ZcField {}
+
 const fn __prefix_matches(a: &[u8], b: &[u8]) -> bool {
 	let ([ab, ar @ ..], [bb, br @ ..]) = (a, b) else {
 		return true;
