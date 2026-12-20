@@ -2,7 +2,7 @@
 
 Build, anchor, audit, and independently verify deployed Solana programs natively — without requiring external `solana-verify` binaries or Node.js.
 
-Every subcommand runs natively over JSON-RPC, HTTP, and Docker/Podman by default. Operators who explicitly need the legacy `solana-verify` 0.5.2 workflow can opt into it with `pina verify --solana-verify [<COMMAND>] ...`.
+Every subcommand runs natively over JSON-RPC, HTTP, and Docker/Podman by default. Operators who want to use the optional external `solana-verify` 0.5.2 backend can pass `pina verify --solana-verify <COMMAND> ...`.
 
 See the open, Pina-independent [Verified Build Specification (`pina-verify/v1`)](../specs/verify.md) for wire formats, schema versioning rules, and how independent agents or auditors can verify any program without installing Pina.
 
@@ -37,7 +37,7 @@ See the open, Pina-independent [Verified Build Specification (`pina-verify/v1`)]
      --authority ./upgrade-authority.json \
      --payer ./fee-payer.json \
      --priority-fee 10000 \
-     --acknowledge-mainnet
+     --allow-mainnet
    ```
 
 5. **Independently verify any deployed program or buffer** and emit a Multidimensional Trust Verdict (plus optional SLSA v1.0 VSA):
@@ -48,11 +48,11 @@ See the open, Pina-independent [Verified Build Specification (`pina-verify/v1`)]
 
 ## `pina verify program` (Multidimensional Trust Verdict)
 
-Evaluate any deployed program (or pre-deploy buffer) across **six independent security dimensions** instead of a single binary pass/fail flag:
+Evaluate any deployed program (or pre-deploy buffer) across **six independent security dimensions** instead of a single binary pass/fail flag (`pina verify program` takes `<PROGRAM_ID>` or `--buffer <ADDRESS>` with `--cluster <CLUSTER|URL>`, defaulting to `mainnet`; it does not accept `--env`):
 
 1. **Bytecode**: loader type (BPF Loader v2, Upgradeable BPF Loader v3, Buffer, Loader v4), SBPF ISA version, trailing-zero-stripped SHA-256 digest, and deployed slot.
 2. **Authority**: mutable vs. immutable upgrade authority, or third-party authority state.
-3. **Provenance**: on-chain Program Metadata Program (`pina-verify`) canonical witness, optional third-party `--witness <PUBKEY>` PDAs, legacy `otter-verify` PDA fallback, and/or external `--attestation <FILE>` (`build-record` v2 or v1).
+3. **Provenance**: on-chain Program Metadata Program (`pina-verify`) canonical witness, optional third-party `--witness <PUBKEY>` PDAs, optional `otter-verify` PDA compatibility lookup, and/or external `--attestation <FILE>` (`build-record` v2 or v1).
 4. **Toolchain**: pinned `anza-xyz/platform-tools` tag and SHA-256, driver version, Agave release, and catalog recognition (including Day-0 `--toolchain-catalog`).
 5. **Build-time audit**: compile-time attack surface (`build.rs` scripts, `proc-macro` crates, non-registry/git/path dependencies, `[patch]` overrides).
 6. **Reproducibility**: hermetic air-gapped container rebuild verdict (`verified`, `mismatch`, `unverified`, or `skipped`) plus Pina-free reproduction steps (`requiresPina: false`).
@@ -134,7 +134,7 @@ pina verify record \
   --non-canonical \
   --yes
 
-# Legacy otter-verify PDA compatibility (required for OtterSec's default remote verifier)
+# Optional otter-verify PDA compatibility (required for OtterSec's default remote verifier)
 pina verify record \
   --program-id <ADDRESS> \
   --cluster mainnet \
@@ -173,8 +173,10 @@ Interact directly with a remote verification API over HTTP without spawning `sol
 
 ```bash
 pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
+pina verify submit --env mainnet --uploader <ADDRESS> --json
 pina verify submit --program-id <ADDRESS> --uploader <ADDRESS> --cluster devnet --json
 pina verify status --program-id <ADDRESS>
+pina verify status --env devnet --json
 pina verify status --program-id <ADDRESS> --cluster devnet --json
 ```
 
@@ -214,9 +216,9 @@ pina verify schema toolchain-catalog
 pina verify schema build-audit
 ```
 
-## Cluster aliases, RPC safety, and legacy escape hatch
+## Cluster aliases, RPC safety, and optional external backend
 
-- **Canonical cluster aliases**: `mainnet` (default; `mainnet-beta` is accepted as a backwards-compatible alias), `devnet`, `testnet`, and `localnet` (`localhost`).
-- **Custom RPC / verifier URLs**: Must be credential-free HTTPS origins with no path, query, or fragment; loopback HTTP (`127.0.0.1`, `[::1]`, `localhost`) is accepted for local testing. Rejected URLs are never echoed in error output so accidental credentials are never leaked into logs.
+- **Canonical cluster aliases**: `mainnet` (`mainnet-beta` is accepted as an alias), `devnet`, `testnet`, and `localnet` (`localhost`). `program`, `submit`, and `status` default to `mainnet` when omitted; `check` and `record` always require `--cluster` or `--env`.
+- **Custom RPC and remote-verifier URLs**: Native JSON-RPC commands (`verify check`, `verify record`, `verify program`) accept HTTPS RPC URLs (including API-key paths and query parameters, preferring `[environments.<name>].rpc_env`) and loopback HTTP (`127.0.0.1`, `[::1]`, `localhost`), rejecting userinfo and fragments while redacting logs and reports to origin-only. `--remote-url` on `verify submit`/`status` and optional `--solana-verify` mode enforce origin-only HTTPS (or loopback HTTP) URLs with no path, query, userinfo, or fragment. Rejected URLs are never echoed in error output so accidental credentials are never leaked into logs.
 - **Keypair safety**: Authority and fee-payer keypair files must be private regular files (not symbolic links, bounded to 4 KiB, `0600` on Unix) whose Ed25519 public half cryptographically matches their secret half. Keypair bytes are frozen in memory before confirmation and never printed or passed in process arguments.
-- **Legacy `solana-verify` opt-in**: Pass `pina verify --solana-verify [<COMMAND>] ...` to delegate `check`, `record`, `submit`, or `status` to an external `solana-verify 0.5.2` executable. Native-only options (`--buffer`, `--payer`, `--priority-fee`, `--non-canonical`, `--compat`, `--remote-url`, `--cluster` other than `mainnet` on `submit`/`status`, and `--json`) are rejected fail-closed in legacy mode rather than silently ignored.
+- **Optional `solana-verify` backend**: Pass `pina verify --solana-verify <COMMAND> ...` to delegate `check`, `record`, `submit`, or `status` to an external `solana-verify 0.5.2` executable. Native-only options (`--buffer`, `--payer`, `--priority-fee`, `--non-canonical`, `--compat`, `--remote-url`, `--cluster` other than `mainnet` on `submit`/`status`, and `--json`) are rejected fail-closed in `--solana-verify` mode rather than silently ignored.

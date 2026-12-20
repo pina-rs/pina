@@ -32,13 +32,13 @@ The shortcut runs `cargo run -p pina_cli -- ...` against the checked-out source.
 | Command                                | Purpose                                                                 | Primary output                                |
 | -------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------- |
 | [`pina init`](./init.md)               | Create a project-aware program scaffold                                 | Files plus next steps                         |
-| [`pina lint`](./lint.md)               | Run the 7-rule MIR security lint catalog via `pina_lint_driver`         | Compiler diagnostics and optional fixes       |
+| [`pina lint`](./lint.md)               | Run the 7-rule compiler security lint catalog via `pina_lint_driver`    | Compiler diagnostics and optional fixes       |
 | [`pina locks`](./locks.md)             | Report write-lock hotspots and conflicting instructions                 | Text or JSON                                  |
 | [`pina map`](./map.md)                 | Chart instructions, account locks, and conflicts                        | Self-contained HTML or JSON                   |
 | [`pina spec`](./spec.md)               | Generate formal Spec Cards and verifier skeletons                       | Markdown, Kani, qedoverlay, CVLR, or JSON     |
 | [`pina build`](./build.md)             | Build SBF, optionally with air-gapped verifiable container builds       | SBF, IDL, and optional build-record files     |
 | [`pina migrations`](./migrations.md)   | Track schema versions, transitions, and cluster publication receipts    | Manifest, transition files, text, or JSON     |
-| [`pina abi`](./abi.md)                 | Print Draft 2020-12 JSON Schemas for `manifest` and `publications`      | JSON Schema                                   |
+| [`pina abi`](./abi.md)                 | Print ABI JSON Schemas and computed contract byte layouts               | JSON Schema, layout table, or JSON            |
 | [`pina verify`](./verify.md)           | Compare deployments, audit build graphs, and anchor verified provenance | Status, JSON, or transaction                  |
 | [`pina generate`](./generate.md)       | Generate IDLs and Rust, Solana Kit, CPI, TS, Dart, and CLI clients      | Generated client directories                  |
 | [`pina cpi`](./cpi.md)                 | Generate a standalone `no_std` Pina CPI crate from an IDL               | Rust crate                                    |
@@ -56,7 +56,7 @@ The shortcut runs `cargo run -p pina_cli -- ...` against the checked-out source.
 | [`pina completions`](./completions.md) | Generate a shell completion script                                      | Shell script                                  |
 | [`pina profile`](./profile.md)         | Estimate SBF CU statically, compare baselines, or trace per line        | Text, JSON, folded stacks, HTML, or PCs       |
 | [`pina rehearse`](./rehearse.md)       | Replay real traffic against an upgrade before shipping it               | Text or JSON                                  |
-| [`pina deploy`](./deploy.md)           | Plan, buffer, deploy, or finalize an explicit cluster deployment        | Plan or JSON                                  |
+| [`pina deploy`](./deploy.md)           | Plan, rehearse, buffer, or execute an explicit cluster deployment       | Plan or JSON                                  |
 | [`pina release`](./release.md)         | Orchestrate 4-stage content-addressed program releases                  | Release bundle, Squads bundle, or JSON        |
 
 ## Discover the interface
@@ -72,7 +72,7 @@ pina <command> --help          # inspect inputs, outputs, exit codes, and --json
 pina verify --help             # inspect all verification subcommands
 pina migrations --help         # inspect all migration subcommands
 pina release --help            # inspect the 4-stage release lifecycle
-pina abi --help                # inspect ABI schema subcommands
+pina abi --help                # inspect ABI schema and layout subcommands
 ```
 
 Long help includes the input contract, output behavior, defaults, and copyable examples.
@@ -86,13 +86,13 @@ Long help includes the input contract, output behavior, defaults, and copyable e
 | `skill`          | Topic index, raw Markdown, or install summary  | Errors                                                  |
 | `snapshot`       | Normalized CLI surface JSON                    | Errors                                                  |
 | `init`           | Created path and next steps                    | Errors                                                  |
-| `lint`           | Completion summary or `--explain` / `--json`   | Cargo progress and lint diagnostics                     |
+| `lint`           | Completion summary or `--explain` reference    | Cargo progress and lint diagnostics                     |
 | `locks`          | Lock report or JSON                            | Errors and denied hotspots                              |
 | `map`            | Written HTML path, or JSON                     | Progress and errors                                     |
 | `spec`           | Rendered spec, or written path                 | Progress (with `--output`) and errors                   |
 | `build`          | Published artifact summary                     | Cargo output and errors                                 |
 | `migrations`     | Migration summary, status, inspect, or JSON    | Prompts, progress, and errors                           |
-| `abi schema`     | Draft 2020-12 JSON Schema                      | Errors                                                  |
+| `abi`            | Draft 2020-12 JSON Schema, layout table, JSON  | Errors                                                  |
 | `verify`         | Verification result, JSON, or exported plan    | Mismatch diagnostics, progress, and errors              |
 | `generate`       | IDL and client summary                         | Renderer output and errors                              |
 | `cpi` / `import` | Generated crate summary                        | Conversion and renderer errors                          |

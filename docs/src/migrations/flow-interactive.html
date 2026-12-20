@@ -425,8 +425,8 @@
 			<div class="under-body">
 				<p>Accounts and events gain a <strong>version envelope</strong>. The version number sits immediately after the existing discriminator. The framework owns these bytes, so your code never reads or writes them by hand.</p>
 				<p>Instructions keep their plain <code>[discriminator][payload]</code> format. The manifest records one snapshot of each (<code>"envelope": false</code>), and the build fails if the struct drifts from it. An instruction that must accept older payloads under the same discriminator opts in with <code>#[instruction(discriminator = X, migrations)]</code> and gains the envelope too.</p>
-				<p>The encoding (<code>u8</code>, <code>u16</code>, or <code>u32</code>) is program-wide, so every contract shares one envelope size. Generated code picks the matching implementation, not you. The width can change only while nothing is published; the first deployment freezes it.</p>
-				<p>Nothing about migration policy goes in <code>pina.toml</code>. The manifest is the single source of truth that macros and CLI commands read, so policy and schema history can never drift apart.</p>
+				<p>The encoding (<code>u8</code>, <code>u16</code>, or <code>u32</code>) is program-wide, so every contract shares one envelope size. Generated code picks the matching implementation, not you. The width can change only while nothing is published; the first freezing deployment locks it.</p>
+				<p>Nothing about migration policy goes in <code>pina.toml</code>. <code>migrations/manifest.json</code> (<code>abiVersion</code> <code>"0.22"</code>) is the single source of truth that macros embed directly via <code>include_bytes!</code>, so Cargo tracks manifest edits automatically and policy and schema history can never drift apart. Respelling wire-equivalent types (<code>PodU64</code> ↔ <code>u64</code>, <code>Address</code> ↔ <code>Pubkey</code>) consumes no version, while <code>Address</code> stays distinct from <code>[u8; 32]</code>.</p>
 			</div>
 		</details>
 	</div>
@@ -437,7 +437,7 @@
 		<div class="step-num">2</div>
 		<div>
 			<div class="step-title">Change your code like you always do</div>
-			<div class="step-what">Add a field, add an instruction argument, change whatever the product needs.</div>
+			<div class="step-what">Add a field, reorder fields, add an instruction argument, or change whatever the product needs.</div>
 		</div>
 		<div class="step-caret">▶</div>
 	</button>
@@ -467,7 +467,7 @@
 		<details class="under">
 			<summary>What happens under the hood</summary>
 			<div class="under-body">
-				<p>The derive macros snapshot each contract's <em>schema</em> (field names, types, order, layout) at compile time and compare it against a checked-in manifest. When the code and the manifest disagree, you get the compile error you just saw.</p>
+				<p>The derive macros snapshot each contract's <em>schema</em> (field names, wire types, order, layout) at compile time and compare it against the checked-in manifest embedded with <code>include_bytes!</code>. When the code and the manifest disagree, you get the compile error you just saw.</p>
 			</div>
 		</details>
 	</div>
@@ -478,16 +478,16 @@
 		<div class="step-num">4</div>
 		<div>
 			<div class="step-title">Record the migration</div>
-			<div class="step-what"><code class="inline">pina migrations create</code> handles most changes on its own. Renames and removals ask one question.</div>
+			<div class="step-what"><code class="inline">pina migrations create</code> handles most changes on its own — with zero generated <code class="inline">.rs</code> files. Renames and removals ask one question.</div>
 		</div>
 		<div class="step-caret">▶</div>
 	</button>
 	<div class="step-body">
 		<div class="cmd"><span class="prompt">$ </span>pina migrations create
 <span class="comment">contract `state`: appended field `revision: u8`
-  → automatic transition generated (zero-fill new field)
+  → automatic transition recorded in manifest (synthesized inline at compile time)
 ✓ recorded version 2 for state</span></div>
-		<p><strong>Most changes need nothing from you.</strong> Appending fields, growing fixed buffers, and widening numbers produce a generated transition with no input.</p>
+		<p><strong>Most changes need nothing from you — and create no transition file.</strong> Appending fields, removing confirmed fields, renaming fields, growing fixed buffers, and <strong>reordering fixed fields</strong> (including unequal-width swaps and multi-cycles) are recorded in <code class="inline">migrations/manifest.json</code> and synthesized inline at compile time by <code class="inline">pina_macros</code>.</p>
 		<p><strong>Two kinds of change ask a question:</strong></p>
 		<div class="cmd"><span class="comment">? field `value` (type `u64`) is removed for `state`.
   was `value` renamed to `balance` (type `u64`)?
@@ -504,14 +504,14 @@ stderr: error: ambiguous field changes need an explicit answer
 		<details class="under">
 			<summary>What happens under the hood</summary>
 			<div class="under-body">
-				<p>Two files change. <code>migrations/manifest.json</code> records the new version and its full schema snapshot. <code>migrations/transitions/account_1_03/…</code> holds a generated Rust transition that copies overlapping bytes field by field and zero-fills anything new.</p>
+				<p>Automatic fixed-layout transitions update only <code>migrations/manifest.json</code> (with <code>"mode": "automatic"</code> and no <code>implementationSha256</code>). At compile time, <code>pina_macros</code> runs <code>pina_abi::plan::AutomaticMovePlan</code> to synthesize the byte rewrite inline with self-copy elimination, cycle-decomposed <code>copy_within</code> moves plus a bounded stack scratch buffer, coalesced zero-fills, and consecutive automatic hop collapsing. Only <strong>manual</strong> transitions create checked-in files under <code>migrations/transitions/</code>:</p>
 				<div class="tree"><span class="d">migrations/</span>
-├── <span class="f">manifest.json</span>        <span class="c">← every version's schema, per contract</span>
-├── <span class="f">publications.json</span>    <span class="c">← append-only release ledger (step 6)</span>
-└── <span class="d">transitions/</span>
-    ├── <span class="d">account_1_02/</span>   <span class="c">← v1 → v2 for the State account</span>
-    └── <span class="d">instruction_1_00/</span> <span class="c">← only for an instruction with <code>migrations</code></span></div>
-				<p>Renames are recorded as byte-preserving moves. If a new answer ever contradicts recorded history, the CLI rejects it instead of guessing. Events never get a transition directory: a changed event appends a version with its own schema, and clients decode each version with that schema. An instruction transition that would zero-fill an added argument is always manual, because the handler could not tell that default from a value a client sent.</p>
+├── <span class="f">manifest.json</span>            <span class="c">← every version's schema, definedTypes, and auto policy</span>
+├── <span class="f">publications.json</span>        <span class="c">← deduplicated frozen pins + append-only receipts (step 6)</span>
+└── <span class="d">transitions/</span>             <span class="c">← created only when a manual transition exists</span>
+    ├── <span class="d">account_1_02/</span>       <span class="c">← manual vN_to_vM.rs for type changes or compact layouts</span>
+    └── <span class="d">instruction_1_00/</span>   <span class="c">← manual vN_to_vM.rs for an enveloped instruction adding args</span></div>
+				<p>Renames are recorded as byte-preserving moves and pinned in <code>publications.json</code> via <code>transitionSha256</code>. If a new answer ever contradicts recorded history, the CLI rejects it instead of guessing. Events never get a transition directory: a changed event appends a version with its own schema, and clients decode each version with that schema. An enveloped instruction transition that adds an argument is always manual, because the handler could not tell a zero-filled default from a value a client sent.</p>
 			</div>
 		</details>
 	</div>
@@ -522,17 +522,28 @@ stderr: error: ambiguous field changes need an explicit answer
 		<div class="step-num">5</div>
 		<div>
 			<div class="step-title">Fill the rare manual transition</div>
-			<div class="step-what">Type changes and layout switches leave a marked TODO. You write the conversion; the framework keeps the plumbing.</div>
+			<div class="step-what">Type changes, compact-layout transitions, and added instruction arguments leave a typed TODO. You write the conversion; the framework keeps the plumbing.</div>
 		</div>
 		<div class="step-caret">▶</div>
 	</button>
 	<div class="step-body">
-		<p>Some changes have no safe automatic answer, like changing a field's type, reordering fields, or moving an account from fixed to compact layout. The CLI still records the migration, but generates a stub marked <code class="inline">TODO(pina-manual-migration)</code> that blocks the build until you write the body. Its header prints every field's stored and destination offsets, relative to the version envelope:</p>
-		<div class="cmd"><span class="comment">// TODO(pina-manual-migration): the source shape is preflighted; this conversion must be total and fully initialize destination.
+		<p>Some changes have no unambiguous automatic rewrite — changing a field's type (such as <code class="inline">u8</code> → <code class="inline">u16</code> or <code class="inline">Address</code> ↔ <code class="inline">[u8; 32]</code>), compact-layout transitions (Fixed → Compact, Compact → Fixed, or Compact → Compact), or adding an argument to an enveloped instruction. For these, <code class="inline">pina migrations create</code> writes a file under <code class="inline">migrations/transitions/</code> marked <code class="inline">TODO(pina-manual-migration)</code> that blocks the build until you fill in the body. Accounts whose source max size is <code class="inline">&lt;= MAX_MIGRATION_WORKSPACE</code> (1,024 bytes) receive typed <code class="inline">From</code> / <code class="inline">To</code> / <code class="inline">Writer&lt;'_&gt;</code> stubs:</p>
+		<div class="cmd"><span class="comment">// Fixed → Fixed account (total conversion):
 pub(crate) fn migrate(from: &amp;From, to: &amp;mut To) {
-    // read typed v1 fields → convert → write typed v2 fields
-}</span></div>
-		<p><code class="inline">pina migrations check</code> fails while any TODO remains, so CI can enforce completion. Everything around your body stays framework-owned: validating the old bytes, validating the result, the version bump, the rent math. If you change the draft's layout again after writing the body, the next <code class="inline">create</code> moves your body to <code class="inline">v0_to_v1.rs.stale</code> and writes a fresh stub for the new offsets, so an old body can never compile against a layout it was not written for.</p>
+    to.amount.set(u16::from(from.amount));
+}
+
+// Fixed or Compact → Compact account (Writer&lt;'_&gt; = CompactMigrationWriter&lt;'_, To&gt;):
+pub(crate) fn target_size(from: &amp;From) -&gt; Option&lt;usize&gt; {
+    To::projected_bytes(digits).ok()
+}
+pub(crate) fn migrate(from: &amp;From, to: &amp;mut Writer&lt;'_&gt;) {
+    let _ = to.write(ToPatch::new().code(code));
+}
+
+// Enveloped instruction (returns false to reject invalid historical inputs):
+pub(crate) fn migrate(from: &amp;From, to: &amp;mut To) -&gt; bool { /* ... */ true }</span></div>
+		<p>Accounts whose source maximum size exceeds <code class="inline">MAX_MIGRATION_WORKSPACE</code> (1,024 bytes) fall back to raw <code class="inline">&amp;mut [u8]</code> byte-slice stubs (<code class="inline">SOURCE_SIZE</code>/<code class="inline">DESTINATION_SIZE</code>/<code class="inline">WORKING_SIZE</code> or <code class="inline">target_size</code>/<code class="inline">working_size</code>). <code class="inline">pina migrations check</code> fails while any TODO remains, so CI enforces completion. Everything around your body stays framework-owned: validating the old bytes, validating the result, restoring discriminator bytes, the version bump, and the rent math. If you change the draft's layout again after writing the body, the next <code class="inline">create</code> moves your body to <code class="inline">v0_to_v1.rs.stale</code> and writes a fresh stub for the new layout, so an old body can never compile against a layout it was not written for.</p>
 	</div>
 </div>
 
@@ -541,18 +552,21 @@ pub(crate) fn migrate(from: &amp;From, to: &amp;mut To) {
 		<div class="step-num">6</div>
 		<div>
 			<div class="step-title">Ship it, and freeze history</div>
-			<div class="step-what"><code class="inline">pina deploy</code> to any non-loopback cluster publishes the program and pins every version you just shipped. Add <code class="inline">--record-publication</code> only to exercise the same lifecycle against a local Surfpool or validator.</div>
+			<div class="step-what"><code class="inline">pina release</code> (with <code class="inline">[environments.*]</code>) or <code class="inline">pina deploy</code> publishes the program and pins every version you shipped according to the environment's freeze policy.</div>
 		</div>
 		<div class="step-caret">▶</div>
 	</button>
 	<div class="step-body">
-		<div class="cmd"><span class="prompt">$ </span>pina build
-<span class="prompt">$ </span>pina deploy <span class="flag">--cluster</span> devnet --payer &lt;KEYPAIR&gt; --upgrade-authority &lt;KEYPAIR&gt;</div>
+		<div class="cmd"><span class="prompt">$ </span>BUNDLE=$(pina release prepare <span class="flag">--env</span> mainnet <span class="flag">--json</span> | jq -r .dir)
+<span class="prompt">$ </span>pina release rehearse <span class="flag">--env</span> mainnet <span class="flag">--bundle</span> "$BUNDLE"
+<span class="prompt">$ </span>pina release ship <span class="flag">--env</span> mainnet <span class="flag">--bundle</span> "$BUNDLE" <span class="flag">--allow-mainnet</span> <span class="flag">--yes</span>
+<span class="prompt">$ </span>pina release finalize <span class="flag">--env</span> mainnet <span class="flag">--bundle</span> "$BUNDLE" <span class="flag">--allow-mainnet</span> <span class="comment"># after Squads/multisig upgrade</span></div>
+		<p>Direct cluster deploys also work via <code class="inline">pina deploy --env &lt;NAME&gt;</code> (or <code class="inline">--cluster devnet</code>; loopback targets record a receipt only with <code class="inline">--record-publication</code>).</p>
 		<details class="under">
 			<summary>What happens under the hood</summary>
 			<div class="under-body">
-				<p>Deploy appends a receipt to <code>publications.json</code> recording which ELF bytes went on-chain and pinning the schema hash of every version they carried. Receipts are appended in deployment order and the file lives in version control, which is what keeps the history from being edited or reordered later.</p>
-				<p>Once a version is published it becomes <strong>immutable</strong>. Its schema snapshot and transition files are frozen, and any later edit to them fails <code>pina migrations check</code>. Shipped migrations are history, not drafts. If a deploy dies halfway, <code>pina migrations reconcile</code> inspects the pending receipt and either completes it or abandons it explicitly. An abandoned receipt still freezes whatever shipped.</p>
+				<p><code>migrations/publications.json</code> stores full <code>PublishedSchema</code> pins once per contract version in its deduplicated top-level <code>frozen</code> map (<code>schemaSha256</code>, instruction <code>processSha256</code> + <code>processAccounts</code> prefix count, and <code>transitionSha256</code> for manual <code>.rs</code> files or non-empty automatic renames). Each receipt in <code>receipts</code> records only <code>rpcUrl</code>, <code>executableSha256</code>, the <code>versions</code> map, optional <code>freezes: false</code> (when an environment sets <code>freeze_migrations = false</code> so devnet drafts stay editable), optional <code>abandoned: true</code>, and optional <code>environment</code>.</p>
+				<p>An in-flight <code>pending</code> record adds <code>cluster</code>, in-flight <code>pins</code>, and optional <code>bufferAddress</code> for staged Squads/multisig upgrades until <code>pina release finalize</code> promotes it into a receipt. Once a version is frozen, its schema, instruction process prefix, and transition pins are <strong>immutable</strong> and any later edit fails <code>pina migrations check</code>. If a direct deploy dies halfway, <code>pina migrations reconcile</code> completes or abandons the pending receipt explicitly.</p>
 			</div>
 		</details>
 	</div>
@@ -756,27 +770,26 @@ pub(crate) fn migrate(from: &amp;From, to: &amp;mut To) {
 
 <p>Write one sweep per program with its own discriminator. Every migratable account appears as an <strong>optional, writable view</strong>, the payer funding growth appears once, and the system program the rent transfers invoke is declared:</p>
 
-<div class="cmd"><span class="comment">// the accounts: everything optional except the system program
+<div class="cmd"><span class="comment">// the accounts: capability handles, everything optional except the system program
 #[derive(Accounts)]
 pub struct SweepAccounts&lt;'a&gt; {
     /// Writable signer funding every rent deficit, usually the fee payer.
-    #[pina(validate(signer))]
-    pub payer: Option&lt;&amp;'a mut AccountView&gt;,
+    pub payer: Option&lt;WritableSignerAccount&lt;'a&gt;&gt;,
     /// The system program every growth transfer invokes.
-    pub system_program: &amp;'a AccountView,
+    pub system_program: ReadonlyAccount&lt;'a&gt;,
     /// Every migratable account this program owns, writable and optional.
-    pub state: Option&lt;&amp;'a mut AccountView&gt;,
-    pub profile: Option&lt;&amp;'a mut AccountView&gt;,
-    pub vault: Option&lt;&amp;'a mut AccountView&gt;,
+    pub state: Option&lt;WritableAccount&lt;'a&gt;&gt;,
+    pub profile: Option&lt;WritableAccount&lt;'a&gt;&gt;,
+    pub vault: Option&lt;WritableAccount&lt;'a&gt;&gt;,
 }</span></div>
 
 <div class="cmd"><span class="comment">// the handler is a straight line of independent sweeps
 let SweepAccounts { payer, system_program, state, profile, vault } = self;
-system_program.assert_address(&amp;system::ID)?;
-let payer = payer.map(|account| &amp;*account);
+system_program.assert_program(&amp;system::ID)?;
+let payer = payer.as_ref().map(|account| account.as_unchecked_account_view());
 if let Some(state) = state {
     MigrateAccount {
-        account: state,
+        account: state.into_unchecked_account_view_mut(),
         payer,
         program_id: &amp;ID,
         max_lamports: Some(MAX_MIGRATION_LAMPORTS),
@@ -793,7 +806,7 @@ if let Some(state) = state {
 
 <div class="box info"><b>Why this is safe to expose.</b> Each account is checked to be owned by your program and writable before anything is inspected. The sweep only moves accounts forward through published transitions, validates each destination before committing the version, and aborts the instruction if anything fails after the first mutation. The payer only ever adds lamports, only the rent deficit, and only up to the <code class="inline">max_lamports</code> cap the developer sets; shrinking never moves lamports. And since each caller supplies its own payer, nobody can be made to fund someone else's migration.</div>
 
-<div class="box info"><b>Reading without migrating.</b> If the current transaction cannot make the account writable at all, generated code offers a read-only view: <code class="inline">State::try_from_bytes_versioned(bytes)</code> validates the exact representation named by the envelope and returns the generated <code class="inline">StateVersioned</code> enum — one variant per historical version plus <code class="inline">Current</code>. It never writes, resizes, or needs a writable borrow, and foreign, unknown, future, or malformed bytes fail closed. This is a deliberate trade-off, not a replacement for migration: the caller must handle every stored representation in its logic, which is the branching migrations exist to remove. Prefer the sweep whenever a writable touch is schedulable.</div>
+<div class="box info"><b>Reading without migrating.</b> If the current transaction cannot make the account writable at all, generated code offers a read-only view: prefer <code class="inline">State::with_versioned_account(account, &amp;ID, |state| ...)</code> for on-chain reads (it verifies owner and borrows immutably together), with <code class="inline">State::try_from_bytes_versioned(bytes)</code> available for raw byte decoding. Both validate the exact representation named by the envelope and return the generated <code class="inline">StateVersioned</code> enum — one variant per historical version plus <code class="inline">Current</code>. They never write, resize, or need a writable borrow, and foreign, unknown, future, or malformed bytes fail closed. This is a deliberate trade-off, not a replacement for migration: prefer the reserved <code class="inline">Migrate</code> instruction or a sweep whenever a writable touch is schedulable.</div>
 
 <table>
 	<tr><th>Case</th><th>What the sweep does</th></tr>
@@ -816,19 +829,23 @@ if let Some(state) = state {
 <p class="lead">Everything a developer or an agent needs, in one table.</p>
 <table>
 	<tr><th>Command</th><th>When</th><th>What it does</th></tr>
-	<tr><td><code>pina migrations create</code></td><td>After changing a struct</td><td>Records the new version and generates transitions. <code>--auto</code> and <code>--version-type</code> record the policy, usually once on the first run. Asks questions on a terminal; add <code>--rename from:to</code>, <code>--assume-removed field</code>, <code>--no-interactive</code>, or <code>--json</code> to answer without one.</td></tr>
-	<tr><td><code>pina migrations check</code></td><td>CI, pre-commit</td><td>Non-mutating gate. Catches drift, unfinished TODO transitions, and any edit to frozen published files. Exits 1 with a readable reason.</td></tr>
-	<tr><td><code>pina migrations status</code></td><td>Curiosity, support</td><td>Reports each contract's local version and publication state. <code>--json</code> for tooling.</td></tr>
+	<tr><td><code>pina migrations create</code></td><td>After changing a struct</td><td>Records the new version in <code>manifest.json</code> (automatic fixed transitions synthesize inline with zero <code>.rs</code> files; manual transitions scaffold typed stubs). <code>--auto</code> and <code>--version-type</code> record the policy on the first run. Add <code>--rename from:to</code>, <code>--assume-removed field</code>, <code>--no-interactive</code>, or <code>--json</code> for non-interactive runs.</td></tr>
+	<tr><td><code>pina migrations check</code></td><td>CI, pre-commit</td><td>Non-mutating gate. Catches drift, unfinished TODO transitions, and any edit to frozen published schemas, process prefixes, or transitions. Exits 1 with a readable reason.</td></tr>
+	<tr><td><code>pina migrations status</code></td><td>Before deploying</td><td>Reports each contract's version, remaining budget, publication state, and pre-deploy rent &amp; static SBF CU cost preview (reusing <code>pina profile</code>). <code>--json</code> for tooling.</td></tr>
+	<tr><td><code>pina migrations inspect &lt;ADDRESS&gt;</code></td><td>Live operations</td><td>Reads an on-chain account over RPC and reports its stored version, pending step count, and estimated rent deficit.</td></tr>
+	<tr><td><code>pina migrations sync</code></td><td>ABI document upgrades</td><td>Rewrites checked-in migration documents at the current <code>abiVersion</code> (<code>"0.22"</code>).</td></tr>
 	<tr><td><code>pina migrations reconcile</code></td><td>A deploy died halfway</td><td>Inspects the pending publication receipt, then completes it or abandons it with <code>--abandon</code>.</td></tr>
-	<tr><td><code>pina build</code></td><td>Always</td><td>The drift gate. Fails until every schema change is recorded and every TODO transition is filled.</td></tr>
-	<tr><td><code>pina deploy --cluster &lt;CLUSTER&gt;</code></td><td>Shipping</td><td>Deploys and appends a receipt pinning the shipped versions, which freezes them. Loopback targets record one only with <code>--record-publication</code>.</td></tr>
-	<tr><td><code>pina generate</code></td><td>After <code>create</code></td><td>Regenerates the TypeScript, Dart, Rust, and CPI clients with the new shape and current version constants.</td></tr>
+	<tr><td><code>pina abi layout</code></td><td>Layout auditing</td><td>Prints derived byte offsets, fixed sizes, and compact layout descriptors from <code>migrations/manifest.json</code> (<code>--json</code> for tooling).</td></tr>
+	<tr><td><code>pina build</code></td><td>Always</td><td>The drift gate. Embeds <code>manifest.json</code> via <code>include_bytes!</code> and fails until every schema change is recorded and every manual TODO transition is filled. Add <code>--verify</code> for reproducible builds.</td></tr>
+	<tr><td><code>pina release prepare|rehearse|ship|finalize --env &lt;NAME&gt;</code></td><td>Production releases</td><td>4-stage release pipeline using <code>[environments.*]</code> (<code>freeze_migrations</code>, <code>bufferAddress</code> for Squads/multisig, <code>environment</code> receipts, and deduplicated <code>frozen</code> pins).</td></tr>
+	<tr><td><code>pina deploy --env &lt;NAME&gt;</code></td><td>Direct deploys</td><td>Deploys and appends a receipt referencing shipped <code>versions</code> (honoring <code>freeze_migrations</code>). Loopback targets record one only with <code>--record-publication</code>.</td></tr>
+	<tr><td><code>pina generate</code></td><td>After <code>create</code></td><td>Regenerates the TypeScript, Dart, Rust, and CPI clients with the new shape, current version constants, <code>needsMigration</code> checks, and chunkable <code>Migrate</code> composers.</td></tr>
 </table>
 
 <!-- ============ GUARANTEES ============ -->
 <h2>Limits and guarantees</h2>
-<div class="box warn"><b>Hard limits, and all of them fail cleanly.</b> At most <code>MAX_INLINE_STEPS</code> adjacent versions are walked in one inline call; an account further behind uses the chunkable reserved <code>Migrate</code> instruction (with optional trailing <code>max_steps: u8</code>) to advance across multiple transactions without stranding. The normalization workspace is capped at 1 KiB of stack (<code>MigrationWorkspaceExceeded</code> past that, and generated code does not compile past it). Growth is capped by <code>MAX_PERMITTED_DATA_INCREASE</code> per instruction (<code>MigrationAccountGrowthExceeded</code>), measured from the size captured before the whole inline ladder and not per hop, and by the payer's <code>max_lamports</code> budget overall (<code>MigrationLamportBudgetExceeded</code>). Exceeding any of these fails the transaction. It never silently skips a migration.</div>
-<div class="box info"><b>The ledger proves history, not identity.</b> <code>publications.json</code> pins the SHA-256 of every published schema and transition and freezes on publish, so accidental drift cannot slip through. It is not a signature scheme: anyone with write access to the repo can rewrite it, which is why it carries no hash chain and relies on version control to stay append-only. Treat it as a build-time integrity check, not as proof of what happened on-chain.</div>
+<div class="box warn"><b>Hard limits, and all of them fail cleanly.</b> At most <code>MAX_INLINE_STEPS</code> (8) adjacent versions are walked in one inline <code>MigrateAccount::invoke</code> call; an account further behind uses the chunkable reserved <code>Migrate</code> instruction (optional trailing <code>max_steps: u8</code>) or <code>MigrateAccount::invoke_chunked</code> / <code>invoke_signed_chunked</code> (returning <code>AccountMigrationOutcome::PartiallyMigrated</code>) to advance across multiple transactions without stranding. The normalization workspace is capped at <code>MAX_MIGRATION_WORKSPACE</code> (1,024 bytes of stack; <code>MigrationWorkspaceExceeded</code> past that, and generated code does not compile past it). Growth is capped by <code>MAX_PERMITTED_DATA_INCREASE</code> per instruction (<code>MigrationAccountGrowthExceeded</code>), measured from the size captured before the whole inline ladder and not per hop, and by the payer's <code>max_lamports</code> budget overall (<code>MigrationLamportBudgetExceeded</code>). Exceeding any of these fails the transaction. It never silently skips a migration.</div>
+<div class="box info"><b>The ledger proves history, not identity.</b> <code>publications.json</code> stores deduplicated <code>frozen</code> pins (<code>schemaSha256</code>, instruction <code>processSha256</code>/<code>processAccounts</code>, and <code>transitionSha256</code>) and freezes on publish, so accidental drift cannot slip through. It is not a signature scheme: anyone with write access to the repo can rewrite it, which is why it carries no hash chain and relies on version control to stay append-only. Treat it as a build-time integrity check, not as proof of what happened on-chain.</div>
 
 <h3 style="font-size:18px; margin-top: 28px;">The reserved Migrate instruction</h3>
 <p>Pina reserves the all-ones value of every instruction discriminator width for a framework migration instruction, and <code class="inline">#[discriminator]</code> rejects user variants that claim it at compile time. A program with migratable accounts routes it automatically:</p>
@@ -849,14 +866,13 @@ if is_migrate_instruction(data) {
 }
 <span class="comment">// now decode `state` and send the real instruction</span></div>
 
-<h3 style="font-size:18px; margin-top: 28px;">Planned follow-ups (ADR 0008)</h3>
+<h3 style="font-size:18px; margin-top: 28px;">Operator tooling &amp; planned convenience</h3>
+<p>Pre-deploy rent and static SBF compute-unit cost previews (<code class="inline">pina migrations status</code>), on-chain state inspection (<code class="inline">pina migrations inspect &lt;ADDRESS&gt;</code>), manifest layout inspection (<code class="inline">pina abi layout</code>), and persisted disambiguation answers (<code class="inline">[migrations.answers]</code> in <code class="inline">pina.toml</code>) all ship today.</p>
 <div class="future">
-	<div class="future-item"><span class="tag t-soon">Next</span><p><b>One-call migration</b> (<a href="https://github.com/pina-rs/pina/issues/339">#339</a>). A <code>migrateIfNeeded()</code> wrapper that fetches, checks the envelope, and sends the Migrate instruction in one call over an RPC handle. The per-account checks and the Migrate composer already ship in all three clients.</p></div>
-	<div class="future-item"><span class="tag t-later">Later</span><p><b>Cost preview</b> (<a href="https://github.com/pina-rs/pina/issues/341">#341</a>). Reuse the static SBF profiler to show the rent and compute cost of a migration before you ship it.</p></div>
+	<div class="future-item"><span class="tag t-soon">Next</span><p><b>One-call RPC helper</b> (<a href="https://github.com/pina-rs/pina/issues/339">#339</a>). A <code>migrateIfNeeded()</code> convenience wrapper that fetches, checks the envelope, and sends chunked <code>Migrate</code> transactions over an RPC handle. The per-account checks and chunkable <code>Migrate</code> composer already ship in TypeScript, Dart, and Rust.</p></div>
 </div>
 
-<p>On-chain state inspection (<code class="inline">pina migrations inspect &lt;ADDRESS&gt;</code>) and persisted disambiguation answers (<code class="inline">[migrations.answers]</code> in <code class="inline">pina.toml</code>) already ship: <code class="inline">inspect</code> reports an account's stored version, step count, and estimated rent deficit over RPC, and <code class="inline">[migrations.answers]</code> replays rename and removal decisions in CI without repeating flags.</p>
-<p class="footnote">Also see <a href="./flow.html">How ABI migrations flow</a> and ADRs 0007 and 0008 in <a href="../adrs/index.html">Architecture decision records</a>.</p>
+<p class="footnote">Also see <a href="./flow.html">How ABI migrations flow</a>, <a href="./abi-versioning.html">ABI document versioning</a>, and ADRs 0007 and 0008 in <a href="../adrs/index.html">Architecture decision records</a>.</p>
 
 </div>
 

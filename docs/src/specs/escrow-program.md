@@ -54,10 +54,11 @@ Spec card for [`examples/escrow_program`](https://github.com/pina-rs/pina/tree/m
 
 ## Verification Matrix & TCB
 
-| Target                                           | Layer                                                   |
-| ------------------------------------------------ | ------------------------------------------------------- |
-| Zero-copy loading, PDA derivation, close zeroing | `pina` Kani proofs (`SPEC-TYPE-01`, `SPEC-CLOSE-01`)    |
-| Post-CPI reload, extension policy, zero-on-close | `pina lint` (`security:pina-lint`)                      |
-| End-to-end `Make`/`Take`/`Cancel` & adversarial  | `examples/escrow_program` unit, SBF E2E, Surfpool tests |
+| Target                                                              | Layer                                                                                |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Zero-copy loading, PDA derivation, close zeroing                    | `pina` Kani proofs (`SPEC-TYPE-01`, `SPEC-CLOSE-01`)                                 |
+| Token-2022 extension policy (`assert_no_extensions`), close zeroing | Tier-1 compile-time typestate loaders (`UncheckedToken*Ref`) & default-zeroing close |
+| Post-CPI balance reload, borrow guards across CPI, CPI auth         | `pina lint` (`security:pina-lint`, 7 compiler security lints)                        |
+| End-to-end `Make`/`Take`/`Cancel` & adversarial                     | `examples/escrow_program` unit, SBF E2E, Surfpool tests                              |
 
 - **TCB / non-goals:** Relies on SPL Token / Token-2022 (`assert_no_extensions()` explicitly excludes fee/hook extensions), Associated Token Account Program, and System Program CPIs. CPI callees are outside source-level proof boundaries.

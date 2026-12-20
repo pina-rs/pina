@@ -1157,17 +1157,26 @@ pub trait AsCompactAccount {
 		T: PinaCompactAccount;
 }
 
-/// Convenience methods for validating and interpreting [`AccountView`] as SPL
-/// token account types.
+/// Convenience methods for validating and interpreting [`AccountView`] (and
+/// [`ReadonlyAccount`] / [`WritableAccount`] capability handles) as SPL Token
+/// or Token-2022 account types.
 ///
 /// All token loaders return guard-backed typed access so the runtime borrow
 /// stays active for the full lifetime of the token view.
 ///
 /// Every loader uses the selected token program's checked upstream account-view
-/// parser, which verifies runtime ownership and layout together. Program-specific
-/// methods retain the exact upstream type that validated the account. The
-/// `*_for_program` methods return a small enum for code that works with either SPL
-/// Token program without reinterpreting one program's state as the other's.
+/// parser, which verifies runtime ownership and layout together. Original SPL
+/// Token loaders ([`Self::as_token_mint`], [`Self::as_token_account`]) return a
+/// direct [`Ref`] guard. Token-2022 and multi-program loaders
+/// ([`Self::as_token_2022_mint`], [`Self::as_token_2022_account`],
+/// [`Self::as_token_mint_for_program`], [`Self::as_token_account_for_program`],
+/// and [`Self::as_associated_token_account`]) return `#[must_use]` typestate
+/// guards (`UncheckedToken2022*Ref` / `UncheckedToken*Ref`) so callers must
+/// declare an explicit extension policy (such as `.assert_no_extensions()?`,
+/// `.assert_ata_default_extensions()?`, `.assert_extensions_allowed(&[...])?`,
+/// or `.allow_any_extensions()`) before reading fields. Prefer
+/// [`crate::token::TokenProgramHandle`] when scoping both token loads and CPIs
+/// to one verified executable token program.
 ///
 /// <!-- {=pinaTokenFeatureGateContract|trim|linePrefix:"/// ":true} -->
 /// This API is gated behind the `token` feature. Keep token-specific code behind `#[cfg(feature = "token")]` so on-chain programs that do not use SPL token interfaces can avoid extra dependencies.<!-- {/pinaTokenFeatureGateContract} -->
@@ -1352,11 +1361,14 @@ pub trait CloseAccountWithRecipient {
 ///
 /// For `#[derive(Accounts)]` structs with a statically known account layout:
 ///
-/// - Any pair of present mutable slots (`&mut AccountView`, present
-///   `Option<&mut AccountView>`, or a trailing `#[pina(remaining)] &mut [AccountView]`
-///   slice) that alias the same runtime account is rejected symmetrically with
-///   [`PinaProgramError::DuplicateMutableAccount`], unless both slots lie inside
-///   a `#[pina(remaining, distinct = false)]` slice.
+/// - Any pair of present mutable slots ([`WritableAccount`],
+///   [`WritableSignerAccount`], `&mut AccountView`, present `Option<...>` of
+///   those types, or a trailing `#[pina(remaining)]` [`WritableAccounts`] /
+///   `&mut [AccountView]` slice) that alias the same runtime account is
+///   rejected symmetrically with
+///   [`PinaProgramError::DuplicateMutableAccount`], unless both slots lie
+///   inside a `#[pina(remaining, distinct = false)]` slice (which requires a
+///   field doc comment of at least 5 words explaining the safety invariant).
 /// - Readonly + mutable overlap (for example, an authority that signs readonly
 ///   and also pays as a writable payer) is accepted symmetrically regardless of
 ///   field declaration order; runtime [`Ref`]/[`RefMut`] borrow guards still
@@ -1373,7 +1385,10 @@ pub trait CloseAccountWithRecipient {
 /// Direct callers of [`AccountsCursor::new`] (and structs containing
 /// hand-written [`ParseAccounts`] fields whose slot counts are not statically
 /// known) use fail-closed forward duplicate checking inside [`Self::next_mut`],
-/// [`Self::next_mut_opt`], and [`Self::remaining_mut_distinct`].
+/// [`Self::next_mut_opt`], [`Self::next_writable`],
+/// [`Self::next_writable_opt`], [`Self::next_writable_signer`],
+/// [`Self::next_writable_signer_opt`], [`Self::remaining_mut_distinct`], and
+/// [`Self::remaining_writable_distinct`].
 ///
 /// # Account identity
 ///

@@ -50,13 +50,13 @@ pina-skill --print-install
 
 The skill documents every Pina capability, macro, feature flag, security lint, and CLI command in compact, task-routed Markdown so agents load only the file relevant to their task:
 
-| Topic (`pina skill read <topic>`) | File path                         | Covers                                                                                                         |
-| --------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `pina`                            | `SKILL.md`                        | Core invariants, offline CLI self-discovery, agent automation contract, and task routing                       |
-| `project-setup`                   | `references/project-setup.md`     | `pina init`, `pina.toml` schema, all 20 feature flags, and the 6-macro entrypoint matrix                       |
-| `program-authoring`               | `references/program-authoring.md` | Macros, Pod arithmetic, floats/fixed, compact schemas, validation, all 18 CPI builders, token/introspection/PQ |
-| `migrations`                      | `references/migrations.md`        | Version envelopes, `pina migrations` loop, `Migrate` routes, client decoding, and `pina_abi` contracts         |
-| `cli-and-codegen`                 | `references/cli-and-codegen.md`   | All 25 CLI commands, `--json` automation best practices, all 8 client targets, `import`, `verify`, `deploy`    |
-| `testing`                         | `references/testing.md`           | Verification ladder, `pina_test::ProgramTest`, `pina_fuzz`, `pina lint`, `pina profile`, Kani, Miri, specs     |
+| Topic (`pina skill read <topic>`) | File path                         | Covers                                                                                                                         |
+| --------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `pina`                            | `SKILL.md`                        | Core invariants, offline CLI self-discovery, agent automation contract, and task routing                                       |
+| `project-setup`                   | `references/project-setup.md`     | `pina init`, `clippy.toml` defaults, `pina.toml` (`[environments.*]`, `[release]`), 20 feature flags, and 6 entrypoint macros  |
+| `program-authoring`               | `references/program-authoring.md` | Canonical skeleton, capability handles, macros, compact schemas, validation, CPI builders, `TokenProgramHandle`, introspection |
+| `migrations`                      | `references/migrations.md`        | ABI `0.22` envelopes, `pina migrations` & `pina abi layout`, typed transitions, chunked `Migrate` routes, and `frozen` pins    |
+| `cli-and-codegen`                 | `references/cli-and-codegen.md`   | All 27 CLI commands, `--json` automation best practices, all 8 client targets, `import`, `verify`, `deploy`, and `release`     |
+| `testing`                         | `references/testing.md`           | Verification ladder, `pina_test::ProgramTest`, `pina_fuzz`, `pina lint` (7 lints), `pina profile`, Kani, Miri, specs           |
 
 For structured CLI automation guidance (`--json` envelopes, exit codes, stdin/stdout contracts, and safe non-interactive flags), also see [Automation and Agent Usage](./cli/automation.md).

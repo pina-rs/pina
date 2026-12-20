@@ -30,7 +30,7 @@ pina docs pina-overview
 pina docs pina-validation
 ```
 
-Markdown is rendered for the terminal rather than printed as raw source.
+When stdout is a TTY, Markdown is rendered for the terminal; when stdout is piped or redirected, raw Markdown is printed.
 
 Each bundled topic is an mdt consumer of the repository's `templates/*.t.md` providers, so `docs:check` fails when a topic and the template it mirrors disagree.
 
@@ -52,4 +52,4 @@ An unknown topic returns a non-zero exit code and prints the bundled topic index
 
 ## Agent skill vs. terminal docs
 
-`pina docs` renders human-oriented terminal text for architecture overview, IDL rules, and declarative validation. When a coding agent needs raw, unrendered Markdown covering every macro, feature flag, migration rule, CLI flag, and testing workflow, use [`pina skill`](./skill.md) (`pina skill` / `pina skill read <topic>`) instead.
+`pina docs` renders human-oriented terminal text on a TTY (and raw Markdown when piped) for architecture overview, IDL rules, and declarative validation. When a coding agent needs unrendered Markdown covering every macro, feature flag, migration rule, CLI flag, and testing workflow, use [`pina skill`](./skill.md) (`pina skill` / `pina skill read <topic>`) instead — `pina skill read` always prints raw Markdown regardless of TTY.

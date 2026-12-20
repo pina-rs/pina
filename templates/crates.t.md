@@ -1,18 +1,18 @@
 <!-- {@cratePinaOverview} -->
 
-`pina` is a `no_std`, allocation-free Solana smart contract framework built on `pinocchio` and `pinapod`. It provides discriminator-first zero-copy account, instruction, and event layouts, composable `AccountView` validation chains, borrow-guarded typed account loaders, typed CPI builders, framework-managed ABI migrations, and opt-in token, validation, introspection, Ed25519, SHA-512, and post-quantum verification modules.
+`pina` is a `no_std`, allocation-free Solana smart contract framework built on `pinocchio` and `pinapod`. It provides discriminator-first zero-copy account, instruction, and event layouts, `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`), composable validation chains, borrow-guarded typed account loaders, default-zeroing `close_with_recipient` / `close_account_typed` helpers, typed CPI builders, framework-managed ABI migrations, top-level-by-default `InstructionsView` introspection, and opt-in typestate token (`TokenProgramHandle` + Token-2022 extension policies), validation, Ed25519, SHA-512, and post-quantum verification modules.
 
 <!-- {/cratePinaOverview} -->
 
 <!-- {@cratePinaAbiOverview} -->
 
-`pina_abi` owns the versioned ABI document contract for Pina migrations: the checked-in `migrations/manifest.json`, the append-only `migrations/publications.json` ledger, wire-type schema comparison, transition planning, and deterministic Draft 2020-12 JSON Schema generation.
+`pina_abi` owns the versioned ABI document contract for Pina migrations: the checked-in `migrations/manifest.json` (including `definedTypes`), the append-only `migrations/publications.json` ledger (with deduplicated `frozen` pins, `environment`, and `bufferAddress` tracking), wire-type schema comparison, compile-time automatic transition planning, layout/offset inspection (`pina abi layout`), and deterministic Draft 2020-12 JSON Schema generation.
 
 <!-- {/cratePinaAbiOverview} -->
 
 <!-- {@cratePinaCliOverview} -->
 
-`pina_cli` is the developer CLI (`pina`) and embeddable library for Pina Solana programs. It discovers projects from `pina.toml` or Cargo metadata and drives scaffolding, security linting, write-lock analysis, interactive lock maps, formal Spec Card generation, SBPF v3 and air-gapped verifiable builds, ABI migration workflows, Codama IDL extraction and on-chain publication, multi-language client and CLI generation, static and trace-driven CU profiling, live-traffic upgrade rehearsal, deployment planning, and bundled offline agent skills and terminal docs.
+`pina_cli` is the developer CLI (`pina`) and embeddable library for Pina Solana programs. It discovers projects from `pina.toml` or Cargo metadata and drives security-hardened scaffolding (`clippy.toml`, `[lints.clippy]`, `overflow-checks = true`), compiler security linting, write-lock analysis, interactive lock maps, formal Spec Card generation, SBPF v3 and air-gapped verifiable builds, ABI migration and layout inspection workflows (`pina migrations`, `pina abi`), Codama IDL extraction and native Rust on-chain publication, multi-language client and CLI generation, static and trace-driven CU profiling, live-traffic upgrade rehearsal, environment-aware deployment and 4-stage release orchestration (`pina deploy`, `pina release`), and bundled offline agent skills and terminal docs.
 
 <!-- {/cratePinaCliOverview} -->
 
@@ -42,13 +42,13 @@
 
 <!-- {@cratePinaLintsOverview} -->
 
-`pina_lints` implements Pina's 7 MIR-backed compiler security lints and the `pina_lint_driver` binary executed by `pina lint`. The driver links the catalog directly into one rustc wrapper to prove CFG- and dataflow-level invariants — borrow-guard leaks across CPIs, dynamic CPI target authentication, post-CPI balance reloads, bounded remaining accounts, canonical PDA bumps, and raw sysvar checks — complementing Pina's stable-Rust capability types and Clippy defaults.
+`pina_lints` implements Pina's 7 compiler security lints (6 MIR dataflow lints and 1 HIR guard-binding lint) and the `pina_lint_driver` binary executed by `pina lint`. The driver links the catalog directly into one rustc wrapper to prove CFG- and dataflow-level invariants — borrow-guard leaks across CPIs, unused borrow-guard bindings, dynamic CPI target authentication, post-CPI balance reloads, bounded remaining accounts, canonical PDA bumps, and raw sysvar checks — complementing Pina's stable-Rust capability types and Clippy defaults.
 
 <!-- {/cratePinaLintsOverview} -->
 
 <!-- {@cratePinaMacrosOverview} -->
 
-`pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (alias-checked positional, optional, nested, and `remaining` account parsers with optional `#[pina(validate(...))]` rules).
+`pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and auto-derived reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`, `non_closable`, and module-scoped discriminator uniqueness guards), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (capability handles plus alias-checked positional, optional, nested, and `remaining` account parsers with documented `distinct = false` opt-outs and optional `#[pina(validate(...))]` rules).
 
 <!-- {/cratePinaMacrosOverview} -->
 

@@ -31,6 +31,7 @@ Then scaffold, build for SBF, and run tests in one loop:
 
 ```sh
 pina init my_program
+cd my_program
 pina build
 pina test --unit
 ```

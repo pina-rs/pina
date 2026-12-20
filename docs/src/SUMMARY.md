@@ -32,7 +32,7 @@
   - [Generate Formal Specs](./cli/spec.md)
   - [Build a Program](./cli/build.md)
   - [Manage ABI Migrations](./cli/migrations.md)
-  - [Inspect ABI Schemas](./cli/abi.md)
+  - [Inspect ABI Schemas and Layouts](./cli/abi.md)
   - [Verify a Deployed Program](./cli/verify.md)
   - [Generate Clients](./cli/generate.md)
   - [Generate a CPI Crate](./cli/cpi.md)

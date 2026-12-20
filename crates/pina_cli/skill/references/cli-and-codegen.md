@@ -61,35 +61,39 @@ When driving Pina from coding agents or CI scripts:
    - `pina locks --json` / `pina map --json` — hotspots, conflict matrix, instruction/account metadata.
    - `pina spec --format json` — structured IR, byte offsets, PDA derivations, hotspots.
    - `pina migrations status --json` / `check --json` / `inspect <ADDR> --json` / `create --no-interactive --json` — schema state, cost preview, and structured disambiguation questions.
+   - `pina abi layout --json` — computed byte offsets, field ranges, and `schemaSha256` for every tracked contract version.
    - `pina explain <SIG> --json` / `--transaction-file <FILE> --json` — ranked root-cause candidates (`confirmed`, `checked_against_current_state`, `possible`).
    - `pina profile --json` / `profile compare <BASE> --json` / `profile trace --json` — static estimates, CU diffs, and executed line-level traces.
-   - `pina rehearse --network <CLUSTER> --json` — per-transaction `unchanged` / `cu_changed` / `state_changed` / `outcome_changed` / `skipped` diffs.
+   - `pina rehearse --env <NAME> --json` (or `--network <CLUSTER> --json`) — per-transaction `unchanged` / `cu_changed` / `state_changed` / `outcome_changed` / `skipped` diffs.
    - `pina verify check --json` / `verify audit-build --json` / `verify toolchains --json` / `verify program <ID> --json` — strict `SemVer` verification envelopes (`pina verify schema --list`).
+   - `pina release prepare|rehearse|ship|finalize --env <NAME> --json` — content-addressed bundle metadata, rehearsal summary, governance bundle output, and finalization receipt status.
    - `pina deploy ... --dry-run --json` (and `--rehearse --dry-run --json`) — complete resolved plan without executing a child process.
 2. **Gate on exit codes before parsing stdout:**
-   - `0`: success (for `pina explain`, an explanation was produced even if the explained transaction succeeded).
-   - `1`: operational error (invalid args, RPC/IO failure, missing project/tool, unanswered `--no-interactive` migration question).
-   - `2`: completed comparison detected a difference (`pina idl diff`, `pina verify check`, `pina verify program` bytecode mismatch, `pina profile compare` CU regression reaching both `--fail-cu` and `--fail-percent`, `pina rehearse` / `pina deploy --rehearse` behaviour change). Never blindly retry exit `2` as a network flake.
+   - `0`: success (for `pina explain`, an explanation was produced even if the explained transaction succeeded; for `pina migrations inspect`, the account is current or unknown).
+   - `1`: operational error (invalid args, RPC/IO failure, missing project/tool, unanswered `--no-interactive` migration question, or stale/future account on `pina migrations inspect`).
+   - `2`: completed comparison detected a difference (`pina idl diff`, `pina verify check`, `pina verify program` bytecode mismatch, `pina profile compare` CU regression reaching both `--fail-cu` and `--fail-percent`, `pina rehearse` / `pina deploy --rehearse` behaviour change, `pina release finalize` on-chain SHA-256 mismatch). Never blindly retry exit `2` as a network flake.
    - `3`: verification incomplete (`pina rehearse` / `pina deploy --rehearse` compared zero transactions; `pina verify program` found no matching provenance). Never treat exit `3` as a pass.
-3. **Always run non-interactively in automation** (`--no-interactive` on `migrations create`/`sync`, `--dry-run --json` before `deploy`, never passing `--yes` or `--allow-mainnet` or `--acknowledge-mainnet` until the plan has been inspected and explicitly approved).
-4. **Never place secrets or credentials in any RPC or verifier URL.** Pina rejects userinfo/query/fragment URLs, and accepted hosts/paths appear in plans and child-process arguments.
+3. **Always run non-interactively in automation** (`--no-interactive` on `migrations create`/`sync`, `--dry-run --json` before `deploy`, never passing `--yes` or `--allow-mainnet` until the plan has been inspected and explicitly approved).
+4. **Keep authenticated RPC URLs in `[environments.<name>].rpc_env`, never in Git or CLI flags.** Native in-process JSON-RPC operations (`pina verify check/record/program`, `pina idl fetch/diff/publish`, `pina release finalize`, pre-staged `--buffer` checks) accept HTTPS API-key paths/queries via `rpc_env` and redact them to origin in logs and receipts; child-process operations (`deploy`, `dev`, `rehearse`, `explain`, direct/buffer `release ship`, and `verify submit/status --remote-url`) require credential-free origin-only URLs because the endpoint appears in child-process arguments.
 
 ## Daily project workflow
 
 Project-aware commands discover the nearest ancestor `pina.toml` (or unambiguous Cargo package) from `--project` (default `.`). `pina idl` reads `--path` directly without ancestor discovery.
 
 ```sh
-pina lint               # 27 compiler security lints (--fix only when edits are authorized)
-pina locks              # write-lock hotspots and conflict matrix (--deny-hotspots for CI)
-pina build              # SBPF v3 .so -> <target>/deploy/<lib>.so and IDL -> <target>/idl/<lib>.json
-pina test --unit        # fast native Rust / Mollusk tests
-pina test               # SBF build + isolated Surfpool tests
-pina generate           # refresh IDL and render configured clients
+cargo clippy --all-targets  # enforce scaffolded clippy.toml + [lints.clippy] defaults
+pina lint                   # 7 compiler security lints (--fix only when edits are authorized)
+pina locks                  # write-lock hotspots and conflict matrix (--deny-hotspots for CI)
+pina abi layout             # print byte offsets, field ranges, and schema hashes
+pina build                  # SBPF v3 .so -> <target>/deploy/<lib>.so and IDL -> <target>/idl/<lib>.json
+pina test --unit            # fast native Rust / Mollusk tests
+pina test                   # SBF build + isolated Surfpool tests
+pina generate               # refresh IDL and render configured clients
 ```
 
 `pina build` passes `--arch v3` to Agave `cargo-build-sbf` (with fat LTO on `cdylib`-only crates), warns on unresolved dynamic `sol_*` relocations under SBPF v3, and honors `[project].sbpf-linker = true` when opting into nightly `sbpf-linker`. Pass program features with `--features <A,B>` and `--no-default-features`.
 
-Use `pina lint --explain <LINT>` to read the complete reference and remediation for any of the 7 MIR security lints.
+Use `pina lint --explain <LINT>` to read the complete reference and remediation for any of the 7 compiler security lints (6 MIR + 1 HIR).
 
 ## Client, CPI, and CLI generation
 
@@ -197,9 +201,9 @@ pina verify status --env mainnet --json
 ```
 
 - `pina build --verify` requires Docker or Podman, a tracked `Cargo.lock`, and a clean Git worktree; emits a content-addressed `.so` and `build-record.v2` (in-toto v1) with Pina-free reproduction commands (`requiresPina: false`).
-- `pina verify check` compares local `.so` against deployed programs (BPF Loader v2, Upgradeable v3, Loader v4) or pre-deploy buffers natively over JSON-RPC.
+- `pina verify check` compares local `.so` against deployed programs (BPF Loader v2, Upgradeable v3, Loader v4) or pre-deploy buffers natively over JSON-RPC. Both `check` and `record` require `--cluster` or `--env`.
 - `pina verify record` writes a compact zlib-compressed `pina-verify` witness to Solana's Program Metadata Program (supporting `--non-canonical`, `--compat otter-verify`, and `--export [AUTHORITY] --output <FILE>` for Squads/multisigs). Mainnet submissions require `--allow-mainnet` (alias: `--acknowledge-mainnet`).
-- `pina verify program` scores 6 independent dimensions (bytecode, authority, provenance, toolchain, build audit, hermetic rebuild) and can emit Ed25519 DSSE-signed SLSA v1.0 VSAs.
+- `pina verify program` takes `--cluster` directly (default `mainnet`; does not accept `--env`), scores 6 independent dimensions (bytecode, authority, provenance, toolchain, build audit, hermetic rebuild), and can emit Ed25519 DSSE-signed SLSA v1.0 VSAs. `submit` and `status` default to `mainnet` and also accept `--env`.
 
 ## Unified 4-stage releases, rehearsal, and deployment
 
@@ -214,6 +218,6 @@ pina deploy --env devnet --program ./target/pina/verifiable/<prog>-<hash>.so --r
 ```
 
 - `pina release` pins `<lib>-<elf-sha256>.so` and `idl.json` (plus optional `<lib>-<elf-sha256>.json`, `manifest.snapshot.json`, and `compute-units.json` when present) by SHA-256 inside `target/pina/releases/<env>-<git-short>-<content-sha8>/` so every stage fails closed on tampering. Pass the exact `--bundle "$BUNDLE"` returned by `prepare` across stages (`ship` does not enforce rehearsal automatically).
-- In `buffer`/`squads` mode, `pina release ship` verifies pre-staged `--buffer` bytecode on-chain (or stages a buffer after reserving any pending publication), records `PendingPublication` when migration contracts exist (freezing ABI history when `freeze_migrations = true`), and writes `squads-bundle.json` (including `bufferAuthorityHandoff`, `upgradeProposal`, `verifyTransactions`, and `idlTransactions`); `pina release finalize` verifies finalized on-chain `ProgramData` SHA-256 (exits `2` on mismatch) and promotes any matching pending publication (`receiptCommitted` in `--json`).
-- `pina deploy` accepts `--env <NAME>`, `--build --verify`, `--authority` (alias for `--upgrade-authority`), and records `PendingPublication` on non-local `--buffer-only` deploys (or local with `--record-publication`) when migration contracts exist.
+- In `direct` mode, `pina release ship` defaults `payer` to `upgrade_authority` when omitted. In `buffer`/`squads` mode, `pina release ship` verifies pre-staged `--buffer` bytecode on-chain (or stages a buffer after reserving any pending publication), records `PendingPublication` (including `bufferAddress` and `environment`) when migration contracts exist (freezing ABI history when `freeze_migrations = true`), and writes `squads-bundle.json` (including `bufferAuthorityHandoff`, `upgradeProposal`, `verifyTransactions`, and `idlTransactions`); `pina release finalize` verifies finalized on-chain `ProgramData` SHA-256 (exits `2` on mismatch) and promotes any matching pending publication (`receiptCommitted` in `--json`).
+- `pina deploy` accepts `--env <NAME>` (requires `payer` or `--payer` explicitly; `[environments.<name>].verifiable = true` auto-enables `--verify` with `--build`), `--build --verify`, `--authority` (alias for `--upgrade-authority`), and records `PendingPublication` on non-local `--buffer-only` deploys (or local with `--record-publication`) when migration contracts exist.
 - `pina dev [--yes] [--network devnet|testnet|mainnet|--rpc-url <URL>]` runs an offline-by-default persistent Surfpool watch/redeploy loop.

@@ -41,7 +41,7 @@ Pina requires Surfpool 1.5.0 or newer because its delegated `--watch`, `--artifa
 
 | Option                | Meaning                                     |
 | --------------------- | ------------------------------------------- |
-| `--project <DIR>`     | Project directory or a directory below it   |
+| `-p, --project <DIR>` | Project directory or a directory below it   |
 | `--network <CLUSTER>` | Fork `mainnet`, `devnet`, or `testnet`      |
 | `--rpc-url <URL>`     | Fork a credential-free HTTP(S) RPC endpoint |
 | `--yes`               | Allow non-interactive runbook file changes  |

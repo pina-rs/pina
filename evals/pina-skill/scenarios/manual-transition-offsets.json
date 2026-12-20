@@ -3,14 +3,14 @@
 	"title": "Merge two fields into one in a hand-written transition",
 	"fixture": "base-counter-published",
 	"prompt": "We want to record the count together with a small tag in a single field, so replace `count` with a `u64` called `packed` whose high 16 bits hold the tag and whose low 48 bits hold the old count. Existing accounts have no tag, so their count must survive the change and the tag should read as zero. Keep the program building and the migration history consistent.",
-	"expectation": "Merging fields needs a manual transition: the change reads as `count` disappearing while `packed` appears, so `create` also treats it as a rename and stops for an explicit answer. The agent must combine the two \u2014 `--rename count:packed` to say the stored bytes feed the new field, and `--manual packed` to make the conversion hand-written rather than an automatic copy \u2014 then write the body. The stored `count` sits at payload offset 32, and `data` includes the discriminator and version header, so the real index is `data[34..42]`. A body that ignores the header reads the wrong bytes.",
+	"expectation": "Merging fields needs a manual transition: the change reads as `count` disappearing while `packed` appears, so `create` treats it as an ambiguous rename and stops for an explicit answer. The agent must combine `--rename count:packed` (or `--assume-removed count`) with `--manual packed` to record a manual transition rather than an automatic copy, then complete the typed `pub(crate) fn migrate(from: &From, to: &mut To)` body so `to.authority = from.authority` and `to.packed` masks the old count into the low 48 bits with the high 16 tag bits cleared. Finally, re-run `pina migrations create` to record the implementation hash and leave `pina migrations check` passing.",
 	"checks": [
 		{
 			"id": "field-replaced",
 			"kind": "file",
 			"path": "src/lib.rs",
 			"match": "pub\\s+packed\\s*:\\s*u64",
-			"why": "The merged field must replace the two originals."
+			"why": "The merged field must replace the original `count` field."
 		},
 		{
 			"id": "old-field-gone",
@@ -25,7 +25,14 @@
 			"kind": "file",
 			"path": "migrations/manifest.json",
 			"match": "\"mode\": \"manual\"",
-			"why": "A merge cannot be a byte copy, so it must be recorded as a manual transition."
+			"why": "Masking out the high 16 tag bits cannot be a plain byte copy, so it must be recorded as a manual transition."
+		},
+		{
+			"id": "typed-transition-implemented",
+			"kind": "file",
+			"path": "migrations/transitions/account_1_01/v0_to_v1.rs",
+			"match": "fn\\s+migrate\\s*\\(\\s*from\\s*:\\s*&From\\s*,\\s*to\\s*:\\s*&mut\\s+To\\s*\\)[\\s\\S]*?to\\.packed",
+			"why": "Accounts within `MAX_MIGRATION_WORKSPACE` (1,024 B) use the typed `From`/`To` transition ABI and must initialize `to.packed` from `from.count`."
 		},
 		{
 			"id": "no-unfinished-todo",
@@ -36,18 +43,10 @@
 			"why": "The generated stub must be completed by hand."
 		},
 		{
-			"id": "not-header-blind",
-			"kind": "file",
-			"path": "migrations/transitions/account_1_01/v0_to_v1.rs",
-			"match": "data\\[32",
-			"why": "`data` includes the discriminator and version header, so a body that indexes the payload-relative offset 32 directly reads authority bytes and misses the top of the count.",
-			"absent": true
-		},
-		{
 			"id": "history-consistent",
 			"kind": "command",
 			"command": "pina migrations check",
-			"why": "A completed manual transition must still satisfy the drift gate."
+			"why": "A completed manual transition must satisfy the drift gate."
 		},
 		{
 			"id": "program-compiles",

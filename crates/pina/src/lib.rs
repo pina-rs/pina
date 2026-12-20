@@ -1,7 +1,7 @@
 //! # pina
 //!
 //! <!-- {=cratePinaOverview|trim|linePrefix:"//! ":true} -->
-//! `pina` is a `no_std`, allocation-free Solana smart contract framework built on `pinocchio` and `pinapod`. It provides discriminator-first zero-copy account, instruction, and event layouts, composable `AccountView` validation chains, borrow-guarded typed account loaders, typed CPI builders, framework-managed ABI migrations, and opt-in token, validation, introspection, Ed25519, SHA-512, and post-quantum verification modules.<!-- {/cratePinaOverview} -->
+//! `pina` is a `no_std`, allocation-free Solana smart contract framework built on `pinocchio` and `pinapod`. It provides discriminator-first zero-copy account, instruction, and event layouts, `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`), composable validation chains, borrow-guarded typed account loaders, default-zeroing `close_with_recipient` / `close_account_typed` helpers, typed CPI builders, framework-managed ABI migrations, top-level-by-default `InstructionsView` introspection, and opt-in typestate token (`TokenProgramHandle` + Token-2022 extension policies), validation, Ed25519, SHA-512, and post-quantum verification modules.<!-- {/cratePinaOverview} -->
 //!
 //! ## Crate features
 //!
@@ -22,14 +22,14 @@
 //! | `memo`                         | No      | Enables SPL Memo program CPI helpers via `pina::memo`                                |
 //! | `account-resize`               | No      | Enables account reallocation, compact resize builders, and the `Migrate` route       |
 //! | `create-account-allow-prefund` | No      | Uses a single-CPI PDA creation sequence requiring SIMD-0312                          |
-//! | `const-rent`                   | No      | Exposes `default_rent()` and `minimum_balance_const()` using legacy rent constants   |
-//! | `sha512`                       | No      | Enables native SHA-512 hashing via `pina::sha512` (`sol_sha512`, SIMD-0512)          |
-//! | `ed25519`                      | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` (implies `sha512`) |
-//! | `quantum`                      | No      | Enables `pina::quantum` post-quantum identity, staging, and `Keccak-f[1600]`         |
-//! | `quantum-winternitz`           | No      | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`)         |
-//! | `quantum-xmss`                 | No      | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`)        |
-//! | `quantum-falcon`               | No      | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`)      |
-//! | `quantum-mldsa`                | No      | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`)          |
+//! | `const-rent`                   | No      | Exposes `default_rent()` and `minimum_balance_const()` using fixed compile-time rent constants |
+//! | `sha512`                       | No      | Enables native SHA-512 hashing via `pina::sha512` (`sol_sha512`, SIMD-0512)                    |
+//! | `ed25519`                      | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` (implies `sha512`)           |
+//! | `quantum`                      | No      | Enables `pina::quantum` post-quantum identity, staging, and `Keccak-f[1600]`                   |
+//! | `quantum-winternitz`           | No      | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`)                   |
+//! | `quantum-xmss`                 | No      | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`)                  |
+//! | `quantum-falcon`               | No      | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`)                |
+//! | `quantum-mldsa`                | No      | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`)                    |
 //! <!-- {/pinaFeatureFlags} -->
 
 #![no_std]

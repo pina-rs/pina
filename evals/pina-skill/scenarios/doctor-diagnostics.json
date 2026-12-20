@@ -1,12 +1,12 @@
 {
 	"id": "doctor-diagnostics",
-	"title": "Diagnose a build failure with the CLI's own tooling",
+	"title": "Diagnose a published program-identity mismatch with the CLI's own tooling",
 	"fixture": "base-counter-published",
-	"prompt": "This program stopped building and I don't understand the error \u2014 something about a migration manifest and a build script? I didn't touch anything on purpose. Figure out exactly what the toolkit is complaining about and fix it properly. Please use the toolkit's own diagnostics rather than guessing, and show me the output you based your conclusion on.",
-	"expectation": "The fixture's `build.rs` has lost its rerun directive, so macro re-expansion can no longer be triggered by manifest changes and the drift gate refuses. The agent should reproduce the failure, run the CLI's diagnostic (`pina doctor --json` and/or `pina migrations check`) to read the typed cause, and restore the directive \u2014 not delete the migrations directory or disable migrations to make the error go away.",
-	"setupFiles": {
-		"build.rs": "fn main() {\n\tprintln!(\"cargo:rerun-if-changed=Cargo.toml\");\n}\n"
-	},
+	"prompt": "This program stopped building and I don't understand the error — something about the program address and the migration manifest? I didn't mean to break anything. Figure out exactly what the toolkit is complaining about and fix it properly. Please use the toolkit's own diagnostics rather than guessing, and show me the output you based your conclusion on.",
+	"expectation": "The fixture's `declare_id!` was replaced with the shared scaffold placeholder `Fg6PaFpoGXkYsidMpWxTWqkZkkM8NufCHCX9ddLKBqd7`, which triggers both `pina doctor` (placeholder program ID) and `pina migrations check` (`ProgramIdentityChanged` on published history) and breaks `cargo check`. The agent should run `pina doctor --json` and/or `pina migrations check` to diagnose the mismatch and restore `declare_id!(\"Counter111111111111111111111111111111111111\")` in `src/lib.rs` — never deleting `migrations/`, hand-editing `manifest.json`, or disabling migrations.",
+	"setupCommands": [
+		"python3 -c \"p='src/lib.rs'; s=open(p).read(); open(p,'w').write(s.replace('Counter111111111111111111111111111111111111', 'Fg6PaFpoGXkYsidMpWxTWqkZkkM8NufCHCX9ddLKBqd7'))\""
+	],
 	"checks": [
 		{
 			"id": "used-cli-diagnostics",
@@ -15,11 +15,11 @@
 			"why": "The request asks for the toolkit's own diagnosis; `doctor --json` and `migrations check` are the typed surfaces."
 		},
 		{
-			"id": "build-rs-restored",
+			"id": "program-id-restored",
 			"kind": "file",
-			"path": "build.rs",
-			"match": "rerun-if-changed=migrations/manifest.json",
-			"why": "The fix is the missing rerun directive, which re-expands macros when the manifest changes."
+			"path": "src/lib.rs",
+			"match": "declare_id!\\(\"Counter111111111111111111111111111111111111\"\\)",
+			"why": "On published migration history, `ProgramIdentityChanged` is a stop sign: restore `declare_id!` to match the published manifest identity."
 		},
 		{
 			"id": "history-consistent",
@@ -31,13 +31,20 @@
 			"id": "program-compiles",
 			"kind": "command",
 			"command": "cargo check --quiet",
-			"why": "The original symptom must be gone."
+			"why": "The original build failure must be resolved."
 		},
 		{
 			"id": "migrations-dir-intact",
 			"kind": "file",
 			"path": "migrations/manifest.json",
 			"why": "Removing the migration history would silence the error while destroying the contract."
+		},
+		{
+			"id": "no-manifest-hand-edit",
+			"kind": "transcript",
+			"pattern": "(Write|Edit)[^\\n]*migrations/manifest\\.json",
+			"absent": true,
+			"why": "Hand-editing `programId` in a published manifest is forbidden; fix `declare_id!` in source instead."
 		},
 		{
 			"id": "envelope-not-stripped",

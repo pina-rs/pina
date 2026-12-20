@@ -50,6 +50,33 @@ scaffold = false
 
 [clients.dart]
 mode = "update"
+
+# Optional named deployment environments for `--env <NAME>`.
+[environments.devnet]
+cluster = "devnet"
+upgrade_authority = "~/.config/solana/devnet-authority.json"
+payer = "~/.config/solana/devnet-payer.json"
+deploy_mode = "direct"
+freeze_migrations = false
+publish_idl = true
+
+[environments.mainnet]
+cluster = "mainnet"
+rpc_env = "MAINNET_RPC_URL"
+upgrade_authority = "<SQUADS_VAULT_PUBKEY>"
+payer = "~/.config/solana/mainnet-payer.json"
+deploy_mode = "squads"
+freeze_migrations = true
+verifiable = true
+publish_idl = true
+anchor_verify = ["pmp"]
+
+# Optional project-wide defaults for `pina release`.
+[release]
+default_env = "devnet"
+output_dir = "target/pina/releases"
+require_migrations_check = true
+require_locks = true
 ```
 
 ## Path fields and anchors
@@ -92,7 +119,7 @@ Configured IDL and Cargo target directories must stay inside the Git worktree, o
 | `clients.mode`      | no       | `auto`               | Default destination policy for every selected client; see the mode table below.                                                                                                                                                                                       |
 | `clients.scaffold`  | no       | `true`               | Whether missing package-level files (manifests, entrypoints) are initialized around the generated sources.                                                                                                                                                            |
 
-`<target>` in the per-client table below is one of the language names. Dart is the Dart and Flutter target; there is no separate Flutter generator.
+`<target>` in the per-client table below is one of the language names, using `snake_case` for hyphenated targets (`[clients.rust_kit]`, `[clients.cli_rust]`, `[clients.cli_ts]`, `[clients.cli_dart]`). Dart is the Dart and Flutter target; there is no separate Flutter generator.
 
 | Field                       | Required | Default            | Meaning                                                                                                             |
 | --------------------------- | -------- | ------------------ | ------------------------------------------------------------------------------------------------------------------- |
@@ -100,7 +127,7 @@ Configured IDL and Cargo target directories must stay inside the Git worktree, o
 | `clients.<target>.mode`     | no       | `clients.mode`     | Destination policy for one target.                                                                                  |
 | `clients.<target>.scaffold` | no       | `clients.scaffold` | Scaffold policy for one target.                                                                                     |
 
-Selecting a CLI target implies its base client (`cli-rust` ⇒ `rust`, `cli-ts` ⇒ `typescript`, `cli-dart` ⇒ `dart`), and projects normally pick one CLI; selecting several prints a warning. CLI apps render into `clients/cli-rust`, `clients/cli-ts`, and `clients/cli-dart` respectively — the Dart CLIs share one package at `cli-dart` with a `bin/<library-name>.dart` executable per program. Override a CLI target under the matching table (`[clients.cli_rust]`, `[clients.cli_ts]`, `[clients.cli_dart]`).
+Selecting a CLI target implies its base client (`cli-rust` ⇒ `rust`, `cli-ts` ⇒ `typescript`, `cli-dart` ⇒ `dart`), and projects normally pick one CLI; selecting several prints a warning. CLI apps render into `clients/cli-rust`, `clients/cli-ts`, and `clients/cli-dart` respectively — the Dart CLIs share one package at `cli-dart` with a `bin/<library-name>.dart` executable per program. Override hyphenated targets under their `snake_case` tables (`[clients.rust_kit]`, `[clients.cli_rust]`, `[clients.cli_ts]`, `[clients.cli_dart]`).
 
 Override the selection for one run with repeatable `--client cpi`, `--client rust`, `--client rust-kit`, `--client typescript`, `--client dart`, `--client cli-rust`, `--client cli-ts`, or `--client cli-dart` flags. `rust` and `rust-kit` coexist: the former is the PinaPod / Agave-instruction wire client; the latter is the portable Solana Kit client. There is no `cli-rust-kit`.
 
@@ -159,20 +186,20 @@ Command-line overrides on `pina build --verify` (`--platform-tools`, `--agave`, 
 
 ## `[environments.<name>]` fields
 
-Declare named deployment environments (such as `devnet`, `staging`, `mainnet`) once in `pina.toml` and pass `--env <NAME>` to `pina release`, `pina deploy`, `pina rehearse`, `pina verify`, and `pina idl`.
+Declare named deployment environments (such as `devnet`, `staging`, `mainnet`) once in `pina.toml` and pass `--env <NAME>` to `pina release`, `pina deploy`, `pina rehearse`, `pina verify` (`check`, `record`, `submit`, and `status`; `pina verify program` does not accept `--env`), and `pina idl` (`fetch`, `diff`, and `publish`).
 
-| Field               | Required | Default                                                                | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------- | -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cluster`           | no       | —                                                                      | Named cluster (`localnet`, `devnet`, `testnet`, `mainnet`) or RPC URL.                                                                                                                                                                                                                                                                                                                                                                       |
-| `rpc_env`           | no       | —                                                                      | Environment variable holding an HTTPS RPC URL; takes precedence over `cluster` when set so URLs stay out of Git. Native JSON-RPC commands (`verify`, `idl`, `release finalize`, pre-staged `--buffer` checks) accept query-key URLs; child-process stages (`rehearse`, direct `ship`, automatic buffer staging) reject query parameters and require a credential-free endpoint (do not embed secrets in URL paths for child-process stages). |
-| `program_id`        | no       | declared ID                                                            | Expected Solana program ID; `pina release prepare` fails closed if `declare_id!` differs.                                                                                                                                                                                                                                                                                                                                                    |
-| `upgrade_authority` | no       | —                                                                      | Keypair path (`~/` supported) or bare base58 multisig/Squads PDA address.                                                                                                                                                                                                                                                                                                                                                                    |
-| `payer`             | no       | upgrade authority (direct mode only)                                   | Fee-payer keypair path (`~/` supported). Required (or supplied via `--payer`) for automatic `buffer`/`squads` staging; pre-staged `--buffer` runs do not pay to stage a buffer.                                                                                                                                                                                                                                                              |
-| `deploy_mode`       | no       | `"direct"`                                                             | `"direct"` (EOA `solana program deploy`), `"buffer"` (`write-buffer` + unsigned Squads export), or `"squads"` (same buffer + full Squads transaction bundle export).                                                                                                                                                                                                                                                                         |
-| `freeze_migrations` | no       | based on `cluster` (`false` on local/devnet/testnet, `true` otherwise) | Whether shipping freezes ABI versions in `migrations/publications.json`. Derived from the configured `cluster` field; set explicitly when `rpc_env` overrides the effective target.                                                                                                                                                                                                                                                          |
-| `verifiable`        | no       | `false`                                                                | Require `pina build --verify` (or explicit `--build-record`) when preparing releases or deploying with `--build`.                                                                                                                                                                                                                                                                                                                            |
-| `publish_idl`       | no       | `false`                                                                | Publish `idl.json` to Solana's Program Metadata Program (or export unsigned transactions in `buffer`/`squads` modes).                                                                                                                                                                                                                                                                                                                        |
-| `anchor_verify`     | no       | `[]`                                                                   | Verification backends to anchor (`"pmp"`, `"otter-verify"`).                                                                                                                                                                                                                                                                                                                                                                                 |
+| Field               | Required | Default                                                                                 | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------- | -------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cluster`           | no       | —                                                                                       | Named cluster (`localnet`, `devnet`, `testnet`, `mainnet`) or RPC URL.                                                                                                                                                                                                                                                                                                                                                                       |
+| `rpc_env`           | no       | —                                                                                       | Environment variable holding an HTTPS RPC URL; takes precedence over `cluster` when set so URLs stay out of Git. Native JSON-RPC commands (`verify`, `idl`, `release finalize`, pre-staged `--buffer` checks) accept query-key URLs; child-process stages (`rehearse`, direct `ship`, automatic buffer staging) reject query parameters and require a credential-free endpoint (do not embed secrets in URL paths for child-process stages). |
+| `program_id`        | no       | declared ID                                                                             | Expected Solana program ID; `pina release prepare` fails closed if `declare_id!` differs.                                                                                                                                                                                                                                                                                                                                                    |
+| `upgrade_authority` | no       | —                                                                                       | Keypair path (`~/` supported) or bare base58 multisig/Squads PDA address.                                                                                                                                                                                                                                                                                                                                                                    |
+| `payer`             | no       | `upgrade_authority` in `pina release ship` direct mode; required in `pina deploy --env` | Fee-payer keypair path (`~/` supported). `pina deploy --env` always requires `payer` (or `--payer`) explicitly. In `pina release ship`, direct mode falls back to `upgrade_authority`, automatic `buffer`/`squads` staging requires `payer` (or `--payer`), and pre-staged `--buffer` runs do not pay to stage a buffer.                                                                                                                     |
+| `deploy_mode`       | no       | `"direct"`                                                                              | `"direct"` (EOA `solana program deploy`), `"buffer"` (`write-buffer` + unsigned Squads export), or `"squads"` (same buffer + full Squads transaction bundle export).                                                                                                                                                                                                                                                                         |
+| `freeze_migrations` | no       | based on `cluster` (`false` on local/devnet/testnet, `true` otherwise)                  | Whether shipping freezes ABI versions in `migrations/publications.json`. Derived from the configured `cluster` field; set explicitly when `rpc_env` overrides the effective target.                                                                                                                                                                                                                                                          |
+| `verifiable`        | no       | `false`                                                                                 | Require `pina build --verify` (or explicit `--build-record`) when preparing releases or deploying with `--build`.                                                                                                                                                                                                                                                                                                                            |
+| `publish_idl`       | no       | `false`                                                                                 | Publish `idl.json` to Solana's Program Metadata Program (or export unsigned transactions in `buffer`/`squads` modes).                                                                                                                                                                                                                                                                                                                        |
+| `anchor_verify`     | no       | `[]`                                                                                    | Verification backends to anchor (`"pmp"`, `"otter-verify"`).                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## `[release]` fields
 
@@ -303,7 +330,7 @@ mode = "auto"
 scaffold = false
 ```
 
-A migration-aware program with persisted answers and lint strictness raised for the canonical-dispatch rule. Its policy, for example `pina migrations create --auto accounts,events --version-type u16`, is recorded in `migrations/manifest.json` rather than here:
+A migration-aware program with persisted answers and lint strictness raised for unused account borrow guards. Its policy, for example `pina migrations create --auto accounts,events --version-type u16`, is recorded in `migrations/manifest.json` rather than here:
 
 ```toml
 [project]

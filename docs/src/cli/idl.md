@@ -7,12 +7,12 @@
 ```text
 pina idl [OPTIONS]
 pina idl generate [OPTIONS]
-pina idl fetch --cluster <CLUSTER> [OPTIONS]
-pina idl diff --cluster <CLUSTER> [OPTIONS]
-pina idl publish --cluster <CLUSTER> [OPTIONS]
+pina idl fetch (--cluster <CLUSTER> | --env <NAME>) [OPTIONS]
+pina idl diff (--cluster <CLUSTER> | --env <NAME>) [OPTIONS]
+pina idl publish (--cluster <CLUSTER> | --env <NAME>) [OPTIONS]
 ```
 
-Bare `pina idl [OPTIONS]` remains exactly equivalent to `pina idl generate [OPTIONS]`. Existing scripts do not need to change.
+Bare `pina idl [OPTIONS]` is shorthand for `pina idl generate [OPTIONS]`.
 
 ## Generate a local IDL
 
@@ -53,9 +53,9 @@ It recognizes:
 - `#[account]` state layouts;
 - `#[error]` enums;
 - `#[pda]` typed seed declarations;
-- `#[derive(Accounts)]` account order and mutability;
-- direct validation chains for signer, writable, address, owner, and PDA metadata;
-- canonical and grouped instruction dispatch arms.
+- `#[derive(Accounts)]` account order, mutability, and capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `Option<...>`, `ReadonlyAccounts`, `WritableAccounts`);
+- declarative `#[pina(validate(...))]` rules and direct validation chains for signer, writable, address, owner, and PDA metadata;
+- `#[discriminator(entrypoint)]` generated dispatch as well as canonical and grouped instruction dispatch arms.
 
 Read [Codama Workflow](../codama-workflow.md#extractor-coverage) for supported dispatch shapes and source-authoring rules.
 
@@ -145,7 +145,7 @@ pina idl publish --env mainnet --allow-mainnet --yes
 
 Pina generates the project IDL unless `--file` is supplied. If `--program-id` is also supplied, it must equal `program.publicKey` inside that complete Codama document. Keypair files are validated in memory (4 KiB cap, owner-only `0600` permissions on Unix, Ed25519 keypair integrity) and never printed.
 
-`--payer <KEYPAIR>` separates transaction fees and metadata-account rent from the upgrade authority. `--priority-fee <MICROLAMPORTS>` defaults to `100000`.
+`--payer <KEYPAIR>` separates transaction fees and metadata-account rent from the upgrade authority. On the command line, `--payer` requires `--authority`; when targeting an environment with `--env`, configure `payer` under `[environments.<name>]` in `pina.toml` or pass both `--authority` and `--payer`. `--priority-fee <MICROLAMPORTS>` defaults to `100000`.
 
 Interactive publication prints the cluster, program, and local IDL source, then requires the exact word `publish`. In CI, pass `--yes`. Mainnet and custom remote RPC submissions additionally require `--allow-mainnet`. Export mode never submits and requires neither flag.
 

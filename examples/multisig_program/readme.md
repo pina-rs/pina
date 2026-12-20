@@ -17,7 +17,7 @@ That signer becomes the stored config authority; later deployment authority chan
 - **Spending limits**: per-member allowances with period resets, destination allow-lists, and SOL or SPL transfer paths signed by the vault PDA.
 - **Off-chain Ed25519 batch approvals**: `ProposalApproveSigned` verifies up to 16 off-chain Ed25519 member approval signatures directly inside the program via `pina::ed25519` (SIMD-0512 `sol_sha512` + `sol_curve_multiscalar_mul`), so any gasless relayer can submit threshold consent in one Transaction V1 — even beyond Solana's 12-header-signer cap and legacy 1,232-byte packet ceiling.
 - **Legacy import**: adopt an existing on-chain multisig account written in the classic Anchor layout (8-byte discriminator, inline member roster), parsed zero-copy and re-seeded into pina's compact state.
-- **Migration envelope**: every account is versioned through `pina migrations`, with a checked-in manifest and generated ABI layout tests.
+- **Migration envelope**: every account is versioned through `pina migrations`, with a checked-in manifest and publication ledger verified by `pina abi layout` and `pina migrations status`.
 
 ## Deliberately out of scope
 

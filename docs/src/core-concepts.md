@@ -30,6 +30,8 @@ The enum primitive width controls both on-chain layout and migration surface.
 - Width is set on the discriminator enum using `#[discriminator(primitive = u8)]` (default `u8`).
 - Allowed widths are `u8`, `u16`, `u32`, and `u64`.
 - The maximum practical width is capped at 8 bytes for zero-copy safety.
+- Within the same module, `#[account]` emits a module-scoped duplicate-slot guard so two account structs claiming the same discriminator variant fail to compile automatically.
+- Across modules or multiple discriminator enums (including mixed widths such as 1-byte and 2-byte discriminators), call `assert_unique_account_discriminators!(AccountA, AccountB, ...)` at the crate root to prove at compile time that all listed account discriminators are unique and prefix-free with zero runtime cost.
 
 <!-- {=pinaDiscriminatorVersionCompatibility} -->
 
@@ -52,13 +54,13 @@ Add `migrations` to an account, instruction, or event attribute to opt one contr
 pina migrations create --auto true # or --auto accounts,events,instructions
 ```
 
-`--auto` accepts `true`, `false`, or a comma-separated list of `accounts`, `events`, and `instructions`. `pina migrations create` records the policy in `migrations/manifest.json`, its only home, and snapshots every contract of the listed kinds; a later run without the flag keeps the recorded policy. `pina.toml` holds no migration policy. Macros read the policy from the manifest, so a new struct still fails the build with "run `pina migrations create`" until it has a snapshot. Once a policy is recorded, `create` also scaffolds a `build.rs` emitting `cargo:rerun-if-changed=migrations/manifest.json`, so flipping the policy re-expands every contract without editing source. Add `migrations = false` to keep one contract out of an auto policy; removing an envelope the manifest already records is an error instead of a silent opt-out, because stripping an envelope is itself a wire-format change.
+`--auto` accepts `true`, `false`, or a comma-separated list of `accounts`, `events`, and `instructions`. `pina migrations create` records the policy in `migrations/manifest.json`, its only home, and snapshots every contract of the listed kinds; a later run without the flag keeps the recorded policy. `pina.toml` holds no migration policy. `pina_macros` reads the policy directly from `migrations/manifest.json` and tracks the manifest via `include_bytes!`, so changing the policy or manifest re-expands every contract automatically during compilation, and a new struct fails the build with "run `pina migrations create`" until it has a snapshot. Add `migrations = false` to keep one contract out of an auto policy; removing an envelope the manifest already records is an error instead of a silent opt-out, because stripping an envelope is itself a wire-format change.
 
 The policy gives accounts and events the version field. It records each instruction as a snapshot without one: the payload keeps its `[discriminator][payload]` wire format, and the build fails when the struct drifts from the snapshot. Add `migrations` to an `#[instruction]` to give that instruction the version field and adjacent transitions instead; the `#[discriminator(entrypoint)]` dispatcher then converts an older payload to the current layout before the handler runs.
 
 Pina places the version field immediately after the discriminator. The accepted encodings are `u8`, `u16`, and `u32`; `u8` is the default and the recommended choice. Versions are tracked per contract, not per program: each account, instruction, and event owns an independent history that starts at version `0`, so `u8` gives every contract its own 255-version budget. Rewriting one contract 255 times is not a realistic outcome, and the narrower field costs one byte in every enveloped account. Choose a wider encoding with `pina migrations create --version-type u16` (or `u32`) before the first release only when you expect a single contract to exceed 255 versions. The width is program-wide, recorded as `versionType` in the manifest, and freezes at the first published release: after that the flag fails instead of widening it. Any other value, including `u64`, is rejected with an error naming the supported widths. Discriminator width is a separate setting, and that one does support `u64`.
 
-Run `pina migrations create` before a release. Pina updates the replaceable draft when the current version is unpublished. After `pina deploy` records a non-local publication, the next schema change creates a new version, with an adjacent transition for an account or an enveloped instruction; the payload of a published snapshot-only instruction cannot change. Normal builds run `pina migrations check` and fail on drift, incomplete manual transitions, or changed published code.
+Run `pina migrations create` before a release. Pina updates the replaceable draft when the current version is unpublished. After `pina deploy` or `pina release` records a non-local publication, the next schema change creates a new version, with an adjacent transition for an account or an enveloped instruction; the payload of a published snapshot-only instruction cannot change. Normal builds run `pina migrations check` and fail on drift, incomplete manual transitions, or changed published code.
 
 An old instruction can omit only newly appended optional accounts. Pina does not synthesize signers, writable privileges, PDAs, or required accounts. Any change to an existing process slot requires a new discriminator.
 
@@ -72,13 +74,13 @@ Historical events are immutable, so Pina versions events instead of migrating th
 
 The discriminator strategy determines byte layout, parser guarantees, and cross-protocol compatibility.
 
-| Goal                                                                                 | Recommended layout                                                                                                                     |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Keep layout **minimal and zero-copy** while staying explicit                         | **Current Pina model**: discriminator bytes are the first field inside `#[account]`, `#[instruction]`, and `#[event]` structs.         |
-| Preserve compatibility with existing Anchor-account payloads (SHA-256 hash prefixes) | **Legacy adapter model**: custom raw wrapper types parse/write the existing 8-byte external prefix before converting to typed structs. |
-| Minimize account size growth when you have many types                                | **Use `u8`** (default) discriminator width.                                                                                            |
-| You need more than 256 route variants                                                | **Use `u16` / `u32` / `u64`** by setting `#[discriminator(primitive = ...)]`.                                                          |
-| Avoid schema migrations across existing serialized data                              | Keep existing field order and discriminator values; only append fields.                                                                |
+| Goal                                                                                 | Recommended layout                                                                                                                             |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Keep layout **minimal and zero-copy** while staying explicit                         | **Pina discriminator-first model**: discriminator bytes are the first field inside `#[account]`, `#[instruction]`, and `#[event]` structs.     |
+| Preserve compatibility with existing Anchor-account payloads (SHA-256 hash prefixes) | **Anchor 8-byte prefix adapter**: custom raw wrapper types parse/write the existing 8-byte external prefix before converting to typed structs. |
+| Minimize account size growth when you have many types                                | **Use `u8`** (default) discriminator width.                                                                                                    |
+| You need more than 256 route variants                                                | **Use `u16` / `u32` / `u64`** by setting `#[discriminator(primitive = ...)]`.                                                                  |
+| Avoid schema migrations across existing serialized data                              | Keep existing field order and discriminator values; only append fields.                                                                        |
 
 ### Raw discriminator width by use-case
 
@@ -87,7 +89,7 @@ The discriminator strategy determines byte layout, parser guarantees, and cross-
 | `u8`  | 256                        | 1                    | Most programs and instructions                                |
 | `u16` | 65,536                     | 2                    | Medium-large routing tables and explicit version partitioning |
 | `u32` | 4,294,967,296              | 4                    | Very large enums, rarely needed                               |
-| `u64` | 18,446,744,073,709,551,616 | 8                    | Legacy interoperability shims or reserved growth              |
+| `u64` | 18,446,744,073,709,551,616 | 8                    | External 8-byte interoperability shims or reserved growth     |
 
 - Discriminator width only affects the first field bytes.
 - Widths above 8 are rejected at macro expansion time.
@@ -123,51 +125,119 @@ Direct PinaPod derives and manual `PinaAccount` or `PinaPodFixed` implementation
 
 The optional `crate = ...` macro argument is path configuration for renamed dependencies. It must resolve to Pina itself, or to a transparent re-export of the same crate; it is not an extension point for substituting another derive or trait implementation universe.
 
-## Account validation chains
+## Capability handles
 
-Validation methods on `AccountView` are composable and preserve the receiver type:
+Declare instruction accounts in `#[derive(Accounts)]` with Pina's zero-cost, `#[repr(transparent)]`, `!Copy` capability handles instead of raw `AccountView` references:
+
+| Handle                      | Privilege enforced at parse time                                                                                          | Mutating methods                                                                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ReadonlyAccount<'a>`       | Shared read-only view (no `Deref<Target = AccountView>`)                                                                  | None                                                                                                                                                                      |
+| `WritableAccount<'a>`       | `is_writable()`                                                                                                           | `as_account_mut`, `update_compact_account`, `try_borrow_mut`, `set_lamports`, `resize`, `send_owned`, `close_with_recipient`, `close_account_typed`, writable `CpiHandle` |
+| `SignerAccount<'a>`         | `is_signer()` (read-only; derefs to `ReadonlyAccount`)                                                                    | None                                                                                                                                                                      |
+| `WritableSignerAccount<'a>` | `is_writable()` and `is_signer()` (derefs to `WritableAccount` and forwards mutating methods directly without `DerefMut`) | Same mutating methods as `WritableAccount`                                                                                                                                |
+| `ReadonlyAccounts<'a>`      | Trailing `#[pina(remaining)]` read-only slice                                                                             | None                                                                                                                                                                      |
+| `WritableAccounts<'a>`      | Trailing `#[pina(remaining)]` slice where every element is writable                                                       | `get_mut`, `iter_mut`                                                                                                                                                     |
+
+Because capability handles are `!Copy` and `!Clone`, a handler cannot copy a read-only handle into a local `mut` binding to bypass compile-time privilege separation, and every handle carries zero runtime size or compute overhead:
 
 ```rust
-account.assert_signer()?.assert_writable()?.assert_owner(&program_id)?;
+#[derive(Accounts, Debug)]
+pub struct UpdateVaultAccounts<'a> {
+	pub authority: SignerAccount<'a>,
+	pub payer: WritableSignerAccount<'a>,
+	pub vault: WritableAccount<'a>,
+	pub system_program: ReadonlyAccount<'a>,
+}
 ```
 
-A chain that starts with `&AccountView` stays shared, while a chain that starts with `&mut AccountView` stays mutable. This keeps writability explicit without losing access to `as_account_mut()` later.
+When using declarative validation (`validation` feature), never repeat privileges the handle type already proves: adding `#[pina(validate(signer))]` on `SignerAccount` / `WritableSignerAccount` or `#[pina(validate(writable))]` on `WritableAccount` / `WritableSignerAccount` / `&'a mut AccountView` is a compile-time error.
 
-Use `assert_program()` when you explicitly validate a program account. Static `.invoke()` and `.invoke_signed()` builders encode their program ID. Pinocchio Token's `.invoke_with_program()` and `.invoke_signed_with_program()` methods validate their supplied ID with `Program::verify()`. Neither form needs a preceding account assertion.
+### Interop with lower-level builders and `#[pda]` loaders
+
+- **Direct on handles:** `AccountInfoValidation` methods (`assert_owner`, `assert_program`, `assert_address`, `assert_empty`, `assert_not_empty`, etc.), `AsTokenAccount` methods (`as_token_mint_for_program`, `as_associated_token_account`, etc.), typed account loaders (`as_account`, `as_account_mut`, `with_compact_account`, `update_compact_account`), and safe closing (`close_with_recipient`, `close_account_typed`) work directly on capability handles. Take `mut self` in `ProcessAccountInfos::process` when calling `&mut self` methods on `WritableAccount` or `WritableSignerAccount`.
+- **Bridging to raw-view builders:** Lower-level builders and generated `#[pda]` loaders (`CreateProgramAccount*`, `CreateCompactProgramAccount*`, `UpdateResizableAccount`, `ReallocAccount*`, `Type::load_pda*`, `Type::load_checked_pda*`, `Type::with_stored_bump_pda`, `Type::with_checked_pda`, `TokenProgramHandle` CPI/load methods, and `pinocchio` instruction builders) accept `&AccountView` or `&mut AccountView`. Pass `.as_unchecked_account_view()` for shared `&AccountView` arguments (non-consuming) or `.into_unchecked_account_view_mut()` for `&mut AccountView` arguments (consuming — bind the returned `&mut AccountView` to a local variable if you pass it to more than one builder in the same handler).
+
+## Account validation chains
+
+`AccountInfoValidation` methods work on both capability handles and raw `AccountView` references while preserving the receiver type:
+
+```rust
+self.vault
+	.assert_owner(&program_id)?
+	.assert_not_empty()?;
+self.system_program.assert_program(&system::ID)?;
+```
+
+A shared handle or `&AccountView` chain stays shared, while a mutable handle or `&mut AccountView` chain stays mutable without losing access to `as_account_mut()` later.
+
+Use `assert_program()` when you explicitly validate a program account. Static `.invoke()` and `.invoke_signed()` builders encode their program ID. Pinocchio Token's `.invoke_with_program()` and `.invoke_signed_with_program()` methods (and `TokenProgramHandle`) validate their supplied ID with `Program::verify()`. Neither form needs a preceding account assertion.
 
 If you call `.invoke_with_unverified_program()` or `.invoke_signed_with_unverified_program()`, validate the exact supplied account first against a const or immutable static whose type contains no interior mutability, or an unmodified local alias of one. An expected ID supplied through instruction data is attacker-controlled and does not authenticate the target. A const or static whose type contains `UnsafeCell` — including a const of reference type aliasing an interior-mutable static — can be rewritten at runtime and is rejected as provenance for the same reason. Prefer Pina's `assert_program()`, propagate assertion failure, and call the method directly. The lint requires validation on every continuing path. You can bind or chain from the account value returned by the assertion. Success-side `Result` callbacks, assignments, mutable borrows, `&mut self` method calls, and closures that may replace the validated binding invalidate the proof. The lint also rejects storing an unverified CPI method as a function value because doing so hides the target argument from its local proof.
 
-When you need sysvar data, prefer Pinocchio's checked typed loaders:
+When you need sysvar data, prefer checked typed loaders — and use `InstructionsView` for the `Instructions` sysvar so top-level execution (`stack_height == 1`) is enforced by default. Note that `pina::*` exports the `sysvars` module itself rather than individual sysvar types or traits, so import `Sysvar`, `Clock`, `Rent`, and `SlotHashes` explicitly from `pina::sysvars`:
 
 ```rust
-let clock = Clock::from_account_view(clock_account)?;
-let rent = Rent::from_account_view(rent_account)?;
-let instructions = Instructions::try_from(instructions_account)?;
+use pina::introspection::InstructionsView;
+use pina::sysvars::{Sysvar, clock::Clock, rent::Rent};
+
+let clock = Clock::from_account_view(self.clock.as_unchecked_account_view())?;
+let rent = Rent::from_account_view(self.rent.as_unchecked_account_view())?;
+let instructions = InstructionsView::try_from_readonly(&self.instructions)?;
 ```
 
-These loaders validate the sysvar address while parsing. Their results can flow through normal Rust extraction, adapters, tuples, patterns, and control flow without extra assertions. Pina instead rejects constructors that do not validate identity. These include the `Clock` and `Rent` byte constructors, `Instructions::new_unchecked`, and `SlotHashes::new` or `new_unchecked`. Call these constructors directly. Storing one as a function value is also rejected so the unvalidated source remains visible.
+`InstructionsView::try_from_readonly` (for `&ReadonlyAccount`) and `InstructionsView::try_from_account` (for `&AccountView`) assert `stack_height == 1` before parsing the sysvar, preventing nested or self-CPI frames from spoofing top-level companion instructions. Reserve `try_from_readonly_allowing_cpi` and `try_from_account_allowing_cpi` exclusively for non-authorization telemetry when a handler intentionally runs under CPI.
 
-Keep `assert_sysvar()` for identity-only checks and deliberate raw data access. A raw-access proof must call Pina's method with the matching `pina_sdk_ids::sysvar::<name>::ID`. For a generic binding such as `epoch_sysvar`, the recognized canonical ID supplies the otherwise missing identity. Enforce its `Result` on every continuing path. You can bind or chain from the account value returned by the assertion. Success-side `Result` callbacks, assignments, mutable borrows, `&mut self` method calls, and closures that may replace the asserted binding invalidate the proof. Reviewed manual parsing also needs a narrow lint allowance on its constructor.
+These loaders validate the sysvar address while parsing. Their results can flow through normal Rust extraction, adapters, tuples, patterns, and control flow without extra assertions. Pina and the scaffolded `clippy.toml` reject constructors that do not validate identity, including the `Clock` and `Rent` byte constructors, `Instructions::new_unchecked`, and `SlotHashes::new` or `new_unchecked`. Call checked constructors directly; storing an unvalidated constructor as a function value is also rejected so the unvalidated source remains visible.
+
+Keep `assert_sysvar()` for identity-only checks and deliberate raw data access. Using `pina` alone, pass `pina::introspection::INSTRUCTIONS_ID` for the Instructions sysvar, `pina::sysvars::clock::CLOCK_ID` (or `address!("SysvarC1ock11111111111111111111111111111111")`), `pina::sysvars::rent::RENT_ID`, or `pina::sysvars::slot_hashes::SLOTHASHES_ID`. When a deliberate raw sysvar data read (outside checked `from_account_view()` / `InstructionsView` loaders) must also satisfy `pina lint`'s `require_sysvar_assert_before_sysvar_use` rule, add the separate `pina_sdk_ids` crate (not re-exported by `pina`) and assert with its canonical `pina_sdk_ids::sysvar::<name>::ID`. For a generic binding such as `epoch_sysvar`, the recognized canonical ID supplies the otherwise missing identity. Enforce its `Result` on every continuing path. You can bind or chain from the account value returned by the assertion. Success-side `Result` callbacks, assignments, mutable borrows, `&mut self` method calls, and closures that may replace the asserted binding invalidate the proof. Reviewed manual parsing also needs a narrow lint allowance on its constructor.
 
 ## Typed account conversions
 
-Traits in `crates/pina/src/impls.rs` provide typed conversion paths from raw `AccountView` values into strongly typed account states. `as_account()` returns `Ref<T>` and `as_account_mut()` returns `RefMut<T>` borrow guards. The type aliases `LoadedAccount<'a, T>` and `LoadedAccountMut<'a, T>` are provided for `Ref<'a, T>` and `RefMut<'a, T>` respectively, offering a more descriptive name for guard-backed typed account access.
+Capability handles and `AccountView` provide typed conversion paths into strongly typed account states. `as_account()` returns `Ref<T::Zc>` and `as_account_mut()` returns `RefMut<T::Zc>` borrow guards. The type aliases `LoadedAccount<'a, T>` and `LoadedAccountMut<'a, T>` are provided for `Ref<'a, T>` and `RefMut<'a, T>` respectively, offering a more descriptive name for guard-backed typed account access.
 
-A fixed account with a stored `#[pda(bump = ...)]` generates `Type::load_pda` and `Type::load_pda_mut`. These methods combine typed account validation with stored-bump address validation and return the same guard types. Prefer them over an `assert_type` → `Type::assert_seeds` → `as_account*` sequence when the handler immediately needs the state; the sequence recursively validates bounded fields more than once.
+A fixed account with a stored `#[pda(bump = ...)]` generates two pairs of loaders returning those same guard types:
+
+- `Type::load_pda` / `Type::load_pda_mut` combine typed account validation with a single stored-bump address derivation (safe when the account's canonical address is already bound, such as a per-signer namespace created with canonical PDA builders).
+- `Type::load_checked_pda` / `Type::load_checked_pda_mut` additionally search for the canonical bump and reject both a non-canonical stored bump and a shadow account created at a non-canonical bump. Use them whenever an untrusted caller chooses which account the handler loads or the namespace must map to exactly one canonical address.
+
+Both pairs take `&AccountView` / `&mut AccountView` (bridge capability handles with `.as_unchecked_account_view()` / `.into_unchecked_account_view_mut()`). Prefer them over an `assert_type` → `Type::assert_seeds` → `as_account*` sequence when the handler immediately needs the state; the sequence recursively validates bounded fields more than once.
 
 Use this order for fixed accounts:
 
-1. Use generated `load_pda` or `load_pda_mut` for a stored-bump PDA when the handler needs typed fields.
-2. Use `as_account` or `as_account_mut` for another fixed account when the handler needs typed fields.
+1. Use generated `load_checked_pda` / `load_checked_pda_mut` for a stored-bump PDA when an untrusted caller selects the account or canonical uniqueness must be re-verified; use `load_pda` / `load_pda_mut` when the canonical address is already established.
+2. Use `as_account` or `as_account_mut` for non-PDA fixed accounts when the handler needs typed fields.
 3. Use `assert_type` only when the handler needs to validate an existing fixed account without loading its fields.
 
-All three paths validate the owner, discriminator, exact account size, and active nested values. `assert_type` releases its data borrow before returning. It is therefore a moment-in-time validation, not a guard for a later raw cast or mutation. Do not call it before either typed-loader path.
+All three paths validate the owner, discriminator, exact account size, and active nested values. `assert_type` releases its data borrow before returning. It is therefore a moment-in-time validation, not a guard for a later raw cast or mutation. Do not call it before any typed-loader path.
 
-A compact account with a stored bump generates two closural loaders. `Type::with_stored_bump_pda` validates ownership, the compact representation, and the address the stored bump derives before it runs the closure, using a single derivation. `Type::with_checked_pda` searches for the canonical bump instead and additionally rejects a stored bump that is not canonical, which is what catches a shadow account created at a noncanonical bump; prefer it when an untrusted caller chooses which account the handler loads. The runtime data borrow remains active for the closure in both, so the compact view cannot outlive its validated bytes. Keep `assert_compact_type` and generated `assert_seeds` for validation-only paths that do not need the compact view.
+A compact account with a stored bump generates two closure-scoped loaders. `Type::with_stored_bump_pda` validates ownership, the compact representation, and the address the stored bump derives before it runs the closure, using a single derivation. `Type::with_checked_pda` searches for the canonical bump instead and additionally rejects a stored bump that is not canonical, which catches a shadow account created at a noncanonical bump; prefer it when an untrusted caller chooses which account the handler loads. The runtime data borrow remains active for the closure in both, so the compact view cannot outlive its validated bytes. Keep `assert_compact_type` and generated `assert_seeds` for validation-only paths that do not need the compact view.
+
+## Safe account closing
+
+Closing an account in Pina zeroes its data bytes in-place by default to prevent same-transaction account revival attacks:
+
+- `close_with_recipient(&ID, &mut recipient)` (directly on `WritableAccount` and `WritableSignerAccount`, on raw `AccountView` via `CloseAccountWithRecipient`, and via the `CloseAccount` builder; `close_account_zeroed` / `CloseAccountZeroed` are aliases) checks program ownership, zeroes every byte of account data, transfers all remaining lamports to `recipient`, and closes the account without implicitly reallocating it.
+- `close_account_typed::<T>(&ID, &mut recipient)` additionally verifies that the account holds valid closable schema `T` before zeroing and closing it:
+
+```rust
+self.escrow
+	.close_account_typed::<EscrowState>(&ID, &mut self.maker)?;
+```
+
+- Every `#[account]` schema implements `ClosableAccount` by default. For permanent state that must never be closed (such as global configuration or replay-protection accounts), annotate `#[account(discriminator = ..., non_closable)]`, which implements `NonClosableAccount` instead so passing the type to `close_account_typed::<T>` fails at compile time.
+- Only the explicit `AccountView::close_without_zeroing` escape hatch skips zeroing when a caller has already invalidated the bytes and audited revival safety.
 
 ## Account cursors
 
-`AccountsCursor` is the runtime layer used by `#[derive(Accounts)]`. It advances through the account slice from left to right and rejects writable aliases for mutable accounts parsed individually through `next_mut()`, without heap allocation. Alias checks look forward: a mutable field must not reappear in any later slot. A readonly field followed by a mutable field for the same account is accepted, because an authority that signs readonly and also pays is one account in two slots, and the runtime marks both slots writable. When two fields must be distinct accounts, compare their addresses explicitly instead of relying on declaration order. Accounts are compared by `AccountView` identity: the entrypoint deserializer makes every duplicate slot a copy of the original view, so each check is a single pointer comparison. Explicit trailing-account capture via `#[pina(remaining)]` preserves account order and rejects duplicate mutable addresses by default; mutable trailing slices also reject readonly accounts. When duplicate addresses are an intentional part of the instruction contract, `#[pina(remaining, distinct = false)]` restores pass-through aliasing and the field must have a doc comment explaining the invariant that makes it safe. A missing trailing `Option<&AccountView>` or `Option<&mut AccountView>` parses as `None`, which lets a current process accept the shorter positional prefix sent by an older client. An optional field before another positional field still occupies a slot.
+`AccountsCursor` is the runtime layer used by `#[derive(Accounts)]`. It advances through the account slice from left to right without heap allocation and enforces writability and duplicate-account safety:
+
+- **Symmetric duplicate-mutable rejection:** For `#[derive(Accounts)]` structs with a statically known layout, any pair of present mutable slots (`WritableAccount`, `WritableSignerAccount`, `&'a mut AccountView`, present optional mutable slots, or a trailing `#[pina(remaining)]` `WritableAccounts` / `&'a mut [AccountView]` slice) aliasing the same runtime account is rejected symmetrically regardless of field declaration order with `PinaProgramError::DuplicateMutableAccount` (unless both slots lie inside a `#[pina(remaining, distinct = false)]` slice).
+- **Readonly + mutable overlap:** A readonly slot and a mutable slot pointing to the same account (such as an authority that signs read-only and also pays as a writable payer) are accepted symmetrically regardless of field order; runtime `Ref` / `RefMut` borrow guards still prevent simultaneous conflicting data borrows.
+- **Explicit uniqueness (`#[pina(unique)]`):** Annotate any field with `#[pina(unique)]` when it must not alias _any_ other present slot (readonly or mutable, positional or trailing); collisions fail symmetrically with `PinaProgramError::DuplicateMutableAccount`.
+- **Omitted optionals:** Absent `Option<...>` slots (`None`) never conflict with any other slot, including another absent optional slot sharing the `program_id` filler.
+- **Zero-overhead fast path:** Accounts are compared by `AccountView` identity (a single pointer comparison), and under `dispatch_entrypoint!` the aliasing check is skipped completely on the hot path whenever the loader walk observes no duplicate markers.
+- **Direct cursor fallback:** Direct callers of `AccountsCursor::new` (and structs embedding hand-written `ParseAccounts` child fields without static slot counts) use fail-closed forward duplicate checks inside `next_mut`, `next_mut_opt`, `remaining_mut_distinct`, and `remaining_writable_distinct`.
+- **Trailing accounts (`#[pina(remaining)]`):** Capture trailing accounts as `ReadonlyAccounts<'a>`, `WritableAccounts<'a>`, `&'a [AccountView]`, or `&'a mut [AccountView]`. Read-only trailing slices (`ReadonlyAccounts<'a>` and `&'a [AccountView]`) already permit duplicate addresses; `distinct` / `distinct = false` is **only** valid for mutable remaining slices (`WritableAccounts<'a>` / `&'a mut [AccountView]`) and fails to compile on `ReadonlyAccounts<'a>` or `&'a [AccountView]`. Mutable trailing slices preserve account order, require every element to be writable, and reject duplicate addresses by default. Opting into pass-through aliasing with `#[pina(remaining, distinct = false)]` on a mutable remaining slice requires a field doc comment of at least 5 words explaining the invariant that makes duplicate addresses safe; shorter or missing comments fail to compile.
 
 ## Optional accounts
 
@@ -176,45 +246,45 @@ Account fields wrapped in `Option` mark a slot as optional. Trailing optional fi
 ```rust
 #[derive(Accounts)]
 pub struct MakeAccounts<'a> {
-	pub maker: &'a mut AccountView,
-	pub escrow: Option<&'a mut AccountView>,
-	pub witness: Option<&'a AccountView>,
+	pub maker: WritableSignerAccount<'a>,
+	pub escrow: Option<WritableAccount<'a>>,
+	pub witness: Option<SignerAccount<'a>>,
 }
 ```
 
-Only `Option<&'a AccountView>` and `Option<&'a mut AccountView>` are supported; other inner types fail to compile.
+`Option<...>` supports all four capability handles (`Option<ReadonlyAccount<'a>>`, `Option<WritableAccount<'a>>`, `Option<SignerAccount<'a>>`, `Option<WritableSignerAccount<'a>>`) as well as raw `Option<&'a AccountView>` and `Option<&'a mut AccountView>`; other inner types fail to compile.
 
-Within a positional list, the absent convention is the executing program's own address. Generated Codama clients may fill an omitted optional slot with a readonly account meta pointing at the program address, and on-chain parsing maps it back to `None`. A trailing optional suffix may instead be left out, including by an older client that predates those fields. Because the filler is readonly, provided values still enforce their declared writability through `next_mut_opt()`.
+Within a positional list, the absent convention is the executing program's own address. Generated Codama clients may fill an omitted optional slot with a readonly account meta pointing at the program address, and on-chain parsing maps it back to `None`. A trailing optional suffix may instead be left out, including by an older client that predates those fields. Because the filler is readonly, provided values still enforce their declared writability and signer privileges when present (`None` skips those checks).
 
 Program logic branches on presence with plain pattern matching. Load the account directly when the branch needs its fields:
 
 ```rust
-if let Some(escrow) = self.escrow {
+if let Some(escrow) = &self.escrow {
 	let escrow = escrow.as_account::<EscrowState>(&ID)?;
 	// Read validated fields through `escrow`.
 }
 ```
 
-Optional signers are validated only when present (`if let Some(witness) = self.witness { witness.assert_signer()?; }`). In generated clients an optional signer input is a `TransactionSigner`, so providing one attaches the signature automatically.
+With `Option<SignerAccount<'a>>` or `Option<WritableSignerAccount<'a>>`, signatures are enforced automatically whenever the slot is `Some(...)`. In generated clients an optional signer input is a `TransactionSigner`, so providing one attaches the signature automatically.
 
 ## Instruction authoring tips
 
 <!-- {=pinaInstructionAuthoringTips} -->
 
 - Use `#[discriminator(entrypoint)]` + `dispatch_entrypoint!(Instruction)` for the leanest dispatch-first entrypoint; when writing a manual entrypoint, accept `&mut [AccountView]` and dispatch with `Accounts::try_from((program_id, accounts))?.process(data)`.
-- Use `&AccountView` for read-only accounts and `&mut AccountView` only when you need mutable loaders, direct lamport mutation, `close_*` helpers, or writable IDL inference.
-- `&mut AccountView` declares and enforces a writable slot. Use `assert_writable()` or `#[pina(validate(writable))]` only when a shared `&AccountView` must arrive writable.
+- Prefer Pina's `!Copy` capability handles in `#[derive(Accounts)]`: `ReadonlyAccount<'a>`, `WritableAccount<'a>`, `SignerAccount<'a>`, `WritableSignerAccount<'a>` (plus `Option<...>` forms), and `ReadonlyAccounts<'a>` / `WritableAccounts<'a>` for `#[pina(remaining)]`. They enforce read-only, writable, and signer privileges at construction with zero CU overhead and feed `pina idl` directly.
+- Capability handles expose `as_account*`, `with_compact_account`, `update_compact_account`, `send_owned`, `close_with_recipient`, `close_account_typed`, `AsTokenAccount`, and `AccountInfoValidation` directly. When calling APIs that take `&AccountView` or `&mut AccountView` — such as `#[pda]` loaders (`load_pda*`, `load_checked_pda*`, `with_*_pda`), `Create*ProgramAccount*`, `UpdateResizableAccount`, `Realloc*`, or `TokenProgramHandle::transfer*` — bridge explicitly with `.as_unchecked_account_view()` or `.into_unchecked_account_view_mut()`. Raw `&'a AccountView` / `&'a mut AccountView` fields remain supported (`&mut AccountView` enforces writability; use `assert_writable()` or `#[pina(validate(writable))]` only when a shared `&AccountView` must arrive writable).
 - `as_account()` / `as_account_mut()` return `Ref<T>` / `RefMut<T>` borrow guards (`LoadedAccount` / `LoadedAccountMut`). Copy out the fields you need and `drop(...)` the guard before CPIs or later mutable borrows.
 - Prefer generated `load_pda*` (or `load_checked_pda*` for untrusted account selection) for stored-bump fixed PDAs, then `as_account*` for other fixed accounts. Reserve `assert_type` for validation-only paths; never call it before a typed loader.
-- Keep validation chains direct inside `process(self, ...)` or declarative via `#[pina(validate(...))]`. That makes audits easier and gives `pina idl` the clearest signal for signer, writable, PDA, and default-account inference.
+- Keep validation chains direct inside `process(self, ...)` or declarative via `#[pina(validate(...))]` (note that `#[pina(validate(signer))]` on `SignerAccount` / `WritableSignerAccount` and `#[pina(validate(writable))]` on `WritableAccount` / `WritableSignerAccount` are compile-time redundant-rule errors). That makes audits easier and gives `pina idl` the clearest signal for signer, writable, PDA, and default-account inference.
 
 <!-- {/pinaInstructionAuthoringTips} -->
 
 ## Entrypoint model
 
-`nostd_entrypoint!` wires BPF entrypoint plumbing while preserving `no_std` constraints for on-chain builds.
+A program routed by `#[discriminator(entrypoint)]` wires its BPF entrypoint with a single `dispatch_entrypoint!(Instruction)` call. It reads instruction data via SIMD-0321 (`r2`), validates the program ID and discriminator before touching accounts, and slices only the routed struct's accounts directly from the runtime's trailing account-pointer table (SIMD-0449) with zero stack array and zero heap allocator.
 
-A program routed by `#[discriminator(entrypoint)]` can use `dispatch_entrypoint!(Instruction)` instead. It reads the instruction before any account, then walks only the accounts the routed struct reads, which makes most programs smaller and cheaper to run. See [Program size](./program-size.md#dispatch-before-parsing-accounts) for when each entrypoint measures smaller.
+For custom or manual routing, `nostd_entrypoint!(process_instruction)` wires the same SIMD-0449 direct-pointer BPF entrypoint and no-allocator/panic-handler plumbing around a `fn(program_id: &Address, accounts: &mut [AccountView], data: &[u8]) -> ProgramResult` handler (or `nostd_entrypoint_alloc!` when the opt-in `alloc` feature is enabled). Programs targeting older validators without SIMD-0449 can use the `dispatch_entrypoint_legacy!`, `nostd_entrypoint_legacy!`, and `nostd_entrypoint_alloc_legacy!` fallbacks. See [Program size](./program-size.md#dispatch-before-parsing-accounts) for how each entrypoint compares in binary size and compute units.
 
 ## Pod types
 
@@ -267,7 +337,8 @@ let fee = balance.checked_mul(PodU64::from(3)).unwrap_or(PodU64::MAX);
 
 The `pina::introspection` module provides allocation-free helpers for reading the Solana `Instructions` sysvar and call-stack depth at runtime:
 
-- **Top-level stack-height guards**: `get_stack_height()`, `is_top_level_instruction()`, and `assert_top_level_instruction()` verify execution is at transaction depth (`TRANSACTION_LEVEL_STACK_HEIGHT == 1`). Always pair sysvar authorization checks with `assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level companion instructions.
+- **Top-level-by-default `InstructionsView`**: `InstructionsView::try_from_account(&account)` and `InstructionsView::try_from_readonly(&readonly_handle)` enforce `assert_top_level_instruction()` automatically on construction before exposing `num_instructions()`, `current_index()`, `load_instruction_at()`, `load_current_instruction()`, `load_preceding_instruction()`, `assert_current_program_id()`, and `assert_preceding_program_id()`. Use `try_from_account_allowing_cpi` / `try_from_readonly_allowing_cpi` only for non-authorization telemetry inside CPIs.
+- **Top-level stack-height guards**: `get_stack_height()`, `is_top_level_instruction()`, and `assert_top_level_instruction()` verify execution is at transaction depth (`TRANSACTION_LEVEL_STACK_HEIGHT == 1`). Always pair sysvar authorization checks with `InstructionsView` or `assert_top_level_instruction()` so nested CPIs (including self-CPI) cannot spoof top-level companion instructions.
 - **Program and sandwich checks**: verify current or preceding instruction program IDs (`assert_current_instruction_program_id`, `assert_preceding_instruction_program_id`, `get_instruction_program_id`, `get_preceding_instruction_program_id`), count/index instructions (`get_instruction_count`, `get_current_instruction_index`), and detect sandwiching (`has_instruction_before`, `has_instruction_after`).
 - **Zero-copy instruction borrowing**: `with_instruction_at` and `with_preceding_instruction` borrow introspected instructions inside a closure without heap allocation.
 - **Exclusion SHA-256 hashing**: `hash_bytes_excluding`, `hash_instructions_sysvar_excluding`, `hash_instructions_sysvar_excluding_ix_data`, and `hash_instructions_sysvar_excluding_current_ix_data` compute a single-syscall SHA-256 digest over the `Instructions` sysvar while excluding a signature slice.

@@ -10,7 +10,7 @@
 
 <!-- {=cratePinaCliOverview} -->
 
-`pina_cli` is the developer CLI (`pina`) and embeddable library for Pina Solana programs. It discovers projects from `pina.toml` or Cargo metadata and drives scaffolding, security linting, write-lock analysis, interactive lock maps, formal Spec Card generation, SBPF v3 and air-gapped verifiable builds, ABI migration workflows, Codama IDL extraction and on-chain publication, multi-language client and CLI generation, static and trace-driven CU profiling, live-traffic upgrade rehearsal, deployment planning, and bundled offline agent skills and terminal docs.
+`pina_cli` is the developer CLI (`pina`) and embeddable library for Pina Solana programs. It discovers projects from `pina.toml` or Cargo metadata and drives security-hardened scaffolding (`clippy.toml`, `[lints.clippy]`, `overflow-checks = true`), compiler security linting, write-lock analysis, interactive lock maps, formal Spec Card generation, SBPF v3 and air-gapped verifiable builds, ABI migration and layout inspection workflows (`pina migrations`, `pina abi`), Codama IDL extraction and native Rust on-chain publication, multi-language client and CLI generation, static and trace-driven CU profiling, live-traffic upgrade rehearsal, environment-aware deployment and 4-stage release orchestration (`pina deploy`, `pina release`), and bundled offline agent skills and terminal docs.
 
 <!-- {/cratePinaCliOverview} -->
 
@@ -51,18 +51,18 @@ cargo run -p pina_cli -- --help
 
 <!-- {=pinaCliCommands} -->
 
-- `pina init <name>`: scaffold a `no_std` Pina program with tests, `pina.toml`, and toolchain pin
-- `pina lint [--fix|--explain <LINT>]`: run Pina's 7 MIR compiler security lints on program source
+- `pina init <name>`: scaffold a `no_std` Pina program with tests, `pina.toml`, toolchain pin, `clippy.toml`, `[lints.clippy]` security defaults, and `overflow-checks = true`
+- `pina lint [--fix|--explain <LINT>]`: run Pina's 7 compiler security lints (6 MIR + 1 HIR) on program source
 - `pina locks [--json|--deny-hotspots]`: detect write-lock hotspots and instruction conflicts
 - `pina map [--output <FILE>|--json]`: render an interactive HTML (or JSON) lock and conflict map
 - `pina spec [--format markdown|kani|qedoverlay|cvlr|json]`: generate Spec Cards and formal verifier skeletons
 - `pina build [--verify]`: build an SBPF v3 `.so` (or air-gapped verifiable build) and refresh the Codama IDL
 - `pina migrations [sync|create|check|status|inspect|reconcile]`: manage ABI version envelopes, transitions, and ledgers
-- `pina abi schema [--document manifest|publications]`: print the JSON Schema for Pina ABI documents
+- `pina abi [schema --document manifest|publications | layout [--json]]`: print JSON Schemas for Pina ABI documents or inspect computed byte layouts, field offsets, sizes, and hashes
 - `pina generate [--client ...]`: generate CPI, Rust, Solana Kit (`rust-kit`), TypeScript, Dart, and CLI clients
 - `pina cpi --idl <FILE> --output <DIR>`: generate a standalone `no_std` Pina CPI crate from a Codama or Anchor IDL
 - `pina import <name> --program-id <PUBKEY>`: import a foreign program's IDL as a provenance-stamped CPI crate
-- `pina idl [generate|fetch|diff|publish]`: extract local Codama IDLs or fetch/diff/publish canonical on-chain IDLs
+- `pina idl [generate | fetch|diff|publish --cluster <CLUSTER>|--env <NAME>]`: extract local Codama IDLs or fetch/diff/publish canonical on-chain IDLs natively in Rust
 - `pina docs [topic]`: list or render bundled terminal reference documentation
 - `pina skill [read|install]`: read raw Markdown agent-skill topics or install the bundled skill locally
 - `pina snapshot [--view full|light|index] [--save]`: capture a normalized JSON snapshot of the CLI surface
@@ -74,10 +74,10 @@ cargo run -p pina_cli -- --help
 - `pina test [--unit|--compatibility|--record-compute-units]`: run native/Mollusk or SBF/Surfpool tests and record CU budgets
 - `pina dev [--yes] [--network ...]`: run a persistent offline-by-default Surfpool watch/redeploy loop
 - `pina profile [path.so | compare <BASELINE> | trace]`: statically estimate CU, diff baselines, or trace per-line CU
-- `pina rehearse --network <CLUSTER>`: replay live cluster traffic against a candidate upgrade on a local Surfpool fork
-- `pina verify [check|record|submit|status|program|audit-build|toolchains|schema]`: verify deployed bytecode, audit build surfaces, and emit SLSA VSAs
-- `pina deploy --cluster <CLUSTER>`: plan, rehearse (`--rehearse`), stage (`--buffer-only`), or execute an explicit deployment
-- `pina release [prepare|rehearse|ship|finalize]`: orchestrate 4-stage content-addressed releases with `[environments]` profiles
+- `pina rehearse --network <CLUSTER>|--env <NAME>`: replay live cluster traffic against a candidate upgrade on a local Surfpool fork
+- `pina verify [check|record|submit|status [--env <NAME>] | program|audit-build|toolchains|schema]`: verify deployed bytecode, audit build surfaces, and emit SLSA VSAs
+- `pina deploy --cluster <CLUSTER>|--env <NAME>`: plan, rehearse (`--rehearse`), build verifiably (`--build --verify`), stage (`--buffer-only`), or execute an explicit deployment
+- `pina release [prepare|rehearse|ship|finalize] [--env <NAME>]`: orchestrate 4-stage content-addressed releases with `[environments]` profiles
 
 <!-- {/pinaCliCommands} -->
 
@@ -94,7 +94,7 @@ pina test --unit
 pina test --record-compute-units
 ```
 
-`pina lint` resolves the matching `pina_lint_driver` binary (bundled, cached, or downloaded — or built locally with `--build-driver`) and runs all 7 MIR security rules via `RUSTC_WORKSPACE_WRAPPER`, honoring `[lints]` in `pina.toml`.
+`pina lint` resolves the matching `pina_lint_driver` binary (bundled, cached, or downloaded — or built locally with `--build-driver`) and runs all 7 compiler security lints via `RUSTC_WORKSPACE_WRAPPER`, honoring `[lints]` in `pina.toml`.
 
 `pina build` builds the SBF artifact (`target/deploy/<program>.so`) and Codama IDL (`target/idl/<program>.json`). Pass `--verify` for an air-gapped verifiable container build with an in-toto attestation record.
 
@@ -105,20 +105,22 @@ pina test --record-compute-units
 ```bash
 pina locks --deny-hotspots
 open "$(pina map)"
-pina spec --format all
+pina spec --format markdown
+pina spec --format kani
 ```
 
-`pina locks` detects serialized write-lock hotspots and prints the instruction conflict matrix; `pina map` renders an interactive, self-contained HTML explorer; `pina spec` emits Spec Cards plus Kani, `qedsvm`, and CVLR verification scaffolds.
+`pina locks` detects serialized write-lock hotspots and prints the instruction conflict matrix; `pina map` renders an interactive, self-contained HTML explorer; `pina spec` emits Spec Cards plus Kani, `qedsvm`, and CVLR verification scaffolds (`--format markdown|kani|qedoverlay|cvlr|json`).
 
 ### Schema migrations and ABI contracts
 
 ```bash
 pina migrations sync
 pina migrations status
+pina abi layout
 pina abi schema --document manifest
 ```
 
-`pina migrations` manages `migrations/manifest.json` and `migrations/publications.json` for versioned on-chain accounts, instructions, and events; `pina abi schema` emits Draft 2020-12 JSON Schemas directly from `pina_abi`.
+`pina migrations` manages `migrations/manifest.json` and `migrations/publications.json` for versioned on-chain accounts, instructions, and events; `pina abi layout` prints exact computed byte offsets, sizes, and SHA-256 hashes for every tracked contract; `pina abi schema` emits Draft 2020-12 JSON Schemas directly from `pina_abi`.
 
 ### Generate clients, CPI crates, and CLIs
 
@@ -129,17 +131,18 @@ pina cpi --idl ./idl.json --output ./clients/program-cpi
 pina import switchboard --program-id SBondMDrcV3K4kxZR1HNVT7osZxAHVHgYXL5Ze1oMUv --idl ./idl.json
 ```
 
-`pina generate` supports `rust`, `rust-kit`, `typescript`, `js`, `dart`, `cpi`, `cli-rust`, `cli-ts`, and `cli-dart` with `auto`/`create`/`update`/`overwrite` lifecycle modes. `rust`, `cpi`, and `cli-rust` require no Node.js runtime.
+`pina generate` supports `rust`, `rust-kit`, `typescript`, `dart`, `cpi`, `cli-rust`, `cli-ts`, and `cli-dart` with `auto`/`create`/`update`/`overwrite` lifecycle modes. `rust`, `cpi`, and `cli-rust` require no Node.js runtime.
 
-### Profile, explain, rehearse, verify, and deploy
+### Profile, explain, rehearse, verify, deploy, and release
 
 ```bash
 pina profile target/deploy/my_program.so --json
 pina profile trace --filter increment --instruction increment
 pina explain <SIGNATURE> --network devnet --json
-pina rehearse --network devnet
-pina verify check --program-id <ADDRESS> --cluster devnet
-pina deploy --cluster devnet --payer ./payer.json --upgrade-authority ./authority.json --dry-run --json
+pina rehearse --env devnet
+pina verify check --env devnet
+pina deploy --env devnet --build --dry-run --json
+pina release prepare --env mainnet --json
 ```
 
 ### Offline agent skill and terminal docs
@@ -184,8 +187,8 @@ The extractor currently supports these dispatch shapes:
 Keep in mind:
 
 - Account metadata is inferred from the `Accounts::try_from((program_id, accounts))` conversion an arm performs. The conversion is read wherever the arm performs it, including when it is bound to a local first. An arm that converts into two different structs has no single account layout and is emitted without accounts.
-- Signer, writable, and known default-account metadata can be declared with `#[pina(validate(...))]` on `#[derive(Accounts)]` fields.
-- The `process` body is read too: direct `assert_signer()`, `assert_writable()`, and `assert_address()` chains, the PDA validators and loaders `#[pda]` generates (`assert_seeds`, `assert_stored_bump`, `load_pda`, `load_checked_pda`, `with_stored_bump_pda`, `with_checked_pda`, and their mutable forms), PDA creation builders, and typed loads such as `as_account::<T>()` and `with_compact_account::<T, _>()`. Writable inference also comes from mutable fields such as `&'a mut AccountView`.
+- Signer and writable metadata is inferred automatically from Pina's capability handles (`SignerAccount`, `WritableAccount`, `WritableSignerAccount`, `WritableAccounts`, and their `Option<...>` forms), mutable `&'a mut AccountView` fields, and declarative `#[pina(validate(...))]` rules (`signer`, `writable`, plus known `address`, `program`, and `sysvar` constants) on `#[derive(Accounts)]` fields.
+- The `process` body is read too: direct `assert_signer()`, `assert_writable()`, and `assert_address()` chains, the PDA validators and loaders `#[pda]` generates (`assert_seeds`, `assert_stored_bump`, `load_pda`, `load_checked_pda`, `with_stored_bump_pda`, `with_checked_pda`, and their mutable forms), PDA creation builders, and typed loads such as `as_account::<T>()` and `with_compact_account::<T, _>()`.
 - A module-level helper function the `process` body passes an account field to is analysed as part of that body, up to four calls deep. Methods, associated functions, and helpers whose name is declared more than once are not followed.
 - A field loaded as a `#[pda]` account type belongs to that PDA. Generated clients derive its default address only when the processor pins the address: it validates the account against its seeds, or every seed of the PDA is a constant. A field inferred as a PDA must resolve to a declared `#[pda]`; generation fails instead of emitting an incomplete link.
 - If you hide routing or validation behind method calls or closures, instruction nodes may still exist, but account metadata becomes less complete.
@@ -219,28 +222,28 @@ That last count-parity check is important because it catches silent extraction r
 
 ```text
 pina idl generate
-pina idl fetch --cluster <CLUSTER> [--program-id <ADDRESS>]
-pina idl diff --cluster <CLUSTER> [--program-id <ADDRESS>]
-pina idl publish --cluster <CLUSTER> --authority <KEYPAIR>
+pina idl fetch --cluster <CLUSTER> | --env <NAME> [--program-id <ADDRESS>]
+pina idl diff --cluster <CLUSTER> | --env <NAME> [--program-id <ADDRESS>]
+pina idl publish --cluster <CLUSTER> | --env <NAME> --authority <KEYPAIR> [--allow-mainnet]
 ```
 
 Bare `pina idl [OPTIONS]` is equivalent to `pina idl generate [OPTIONS]`.
 
-Publication uses the canonical `idl` seed with direct zlib-compressed UTF-8 JSON. Pina validates the complete Codama document and requires its `program.publicKey` to match the target. Network commands always require an explicit cluster.
+Publication uses the canonical `idl` seed with direct zlib-compressed UTF-8 JSON. Pina validates the complete Codama document and requires its `program.publicKey` to match the target. Network commands always require an explicit `--cluster` or `--env <NAME>`, and direct publication to mainnet or a custom remote RPC requires `--allow-mainnet`.
 
-The transaction planner is the pinned official package `@solana-program/program-metadata@0.9.0`, invoked through an `npx`-compatible runner without a shell (`npx` downloads that exact version when not cached).
+Fetch, diff, and publish run natively in Rust over JSON-RPC against Solana's Program Metadata Program (`ProgM6JCCvbYkfKqJYHePx4xxSUSqJp7rh8Lyv7nk7S`) with zero Node.js or `npx` dependency. Large IDLs are chunked automatically through a PDA staging buffer before writing the canonical metadata account.
 
 Use export mode to inspect or multisig-sign every planned transaction without submitting:
 
 ```text
 pina idl publish --cluster mainnet --authority ./authority.json --export
-pina idl publish --cluster mainnet --file ./idl.json \
+pina idl publish --env mainnet --file ./idl.json \
   --export <MULTISIG_AUTHORITY> --export-encoding base58 --output ./idl-plan.txt
 ```
 
-The output preserves every `[Transaction #N]` block from the official planner. An export authority is a noop signer and does not require or accept a local authority or payer secret.
+The exported plan writes every planned unsigned transaction as a `[Transaction #N]` block. An export authority is a noop signer and does not require or accept a local authority or payer secret.
 
-Fetch uses raw mode and locally performs bounded zlib, UTF-8, JSON, Codama-schema, and program-address validation. URL/external-account metadata and alternate encodings fail closed rather than causing an unexpected outbound request.
+Fetch reads the on-chain Program Metadata account directly and locally performs bounded zlib, UTF-8, JSON, Codama-schema, and program-address validation. URL/external-account metadata and alternate encodings fail closed rather than causing an unexpected outbound request.
 
 See the mdBook chapter [Generate and publish IDLs](https://pina.rs/cli/idl.html) for authority, rent, buffer, RPC, multisig, exit-status, and failure-recovery details.
 

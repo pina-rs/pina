@@ -46,6 +46,15 @@ fn init_command_creates_project() {
 
 	assert!(project_path.join("Cargo.toml").exists());
 	assert!(project_path.join("src/lib.rs").exists());
+
+	let stdout = String::from_utf8_lossy(&output.stdout);
+	assert!(
+		stdout.contains("Next steps:")
+			&& stdout.contains("cargo clippy --all-targets")
+			&& stdout.contains("pina lint")
+			&& stdout.contains("pina release prepare --env <env>"),
+		"expected init command stdout to print next-steps guidance, got:\n{stdout}"
+	);
 }
 
 #[test]

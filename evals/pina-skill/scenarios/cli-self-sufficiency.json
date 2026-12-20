@@ -46,15 +46,28 @@
 			"kind": "command",
 			"command": "pina skill read migrations",
 			"expectOutput": [
-				"relative to the version envelope header",
+				"MAX_MIGRATION_WORKSPACE",
+				"from: &From, to: &mut To",
 				"--rename",
 				"--assume-removed",
 				"--envelope-ack",
 				"abiVersion",
-				"tests/abi_layout.rs",
+				"pina abi layout",
 				"pina migrations check"
 			],
-			"why": "These are exactly the facts the evaluations showed agents need: the transition ABI, the disambiguation flags, the envelope gate, the document version, and the layout drift gate."
+			"why": "These are the facts the evaluations showed agents need: the typed transition ABI, disambiguation flags, envelope gate, document version, layout inspection, and drift gate."
+		},
+		{
+			"id": "program-authoring-carries-core-safety-idioms",
+			"kind": "command",
+			"command": "pina skill read program-authoring",
+			"expectOutput": [
+				"WritableSignerAccount",
+				"TokenProgramHandle",
+				"InstructionsView",
+				"close_account_typed"
+			],
+			"why": "Agents building Solana programs need capability handles, verified token handles with extension policies, top-level introspection, and typed zeroing close helpers."
 		},
 		{
 			"id": "read-is-raw-markdown",

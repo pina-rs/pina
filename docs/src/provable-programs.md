@@ -2,7 +2,7 @@
 
 Pina is designed so you can layer formal verification onto real `no_std` Solana programs without rewriting your codebase in an experimental language or sacrificing binary size and compute-unit discipline.
 
-Rather than promising a single "prove my whole program" button, Pina treats its existing surface — `PinaPod` layouts, `#[pina(validate(...))]` rules, Codama IDLs, `pina lint`, `pina locks`, `pina profile trace`, and `pina spec` — as the structured boundary you specify and verify against.
+Rather than promising a single "prove my whole program" button, Pina treats its existing surface — `PinaPod` layouts, `!Copy` capability handles, typestate Token-2022 extension policies, `#[pina(validate(...))]` rules, scaffolded Clippy + `overflow-checks = true` defaults, Codama IDLs, `pina lint` (7 compiler security lints), `pina locks`, `pina profile trace`, and `pina spec` — as the structured boundary you specify and verify against.
 
 ## The verification ladder
 
@@ -10,16 +10,16 @@ Adopt layers from the bottom up. Each tier catches a different class of defect a
 
 <!-- {=pinaVerificationLadder} -->
 
-| Tier | Tool / mechanism                       | What it establishes                                                         | Runs in CI?               |
-| ---- | -------------------------------------- | --------------------------------------------------------------------------- | ------------------------- |
-| 1    | `PinaPod` & `#[account]`               | No invalid booleans, UTF-8, enum tags, discriminators, or truncated layouts | Every PR (`cargo test`)   |
-| 2    | `#[pina(validate(...))]` + `pina lint` | Account/data preconditions at decode time; missing signer/owner/close bugs  | Every PR (`lint`)         |
-| 3    | Spec Cards (`pina spec`)               | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules | Generated via `pina spec` |
-| 4    | `proptest` & `pina_fuzz`               | Stateful transition sequences, conservation laws, parser crash resistance   | Every PR (`coverage`)     |
-| 5    | `Miri`                                 | Absence of UB and aliasing violations on host-tested `unsafe` paths         | Post-merge / `ci-full`    |
-| 6    | `Kani`                                 | Bit-precise exhaustive proofs of guards, checked math, and compact sizing   | Post-merge / `ci-full`    |
-| 7    | `Surfpool` & `mollusk-svm`             | End-to-end runtime, rent, CPI, and transaction rollback on real sBPF v3     | Every PR (`surfpool`)     |
-| 8    | `qedsvm` (Lean 4) / Certora CVLR       | Machine-checked theorems over the compiled sBPF v3 `.so` bytecode           | Out-of-tree runner        |
+| Tier | Tool / mechanism                                         | What it establishes                                                                                                                                                                             | Runs in CI?                                                     |
+| ---- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 1    | `PinaPod`, `#[account]`, & Tier-1 types                  | Valid layouts/UTF-8/tags/discriminators, `!Copy` capability handles, typestate Token-2022 policies, `ClosableAccount`/`non_closable`, `InstructionsView`, & discriminator uniqueness            | Every PR (`cargo test`)                                         |
+| 2    | `#[pina(validate(...))]`, Clippy defaults, & `pina lint` | Decode-time preconditions, `clippy.toml` + `overflow-checks = true`, and 7 compiler lints (6 MIR + 1 HIR: CPI borrows, dynamic CPI targets, post-CPI reloads, remaining bounds, bumps, sysvars) | Every PR (`lint` & `security`)                                  |
+| 3    | Spec Cards (`pina spec`)                                 | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules                                                                                                                     | Generated via `pina spec`                                       |
+| 4    | `proptest` & `pina_fuzz`                                 | Stateful transition sequences, conservation laws, parser crash resistance                                                                                                                       | Every PR (`coverage`)                                           |
+| 5    | `Miri`                                                   | Absence of UB and aliasing violations on host-tested `unsafe` paths                                                                                                                             | Post-merge / `ci-full`                                          |
+| 6    | `Kani`                                                   | Bit-precise exhaustive proofs of guards, checked math, and compact sizing                                                                                                                       | `kani-quick` on core PRs; `kani-compact` post-merge / `ci-full` |
+| 7    | `Surfpool` & `mollusk-svm`                               | End-to-end runtime, rent, CPI, and transaction rollback on real sBPF v3                                                                                                                         | Every PR (`surfpool`)                                           |
+| 8    | `qedsvm` (Lean 4) / Certora CVLR                         | Machine-checked theorems over the compiled sBPF v3 `.so` bytecode                                                                                                                               | Out-of-tree runner                                              |
 
 <!-- {/pinaVerificationLadder} -->
 
@@ -58,7 +58,7 @@ Pina ships bit-precise Kani proof harnesses under `crates/pina/src/verification/
 - LEMMA-style `iff` entrypoint-guard and precondition models (proving the guard layer accepts an invocation if and only if every required signer, writable, owner, length, and discriminator predicate holds; post-guard failure conditions such as `checked_send_balances`'s `InsufficientFunds` and `ArithmeticOverflow` are proved separately), and
 - bounded compact-layout sizing and state-machine invariants.
 
-Run the Kani suites locally inside the Kani profile:
+Run the Kani suites locally inside the Kani profile (`test:kani:quick` also runs on every core pull request in CI, while `test:kani:compact` runs post-merge and in `ci-full`):
 
 ```bash
 devenv --profile kani shell -- test:kani:quick

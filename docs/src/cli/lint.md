@@ -1,8 +1,12 @@
 # `pina lint`
 
-Run Pina's official security lint set against the discovered program.
+Run Pina's official 7-rule compiler security lint set (6 MIR + 1 HIR) against the discovered program.
 
-The lints live in the `pina_lints` crate, which is published to crates.io and statically compiled into the `pina_lint_driver` binary, a `rustc` wrapper. No external lint tooling is downloaded, no precompiled lint bundles exist, and the project itself never supplies or configures lint libraries.
+The lints live in the `pina_lints` crate, which is published to crates.io and statically compiled into the `pina_lint_driver` binary, a `rustc` wrapper. Projects never supply or configure external lint plugins or dynamic lint libraries; instead, `pina lint` resolves the matching attested `pina_lint_driver` for the active compiler revision (from `PINA_LINT_DRIVER_PATH`, the per-user cache, the driver bundled alongside `pina`, or Pina's release assets — or builds it from source with `--build-driver`).
+
+`pina lint` covers the interprocedural MIR/HIR properties that standard Clippy cannot express (such as CPI program verification, post-CPI account reload, bounded remaining accounts, and unused borrow guards). It pairs with the stable Clippy defaults scaffolded by `pina init` (`clippy.toml` and `[lints.clippy]` in `Cargo.toml`, plus `[profile.release] overflow-checks = true`), which enforce checked arithmetic, the 4 KiB SBF stack frame budget, and disallowed raw cast / unchecked sysvar / curve-membership APIs under ordinary `cargo clippy`.
+
+Pina's proc macros already attach `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` to their generated sibling `impl`s so SBF builds and user handlers stay strictly checked under `stack-size-threshold = 768`. If a CPI-heavy user handler (or a multi-field/compact `pinapod` schema prior to `pinapod 0.4.13`) exceeds `768 B` in unoptimized host debug MIR, factor helper functions first or scope `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` narrowly on that item rather than weakening `large_stack_arrays = "deny"` or SBF checks.
 
 ## Synopsis
 

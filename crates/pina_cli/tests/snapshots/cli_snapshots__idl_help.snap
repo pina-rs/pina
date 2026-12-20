@@ -1,6 +1,5 @@
 ---
 source: crates/pina_cli/tests/cli_snapshots.rs
-assertion_line: 205
 info:
   program: pina
   args:
@@ -12,7 +11,7 @@ exit_code: 0
 ----- stdout -----
 Generate, inspect, and publish canonical Codama IDLs.
 
-Bare invocation preserves local generation: it parses PATH and emits a Codama root-node JSON document. Fetch, diff, and publish manage canonical `idl` metadata for a deployed program through the pinned official Program Metadata client.
+Bare invocation parses PATH and emits a Codama root-node JSON document. `fetch`, `diff`, and `publish` manage canonical `idl` metadata for a deployed program natively in Rust over JSON-RPC with zero Node.js or `npx` dependency.
 
 Usage: pina idl [OPTIONS] [COMMAND]
 
@@ -49,5 +48,8 @@ Examples:
   pina idl --path ./programs/counter_program
   pina idl -p ./programs/counter_program -o ./idls/counter_program.json
   pina idl -p ./programs/counter_program --compact
+  pina idl fetch --env mainnet --output ./idl.json
+  pina idl diff --env devnet
+  pina idl publish --env devnet --yes
 
 ----- stderr -----

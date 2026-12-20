@@ -42,7 +42,7 @@ Options:
           The size profile is not applied to a verified build: the artifact has to stay reproducible from its recorded Git revision, so the profile must be declared under `[profile.release]` in the workspace manifest.
 
       --solana-verify [<COMMAND>]
-          Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder
+          Use the optional external `solana-verify` 0.5.2 backend instead of Pina's native builder
 
       --toolchain-catalog <FILE>
           Custom `toolchain-catalog` JSON file for Day-0 `platform-tools` releases
@@ -74,7 +74,7 @@ Examples:
   pina build --project ./programs/counter
 
 Verified builds:
-  --verify runs Pina's native two-phase hermetic container build (Docker or Podman) with --network=none, --read-only, and SHA-256-pinned platform-tools, emitting a v2 in-toto build record. Pass --solana-verify to opt into the legacy solana-verify 0.5.2 wrapper instead. This creates a deterministic build; it does not compare with an on-chain program.
+  --verify runs Pina's native two-phase hermetic container build (Docker or Podman) with --network=none, --read-only, and SHA-256-pinned platform-tools, emitting a v2 in-toto build record. Pass --solana-verify to use the optional external solana-verify 0.5.2 backend instead. This creates a deterministic build; it does not compare with an on-chain program.
 
 Project discovery:
   Pina searches from --project (or the current directory) toward the filesystem root for pina.toml. Existing Cargo projects without pina.toml are discovered with cargo metadata. CARGO_TARGET_DIR is respected.

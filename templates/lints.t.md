@@ -39,10 +39,12 @@ Both gates pin `PINA_LINT_LIST=0`, `PINA_LINT_ONLY=""`, and the effective `PINA_
 
 Pina enforces security invariants at the earliest layer that can prove them soundly:
 
-1. **Tier 1 — Type system & proc macros (stable Rust, 0 CU):** `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`), safe-by-default zeroing `close_with_recipient`, typestate `TokenProgramHandle` + `UncheckedTokenMintRef` / `UncheckedTokenAccountRef` Token-2022 extension policies, `#[account]` discriminator uniqueness via Rust coherence, `InstructionsView::try_from_account` top-level enforcement, `#[account(non_closable)]` for stateful PQ accounts, and compile-time `#[pina(remaining, distinct = false)]` doc-comment checks.
+1. **Tier 1 — Type system & proc macros (stable Rust, 0 CU):** `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`), safe-by-default zeroing `close_with_recipient` / `close_account_typed`, typestate `TokenProgramHandle` + `UncheckedTokenMintRef` / `UncheckedTokenAccountRef` / `UncheckedToken2022MintRef` / `UncheckedToken2022AccountRef` Token-2022 extension policies, `#[account]` module-scoped discriminator guards paired with `assert_unique_account_discriminators!` for cross-module and cross-width uniqueness, `InstructionsView::try_from_account` / `try_from_readonly` top-level enforcement, `#[account(..., non_closable)]` for stateful accounts, and compile-time `#[pina(remaining, distinct = false)]` doc-comment checks (at least 5 words on mutable remaining slices).
 2. **Tier 2 — Standard Clippy & `no_std` (stable Rust, scaffolded by `pina init`):** `#![no_std]` without `alloc`, `overflow-checks = true` in `[profile.release]`, `clippy::arithmetic_side_effects`, `clippy::large_stack_arrays` / `clippy::large_stack_frames` (`stack-size-threshold = 768`), and `clippy::disallowed_methods` in `clippy.toml` blocking raw `bytemuck::*`, `is_on_curve`, and unchecked sysvar constructors across every function including helpers.
 3. **Tier 3 — `pina_cli` IDL & ABI validation:** Structural `declare_id!`, canonical entrypoint dispatch, explicit discriminators, and cross-width byte-prefix discriminator collision checks.
-4. **Tier 4 — `pina_lints` MIR dataflow engine (7 compiler lints):** Control-flow-sensitive, alias-aware `rustc_middle::mir` dataflow proofs for the invariants that require full CFG, dominance, and drop-liveness analysis across every function (including helpers and closures).
+4. **Tier 4 — `pina_lints` compiler lints (6 MIR + 1 HIR):** Control-flow-sensitive, alias-aware `rustc_middle::mir` dataflow proofs (plus one HIR guard-binding lint) for invariants that require full CFG, dominance, and drop-liveness analysis across every function (including helpers and closures).
+
+Note on Tier 2 `clippy::large_stack_frames`: `pina init` sets `stack-size-threshold = 768` in `clippy.toml` alongside `large_stack_frames = "deny"` and `large_stack_arrays = "deny"`. Because host `cargo clippy` runs unoptimized, macro-generated `#[discriminator(entrypoint)]` and `#[account]` impls (especially with migrations or CPI-heavy handlers) can exceed 768 bytes in debug MIR even when the optimized SBF release frame fits well within Solana's 4,096-byte budget. When host-only debug MIR triggers false positives on generated impls, add `#![cfg_attr(not(any(target_os = "solana", target_arch = "bpf")), allow(clippy::large_stack_frames))]` to `src/lib.rs` while keeping `large_stack_arrays = "deny"` strictly enforced everywhere and `large_stack_frames = "deny"` active on SBF targets.
 
 ## Importing the lints
 
@@ -105,7 +107,7 @@ let _ = account.try_borrow()?;
 
 ### `require_bounded_remaining_accounts`
 
-Runs a MIR forward dataflow analysis over remaining-account slices, cursors, and iterators (`remaining_accounts`, `remaining()`, `remaining_mut()`, `remaining_mut_distinct()`, and `AccountsCursor`). Requires every loop or iterator consumer over caller-controlled remaining accounts to be bounded by a compile-time constant `.take(MAX)` or a dominating constant-bound length check (`remaining.len() <= MAX`).
+Runs a MIR forward dataflow analysis over remaining-account slices, capability handles (`ReadonlyAccounts`, `WritableAccounts`), cursors, and iterators (`remaining_accounts`, `remaining()`, `take_remaining()`, `take_remaining_readonly()`, `remaining_mut_distinct()`, `remaining_writable_distinct()`, and `AccountsCursor`). Requires every loop or iterator consumer over caller-controlled remaining accounts to be bounded by a compile-time constant `.take(MAX)` or a dominating constant-bound length check (`remaining.len() <= MAX`).
 
 ```rust
 const MAX_REMAINING: usize = 8;
@@ -133,10 +135,20 @@ vault.assert_seeds_with_bump(&[b"vault", owner.address().as_ref(), &[bump]], &ID
 Runs two-stage MIR dataflow analysis (account-identity propagation + snapshot/reload value classification) across every function. After a value-moving token CPI (`Transfer`, `TransferChecked`, `MintTo`, `MintToChecked`), a balance snapshot read before the CPI may only be compared against a post-CPI reload or constant, subtracted from a reload to compute a delta (`after.checked_sub(before)`), or added to such a delta. Custody-named destinations (`vault`, `custody`, `reserve`, `pool`) must additionally be read before and after every transfer with no intervening CPI.
 
 ```rust
-let before = vault.as_token_account()?.amount();
-TransferChecked::new(source, mint, vault, owner, amount, decimals).invoke_with_program(token_program)?;
-let after = vault.as_token_account()?.amount();
-let received = after.checked_sub(before).ok_or(ProgramError::ArithmeticOverflow)?;
+let token = TokenProgramHandle::verify_any(token_program)?;
+let before = vault
+	.as_token_account_for_program(token.program_id())?
+	.allow_any_extensions()
+	.amount();
+TransferChecked::new(source, mint, vault, owner, amount, decimals)
+	.invoke_with_program(token.program_id())?;
+let after = vault
+	.as_token_account_for_program(token.program_id())?
+	.allow_any_extensions()
+	.amount();
+let received = after
+	.checked_sub(before)
+	.ok_or(ProgramError::ArithmeticOverflow)?;
 ```
 
 Static `.invoke()` / `.invoke_signed()` calls on legacy SPL `pinocchio_token` builders are exempt because SPL Token cannot charge transfer fees.
@@ -154,14 +166,15 @@ Taking either unverified CPI method as a function value is denied directly so th
 
 ### `require_sysvar_assert_before_sysvar_use`
 
-Runs MIR must-analysis dominance checks across every function, closure, coroutine, and helper to verify that raw sysvar account reads are preceded by `assert_sysvar()` with the matching canonical `pina_sdk_ids::sysvar::<name>::ID` on every continuing path. Known unchecked typed sysvar constructors (`Clock::from_bytes`, `Rent::from_bytes`, `Instructions::new_unchecked`, `SlotHashes::new_unchecked`) are rejected wherever they are called or taken as function values.
+Runs MIR must-analysis dominance checks across every function, closure, coroutine, and helper to verify that raw sysvar account reads are preceded by `assert_sysvar()` with the matching canonical `pina_sdk_ids::sysvar::<name>::ID` (from the separate `pina_sdk_ids` crate, which is not re-exported by `pina`) on every continuing path. Known unchecked typed sysvar constructors (`Clock::from_bytes`, `Rent::from_bytes`, `Instructions::new_unchecked`, `SlotHashes::new_unchecked`) are rejected wherever they are called or taken as function values.
 
 ```rust
-clock_account.assert_sysvar(&pina_sdk_ids::sysvar::clock::ID)?;
-let slot = clock_account.slot();
+// Preferred: checked loaders re-exported directly by `pina` (no `pina_sdk_ids` dependency required).
+let clock = pina::sysvars::clock::Clock::from_account_view(clock_account)?;
+let slot = clock.slot;
 ```
 
-Prefer Pinocchio's checked `from_account_view()` / `try_from()` loaders or Pina's `InstructionsView::try_from_account()` wherever available.
+Prefer the checked loaders re-exported directly by `pina` — `pina::sysvars::clock::Clock::from_account_view()`, `pina::sysvars::rent::Rent::from_account_view()`, `pina::sysvars::slot_hashes::SlotHashes::from_account_view()`, and `pina::introspection::InstructionsView::try_from_account()` — wherever available. When reading raw sysvar account bytes directly, add `pina_sdk_ids` to `Cargo.toml` and call `assert_sysvar(&pina_sdk_ids::sysvar::<name>::ID)?` before reading.
 
 ## Suppression policy
 

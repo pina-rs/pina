@@ -25,7 +25,7 @@ Options:
           Pre-deploy Upgradeable BPF Loader buffer address. Conflicts with `PROGRAM_ID`
 
       --cluster <CLUSTER>
-          Target Solana cluster alias or credential-free RPC URL. Defaults to `mainnet`
+          Target Solana cluster alias or HTTP(S) RPC URL. Defaults to `mainnet`
           
           [default: mainnet]
 

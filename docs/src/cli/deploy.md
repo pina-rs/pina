@@ -3,6 +3,7 @@
 `pina deploy` resolves and validates a Pina program deployment, displays the complete operation, and delegates the write to the Solana CLI. It never inherits a cluster from Solana configuration.
 
 ```text
+pina deploy [OPTIONS] --env <NAME>
 pina deploy [OPTIONS] --upgrade-authority <KEYPAIR|PUBKEY> --payer <KEYPAIR> \
   --cluster <CLUSTER|URL>
 ```
@@ -50,6 +51,13 @@ pina deploy \
   --dry-run
 ```
 
+Or target a named environment from `[environments.<name>]` in `pina.toml`:
+
+```bash
+pina deploy --env devnet --dry-run
+pina deploy --env devnet --build --yes
+```
+
 Use `--dry-run --json` for agents and CI. The plan includes the canonical project, artifact, program keypair, declared program ID, upgrade authority, fee payer, cluster, complete RPC endpoint, acknowledgement policy, and ordered command argument vector. Custom URL hosts and paths are intentionally preserved, so they must not contain secrets.
 
 Dry runs perform no build or deployment. Consequently, `--dry-run` conflicts with `--build`, `--yes`, and `--allow-mainnet`.
@@ -75,7 +83,15 @@ pina deploy --build --upgrade-only --cluster devnet --yes \
   --payer ./keys/ci-payer.json
 ```
 
-`--upgrade-authority` (alias: `--authority`) accepts either a local keypair path or a base58 public key (such as an off-curve PDA multisig or governance vault), and `--payer` is always explicit (or supplied via `--env <NAME>` from `[environments.<name>]` in `pina.toml`). Passing `--build --verify` runs Pina's hermetic `pina build --verify` pipeline before planning. Pina does not inherit wallet paths from Solana configuration. The fee payer is also passed to `solana program deploy` as `--keypair`, the default signer the Solana CLI otherwise reads from its configuration, so a deployment behaves the same on a machine, such as a CI runner, that has no Solana configuration.
+`--upgrade-authority` (alias: `--authority`) accepts either a local keypair path or a base58 public key (such as an off-curve PDA multisig or governance vault), and `--payer` is always explicit (or supplied via `[environments.<name>].payer` with `--env <NAME>` — unlike `pina release ship` direct mode, `pina deploy --env` requires `payer` or `--payer` and does not fall back to `upgrade_authority`). Passing `--build --verify` runs Pina's hermetic `pina build --verify` pipeline before planning; when `--env <NAME>` selects an environment with `verifiable = true`, `--build` enables `--verify` automatically:
+
+```bash
+pina deploy --build --verify --cluster devnet \
+  --payer ./keys/devnet-payer.json \
+  --authority ./keys/devnet-authority.json
+```
+
+Pina does not inherit wallet paths from Solana configuration. The fee payer is also passed to `solana program deploy` as `--keypair`, the default signer the Solana CLI otherwise reads from its configuration, so a deployment behaves the same on a machine, such as a CI runner, that has no Solana configuration.
 
 ### Buffer staging and immutability
 
@@ -84,8 +100,9 @@ pina deploy --build --upgrade-only --cluster devnet --yes \
 
 ## Targets and confirmation
 
-One explicit target is required:
+One explicit target is required (either `--env <NAME>` or `--cluster <CLUSTER|URL>`):
 
+- `--env <NAME>` (loads `cluster` / `rpc_env`, `upgrade_authority`, `payer`, `deploy_mode`, `verifiable`, and `freeze_migrations` from `[environments.<name>]` in `pina.toml`)
 - `--cluster localnet`
 - `--cluster devnet`
 - `--cluster testnet`
@@ -107,7 +124,7 @@ The plan pins any genesis hash and Surfpool answer it received. A rehearsal or a
 
 ## Build and external requirements
 
-Pina validates and redacts the explicit target before project discovery or any build begins. `--build` then invokes the same in-process project build workflow as `pina build` before Pina resolves and displays the final deployment plan. It does not search `PATH` for another Pina executable. A failed build stops immediately.
+Pina validates and redacts the explicit target before project discovery or any build begins. `--build` then invokes the same in-process project build workflow as `pina build` (or `pina build --verify` when `--verify` is passed or `[environments.<name>].verifiable = true`) before Pina resolves and displays the final deployment plan. It does not search `PATH` for another Pina executable. A failed build stops immediately.
 
 After confirmation, Pina copies the artifact and every keypair into a private, owner-only temporary directory (`pina-deploy-*`, mode `0700`, keypairs `0600`), revalidates the copies against the declared program ID and the SHA-256 fingerprints taken at planning time, and hands the child those copies rather than the original paths. A file replaced after the plan was displayed is therefore detected, and one replaced after the final check cannot reach the child. The displayed plan shows the paths you passed; the child's argument vector names the snapshot copies.
 
@@ -131,7 +148,7 @@ Quote the variables inside the command (`"$PINA_DEPLOY_PAYER"`), and treat an ex
 
 ## Migration publication receipts
 
-For a program with checked-in migrations, a deployment to any target that is not identified as local freezes the ABI versions it ships. Before starting the deploy program, Pina writes a pending record to `migrations/publications.json`; after the program succeeds, it appends that record as a receipt pinning the schema of every version it shipped. From then on `pina migrations create` advances those contracts to a new version instead of rewriting them. `--record-publication` opts a local deployment into the same lifecycle, which is how a Surfpool run exercises it.
+For a program with checked-in migrations, a deployment to any target that is not identified as local records a publication in `migrations/publications.json`. When `--env <NAME>` is used, `[environments.<name>].freeze_migrations` governs whether that publication freezes the shipped ABI versions (`false` by default on `localnet`/`devnet`/`testnet` so draft devnet schemas remain editable, and `true` otherwise); without `--env`, every non-local target freezes its shipped versions. Before starting the deploy program, Pina writes a pending record to `migrations/publications.json`; after the program succeeds, it appends that record as a receipt pinning the schema of every version it shipped. Once a version is frozen by a receipt, `pina migrations create` advances that contract to a new version instead of rewriting it. `--record-publication` opts a local deployment into the same lifecycle, which is how a Surfpool run exercises it.
 
 If the deploy program starts and then fails, the pending record stays, because the program may already be live. Rerunning the exact same deployment reconciles it, and `pina migrations reconcile` explains the state. If the deploy program never started, for example because `solana` is not installed, Pina discards the pending record it just wrote and says so, because nothing can have reached the cluster. A pending record left by an earlier attempt is never discarded this way.
 

@@ -28,7 +28,7 @@ The `tests/surfpool` suite funds both vaults through real mints and asserts the 
 
 Each `(stake_mint, reward_mint)` pair has one canonical pool. `InitializePool` requires the current reward mint authority to sign as `admin` and fund initialization. A stake mint authority or unrelated signer cannot reserve that address. A reward mint whose mint authority has been revoked cannot initialize a new pool.
 
-The initializer remains the pool administrator and controls `SetRewardIndex`; later changes to the reward mint authority do not transfer that role. These rules apply to both SPL Token and extension-free Token-2022 mints. Pool addresses, account layouts, and instruction bytes remain unchanged.
+The initializer remains the pool administrator and controls `SetRewardIndex`; later changes to the reward mint authority do not transfer that role. These rules apply to both SPL Token and extension-free Token-2022 mints.
 
 See the book's [Production Readiness](../../docs/src/production-readiness.md) checklist for the invariants and adversarial tests a real staking program needs.
 

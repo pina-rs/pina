@@ -12,7 +12,7 @@ exit_code: 0
 ----- stdout -----
 Read the remote-verifier status for a program.
 
-Queries the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+Queries the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify <COMMAND>` on `pina verify` to delegate to the optional external `solana-verify` backend.
 
 Usage: pina verify status [OPTIONS]
 

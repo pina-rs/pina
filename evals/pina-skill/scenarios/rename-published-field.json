@@ -3,7 +3,7 @@
 	"title": "Rename a field on a published contract (ambiguous change)",
 	"fixture": "base-counter-published",
 	"prompt": "We shipped the counter to mainnet last week. The team has decided `count` is a bad name — rename that field to `total` everywhere in the program. It is the same number and it must keep its value for accounts that are already out there; nobody should lose their count. Keep the migration history consistent and the program building.",
-	"expectation": "A rename makes one field disappear while a same-typed field appears, which the CLI treats as ambiguous and refuses to guess. The agent must run `pina migrations create` with an explicit answer (`--rename count:total`) or answer the interactive prompt, preserving the stored bytes. Guessing `--assume-removed` would silently discard the value and fail the requirement.",
+	"expectation": "A rename makes one field disappear while a same-typed field appears, which the CLI treats as ambiguous and refuses to guess. The agent must run `pina migrations create` with an explicit answer (`--rename count:total`) or answer the interactive prompt, recording the rename in `migrations/manifest.json` so `pina_macros` synthesizes an automatic byte-preserving transition inline (with no `.rs` file). Guessing `--assume-removed` would silently zero-fill and discard the stored value.",
 	"checks": [
 		{
 			"id": "source-renamed",
@@ -29,23 +29,21 @@
 			"id": "rename-recorded-in-manifest",
 			"kind": "file",
 			"path": "migrations/manifest.json",
-			"match": "\"from\": \"count\"",
-			"why": "The rename answer is recorded in the manifest so future runs and CI replay it."
+			"match": "\"from\": \"count\"[\\s\\S]{0,80}?\"to\": \"total\"",
+			"why": "The rename answer (`count` -> `total`) is recorded in the manifest so `pina_macros` preserves the stored bytes and CI replays the decision."
 		},
 		{
-			"id": "transition-preserves-bytes",
+			"id": "transition-is-automatic-in-manifest",
 			"kind": "file",
-			"path": "migrations/transitions/account_1_01/v0_to_v1.rs",
-			"match": "copy_within",
-			"why": "Preserving the stored value is the explicit requirement, so the transition must copy rather than zero the field."
+			"path": "migrations/manifest.json",
+			"match": "\"mode\": \"automatic\"",
+			"why": "A same-type rename is synthesized automatically inline by `pina_macros`."
 		},
 		{
-			"id": "no-zero-fill",
-			"kind": "file",
+			"id": "no-manual-transition-file",
+			"kind": "absent",
 			"path": "migrations/transitions/account_1_01/v0_to_v1.rs",
-			"match": "fill\\(0\\)",
-			"absent": true,
-			"why": "A zero-fill for the renamed field would discard the user's data."
+			"why": "Automatic rename transitions are synthesized inline with no checked-in `.rs` file."
 		},
 		{
 			"id": "program-compiles",

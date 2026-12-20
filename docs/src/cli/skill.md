@@ -24,14 +24,14 @@ pina skill install --dir ~/.claude/skills/pina --force
 
 ## Bundled topics
 
-| Topic               | Purpose                                                                                             |
-| ------------------- | --------------------------------------------------------------------------------------------------- |
-| `pina`              | Core framework invariants, offline CLI self-discovery, agent automation contract, and task routing  |
-| `project-setup`     | `pina init`, `pina.toml`, all 20 `pina` feature flags, and the 6-macro entrypoint matrix            |
-| `program-authoring` | Macros, Pod arithmetic, floats/fixed, compact schemas, validation, CPI builders, token, PQ, sysvars |
-| `migrations`        | Version envelopes, `pina migrations` workflows, reserved `Migrate` routes, and `pina_abi`           |
-| `cli-and-codegen`   | All 25 CLI commands, `--json` automation best practices, all 8 client targets, `verify`, `deploy`   |
-| `testing`           | Verification ladder, `pina_test::ProgramTest`, `pina_fuzz`, `pina lint`, `pina profile`, Kani       |
+| Topic               | Purpose                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `pina`              | Core framework invariants, offline CLI self-discovery, agent automation contract, and task routing           |
+| `project-setup`     | `pina init`, `pina.toml`, all 20 `pina` feature flags, and the 6-macro entrypoint matrix                     |
+| `program-authoring` | Macros, Pod arithmetic, floats/fixed, compact schemas, validation, CPI builders, token, PQ, sysvars          |
+| `migrations`        | Version envelopes, `pina migrations` workflows, reserved `Migrate` routes, and `pina_abi`                    |
+| `cli-and-codegen`   | All 27 CLI commands, `--json` automation best practices, all 8 client targets, `verify`, `deploy`, `release` |
+| `testing`           | Verification ladder, `pina_test::ProgramTest`, `pina_fuzz`, `pina lint`, `pina profile`, Kani                |
 
 ## Subcommands
 

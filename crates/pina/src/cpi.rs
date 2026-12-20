@@ -2812,7 +2812,7 @@ fn validate_realloc_size(current_size: usize, target_size: usize) -> ProgramResu
 /// .invoke_signed(rent_account_signers)?;
 /// ```
 ///
-/// `ReallocAccountZeroed` has the same field names. Its name records the caller's intent that newly allocated bytes start at zero. The current Solana runtime zero-initializes new bytes for both builders.<!-- {/accountReallocationLowLevelExample} -->
+/// `ReallocAccountZeroed` has the same field names. Its name records the caller's intent that newly allocated bytes start at zero. The Solana runtime zero-initializes new bytes for both builders.<!-- {/accountReallocationLowLevelExample} -->
 ///
 /// # Errors
 ///

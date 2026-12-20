@@ -197,7 +197,7 @@
 					"canonical_name": "--solana-verify",
 					"hidden": false,
 					"global": false,
-					"summary": "Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder",
+					"summary": "Use the optional external `solana-verify` 0.5.2 backend instead of Pina's native builder",
 					"value": {
 						"kind": "string",
 						"required": false,
@@ -1229,8 +1229,8 @@
 			],
 			"hidden": false,
 			"max_bump": "major",
-			"summary": "Inspect the Pina ABI document contract",
-			"description": "Inspect the Pina ABI document contract.\n\n`schema` prints the JSON Schema of a document version, so editors, CI jobs, and non-Rust toolchains can validate a checked-in manifest or publication ledger without trusting its bytes.",
+			"summary": "Inspect the Pina ABI document contract and computed layouts",
+			"description": "Inspect the Pina ABI document contract and computed layouts.\n\n`schema` prints the JSON Schema of a document version, so editors, CI jobs, and non-Rust toolchains can validate a checked-in manifest or publication ledger without trusting its bytes. `layout` prints the computed byte layout, field offsets, sizes, and SHA-256 hashes for every contract recorded in `migrations/manifest.json`.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -1359,7 +1359,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Generate configured clients for the current Pina program",
-			"description": "Generate configured clients for the current Pina program.\n\nDiscovers the project, refreshes its IDL, and generates only the selected client ecosystems. Repeat --client to override pina.toml. CPI-only and Rust-only generation do not invoke Node.js.",
+			"description": "Generate configured clients for the current Pina program.\n\nDiscovers the project, refreshes its IDL, and generates only the selected client ecosystems. Repeat --client to override pina.toml. CPI (`cpi`), Rust (`rust`), and Rust CLI (`cli-rust`) generation do not invoke Node.js.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -1804,7 +1804,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Generate, inspect, and publish canonical Codama IDLs",
-			"description": "Generate, inspect, and publish canonical Codama IDLs.\n\nBare invocation preserves local generation: it parses PATH and emits a Codama root-node JSON document. Fetch, diff, and publish manage canonical `idl` metadata for a deployed program through the pinned official Program Metadata client.",
+			"description": "Generate, inspect, and publish canonical Codama IDLs.\n\nBare invocation parses PATH and emits a Codama root-node JSON document. `fetch`, `diff`, and `publish` manage canonical `idl` metadata for a deployed program natively in Rust over JSON-RPC with zero Node.js or `npx` dependency.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -1889,7 +1889,7 @@
 					"canonical_name": "--pretty",
 					"hidden": true,
 					"global": false,
-					"summary": "Preserve compatibility with the former explicit pretty-print flag",
+					"summary": "Explicitly request pretty-printed JSON (the default)",
 					"value": {
 						"kind": "flag",
 						"required": false,
@@ -1995,7 +1995,7 @@
 							"canonical_name": "--pretty",
 							"hidden": true,
 							"global": false,
-							"summary": "Preserve compatibility with the former explicit pretty-print flag",
+							"summary": "Explicitly request pretty-printed JSON (the default)",
 							"value": {
 								"kind": "flag",
 								"required": false,
@@ -2634,7 +2634,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Initialize a new Pina program project",
-			"description": "Initialize a new Pina program project.\n\nCreates a buildable program scaffold with Pina dependencies, source layout, and a starter instruction. Existing scaffold files are preserved unless --force is supplied.",
+			"description": "Initialize a new Pina program project.\n\nCreates a buildable program scaffold with Pina dependencies, source layout, a starter instruction, and security defaults (`clippy.toml`, `[lints.clippy]`, and `[profile.release] overflow-checks = true`). Existing scaffold files are preserved unless --force is supplied.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -3980,8 +3980,8 @@
 			],
 			"hidden": false,
 			"max_bump": "major",
-			"summary": "Verify deployed programs and publish source-build records",
-			"description": "Verify deployed programs and publish source-build records.\n\n`check` compares local SBF executables against deployed programs or pre-deploy buffers natively over JSON-RPC without external tools. `record` writes on-chain verification metadata; `submit` and `status` query the remote verifier.",
+			"summary": "Verify deployed programs, audit build surfaces, and publish source-build records",
+			"description": "Verify deployed programs, audit build surfaces, and publish source-build records.\n\n`program` evaluates a deployed program or buffer across six trust dimensions and emits a Multidimensional Trust Verdict (optionally with an SLSA VSA). `check` compares local SBF executables against deployed programs or pre-deploy buffers natively over JSON-RPC. `record` anchors on-chain verification metadata; `submit` and `status` query a remote verifier API; `audit-build` inventories compile-time attack surfaces without executing code; `toolchains` inspects pinned platform-tools; `schema` prints versioned verification JSON Schemas.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -3998,7 +3998,7 @@
 					"canonical_name": "--solana-verify",
 					"hidden": false,
 					"global": false,
-					"summary": "Legacy solana-verify 0.5.2 executable. Pina never installs it",
+					"summary": "Optional external `solana-verify` 0.5.2 backend executable. Pina never installs it",
 					"value": {
 						"kind": "string",
 						"required": false,
@@ -4147,7 +4147,7 @@
 					"hidden": false,
 					"max_bump": "major",
 					"summary": "Anchor a verified build record on-chain (or export an unsigned transaction)",
-					"description": "Anchor a verified build record on-chain (or export an unsigned transaction).\n\nBy default, Pina verifies that the build record's executable hash matches the deployed program over JSON-RPC and writes a compact, zlib-compressed `pina-verify` witness to Solana's Program Metadata Program without requiring `solana-verify` or Node.js. Supports separate `--payer`, `--priority-fee`, third-party `--non-canonical` witnesses, legacy `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass `--solana-verify` on `pina verify` to use the legacy `solana-verify 0.5.2` repository-rebuild flow instead.",
+					"description": "Anchor a verified build record on-chain (or export an unsigned transaction).\n\nBy default, Pina verifies that the build record's executable hash matches the deployed program over JSON-RPC and writes a compact, zlib-compressed `pina-verify` witness to Solana's Program Metadata Program without requiring `solana-verify` or Node.js. Supports separate `--payer`, `--priority-fee`, third-party `--non-canonical` witnesses, optional `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass `--solana-verify <COMMAND>` on `pina verify` to use the optional external `solana-verify 0.5.2` repository-rebuild backend instead.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -4306,7 +4306,7 @@
 							"canonical_name": "--compat",
 							"hidden": false,
 							"global": false,
-							"summary": "On-chain anchor protocol: `pmp` (default) or `otter-verify` (legacy compatibility)",
+							"summary": "On-chain anchor protocol: `pmp` (default) or `otter-verify` (optional compatibility backend)",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -4430,7 +4430,7 @@
 					"hidden": false,
 					"max_bump": "major",
 					"summary": "Submit an existing on-chain verification PDA to a remote verification API",
-					"description": "Submit an existing on-chain verification PDA to a remote verification API.\n\nCalls the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). The default endpoints look up an `otter-verify` PDA, so programs submitted there must first be recorded with `pina verify record --compat otter-verify`; custom endpoints via `--remote-url` may accept other witness formats. Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.",
+					"description": "Submit an existing on-chain verification PDA to a remote verification API.\n\nCalls the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). The default endpoints look up an `otter-verify` PDA, so programs submitted there must first be recorded with `pina verify record --compat otter-verify`; custom endpoints via `--remote-url` may accept other witness formats. Pass `--solana-verify <COMMAND>` on `pina verify` to delegate to the optional external `solana-verify` backend.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -4561,7 +4561,7 @@
 					"hidden": false,
 					"max_bump": "major",
 					"summary": "Read the remote-verifier status for a program",
-					"description": "Read the remote-verifier status for a program.\n\nQueries the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.",
+					"description": "Read the remote-verifier status for a program.\n\nQueries the remote verifier HTTP API directly (`https://verify.osec.io` on mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`). Pass `--solana-verify <COMMAND>` on `pina verify` to delegate to the optional external `solana-verify` backend.",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,
@@ -4886,7 +4886,7 @@
 							"canonical_name": "--cluster",
 							"hidden": false,
 							"global": false,
-							"summary": "Target Solana cluster alias or credential-free RPC URL. Defaults to `mainnet`",
+							"summary": "Target Solana cluster alias or HTTP(S) RPC URL. Defaults to `mainnet`",
 							"value": {
 								"kind": "string",
 								"required": false,
@@ -5214,7 +5214,7 @@
 					"canonical_name": "--buffer-only",
 					"hidden": false,
 					"global": false,
-					"summary": "Stage the compiled artifact in a program buffer (`solana program write-buffer`) instead of calling `solana program deploy`. Use this when the upgrade authority is an off-curve PDA multisig or governance vault",
+					"summary": "Stage the compiled artifact in a program buffer (`solana program write-buffer`) instead of calling `solana program deploy`. Use this when the upgrade authority is an off-curve PDA multisig or governance vault. Records a pending migration publication with the staged buffer address when the environment freezes migrations",
 					"value": {
 						"kind": "flag",
 						"required": false,
@@ -5449,7 +5449,7 @@
 			"hidden": false,
 			"max_bump": "major",
 			"summary": "Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`)",
-			"description": "Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`).\n\nProduces an immutable release bundle binding `program.so`, `idl.json`, `build-record.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256 so every stage operates on the exact same verified artifact.",
+			"description": "Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`).\n\nProduces an immutable release bundle binding `<library>-<elf-sha256>.so`, `idl.json`, `<library>-<elf-sha256>.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256 so every stage operates on the exact same verified artifact.",
 			"parser": {
 				"flags_are_posix_noncompliant": false,
 				"options_must_precede_arguments": false,
@@ -5585,7 +5585,7 @@
 					],
 					"hidden": false,
 					"max_bump": "major",
-					"summary": "Stage 2: rehearse live traffic against the release bundle's exact `program.so`",
+					"summary": "Stage 2: rehearse live traffic against the release bundle's exact `<library>-<elf-sha256>.so`",
 					"parser": {
 						"flags_are_posix_noncompliant": false,
 						"options_must_precede_arguments": false,

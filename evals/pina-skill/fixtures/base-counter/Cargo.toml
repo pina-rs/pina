@@ -1,7 +1,7 @@
 [package]
 name = "counter_program"
 version = "0.0.0"
-edition = "2021"
+edition = "2024"
 publish = false
 
 # Detach the fixture from any parent workspace: it is copied into a throwaway
@@ -11,9 +11,28 @@ publish = false
 [lib]
 crate-type = ["lib"]
 
+[features]
+default = []
+bpf-entrypoint = []
+
 [dependencies]
 pina = { path = "${PINA_ROOT}/crates/pina", features = [
 	"account-resize",
 	"derive",
 	"validation",
 ] }
+
+[profile.release]
+overflow-checks = true
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = [
+	'cfg(target_os, values("solana"))',
+]
+
+[lints.clippy]
+arithmetic_side_effects = "deny"
+large_stack_arrays = "deny"
+large_stack_frames = "deny"
+disallowed_methods = "deny"

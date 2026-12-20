@@ -11,7 +11,7 @@ exit_code: 0
 ----- stdout -----
 Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`).
 
-Produces an immutable release bundle binding `program.so`, `idl.json`, `build-record.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256 so every stage operates on the exact same verified artifact.
+Produces an immutable release bundle binding `<library>-<elf-sha256>.so`, `idl.json`, `<library>-<elf-sha256>.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256 so every stage operates on the exact same verified artifact.
 
 Usage: pina release <COMMAND>
 
@@ -19,7 +19,7 @@ Commands:
   prepare
           Stage 1: run preflight checks, build, generate IDL, and assemble an immutable release bundle
   rehearse
-          Stage 2: rehearse live traffic against the release bundle's exact `program.so`
+          Stage 2: rehearse live traffic against the release bundle's exact `<library>-<elf-sha256>.so`
   ship
           Stage 3: deploy directly or stage a Squads/multisig buffer + unsigned transaction bundle
   finalize

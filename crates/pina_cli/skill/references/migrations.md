@@ -53,7 +53,7 @@ pina migrations create --auto true  # or --auto accounts,events,instructions | f
 ```
 
 - `--auto` accepts `true` (`all`), `false` (`none`), or a comma-separated list of `accounts`, `events`, and `instructions`. Running `create` without `--auto` preserves the recorded policy.
-- The policy and version width live exclusively in `migrations/manifest.json` (never in `pina.toml`). Pina's macros embed `include_bytes!(...migrations/manifest.json)` directly so Cargo tracks manifest changes without a `build.rs` script.
+- The policy and version width live exclusively in `migrations/manifest.json` (never in `pina.toml`). Pina's macros embed `include_bytes!(...migrations/manifest.json)` directly so Cargo tracks manifest changes automatically.
 - Stripping an envelope recorded in the manifest (via `migrations = false` or dropping a kind from `--auto`) fails with `EnvelopeRemoval`: removing a wire envelope is a breaking wire change.
 
 ### Snapshot-only instructions (`auto` without `migrations`)
@@ -79,7 +79,7 @@ pina abi layout [--json]  # print byte offsets, field ranges, and schema hashes
 - `create` writes `migrations/manifest.json`, `migrations/publications.json`, and `migrations/transitions/<contract>/vN_to_vM.rs` **only for manual transitions**. Automatic transitions (including field additions, removals, renames, swaps, and reorderings) are synthesized inline at compile time by `pina_macros` with zero generated `.rs` files. Pina's macros also emit `ABI_VERSION`, `SCHEMA_SHA256`, and compile-time layout size checks directly on every tracked struct.
 - `check` verifies source schemas (including referenced `#[derive(PinaPod)]` enums in `definedTypes`), manual transition hashes, unresolved `TODO(pina-manual-migration)` stubs, and published immutability in `publications.json`'s deduplicated `frozen` table. Drift compares wire representations via `pina_abi::WireType`, so equivalent spellings (`PodU64` vs `u64`, `Address` vs `Pubkey`, `PodString<N>` vs `String<N>`, `PodVec<T, N>` vs `Vec<T, N>`) do not trigger spurious versions, while `Address` remains distinct from `[u8; 32]`.
 - `status` runs all `check` gates, prints `versionsRemaining`, and appends a static cost preview (day-one growth, worst-case inline ladder rent and static CU estimates, and `max_lamports` / `MAX_INLINE_STEPS` guidance).
-- `inspect` reads an on-chain account over JSON-RPC, compares its stored version with the manifest, prints pending adjacent hops and approximate rent delta, and exits non-zero when stale or from the future.
+- `inspect` reads an on-chain account over JSON-RPC, compares its stored version with the manifest, prints pending adjacent hops and approximate rent delta, and exits `0` when current/unknown, `1` when stale or from the future, and `2` on error.
 - `reconcile --abandon` converts an ambiguous pending deployment (when a deploy process started and failed before completion) into an abandoned receipt whose pinned versions stay frozen.
 - `pina abi schema --document manifest|publications` prints the Draft 2020-12 JSON Schema for the current `abiVersion`, and `pina abi layout` inspects every tracked contract version's physical byte ranges and `schemaSha256`.
 
@@ -107,8 +107,8 @@ Only pass `--envelope-ack` when the wire-format envelope addition is deliberate.
 
 ## Manifest and publication ledger
 
-- `migrations/manifest.json` and `migrations/publications.json` carry a document-level `abiVersion` string (`"0.22"`) independent of on-chain contract versions. A document whose `abiVersion` is newer than the running CLI fails closed.
-- `publications.json` stores immutable pins once per contract in its top-level `frozen` table (`schemaSha256`, instruction `processSha256` + `processAccounts`, and `transitionSha256` for manual transitions or renamed automatic hops), while each receipt records `rpcUrl`, `executableSha256`, `versions` (highest version number per contract), `freezes` (defaults to `true`; `false` for ephemeral deployments), and `abandoned`. Never hand-edit or blank `frozen` pin lists; restore from version control if corrupted.
+- `migrations/manifest.json` and `migrations/publications.json` carry a document-level `abiVersion` string (`"0.22"`) independent of on-chain contract versions. A document whose `abiVersion` is older than `"0.22"` or newer than the running CLI fails closed.
+- `publications.json` stores immutable pins once per contract in its top-level `frozen` table (`schemaSha256`, instruction `processSha256` + `processAccounts`, and `transitionSha256` for manual transitions or renamed automatic hops). Each `receipt` records `rpcUrl`, `executableSha256`, `versions` (highest version number `u32` per contract), `freezes` (defaults to `true`; `false` for ephemeral deployments), `abandoned`, and optional `environment`. An in-flight `pending` publication record carries `cluster`, `rpcUrl`, `executableSha256`, `versions`, `pins`, `freezes`, optional `bufferAddress` (for staged multisig/Squads buffers awaiting `pina release finalize`), and optional `environment`. Never hand-edit or blank `frozen` pin lists; restore from version control if corrupted.
 - Before any publication, `pina migrations create` rebinds the manifest to a new `declare_id!`. After publication, changing `declare_id!` fails with `ProgramIdentityChanged`.
 - Removing a contract from source fails with `ContractRemoved`. Before any deployment, deleting `migrations/` and re-running `create` with the same `--auto` and `--version-type` re-baselines cleanly; after publication, retire contracts with a successor discriminator instead.
 
@@ -116,7 +116,7 @@ Only pass `--envelope-ack` when the wire-format envelope addition is deliberate.
 
 `pina_macros` synthesizes automatic fixed-layout transitions inline directly from `migrations/manifest.json` — covering field copies, shifts, zero-filled account additions, swaps, and field reorderings via a dependency-graph move planner, and collapsing consecutive automatic hops into a single step. Added instruction arguments, type changes, compact layouts, oversized swap cycles, and `--manual` answers generate a manual stub containing `TODO(pina-manual-migration)`.
 
-If a draft's destination layout changes after you finish a manual body, `create` moves the previous body to `vN_to_vM.rs.stale` and writes a fresh stub for the new offsets. Port your logic carefully to the new offsets and delete the `.stale` file — never copy the stale file back verbatim.
+If a draft's destination layout changes after you finish a manual body, `create` moves the previous body to `vN_to_vM.rs.stale` and writes a fresh stub for the new offsets. Port your logic carefully to the new layout and delete the `.stale` file — never copy the stale file back verbatim.
 
 ### Transition ABI
 
@@ -147,32 +147,40 @@ pub(crate) fn migrate(from: &From<'_>, to: &mut Writer<'_>) {
 ## Runtime behavior and budgets
 
 - The current-version hot path is a single envelope comparison against a compile-time constant.
-- Stale accounts fail current-only loaders (`as_account*`, `load_pda*`) with `MigrationRequired`. Migrate inline with `MigrateAccount` (or prepend the reserved `Migrate` instruction from the client):
+- Stale accounts fail current-only loaders (`as_account*`, `load_pda*`) with `MigrationRequired`. Migrate inline with `MigrateAccount` (or prepend the reserved `Migrate` instruction from the client). When migrating from a `WritableAccount` capability handle, bind `.into_unchecked_account_view_mut()` once so you can reuse the `&mut AccountView` for the typed load afterwards:
 
 ```rust
+let state_view = self.state.into_unchecked_account_view_mut();
+let payer = self.payer.as_ref().map(|p| p.as_unchecked_account_view());
+
 MigrateAccount {
-	account,
-	payer: Some(&payer),
+	account: state_view,
+	payer,
 	program_id: &ID,
 	max_lamports: Some(MAX_INLINE_MIGRATION_LAMPORTS),
 }
 .invoke::<State>()?;
+
+let mut state = state_view.as_account_mut::<State>(&ID)?;
 ```
 
-Size `max_lamports` for the **full multi-step ladder** a day-one account climbs (~6,960 lamports per grown byte; read exact totals from `pina migrations status`), not just one step. `max_lamports: None` treats the cap as `0`.
-
-- For read-only accounts that cannot be migrated inline, either send `[Migrate(...), real_instruction(...)]` in one transaction or inspect historical layouts with `Account::try_from_bytes_versioned(bytes)` (returning an `AccountVersioned` enum).
+- **Chunked migration across arbitrarily long ladders**: `MigrateAccount::invoke` / `invoke_signed` migrate all the way to `CURRENT_VERSION` in one call and return `MigrationUnavailable` when an account is more than `MAX_INLINE_STEPS` (8) versions behind. Use `MigrateAccount::invoke_chunked::<State>(max_steps)` or `invoke_signed_chunked::<State>(signers, max_steps)` (or the reserved `Migrate` instruction with a trailing `max_steps: u8` byte) to advance in bounded chunks across transactions. Both return `AccountMigrationOutcome<V>`:
+  - `AccountMigrationOutcome::AlreadyCurrent { version }`
+  - `AccountMigrationOutcome::Migrated { from, to, steps }`
+  - `AccountMigrationOutcome::PartiallyMigrated { from, to, current, steps }` — committed at a validated intermediate version `to`; invoke again to finish reaching `current`.
+- Size `max_lamports` for the **full multi-step ladder** a day-one account climbs (~6,960 lamports per grown byte; read exact totals from `pina migrations status`), not just one step. `max_lamports: None` treats the cap as `0`.
+- For read-only accounts that cannot be migrated inline, either send `[Migrate(...), real_instruction(...)]` in one transaction or inspect historical layouts safely with `State::with_versioned_account(account.as_unchecked_account_view(), &ID, |view| ...)` (which verifies account ownership before borrowing and passes a generated `StateVersioned<'_>` enum; use `State::try_from_bytes_versioned(bytes)` only when decoding raw bytes off-chain or after explicitly validating ownership).
 - Enveloped instructions routed via `#[discriminator(entrypoint)]` normalize into scratch space and invoke `ProcessAccountInfos::process_from_version(self, data, source_version)` (defaulting to `process(data)`). Hand-written dispatchers call `<Instruction>::process_versioned(accounts, data)`.
 - Instruction processes remain compatible only when existing positional slots stay identical on the wire and new slots are appended at the end as `Option<...>`.
 
-| Error                            | Raised when                                                                               | Remedy                                                                                   |
-| -------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `MigrationRequired`              | A stale account is loaded without migrating first                                         | Migrate inline via `MigrateAccount` or prepend the reserved `Migrate` instruction        |
-| `InvalidMigrationVersion`        | Stored version is unknown or newer than the deployed program                              | Upgrade the program or reject corrupt/future inputs                                      |
-| `MigrationUnavailable`           | Account is more than `MAX_INLINE_STEPS` (8) versions behind or slot index exceeds 63      | Keep migration steps bounded and sweep accounts regularly                                |
-| `MigrationWorkspaceExceeded`     | `WORKING_SIZE` exceeds `MAX_MIGRATION_WORKSPACE` (1,024 bytes) or caller scratch is short | Keep transitions within the workspace cap                                                |
-| `MigrationAccountGrowthExceeded` | Single step grows past `MAX_PERMITTED_DATA_INCREASE` (10,240 bytes)                       | Split large growth across intermediate versions / separate transactions                  |
-| `MigrationLamportBudgetExceeded` | Cumulative rent deficit exceeds `max_lamports` / `migrations_max_lamports`                | Raise `max_lamports` to cover the worst-case ladder reported by `pina migrations status` |
+| Error                            | Raised when                                                                                            | Remedy                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `MigrationRequired`              | A stale account is loaded without migrating first                                                      | Migrate inline via `MigrateAccount` or prepend the reserved `Migrate` instruction                           |
+| `InvalidMigrationVersion`        | Stored version is unknown or newer than the deployed program                                           | Upgrade the program or reject corrupt/future inputs                                                         |
+| `MigrationUnavailable`           | `MigrateAccount::invoke` exceeds `MAX_INLINE_STEPS` (8), `max_steps == 0`, or compact sizing is `None` | Use `MigrateAccount::invoke_chunked` / `invoke_signed_chunked` or chunked `Migrate`, and return `Some(...)` |
+| `MigrationWorkspaceExceeded`     | `WORKING_SIZE` exceeds `MAX_MIGRATION_WORKSPACE` (1,024 bytes) or caller scratch is short              | Keep transitions within the workspace cap                                                                   |
+| `MigrationAccountGrowthExceeded` | Single step grows past `MAX_PERMITTED_DATA_INCREASE` (10,240 bytes)                                    | Split large growth across intermediate versions / separate transactions                                     |
+| `MigrationLamportBudgetExceeded` | Cumulative rent deficit exceeds `max_lamports` / `migrations_max_lamports`                             | Raise `max_lamports` to cover the worst-case ladder reported by `pina migrations status`                    |
 
 ## Version exhaustion and limits
 

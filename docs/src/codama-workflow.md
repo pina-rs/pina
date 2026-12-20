@@ -6,7 +6,7 @@ The flow has three stages:
 
 1. Generate Codama JSON from Rust programs (`pina idl`).
 2. Validate generated JSON against committed fixtures/tests.
-3. Render clients (JS and Dart with Codama renderers, Rust with `pina_codama_renderer`, and standalone CPI crates with `pina_cpi_renderer`).
+3. Render clients (TypeScript and Dart/Flutter with Codama renderers, Rust with `pina_codama_renderer`, Solana Kit Rust with `rust-kit`, standalone `no_std` CPI crates with `pina_cpi_renderer`, and generated CLIs with `pina_cli_renderer` and `@pina-rs/codama-renderer-cli`).
 
 ## In This Repository
 
@@ -76,6 +76,8 @@ You do not need to copy this entire repository to use Codama with Pina.
 pina idl --path ./programs/my_program --output ./idls/my_program.json
 ```
 
+To fetch, diff, or publish canonical on-chain Program Metadata IDLs, use `pina idl fetch`, `pina idl diff`, and `pina idl publish` (including `--env <NAME>` for configured environments). On-chain IDL operations use Pina's native Rust JSON-RPC client with zero Node.js or `npx` dependency.
+
 ### 2. Generate JS clients with Codama
 
 ```bash
@@ -141,8 +143,8 @@ The extractor currently supports these dispatch shapes:
 Keep in mind:
 
 - Account metadata is inferred from the `Accounts::try_from((program_id, accounts))` conversion an arm performs. The conversion is read wherever the arm performs it, including when it is bound to a local first. An arm that converts into two different structs has no single account layout and is emitted without accounts.
-- Signer, writable, and known default-account metadata can be declared with `#[pina(validate(...))]` on `#[derive(Accounts)]` fields.
-- The `process` body is read too: direct `assert_signer()`, `assert_writable()`, and `assert_address()` chains, the PDA validators and loaders `#[pda]` generates (`assert_seeds`, `assert_stored_bump`, `load_pda`, `load_checked_pda`, `with_stored_bump_pda`, `with_checked_pda`, and their mutable forms), PDA creation builders, and typed loads such as `as_account::<T>()` and `with_compact_account::<T, _>()`. Writable inference also comes from mutable fields such as `&'a mut AccountView`.
+- Signer and writable metadata is inferred automatically from Pina's capability handles (`SignerAccount`, `WritableAccount`, `WritableSignerAccount`, `WritableAccounts`, and their `Option<...>` forms), mutable `&'a mut AccountView` fields, and declarative `#[pina(validate(...))]` rules (`signer`, `writable`, plus known `address`, `program`, and `sysvar` constants) on `#[derive(Accounts)]` fields.
+- The `process` body is read too: direct `assert_signer()`, `assert_writable()`, and `assert_address()` chains, the PDA validators and loaders `#[pda]` generates (`assert_seeds`, `assert_stored_bump`, `load_pda`, `load_checked_pda`, `with_stored_bump_pda`, `with_checked_pda`, and their mutable forms), PDA creation builders, and typed loads such as `as_account::<T>()` and `with_compact_account::<T, _>()`.
 - A module-level helper function the `process` body passes an account field to is analysed as part of that body, up to four calls deep. Methods, associated functions, and helpers whose name is declared more than once are not followed.
 - A field loaded as a `#[pda]` account type belongs to that PDA. Generated clients derive its default address only when the processor pins the address: it validates the account against its seeds, or every seed of the PDA is a constant. A field inferred as a PDA must resolve to a declared `#[pda]`; generation fails instead of emitting an incomplete link.
 - If you hide routing or validation behind method calls or closures, instruction nodes may still exist, but account metadata becomes less complete.
@@ -173,28 +175,31 @@ declare_id!("Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS");
 ### Canonical dispatch
 
 ```rust
+#[discriminator(entrypoint)]
+pub enum MyInstruction {
+	Initialize = 0,
+	Update = 1,
+}
+
 #[cfg(feature = "bpf-entrypoint")]
 pub mod entrypoint {
 	use super::*;
 
-	nostd_entrypoint!(process_instruction);
+	dispatch_entrypoint!(MyInstruction);
+}
+```
 
-	pub fn process_instruction(
-		program_id: &Address,
-		accounts: &mut [AccountView],
-		data: &[u8],
-	) -> ProgramResult {
-		let ix: MyInstruction = parse_instruction(program_id, &ID, data)?;
+When writing a manual entrypoint with `nostd_entrypoint!(process_instruction)`, prefer one routed arm per variant:
 
-		// Prefer one routed arm per variant when possible.
-		match ix {
-			MyInstruction::Initialize => {
-				InitializeAccounts::try_from((program_id, accounts))?.process(data)
-			}
-			MyInstruction::Update => {
-				UpdateAccounts::try_from((program_id, accounts))?.process(data)
-			}
-		}
+```rust
+let ix: MyInstruction = parse_instruction(program_id, &ID, data)?;
+
+match ix {
+	MyInstruction::Initialize => {
+		InitializeAccounts::try_from((program_id, accounts))?.process(data)
+	}
+	MyInstruction::Update => {
+		UpdateAccounts::try_from((program_id, accounts))?.process(data)
 	}
 }
 ```
@@ -222,22 +227,29 @@ match ix {
 }
 ```
 
-### Validation chains
+### Capability handles and validation chains
 
 ```rust
+#[derive(Accounts)]
+pub struct InitializeAccounts<'a> {
+	pub authority: SignerAccount<'a>,
+	pub state: WritableAccount<'a>,
+	pub system_program: ReadonlyAccount<'a>,
+	pub token_program: ReadonlyAccount<'a>,
+	pub ata_program: ReadonlyAccount<'a>,
+}
+
 impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let args = InitializeInstruction::try_from_bytes(data)?;
 		let seeds = my_seeds!(self.authority.address().as_ref(), args.bump);
 
-		self.authority.assert_signer()?;
 		self.system_program.assert_address(&system::ID)?;
 		self.token_program.assert_address(&token::ID)?;
 		self.ata_program
 			.assert_address(&associated_token_account::ID)?;
 		self.state
 			.assert_empty()?
-			.assert_writable()?
 			.assert_seeds_with_bump(seeds, &ID)?;
 
 		Ok(())
@@ -245,19 +257,18 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 }
 ```
 
-The equivalent client-visible constraints can be declared next to the fields:
+Client-visible account constraints can also be declared directly on the fields alongside capability handles (adding `signer` to a signer handle or `writable` to a writable handle is a compile-time error because the handle type already enforces it):
 
 ```rust
 #[derive(Accounts)]
 pub struct InitializeAccounts<'a> {
-	#[pina(validate(signer))]
-	pub authority: &'a AccountView,
+	pub authority: SignerAccount<'a>,
 
-	#[pina(validate(writable))]
-	pub state: &'a AccountView,
+	#[pina(validate(empty))]
+	pub state: WritableAccount<'a>,
 
 	#[pina(validate(program = system::ID))]
-	pub system_program: &'a AccountView,
+	pub system_program: ReadonlyAccount<'a>,
 }
 ```
 
@@ -282,7 +293,7 @@ macro_rules! my_seeds {
 ### Discriminators and account layouts
 
 ```rust
-#[discriminator]
+#[discriminator(entrypoint)]
 pub enum MyInstruction {
 	Initialize = 0,
 	Update = 1,
@@ -300,13 +311,13 @@ pub struct InitializeInstruction {
 
 #[instruction(discriminator = MyInstruction::Update)]
 pub struct UpdateInstruction {
-	pub value: PodU64,
+	pub value: u64,
 }
 
 #[account(discriminator = MyAccountType)]
 pub struct MyState {
 	pub bump: u8,
-	pub value: PodU64,
+	pub value: u64,
 }
 ```
 

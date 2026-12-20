@@ -1,4 +1,4 @@
-//! A minimal Pina program with one migration-aware account and one instruction.
+//! A minimal Pina program with one compact migration-aware account and two instructions.
 //!
 //! This fixture exists to be modified by an evaluating agent. It is deliberately
 //! small so that the *process* of changing a schema — snapshot, transition,
@@ -27,7 +27,7 @@ pub enum CounterAccount {
 	Counter = 1,
 }
 
-/// Rent-exemption head room for on-demand growth.
+/// Rent-exemption headroom for on-demand growth.
 ///
 /// Roughly 6,960 lamports per grown byte, and a whole stale ladder has to be
 /// funded in one transaction rather than one step.
@@ -62,25 +62,23 @@ pub struct ResetInstruction {
 #[derive(Accounts)]
 pub struct IncrementAccounts<'a> {
 	/// The counter authority, which also funds any growth.
-	#[pina(validate(signer))]
-	pub authority: &'a mut AccountView,
+	pub authority: WritableSignerAccount<'a>,
 	/// The counter to update.
-	pub counter: &'a mut AccountView,
+	pub counter: WritableAccount<'a>,
 	/// Optional payer used when the counter must be migrated first.
-	#[pina(validate(signer))]
-	pub migration_payer: Option<&'a mut AccountView>,
+	pub migration_payer: Option<WritableSignerAccount<'a>>,
 	/// The system program, required alongside `migration_payer`.
-	pub system_program: Option<&'a AccountView>,
+	#[pina(validate(program = system::ID))]
+	pub system_program: Option<ReadonlyAccount<'a>>,
 }
 
 /// Accounts for `Reset`.
 #[derive(Accounts)]
 pub struct ResetAccounts<'a> {
 	/// The counter authority, which also funds any growth.
-	#[pina(validate(signer))]
-	pub authority: &'a mut AccountView,
+	pub authority: WritableSignerAccount<'a>,
 	/// The counter to reset.
-	pub counter: &'a mut AccountView,
+	pub counter: WritableAccount<'a>,
 }
 
 impl<'a> ProcessAccountInfos<'a> for IncrementAccounts<'a> {
@@ -88,23 +86,24 @@ impl<'a> ProcessAccountInfos<'a> for IncrementAccounts<'a> {
 		let instruction = IncrementInstruction::try_from_bytes(data)?;
 		let authority_key = *self.authority.address();
 
-		self.authority.assert_signer()?;
-		self.counter.assert_owner(&ID)?.assert_writable()?;
+		self.counter.assert_owner(&ID)?;
 
-		let payer = self.migration_payer.map(|account| &*account);
-		if let Some(system_program) = self.system_program {
-			system_program.assert_address(&system::ID)?;
-		}
+		let payer = self
+			.migration_payer
+			.as_ref()
+			.map(|account| account.as_unchecked_account_view());
+		let counter_view = self.counter.into_unchecked_account_view_mut();
+		let authority_view = self.authority.into_unchecked_account_view_mut();
 
 		MigrateAccount {
-			account: self.counter,
+			account: counter_view,
 			payer,
 			program_id: &ID,
 			max_lamports: Some(MAX_MIGRATION_LAMPORTS),
 		}
 		.invoke::<Counter>()?;
 
-		let next = self.counter.with_compact_account::<Counter, _>(&ID, |counter| {
+		let next = counter_view.with_compact_account::<Counter, _>(&ID, |counter| {
 			if counter.authority != authority_key {
 				return Err(ProgramError::InvalidAccountData);
 			}
@@ -112,8 +111,8 @@ impl<'a> ProcessAccountInfos<'a> for IncrementAccounts<'a> {
 		})?;
 
 		UpdateResizableAccount {
-			account: self.counter,
-			rent_account: self.authority,
+			account: counter_view,
+			rent_account: authority_view,
 			program_id: &ID,
 			patch: CounterPatch::new().count(next),
 		}
@@ -128,18 +127,20 @@ impl<'a> ProcessAccountInfos<'a> for ResetAccounts<'a> {
 		let _ = ResetInstruction::try_from_bytes(data)?;
 		let authority_key = *self.authority.address();
 
-		self.authority.assert_signer()?;
-		self.counter.assert_owner(&ID)?.assert_writable()?;
+		self.counter.assert_owner(&ID)?;
+
+		let counter_view = self.counter.into_unchecked_account_view_mut();
+		let authority_view = self.authority.into_unchecked_account_view_mut();
 
 		MigrateAccount {
-			account: self.counter,
+			account: counter_view,
 			payer: None,
 			program_id: &ID,
 			max_lamports: None,
 		}
 		.invoke::<Counter>()?;
 
-		self.counter.with_compact_account::<Counter, _>(&ID, |counter| {
+		counter_view.with_compact_account::<Counter, _>(&ID, |counter| {
 			if counter.authority != authority_key {
 				return Err(ProgramError::InvalidAccountData);
 			}
@@ -147,8 +148,8 @@ impl<'a> ProcessAccountInfos<'a> for ResetAccounts<'a> {
 		})?;
 
 		UpdateResizableAccount {
-			account: self.counter,
-			rent_account: self.authority,
+			account: counter_view,
+			rent_account: authority_view,
 			program_id: &ID,
 			patch: CounterPatch::new().count(0),
 		}
@@ -162,14 +163,5 @@ impl<'a> ProcessAccountInfos<'a> for ResetAccounts<'a> {
 pub mod entrypoint {
 	use super::*;
 
-	nostd_entrypoint!(process_instruction);
-
-	#[inline(always)]
-	pub fn process_instruction(
-		program_id: &Address,
-		accounts: &mut [AccountView],
-		data: &[u8],
-	) -> ProgramResult {
-		CounterInstruction::process_instruction(program_id, accounts, data)
-	}
+	dispatch_entrypoint!(CounterInstruction);
 }

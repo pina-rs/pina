@@ -43,7 +43,7 @@ A `deny` lint is a security property: the build fails, and there is no supported
 
 Default level: `deny`
 
-**Contract.** Drop every mutable account-data borrow before invoking another program (including `invoke`, `invoke_signed`, `invoke_with_program`, `invoke_with_unverified_program`, and free-function `pinocchio::cpi::invoke*` calls).
+**Contract.** Drop every mutable account-data borrow before invoking another program (including `invoke`, `invoke_signed`, `invoke_with_program`, `invoke_signed_with_program`, `invoke_with_unverified_program`, `invoke_signed_with_unverified_program`, and free-function `pinocchio::cpi::invoke*` calls).
 
 **Why this matters.** The invoked program may need the same account. Holding a `RefMut` across the CPI makes the invocation fail at runtime and hides the re-entrancy boundary the borrow was documenting.
 

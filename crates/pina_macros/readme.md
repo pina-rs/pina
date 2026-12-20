@@ -10,7 +10,7 @@
 
 <!-- {=cratePinaMacrosOverview} -->
 
-`pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (alias-checked positional, optional, nested, and `remaining` account parsers with optional `#[pina(validate(...))]` rules).
+`pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and auto-derived reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`, `non_closable`, and module-scoped discriminator uniqueness guards), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (capability handles plus alias-checked positional, optional, nested, and `remaining` account parsers with documented `distinct = false` opt-outs and optional `#[pina(validate(...))]` rules).
 
 <!-- {/cratePinaMacrosOverview} -->
 
@@ -42,13 +42,13 @@ cargo add pina_macros --features compact,validation
 
 ## Macros
 
-- `#[discriminator]`: defines a typed discriminator enum (`u8`, `u16`, `u32`, `u64`), with optional `entrypoint` routing and reserved `Migrate` dispatch.
-- `#[account]`: defines discriminator-first fixed or compact account POD structs, generated loaders, and versioned `migrations`.
+- `#[discriminator]`: defines a typed discriminator enum (`u8`, `u16`, `u32`, `u64`), with optional `entrypoint` routing and auto-derived, self-describing chunkable `Migrate` dispatch.
+- `#[account]`: defines discriminator-first fixed or compact account POD structs, generated loaders, `non_closable` opt-outs, compile-time discriminator uniqueness guards, and versioned `migrations`.
 - `#[instruction]`: defines discriminator-first fixed or compact instruction data POD structs and versioned `migrations`.
 - `#[event]`: defines discriminator-first event POD structs with `emit` helpers and versioned logs.
 - `#[pda]`: defines typed PDA seed builders, validators, and one-pass fixed (`load_pda*`, `load_checked_pda*`) and compact (`with_stored_bump_pda`, `with_checked_pda`) loaders.
 - `#[error]`: maps custom enums to `ProgramError::Custom(code)` with compile-time reserved-range enforcement.
-- `#[derive(Accounts)]`: parses `&mut [AccountView]` into named structs of shared, mutable, optional, nested, and `remaining` account references with automatic duplicate-mutable rejection.
+- `#[derive(Accounts)]`: parses `&mut [AccountView]` into named structs of `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`) or raw `AccountView` references — including optional, nested, and `remaining` fields — with automatic duplicate-mutable rejection.
 
 ## Common usage
 
@@ -67,9 +67,9 @@ pub struct InitializeInstruction {
 
 #[derive(Accounts)]
 pub struct InitializeAccounts<'a> {
-	pub payer: &'a AccountView,
-	pub state: &'a mut AccountView,
-	pub system_program: &'a AccountView,
+	pub payer: WritableSignerAccount<'a>,
+	pub state: WritableAccount<'a>,
+	pub system_program: ReadonlyAccount<'a>,
 }
 
 #[error]
@@ -84,8 +84,9 @@ pub enum ExampleError {
 ### `#[discriminator(...)]`
 
 - `primitive = u8|u16|u32|u64` (defaults to `u8`)
-- `entrypoint` (generates `dispatch_entrypoint!` routing and optional `#[dispatch(accounts = ...)]` / `#[dispatch(process = ...)]` variant overrides)
-- `migrations` (reserves `Migrate = 0xff` / `0xffff` / `0xffff_ffff` when paired with `entrypoint`)
+- `entrypoint` (generates `dispatch_entrypoint!` routing, `Self::process_instruction`, optional per-variant `#[dispatch(accounts = ...)]` overrides, and — whenever `migrations/manifest.json` records migratable accounts — auto-derives the self-describing, chunkable reserved `Migrate` instruction `0xff` / `0xffff` / `0xffff_ffff` / `0xffff_ffff_ffff_ffff` via `Self::process_migrate` with optional trailing `max_steps: u8`)
+- `migrations(Account, ...)` (optional explicit contract allowlist overriding the manifest-derived `Self::process_migrate` dispatch set when paired with `entrypoint`)
+- `migrations_max_lamports = EXPR` (shared per-instruction lamport budget for rent growth during `Self::process_migrate`; defaults to zero)
 - `crate = ::pina` (defaults to `::pina`)
 - `final` (omits `#[non_exhaustive]`)
 
@@ -95,8 +96,11 @@ pub enum ExampleError {
 - `variant = EnumVariant` (optional; defaults to inferred struct name; cannot be combined with a `discriminator` path that already names a variant)
 - `crate = ::pina` (optional)
 - `compact` (on `#[account]` and `#[instruction]`; requires the `compact` feature; generates checked read and patch APIs for trailing compact fields)
+- `non_closable` (on `#[account]`; omits `ClosableAccount` and implements `NonClosableAccount` so `close_account_typed` rejects the schema at compile time)
 - `migrations` (enables versioned migration envelopes and transitions checked against `migrations/manifest.json`)
 - `validate(with = function)` (requires `validation`; runs after generated field rules)
+
+Each `#[account]` also emits a module-scoped compile-time uniqueness guard for its `(discriminator_enum, variant)` pair; use `pina::assert_unique_account_discriminators!(...)` at crate root whenever accounts span multiple modules or discriminator enums.
 
 ### `#[error(...)]`
 
@@ -112,11 +116,11 @@ Pina reserves the custom error codes `0xFFFF_0000..=0xFFFF_FFFF` for its framewo
 ### `#[derive(Accounts)]`
 
 - Supports one lifetime parameter.
-- Supports `&'a AccountView`, `&'a mut AccountView`, `Option<&'a AccountView>`, `Option<&'a mut AccountView>`, nested `Accounts` structs, `&'a [AccountView]`, and `&'a mut [AccountView]` fields.
-- Automatically rejects duplicate addresses across mutable slots; mark read-only or mixed slots with `#[pina(unique)]` when aliasing must also be rejected across non-mutable accounts.
-- Supports `#[pina(remaining)]` on a single trailing field to capture remaining accounts. Mutable trailing addresses are distinct by default; `#[pina(remaining, distinct = false)]` permits duplicates only with a documented safety invariant.
+- Supports `!Copy` capability handles (`ReadonlyAccount<'a>`, `WritableAccount<'a>`, `SignerAccount<'a>`, `WritableSignerAccount<'a>`, `Option<...>` of each handle, and trailing `ReadonlyAccounts<'a>` / `WritableAccounts<'a>` slices) as well as raw `&'a AccountView`, `&'a mut AccountView`, `Option<&'a AccountView>`, `Option<&'a mut AccountView>`, nested `Accounts` structs, `&'a [AccountView]`, and `&'a mut [AccountView]`.
+- Automatically rejects duplicate addresses across mutable slots (`WritableAccount`, `WritableSignerAccount`, `&mut AccountView`, and mutable `remaining` slices); mark read-only or mixed slots with `#[pina(unique)]` when aliasing must also be rejected across non-mutable accounts.
+- Supports `#[pina(remaining)]` on a single trailing field to capture remaining accounts. Mutable trailing addresses are distinct by default; `#[pina(remaining, distinct = false)]` permits duplicates only when the field carries a doc comment of at least 5 words explaining the safety invariant (enforced at compile time).
 - Supports `#[pina(crate = ::pina)]` on the struct to override the crate path.
-- Supports `#[pina(validate(with = function))]` on the struct and `#[pina(validate(...))]` on account fields when `validation` is enabled.
+- Supports `#[pina(validate(with = function))]` on the struct and `#[pina(validate(...))]` on account fields when `validation` is enabled. Repeating `signer` on `SignerAccount`/`WritableSignerAccount` or `writable` on `WritableAccount`/`WritableSignerAccount`/`&mut AccountView` is a compile-time error.
 
 ## Declarative Validation
 
@@ -195,40 +199,39 @@ For accounts, the default error is `ProgramError::InvalidAccountData`. Instructi
 
 Fields in `#[derive(Accounts)]` accept these rules:
 
-| Rule                    | Generated check                                                      |
-| ----------------------- | -------------------------------------------------------------------- |
-| `signer`                | Requires the transaction signer flag                                 |
-| `writable`              | Requires the writable flag on a shared `&AccountView` field          |
-| `executable`            | Requires an executable account                                       |
-| `address = EXPR`        | Requires one exact address                                           |
-| `addresses = EXPR`      | Accepts any address in a slice or array                              |
-| `owner = EXPR`          | Requires one exact owner                                             |
-| `owners = EXPR`         | Accepts any owner in a slice or array                                |
-| `program = EXPR`        | Requires both the program address and executable flag                |
-| `sysvar = EXPR`         | Requires both the canonical sysvar address and sysvar owner          |
-| `empty`                 | Requires empty account data                                          |
-| `not_empty`             | Requires non-empty account data                                      |
-| `data_len = EXPR`       | Requires an exact account-data length                                |
-| `distinct_from = FIELD` | Requires two present account fields to have different addresses      |
-| `error = ERROR`         | Replaces the standard error for every check in that validation group |
+| Rule                    | Generated check                                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------------------------------- |
+| `signer`                | Requires the transaction signer flag on a non-signer field                                                |
+| `writable`              | Requires the writable flag on a non-writable (`&AccountView` / `ReadonlyAccount` / `SignerAccount`) field |
+| `executable`            | Requires an executable account                                                                            |
+| `address = EXPR`        | Requires one exact address                                                                                |
+| `addresses = EXPR`      | Accepts any address in a slice or array                                                                   |
+| `owner = EXPR`          | Requires one exact owner                                                                                  |
+| `owners = EXPR`         | Accepts any owner in a slice or array                                                                     |
+| `program = EXPR`        | Requires both the program address and executable flag                                                     |
+| `sysvar = EXPR`         | Requires both the canonical sysvar address and sysvar owner                                               |
+| `empty`                 | Requires empty account data                                                                               |
+| `not_empty`             | Requires non-empty account data                                                                           |
+| `data_len = EXPR`       | Requires an exact account-data length                                                                     |
+| `distinct_from = FIELD` | Requires two present account fields to have different addresses                                           |
+| `error = ERROR`         | Replaces the standard error for every check in that validation group                                      |
 
-Use `&mut AccountView` or `Option<&mut AccountView>` to declare a writable slot. Parsing already enforces writability for those types, so adding `writable` is a compile-time error with a suggested fix. Use the annotation only when a shared reference must still arrive writable.
+Prefer Pina's capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, and their `Option<...>` forms) to encode signer and writable privileges in the type system. Parsing already enforces writability for `WritableAccount`, `WritableSignerAccount`, and `&mut AccountView` (plus their `Option<...>` forms), and enforces signatures for `SignerAccount` and `WritableSignerAccount` (plus their `Option<...>` forms). Adding `#[pina(validate(writable))]` on a writable field or `#[pina(validate(signer))]` on a signer handle is a compile-time redundant-rule error with a suggested fix. Use `signer` or `writable` only when a non-signer or read-only field type (such as `&'a AccountView`) must still arrive with that flag set.
 
 ```rust
 #[derive(Accounts)]
 #[pina(validate(with = validate_transfer_accounts))]
 pub struct TransferAccounts<'a> {
-	#[pina(validate(signer))]
-	pub authority: &'a AccountView,
+	pub authority: SignerAccount<'a>,
 
 	#[pina(validate(owner = ID, not_empty))]
-	pub source: &'a mut AccountView,
+	pub source: WritableAccount<'a>,
 
 	#[pina(validate(owner = ID, not_empty, distinct_from = source))]
-	pub destination: &'a mut AccountView,
+	pub destination: WritableAccount<'a>,
 
 	#[pina(validate(program = token::ID))]
-	pub token_program: &'a AccountView,
+	pub token_program: ReadonlyAccount<'a>,
 }
 
 fn validate_transfer_accounts(accounts: &TransferAccounts<'_>) -> ProgramResult {
@@ -242,6 +245,8 @@ fn validate_transfer_accounts(accounts: &TransferAccounts<'_>) -> ProgramResult 
 
 Generated account validation has a stable order: account-slice parsing and implicit writable/duplicate checks; signer, writable, and executable checks; address and owner checks; data checks; cross-field relationships; nested `Accounts` validation; then the struct-level hook. This puts cheap header checks before account-data borrows and gives custom hooks a fully validated input.
 
+Trailing `#[pina(remaining)]` slices follow the same aliasing boundary. Read-only remaining slices (`ReadonlyAccounts<'a>` / `&'a [AccountView]`) already permit duplicate addresses, so `distinct` and `distinct = false` are rejected on `ReadonlyAccounts<'a>` (and `&'a [AccountView]`) at compile time. Mutable remaining slices (`WritableAccounts<'a>` / `&'a mut [AccountView]`) enforce distinct addresses by default; `#[pina(remaining, distinct = false)]` applies **only** to mutable remaining slices and requires a field doc comment of at least 5 words explaining why duplicate writable addresses are safe. Validate remaining slices inside the struct-level `validate(with = function)` hook rather than with field-level `#[pina(validate(...))]`.
+
 Constraints that perform lifecycle work—account creation, PDA discovery, realloc, and close—remain explicit builders or validation calls. They are not hidden in `.validate()`.
 
 <!-- {/pinaAccountValidationRules} -->
@@ -250,7 +255,7 @@ Constraints that perform lifecycle work—account creation, PDA discovery, reall
 
 <!-- {=pinaValidationAlternativesAndCodegen} -->
 
-The annotations are syntax sugar, not a separate validation engine. Every account rule delegates to the existing `AccountInfoValidation` method with the same name or meaning. You can keep direct validation chains without enabling `validation` or using the new annotations:
+The annotations are syntax sugar, not a separate validation engine. Every account rule delegates to the existing `AccountInfoValidation` method with the same name or meaning. You can keep direct validation chains without enabling `validation` or using declarative annotations:
 
 ```rust
 self.authority.assert_signer()?;
@@ -263,7 +268,7 @@ self.system_program.assert_program(&system::ID)?;
 
 You can also write an ordinary function returning `ProgramResult`, call it at the boundary, or manually implement `PinaValidate` when the `validation` feature is enabled. Prefer the form that keeps the security contract easiest to audit.
 
-Codama generation supports both styles. `pina idl` reads declarative `signer` and `writable` rules plus known `address`, `program`, and `sysvar` constants from `#[derive(Accounts)]`. Direct `assert_signer`, `assert_writable`, `assert_address`, and PDA validation-chain inference remains supported, including validation inside module-level helper functions the processor passes an account to, and typed loads of `#[pda]` account types such as `as_account::<T>()`. Runtime-only value bounds, owners, data lengths, relationships, and custom hooks do not have Codama account-meta equivalents; they stay on-chain constraints and do not prevent IDL or client generation.
+Codama generation supports capability handles, declarative rules, and manual validation chains. `pina idl` infers signer and writable flags directly from capability handles (`SignerAccount`, `WritableAccount`, `WritableSignerAccount`, `WritableAccounts`, and their `Option<...>` forms) and `&'a mut AccountView`, reads declarative `signer` and `writable` rules plus known `address`, `program`, and `sysvar` constants from `#[derive(Accounts)]`, and also analyses direct `assert_signer`, `assert_writable`, `assert_address`, and PDA validation chains inside `process` (including module-level helper functions and typed loads of `#[pda]` account types such as `as_account::<T>()`). Runtime-only value bounds, owners, data lengths, relationships, and custom hooks do not have Codama account-meta equivalents; they stay on-chain constraints and do not prevent IDL or client generation.
 
 <!-- {/pinaValidationAlternativesAndCodegen} -->
 

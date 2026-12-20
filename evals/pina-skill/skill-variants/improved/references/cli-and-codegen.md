@@ -1,228 +1,223 @@
-# CLI and Code Generation
+# CLI, Code Generation, and Agent Automation
 
-## Discover commands from help
+## Discover every command from the installed binary
 
-The installed CLI is authoritative:
+The installed `pina` CLI is self-describing and authoritative. Always inspect `--help` before constructing flags:
 
 ```sh
+pina --version
 pina --help
+pina init --help
+pina lint --help
+pina locks --help
+pina map --help
+pina spec --help
 pina build --help
+pina migrations --help
+pina abi --help
 pina generate --help
 pina cpi --help
+pina import --help
 pina idl --help
 pina idl generate --help
 pina idl fetch --help
 pina idl diff --help
 pina idl publish --help
 pina docs --help
-pina init --help
-pina lint --help
-pina test --help
-pina dev --help
+pina skill --help
+pina snapshot --help
 pina keys --help
 pina doctor --help
+pina tools --help
+pina explain --help
 pina completions --help
+pina test --help
+pina dev --help
 pina profile --help
+pina profile compare --help
+pina profile trace --help
+pina rehearse --help
+pina verify --help
 pina deploy --help
-pina migrations --help
-pina generate --help
+pina release --help
 ```
 
-Use `pina docs` to list bundled terminal topics. Custom topics can be supplied through `PINA_TEMPLATES_DIR` when a project maintains its own operational guidance.
+### Offline self-discovery for agents without preinstalled skills
+
+- `pina skill` — lists all 6 bundled skill topics embedded directly in the CLI binary.
+- `pina skill read <topic>` — prints raw Markdown on stdout (no ANSI escape sequences) so any agent with shell access to `pina` can load the full Pina skill on demand.
+- `pina skill install --dir <directory> [--force]` — installs the bundled skill tree safely (rejecting symlinks and non-regular files).
+- `pina docs` / `pina docs <topic>` — renders bundled terminal documentation (`pina-overview`, `pina-idl`, `pina-validation`) or custom `<topic>.t.md` files from `PINA_TEMPLATES_DIR`.
+- `pina snapshot [--view full|light|index] [--save]` — prints a normalized JSON snapshot of the complete CLI command and option tree.
+
+## Agent automation and JSON contract best practices
+
+When driving Pina from coding agents or CI scripts:
+
+1. **Always prefer `--json` commands over scraping human output.** Commands with `--json` emit a single valid JSON document on stdout with zero ANSI styling and route all progress/diagnostics to stderr:
+   - `pina doctor --json` — project discovery, tool availability, typed check IDs.
+   - `pina keys show --json` — source `declare_id!` vs local keypair comparison.
+   - `pina tools status --json` — managed tool resolution (`PINA_SURFPOOL`, managed cache, `PATH`).
+   - `pina locks --json` / `pina map --json` — hotspots, conflict matrix, instruction/account metadata.
+   - `pina spec --format json` — structured IR, byte offsets, PDA derivations, hotspots.
+   - `pina migrations status --json` / `check --json` / `inspect <ADDR> --json` / `create --no-interactive --json` — schema state, cost preview, and structured disambiguation questions.
+   - `pina abi layout --json` — computed byte offsets, field ranges, and `schemaSha256` for every tracked contract version.
+   - `pina explain <SIG> --json` / `--transaction-file <FILE> --json` — ranked root-cause candidates (`confirmed`, `checked_against_current_state`, `possible`).
+   - `pina profile --json` / `profile compare <BASE> --json` / `profile trace --json` — static estimates, CU diffs, and executed line-level traces.
+   - `pina rehearse --env <NAME> --json` (or `--network <CLUSTER> --json`) — per-transaction `unchanged` / `cu_changed` / `state_changed` / `outcome_changed` / `skipped` diffs.
+   - `pina verify check --json` / `verify audit-build --json` / `verify toolchains --json` / `verify program <ID> --json` — strict `SemVer` verification envelopes (`pina verify schema --list`).
+   - `pina release prepare|rehearse|ship|finalize --env <NAME> --json` — content-addressed bundle metadata, rehearsal summary, governance bundle output, and finalization receipt status.
+   - `pina deploy ... --dry-run --json` (and `--rehearse --dry-run --json`) — complete resolved plan without executing a child process.
+2. **Gate on exit codes before parsing stdout:**
+   - `0`: success (for `pina explain`, an explanation was produced even if the explained transaction succeeded; for `pina migrations inspect`, the account is current or unknown).
+   - `1`: operational error (invalid args, RPC/IO failure, missing project/tool, unanswered `--no-interactive` migration question, or stale/future account on `pina migrations inspect`).
+   - `2`: completed comparison detected a difference (`pina idl diff`, `pina verify check`, `pina verify program` bytecode mismatch, `pina profile compare` CU regression reaching both `--fail-cu` and `--fail-percent`, `pina rehearse` / `pina deploy --rehearse` behaviour change, `pina release finalize` on-chain SHA-256 mismatch). Never blindly retry exit `2` as a network flake.
+   - `3`: verification incomplete (`pina rehearse` / `pina deploy --rehearse` compared zero transactions; `pina verify program` found no matching provenance). Never treat exit `3` as a pass.
+3. **Always run non-interactively in automation** (`--no-interactive` on `migrations create`/`sync`, `--dry-run --json` before `deploy`, never passing `--yes` or `--allow-mainnet` until the plan has been inspected and explicitly approved).
+4. **Keep authenticated RPC URLs in `[environments.<name>].rpc_env`, never in Git or CLI flags.** Native in-process JSON-RPC operations (`pina verify check/record/program`, `pina idl fetch/diff/publish`, `pina release finalize`, pre-staged `--buffer` checks) accept HTTPS API-key paths/queries via `rpc_env` and redact them to origin in logs and receipts; child-process operations (`deploy`, `dev`, `rehearse`, `explain`, direct/buffer `release ship`, and `verify submit/status --remote-url`) require credential-free origin-only URLs because the endpoint appears in child-process arguments.
 
 ## Daily project workflow
 
-Run project-aware commands from the program directory or any descendant. Pina uses the nearest ancestor `pina.toml`; an existing unambiguous Cargo package also works without configuration. `pina idl` is the exception: it reads the crate at `--path` (default `.`) without discovery, so run it from the crate root or pass `--path`.
+Project-aware commands discover the nearest ancestor `pina.toml` (or unambiguous Cargo package) from `--project` (default `.`). `pina idl` reads `--path` directly without ancestor discovery.
 
 ```sh
-pina lint
-pina build
-pina test --unit
-pina test
+cargo clippy --all-targets  # enforce scaffolded clippy.toml + [lints.clippy] defaults
+pina lint                   # 7 compiler security lints (--fix only when edits are authorized)
+pina locks                  # write-lock hotspots and conflict matrix (--deny-hotspots for CI)
+pina abi layout             # print byte offsets, field ranges, and schema hashes
+pina build                  # SBPF v3 .so -> <target>/deploy/<lib>.so and IDL -> <target>/idl/<lib>.json
+pina test --unit            # fast native Rust / Mollusk tests
+pina test                   # SBF build + isolated Surfpool tests
+pina generate               # refresh IDL and render configured clients
+```
+
+`pina build` passes `--arch v3` to Agave `cargo-build-sbf` (with fat LTO on `cdylib`-only crates), warns on unresolved dynamic `sol_*` relocations under SBPF v3, and honors `[project].sbpf-linker = true` when opting into nightly `sbpf-linker`. Pass program features with `--features <A,B>` and `--no-default-features`.
+
+Use `pina lint --explain <LINT>` to read the complete reference and remediation for any of the 7 compiler security lints (6 MIR + 1 HIR).
+
+## Client, CPI, and CLI generation
+
+`pina generate` renders all targets configured in `pina.toml` (`[clients].languages`), or overrides them per run with repeatable `--client`:
+
+| Target       | Output                                                                                | Requires Node? |
+| ------------ | ------------------------------------------------------------------------------------- | -------------- |
+| `cpi`        | Standalone `no_std` Pina CPI crate (`clients/cpi`)                                    | No             |
+| `rust`       | PinaPod / Agave-instruction Rust client (`clients/rust`)                              | No             |
+| `rust-kit`   | Opt-in Solana Kit Rust client (`codama-renderers-rust-solana-kit`, `solana_kit_core`) | Yes (`npx`)    |
+| `typescript` | `@solana/kit` TypeScript client (`clients/typescript`)                                | Yes (`npx`)    |
+| `dart`       | Dart / Flutter Solana Kit client (`clients/dart`)                                     | Yes (`npx`)    |
+| `cli-rust`   | Clap-based Rust CLI app (implies `rust`)                                              | No             |
+| `cli-ts`     | Commander-based TypeScript CLI app (implies `typescript`)                             | Yes (`npx`)    |
+| `cli-dart`   | `args`-based Dart CLI app (implies `dart`)                                            | Yes (`npx`)    |
+
+- Modes: `auto` (default: initialize empty target, update renderer-owned dirs afterwards), `create`, `update`, and CLI-only `--mode overwrite` (bounded by `.pina-generated.json` tracked-file manifests). Pass `--no-scaffold` for renderer-owned source files only.
+- Generated Rust, TypeScript, and Dart clients and CLIs default to **SIMD-0385 Transaction v1** (4,096-byte wire budget with inline compute budget; `--tx-version v0|legacy` / `--legacy` available). Generated CLIs accept `@<path>`, `base64:<val>`, `hex:<val>` / `0x<val>`, and base58 for byte arrays and `Vec<u8, N>` arguments.
+- To generate a standalone CPI crate from any external Codama or Anchor IDL:
+  ```sh
+  pina cpi --idl ./idl.json --output ./clients/program-cpi
+  cat ./idl.json | pina cpi --stdin --output ./clients/program-cpi
+  ```
+- To adopt a foreign deployed program's IDL as a provenance-stamped CPI crate (recording IDL SHA-256, source, and generator version in its `README.md`):
+  ```sh
+  pina import switchboard --program-id <PUBKEY> --idl ./on_demand.json
+  pina import metaplex --program-id <PUBKEY> --url https://example.com/idl.json
+  pina import squads --program-id <PUBKEY> --cluster mainnet-beta
+  ```
+
+### Compute unit budgets
+
+Record real per-instruction compute units from passing Surfpool simulations and embed them into generated clients:
+
+```sh
+pina test --record-compute-units
 pina generate
 ```
 
-`pina build` compiles SBF with the required `bpf-entrypoint` feature and refreshes the IDL. Pass program features explicitly when required:
+`compute-units.json` stores max observed CU per instruction plus the `.so` SHA-256. `pina idl` attaches `pinaComputeUnits` (`limit = round_up_to_100(measured × (100 + margin_percent) / 100) + 300`, default `margin_percent = 20`). Rust emits `<NAME>_MEASURED_COMPUTE_UNITS`, `<NAME>_COMPUTE_UNIT_LIMIT`, and `set_compute_unit_limit_instruction`; TypeScript and Dart emit the same constants plus `get<Program>ComputeUnitLimit(instructions)`; generated CLIs apply limits automatically (`--compute-unit-limit` overrides, `--simulate` reports consumption).
+
+## Write-lock contention, maps, and formal specs
+
+- `pina locks [--json|--deny-hotspots]`: classifies accounts as fixed, keyed, or caller-chosen, highlights constant-seed PDA write-lock hotspots that serialize traffic, and prints the instruction conflict matrix (`●` always, `◐` may, `·` none). Allow intentional singletons in `[locks].allow`.
+- `pina map [--output <FILE>|--json]`: renders a self-contained offline HTML visualization (stdout is only the written path so `open "$(pina map)"` works); agents should consume `pina map --json`.
+- `pina spec [--format markdown|kani|qedoverlay|cvlr|json] [--instruction <NAME>] [--output <FILE>]`: emits Spec Cards with exact PinaPod byte offsets (including discriminators and migration envelopes), PDA derivations, lock hotspots, and `TODO(human)` economic invariant markers, plus verifier skeletons for Kani, `qedsvm` v0.11.0, and out-of-tree Certora CVLR.
+
+## Diagnostics, keys, tools, and failed-transaction explanation
+
+- `pina doctor --json`: validates project discovery, `declare_id!`, toolchain versions, lint driver, Surfpool, and client renderer prerequisites.
+- `pina keys show --json` / `pina keys sync [--keypair <PATH>]` / `pina keys new [--force]`: inspects or explicitly updates `declare_id!`. Never print keypair bytes or pass `--force` unless rotating identity intentionally.
+- `pina tools install [surfpool|--all] [--force]` / `pina tools status [--json]` / `pina tools path surfpool`: manages SHA-256-verified external binaries in Pina's per-user cache (`PINA_SURFPOOL_CACHE_DIR`).
+- `pina explain <SIGNATURE> [--network localnet|devnet|testnet|mainnet|--rpc-url <URL>] [--json]` or `pina explain --transaction-file ./failed.json --json`: maps bare on-chain error codes back to exact `#[derive(Accounts)]` fields and rules (`path:line`) with ranked `confidence` (`confirmed`, `checked_against_current_state`, `possible`). Default network is `localnet`.
+
+## IDL extraction and canonical on-chain IDLs
 
 ```sh
-pina build --features logs --no-default-features
+pina idl --path ./programs/counter --output ./idls/counter.json
+pina idl --path ./programs/counter --compact | jq -e '.program'
+pina idl fetch --env devnet --output ./idl.json
+pina idl diff --env devnet --file ./idl.json   # 0 equal, 2 diff, 1 error
+pina idl publish --env devnet --file ./idl.json --yes
+pina idl publish --env mainnet --file ./idl.json --export <MULTISIG> --output ./idl-plan.txt
 ```
 
-Run `pina lint` before review to execute the official Pina security lint set associated with the installed CLI release. Use `pina lint --fix` only when source edits are authorized, then inspect and test every change. The bundled driver statically links the whole lint catalog, so additional project-defined lint libraries are never loaded.
-
-The library target name determines the canonical outputs:
-
-```text
-<cargo-target>/deploy/<library-name>.so
-<cargo-target>/idl/<library-name>.json
-```
-
-`pina generate` refreshes that IDL and renders the client languages selected in `pina.toml` under `[clients] languages`. Override the selection for one run with repeatable `--client cpi`, `--client rust`, `--client typescript`, `--client dart`, `--client cli-rust`, `--client cli-ts`, or `--client cli-dart` flags. Dart is also the Flutter target. CPI output is a separate `no_std` crate with `.invoke()` and `.invoke_signed()` builders. Each CLI application is generated on top of its base client (`cli-rust` requires `rust`, `cli-ts` requires `typescript`, `cli-dart` requires `dart`).
-
-Generation defaults to `mode = "auto"`: it initializes an empty target, then updates only renderer-owned source directories on later runs. Existing manifests and crate/package entrypoints are preserved. Use `mode = "create"` or `mode = "update"` to enforce the expected state, `mode = "overwrite"` for an explicit complete cleanup, and `scaffold = false` for source-only output. These settings may be global under `[clients]` or overridden under `[clients.cpi]`, `[clients.rust]`, `[clients.typescript]`, and `[clients.dart]`. The CLI equivalents are `--mode` and `--no-scaffold`.
-
-Generate the same crate from an external Codama or Anchor IDL with `pina cpi --idl <FILE> --output <DIR>`. Codama IDLs stay native; raw Anchor IDLs are normalized through `@codama/nodes-from-anchor` first.
-
-TypeScript, Dart, `cli-ts`, and `cli-dart` generation runs the version-pinned Codama renderers through `npx` (falling back to `pnpm dlx`), so a project needs no local `node_modules`, but the first run needs registry access. Rust, CPI, and `cli-rust` crates inherit their dependencies from an enclosing workspace's `[workspace.dependencies]` when one declares `pina`. Otherwise, a freshly scaffolded client manifest names concrete, tested version requirements and declares its own empty `[workspace]`, so it builds on its own. An existing client manifest is yours and is never rewritten.
-
-The IDL follows the migration policy recorded in `migrations/manifest.json`, the same one the macros expand against, so the program and its clients agree on every envelope. Without a manifest there is no policy, so nothing carries a version byte; record the baseline with `pina migrations create --auto true` before generating clients you intend to keep, because adding the policy later changes their wire format.
-
-## Project diagnostics and identity
-
-Use the versioned diagnostic report before changing a project:
-
-```sh
-pina doctor --json
-pina keys show --json
-```
-
-`doctor --json` keeps stdout valid JSON and returns a failing exit status when required project or SBF prerequisites are unavailable. Its tool requirements follow the clients selected in `pina.toml`.
-
-Treat program identity changes as security-sensitive. `pina keys sync` validates an existing Ed25519 keypair and updates exactly one parsed `declare_id!`. `pina keys new` creates a local identity; only `pina keys new --force` may rotate an existing one. Never copy or print keypair bytes. On platforms where Pina cannot guarantee private permissions, generate the keypair with trusted platform tooling and then run `pina keys sync --keypair <path>`.
-
-## Deterministic build artifacts
-
-Use the verified-build backend when you need a deterministic SBF artifact:
-
-```sh
-pina build --verify
-```
-
-This requires an exact `solana-verify 0.5.1` installation, a working Docker-compatible daemon, a root `Cargo.lock`, the generated Solana CLI workspace metadata, and a completely clean Git worktree. Pina does not install or update these prerequisites.
-
-The successful command prints the canonical `target/deploy` artifact, the generated IDL, a content-addressed SBF artifact, and its Pina-local build-record path. Keep the printed record and adjacent SBF together; consumers recompute the executable hash before trusting the record.
-
-`pina build --verify` creates deterministic build inputs and outputs. It does not compare the artifact with an on-chain program or record an on-chain verification result.
-
-## Testing and development
-
-Use `pina test --unit` for native/Mollusk tests and `pina test` for the generated SBF/Surfpool integration package under `tests/surfpool`. Cargo remains attached to the terminal in both modes. `pina dev` delegates persistent artifact watching and redeployment to Surfpool, which owns terminal input, output, errors, prompts, and Ctrl-C until it exits. Its default is offline, so select `--network` or `--rpc-url` only when remote state is required. Prefer a named network. Explicit RPC URLs must be credential-free HTTP(S) URLs with a host and no user information, query, fragment, or control character. They are visible in Surfpool's child-process arguments, so never put a secret anywhere in the host, path, or other URL text. On the first run, use `pina dev --yes`, then inspect and commit the `txtx.yml` runbook Surfpool creates.
-
-## IDL extraction
-
-Generate a Codama root-node document from a program crate. Bare invocation remains compatible; `generate` makes the operation explicit:
-
-```sh
-pina idl --path ./programs/counter_program --output ./idls/counter_program.json
-pina idl generate --path ./programs/counter_program --output ./idls/counter_program.json
-```
-
-Without `--output`, JSON is the only stdout content; progress and extraction counts go to stderr. This makes the command safe in pipelines:
-
-```sh
-pina idl --path ./programs/counter_program --compact | jq -e '.program'
-```
-
-Treat the IDL as a public contract. Review instruction, account, PDA, error, and type changes rather than accepting generated churn wholesale.
-
-## Canonical on-chain IDLs
-
-Network IDL operations always require an explicit cluster. Fetch the canonical direct, zlib-compressed UTF-8 Codama IDL under the fixed `idl` seed:
-
-```sh
-pina idl fetch --cluster devnet --program-id <PROGRAM_ADDRESS> --output ./idl.json
-pina idl diff --cluster devnet --program-id <PROGRAM_ADDRESS> --file ./idl.json
-```
-
-`diff` compares parsed JSON: object order and whitespace are ignored, but array order is preserved. Exit status `0` means equal, `2` means different, and `1` means the command failed.
-
-Direct publication requires the canonical upgrade-authority keypair and explicit confirmation (`--yes` in automation):
-
-```sh
-pina idl publish --cluster devnet --file ./idl.json \
-  --authority ~/.config/solana/upgrade-authority.json --yes
-```
-
-For review, multisig, or DAO signing, export every transaction the official planner requires without submitting any:
-
-```sh
-pina idl publish --cluster mainnet-beta --file ./idl.json \
-  --export <MULTISIG_ADDRESS> --output ./idl-plan.txt
-```
-
-Do not describe an export as one transaction. Preserve the complete upstream `[Transaction #N]` framing and order. An exported authority is a noop signer; do not combine `--export <ADDRESS>` with local authority or payer keypairs.
-
-## Repository-wide client generation
-
-`pina generate` generates the clients for one project, discovered through its `pina.toml`. To generate a whole repository, run it once per project:
-
-```sh
-for project in ./programs/*/; do
-  pina generate --project "$project"
-done
-```
-
-Output locations come from each project's `[clients]` table, so a repository controls per-language roots in configuration rather than on the command line. Generated roots may be replaced; never store hand-written code inside them.
-
-Pina's generated clients preserve discriminator-first layouts and PinaPod boundary checks. Compact client codecs enforce declared capacity at both encode and decode boundaries. If a repository uses a custom renderer command, keep that command as the source of truth.
-
-## Migration-aware generated clients
-
-Generated code reads the checked-in `migrations/manifest.json`, so run `pina migrations create` before regenerating clients and never hand-edit a generated file. For every opted-in contract the Rust, TypeScript, and Dart clients emit:
-
-- `<Account>MIGRATION_VERSION` (Dart `stateMigrationVersion`) — the schema version this client was generated from. Encoders stamp it into the envelope automatically; callers never pass a version. Decoders enforce it and reject other versions with a stale/future distinction: `getPinaPodMigrationVersionDecoder` in TypeScript, `StateVersionError::{Stale, Future}` in Rust, and the generated Dart equivalent. A stale split tells the caller to migrate the account on chain and retry; a future split tells the caller to upgrade the client.
-- `<account>NeedsMigration(bytes)` (Rust `state_needs_migration`) — a cheap envelope check that returns true only when the bytes name this account's discriminator and carry a version older than the client's schema. Foreign discriminators and future versions return false; the decoder explains those when the account is decoded.
-- `Migrate` — the reserved framework instruction composer (TypeScript and Dart `getMigrateInstruction`, Rust `Migrate::new().instruction()`). Slots 0 and 1 are always sent: the payer (the program-address placeholder when omitted) and the system program, which defaults to `11111111111111111111111111111111` because the program rejects anything else there. Every migratable slot is optional: omitted slots become program-address placeholders and trailing omitted migratable slots are dropped, so a client sends only the accounts that need migrating. Intended flow: check `needsMigration`, send `Migrate`, then retry the original instruction.
-- Event log decoders — `parse<Program>EventsFromLogs(logs, programAddress?)` plus per-event `parse<Event>FromLog` and `decode<Event>` (for example `decodeValueChangedEventEvent` and `decodeValueChangedEventV0Event`, the names the Dart clients use too). Pass the complete, ordered log messages of one transaction to the program-level parser: it follows the runtime's `Program <address> invoke [n]` and `success`/`failed` frames and decodes a data line only while this program (or the `programAddress` you pass for another deployment) is the innermost invoked program. Any program can write a `Program data:` line with your discriminator, including one your program invokes through CPI, so the per-event `parse<Event>FromLog` helpers, which cannot attribute a line, are only for bytes already known to come from your program. A `Log truncated` transaction loses frames, so treat its events as incomplete. A versioned event is decoded, never converted: each earlier version is its own generated event, `<Event>V<n>` (for example `valueChangedEventV0`), with that version's codec, and the program-level parser routes every record by discriminator and version. A version no generated event describes throws (`event "valueChangedEvent" log carries migration version N, which this client cannot decode; regenerate it`) instead of being misread. Decoded records carry only their version's fields — no `sourceVersion`, no `wasMigrated`, no zero-filled fields. The Rust event module has no program-level parser: each version's `try_from_bytes` separates a stale record from a future one and names the event generated for the other version.
-
-The one-call `migrateIfNeeded` RPC helper is designed in ADR 0008 but not generated; compose the check, `Migrate`, and retry explicitly.
+`idl fetch`, `idl diff`, and `idl publish` run natively in Rust over JSON-RPC against Solana's Program Metadata Program (`idl` seed, zlib-compressed UTF-8 JSON, chunked staging PDA for large IDLs) with zero Node.js/`npx` dependency and full support for authenticated HTTPS RPC URLs (origin-redacted in logs). Mainnet submissions require `--allow-mainnet`. Preserve complete `[Transaction #N]` export blocks for multisig signing.
 
 ## Using generated clients safely
 
-Generated decoders parse bytes; they do not establish where those bytes came from. When an agent writes code on top of a client, it has to add the checks the client cannot make:
+Generated clients decode wire bytes; they do **not** establish account ownership or enforce application rules:
 
-- **Check the owner before trusting decoded account data.** TypeScript, Dart, and Rust account decoders and CPI-crate `parse`/`matches` helpers check the discriminator (and the version envelope) only. An attacker-owned account can carry the same leading bytes. Off chain, compare the fetched account's owner with the program address before using the decoded state, or fetch a PDA through `fetch<Account>FromSeeds`, which derives the address. On chain, `assert_owner(&callee::ID)` the `AccountView` before parsing another program's state with its CPI crate.
-- **Do not treat client decoding as validation.** On-chain `try_from_bytes` requires an exact length; TypeScript decoders accept trailing bytes, and no client enforces the program's `#[pina(validate(...))]` rules on event or account values. Validate values that matter where they are consumed.
-- **Trust the IDL's writable flags only as far as the program declares them.** The IDL marks an account writable when its field is `&mut`, when the program calls `assert_writable` or declares `#[pina(validate(writable))]`, or when it is the payer, `from`, or `to` of a Pina account-creation, allocation, or transfer builder. Any other path that moves an account's lamports must still declare writability explicitly. Otherwise every client sends the account read-only, and the transaction fails with a privilege escalation whenever that account is not also the fee payer, and always through CPI.
-- **Read CPI size constants carefully.** A CPI crate drops IDL fields its renderer cannot express, so compare `LEN`/`MAX_LEN` with the program's own `SIZE` before sizing an allocation from them.
+- **Verify account ownership** before trusting decoded account bytes (or derive PDAs via `fetch<Account>FromSeeds`; on-chain, call `assert_owner(&callee::ID)` before parsing with a CPI crate).
+- **Attribute events strictly via `parse<Program>EventsFromLogs(logs, programAddress?)`** over complete, ordered transaction logs (it tracks `Program <addr> invoke [n]` / `success` frames; any CPI callee can forge a `Program data:` line, so per-event `parse<Event>FromLog` helpers do not attribute origin, and `Log truncated` transactions must be treated as incomplete).
+- **Validate domain rules at the consumer boundary**: TypeScript and Dart decoders accept trailing bytes and do not run `#[pina(validate(...))]` rules.
+- **Check migration helpers**: generated clients expose `<Account>MIGRATION_VERSION`, `<account>NeedsMigration(bytes)` (Rust `state_needs_migration`), the reserved `Migrate` instruction composer (`getMigrateInstruction` / `Migrate::new()`), and per-version `<Event>V<n>` decoders.
 
-## Static SBF profiling
-
-Profile a compiled shared object:
+## Static and trace-driven SBF profiling
 
 ```sh
-pina profile
-pina profile ./target/deploy/counter_program.so
-pina profile ./target/deploy/counter_program.so --json --output ./profile.json
+pina profile                                            # static estimate on discovered .so
+pina profile ./target/deploy/my_program.so --json -o ./baseline.json
+pina profile compare ./baseline.json --fail-cu 100 --fail-percent 5 --json
+pina profile trace --instruction increment              # DWARF + Mollusk per-line CU + HTML
+pina profile trace --folded > stacks.folded             # speedscope / inferno / flamegraph.pl
+pina profile trace --export-pcs ./target/pcs            # logical PC traces for qedsvm
 ```
 
-When the path is omitted, Pina discovers `<cargo-target>/deploy/<library-name>.so`. The report is a static estimate, not a validator execution trace. Use it for deterministic comparisons and investigate material changes in context. Output files are written atomically and cannot alias the input binary through hardlinks or linked paths.
+`pina profile trace` requires `mollusk-svm` with `features = ["register-tracing"]` and programs loaded by name via `SBF_OUT_DIR`. Regular SBF instructions cost 1 CU; syscalls (including `sol_keccak_p1600`) are listed separately. `--trace-dir <DIR>` re-analyzes saved traces without rebuilding.
 
-# Verified deployments
+## Verified builds and multidimensional program verification
 
-Use the content-addressed record produced by the deterministic build. Never invent or override its repository, revision, paths, library, or Cargo feature set.
+```sh
+pina verify audit-build --json                          # zero-execution build.rs / proc-macro audit
+pina verify toolchains --json                           # built-in or Day-0 --catalog pins
+pina verify schema --list                               # verdict, build-record, toolchain-catalog, build-audit
+pina build --verify                                     # air-gapped container build + in-toto v2 receipt
+pina verify check --env devnet --json                   # or --program-id / --buffer
+pina verify record --env mainnet \
+  --build-record ./target/pina/verifiable/<prog>-<hash>.json \
+  --export <SQUADS_VAULT_PUBKEY> --output ./verify.tx \
+  --priority-fee 10000 --allow-mainnet
+pina verify program <ADDR> --cluster mainnet --emit-vsa ./verdict.vsa.json --sign-vsa ./signer.json --json
+pina verify submit --env mainnet --uploader <PUBKEY> --json
+pina verify status --env mainnet --json
+```
 
-```bash
+- `pina build --verify` requires Docker or Podman, a tracked `Cargo.lock`, and a clean Git worktree; emits a content-addressed `.so` and `build-record.v2` (in-toto v1) with Pina-free reproduction commands (`requiresPina: false`).
+- `pina verify check` compares local `.so` against deployed programs (BPF Loader v2, Upgradeable v3, Loader v4) or pre-deploy buffers natively over JSON-RPC. Both `check` and `record` require `--cluster` or `--env`.
+- `pina verify record` writes a compact zlib-compressed `pina-verify` witness to Solana's Program Metadata Program (supporting `--non-canonical`, `--compat otter-verify`, and `--export [AUTHORITY] --output <FILE>` for Squads/multisigs). Mainnet submissions require `--allow-mainnet` (alias: `--acknowledge-mainnet`).
+- `pina verify program` takes `--cluster` directly (default `mainnet`; does not accept `--env`), scores 6 independent dimensions (bytecode, authority, provenance, toolchain, build audit, hermetic rebuild), and can emit Ed25519 DSSE-signed SLSA v1.0 VSAs. `submit` and `status` default to `mainnet` and also accept `--env`.
+
+## Unified 4-stage releases, rehearsal, and deployment
+
+```sh
+BUNDLE=$(pina release prepare --env mainnet --json | jq -r .dir)  # preflight + build/verify + IDL -> content-addressed bundle
+pina release rehearse --env mainnet --bundle "$BUNDLE" --limit 50 --json  # replay live traffic against bundle's exact .so
+pina release ship --env mainnet --bundle "$BUNDLE" --buffer <ADDR> --yes --allow-mainnet --json
+pina release finalize --env mainnet --bundle "$BUNDLE" --allow-mainnet --json
+pina rehearse --env devnet --build --limit 50 --json
 pina build --verify
-pina verify check --program-id <ADDRESS> --cluster devnet
-pina verify record \
-  --program-id <ADDRESS> \
-  --cluster devnet \
-  --build-record ./target/pina/verifiable/my_program-<HASH>.json \
-  --authority ./upgrade-authority.json
+pina deploy --env devnet --program ./target/pina/verifiable/<prog>-<hash>.so --rehearse --dry-run --json
 ```
 
-`pina verify check` is read-only: it compares the local artifact with the deployed executable and returns exit code `2` for a completed hash mismatch. Do not retry that result as an infrastructure failure.
-
-`pina verify record` rebuilds the exact repository revision from the validated build record and writes verification metadata on-chain. Review the program, cluster, record, and authority before adding `--yes`; mainnet and unknown remote RPC origins additionally require `--acknowledge-mainnet`.
-
-Use `pina verify record --export [AUTHORITY] --output verification.tx` when another signer or multisig must submit the transaction. Export performs Pina's deployed-hash preflight but never submits or rebuilds the repository, does not require `--yes` or `--acknowledge-mainnet`, and writes only the validated base58 or base64 transaction payload. Remote verification begins only after the exported transaction is submitted.
-
-`pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>` submits an existing record to the official mainnet remote verifier. `pina verify status --program-id <ADDRESS>` is the corresponding read-only mainnet status query. Never place credentials in an RPC URL; the URL is necessarily visible in child-process arguments.
-
-## Safe deployment
-
-Plan deployments before permitting a write:
-
-```sh
-pina deploy --cluster devnet \
-  --upgrade-authority ./keys/devnet-authority.json \
-  --payer ./keys/devnet-payer.json \
-  --dry-run --json
-```
-
-The cluster is always explicit. Pina never inherits a Solana CLI target or wallet, and deploy never creates a program identity. Conventional artifacts are `<cargo-target>/deploy/<library-name>.so` and `<cargo-target>/deploy/<library-name>-keypair.json`; override either path only when the plan requires it. Review the program ID and complete argument vector in the plan. Keep keypairs below 4 KiB and owner-private; on Unix use mode `0600`, while Windows ACLs must be restricted with operating-system tooling.
-
-The plan prints the paths you passed, but the deploy program receives private owner-only copies (`<tmp>/pina-deploy-*/payer.json` and so on) that Pina re-verifies against the plan before running it. `--remote-command` replaces `solana program deploy` with `sh -c <command>` and passes those copies through `PINA_DEPLOY_*` environment variables, never on the command line.
-
-Remote execution requires an interactive `deploy` confirmation or `--yes`. Named mainnet and custom remote endpoints also require `--allow-mainnet`. A loopback URL (`localhost`, `127.0.0.1`, `[::1]`) skips confirmation and records no publication receipt. Pina cannot tell a local validator from an SSH tunnel or proxy to a live cluster on a loopback port, so never deploy to a forwarded remote cluster through a loopback URL; use its real URL instead. Non-loopback deploys record a publication receipt that freezes the deployed migration versions; `--record-publication` opts a loopback deploy into the same lifecycle. Custom URL user information, queries, and fragments are rejected, but accepted hosts and paths remain visible in plan output and process listings. Never put a secret anywhere in the URL; prefer a named cluster. Use `--build` when the canonical artifact must be refreshed before the final plan. Deployment requires the external Agave `solana` executable on `PATH`.
+- `pina release` pins `<lib>-<elf-sha256>.so` and `idl.json` (plus optional `<lib>-<elf-sha256>.json`, `manifest.snapshot.json`, and `compute-units.json` when present) by SHA-256 inside `target/pina/releases/<env>-<git-short>-<content-sha8>/` so every stage fails closed on tampering. Pass the exact `--bundle "$BUNDLE"` returned by `prepare` across stages (`ship` does not enforce rehearsal automatically).
+- In `direct` mode, `pina release ship` defaults `payer` to `upgrade_authority` when omitted. In `buffer`/`squads` mode, `pina release ship` verifies pre-staged `--buffer` bytecode on-chain (or stages a buffer after reserving any pending publication), records `PendingPublication` (including `bufferAddress` and `environment`) when migration contracts exist (freezing ABI history when `freeze_migrations = true`), and writes `squads-bundle.json` (including `bufferAuthorityHandoff`, `upgradeProposal`, `verifyTransactions`, and `idlTransactions`); `pina release finalize` verifies finalized on-chain `ProgramData` SHA-256 (exits `2` on mismatch) and promotes any matching pending publication (`receiptCommitted` in `--json`).
+- `pina deploy` accepts `--env <NAME>` (requires `payer` or `--payer` explicitly; `[environments.<name>].verifiable = true` auto-enables `--verify` with `--build`), `--build --verify`, `--authority` (alias for `--upgrade-authority`), and records `PendingPublication` on non-local `--buffer-only` deploys (or local with `--record-publication`) when migration contracts exist.
+- `pina dev [--yes] [--network devnet|testnet|mainnet|--rpc-url <URL>]` runs an offline-by-default persistent Surfpool watch/redeploy loop.

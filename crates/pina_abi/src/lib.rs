@@ -1,5 +1,5 @@
 //! <!-- {=cratePinaAbiOverview|trim|linePrefix:"//! ":true} -->
-//! `pina_abi` owns the versioned ABI document contract for Pina migrations: the checked-in `migrations/manifest.json`, the append-only `migrations/publications.json` ledger, wire-type schema comparison, transition planning, and deterministic Draft 2020-12 JSON Schema generation.<!-- {/cratePinaAbiOverview} -->
+//! `pina_abi` owns the versioned ABI document contract for Pina migrations: the checked-in `migrations/manifest.json` (including `definedTypes`), the append-only `migrations/publications.json` ledger (with deduplicated `frozen` pins, `environment`, and `bufferAddress` tracking), wire-type schema comparison, compile-time automatic transition planning, layout/offset inspection (`pina abi layout`), and deterministic Draft 2020-12 JSON Schema generation.<!-- {/cratePinaAbiOverview} -->
 //!
 //! The CLI and procedural macros share these types and canonicalization
 //! routines so migration checks never depend on two subtly different

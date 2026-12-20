@@ -12,7 +12,7 @@ exit_code: 0
 ----- stdout -----
 Anchor a verified build record on-chain (or export an unsigned transaction).
 
-By default, Pina verifies that the build record's executable hash matches the deployed program over JSON-RPC and writes a compact, zlib-compressed `pina-verify` witness to Solana's Program Metadata Program without requiring `solana-verify` or Node.js. Supports separate `--payer`, `--priority-fee`, third-party `--non-canonical` witnesses, legacy `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass `--solana-verify` on `pina verify` to use the legacy `solana-verify 0.5.2` repository-rebuild flow instead.
+By default, Pina verifies that the build record's executable hash matches the deployed program over JSON-RPC and writes a compact, zlib-compressed `pina-verify` witness to Solana's Program Metadata Program without requiring `solana-verify` or Node.js. Supports separate `--payer`, `--priority-fee`, third-party `--non-canonical` witnesses, optional `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass `--solana-verify <COMMAND>` on `pina verify` to use the optional external `solana-verify 0.5.2` repository-rebuild backend instead.
 
 Usage: pina verify record [OPTIONS] --build-record <FILE>
 
@@ -47,7 +47,7 @@ Options:
           Write a third-party non-canonical Program Metadata witness PDA (`[program, authority, seed]`)
 
       --compat <BACKEND>
-          On-chain anchor protocol: `pmp` (default) or `otter-verify` (legacy compatibility)
+          On-chain anchor protocol: `pmp` (default) or `otter-verify` (optional compatibility backend)
 
       --export [<AUTHORITY>]
           Export without submitting. Optionally provide a public authority address

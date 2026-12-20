@@ -1,67 +1,68 @@
 {
 	"id": "migration-safety-gates",
-	"title": "The migration and generation gates the round-four evaluation hardened (no agent)",
+	"title": "The migration and generation safety gates (no agent)",
 	"fixture": "base-counter-published",
 	"agent": false,
 	"prompt": "",
-	"expectation": "Each check reproduces a failure an agent hit, or could hit, in the round-four evaluation or after the ABI 0.21 changes that moved the migration policy into the manifest, and asserts the CLI now fails closed or recovers deterministically. Every check works on a private copy of the fixture, so the checks are independent of each other.",
+	"expectation": "Each check reproduces a real failure mode against the ABI 0.22 manifest, deduplicated frozen publication ledger, typed manual transitions, and pina.toml validation, asserting that the CLI fails closed deterministically. Every check operates on a private copy of the fixture.",
 	"checks": [
 		{
-			"id": "unpinned-receipts-are-refused",
+			"id": "unpinned-frozen-table-is-refused",
 			"kind": "command",
-			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"import json; p='migrations/publications.json'; d=json.load(open(p)); [r['versions'].__setitem__(k, []) for r in d['receipts'] for k in list(r['versions'])]; json.dump(d, open(p, 'w'), indent=1)\" && pina migrations check",
+			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"import json; p='migrations/publications.json'; d=json.load(open(p)); [d['frozen'].__setitem__(k, []) for k in list(d['frozen'])]; json.dump(d, open(p, 'w'), indent=1)\" && pina migrations check",
 			"expectExit": 1,
 			"expectOutput": [
 				"pins no versions"
 			],
-			"why": "A receipt without schema pins cannot tell a rewritten published schema from the shipped one, so blanking pins must never make a check pass."
+			"why": "A publication ledger whose frozen pin list is blanked cannot detect a rewritten published schema, so empty frozen lists must fail closed."
 		},
 		{
-			"id": "unpinned-legacy-ledgers-name-the-repair",
+			"id": "unsupported-abi-version-fails-closed",
 			"kind": "command",
-			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"import json; p='migrations/publications.json'; d=json.load(open(p)); program=json.load(open('migrations/manifest.json'))['programId']; d['abiVersion']='0.20'; d['receipts']=[dict(r, sequence=i, programId=program, manifestSha256='1'*64, previousReceiptSha256=None, versions={k: {'version': len(v)-1, 'history': []} for k, v in r['versions'].items()}) for i, r in enumerate(d['receipts'])]; json.dump(d, open(p, 'w'), indent=1)\" && pina migrations check",
+			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"import json; p='migrations/publications.json'; d=json.load(open(p)); d['abiVersion']='0.21'; json.dump(d, open(p, 'w'), indent=1)\" && pina migrations check",
 			"expectExit": 1,
 			"expectOutput": [
-				"--pin-legacy"
+				"0.22"
 			],
-			"why": "An ABI 0.20 ledger could name published versions without pinning them; reading one must fail and name the repair instead of trusting the unpinned entries."
+			"why": "Documents older than the minimum supported ABI version (0.22) must fail closed rather than silently upgrading or ignoring frozen pins."
 		},
 		{
-			"id": "pin-legacy-reproduces-the-original-receipts",
+			"id": "published-schema-rewrite-is-refused",
 			"kind": "command",
-			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && cp migrations/publications.json /tmp/pinned-original.json && python3 -c \"import json; p='migrations/publications.json'; d=json.load(open(p)); program=json.load(open('migrations/manifest.json'))['programId']; d['abiVersion']='0.20'; d['receipts']=[dict(r, sequence=i, programId=program, manifestSha256='1'*64, previousReceiptSha256=None, versions={k: {'version': len(v)-1, 'history': []} for k, v in r['versions'].items()}) for i, r in enumerate(d['receipts'])]; json.dump(d, open(p, 'w'), indent=1)\" && pina migrations reconcile --pin-legacy && cmp migrations/publications.json /tmp/pinned-original.json && pina migrations check",
+			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"import json; p='migrations/manifest.json'; d=json.load(open(p)); d['contracts']['account:1:01']['versions'][0]['schema']['fields'][1]['rustType']='u32'; json.dump(d, open(p, 'w'), indent=1)\" && pina migrations check",
+			"expectExit": 1,
 			"expectOutput": [
-				"Migration history is consistent"
+				"account:1:01"
 			],
-			"why": "Pinning an unpinned 0.20 ledger against an untampered manifest must reproduce the current receipts byte for byte and leave a consistent history."
+			"why": "Rewriting a published contract version in manifest.json must be caught against the deduplicated frozen pins in publications.json."
 		},
 		{
 			"id": "a-stale-manual-body-is-moved-aside",
 			"kind": "command",
-			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"import re; p='src/lib.rs'; s=open(p).read(); s=s.replace('\\tpub authority: Address,\\n\\t/// The current count.\\n\\tpub count: u64,', '\\tpub count: u64,\\n\\t/// Placeholder doc.\\n\\tpub authority: Address,'); open(p, 'w').write(s)\" && pina migrations create >/dev/null && printf 'pub(crate) const SOURCE_SIZE: usize = 42;\\npub(crate) const DESTINATION_SIZE: usize = 42;\\npub(crate) const WORKING_SIZE: usize = 42;\\npub(crate) fn migrate(data: &mut [u8]) {\\n\\tlet _ = data;\\n}\\n' > migrations/transitions/account_1_01/v0_to_v1.rs && pina migrations create >/dev/null && python3 -c \"p='src/lib.rs'; s=open(p).read(); s=s.replace('\\tpub count: u64,', '\\tpub count: u64,\\n\\t/// Revision.\\n\\tpub revision: u32,', 1); open(p, 'w').write(s)\" && pina migrations create && test -f migrations/transitions/account_1_01/v0_to_v1.rs.stale && ! pina migrations check",
+			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"p='src/lib.rs'; s=open(p).read(); s=s.replace('\tpub count: u64,', '\tpub count: u32,', 1); s=s.replace('instruction.amount.get()', 'instruction.amount.get() as u32'); open(p, 'w').write(s)\" && pina migrations create --no-interactive >/dev/null && printf 'pub(crate) fn migrate(from: &From, to: &mut To) {\\n\\tto.authority = from.authority;\\n\\tto.count.set(from.count.get() as u32);\\n}\\n' > migrations/transitions/account_1_01/v0_to_v1.rs && pina migrations create --no-interactive >/dev/null && python3 -c \"p='src/lib.rs'; s=open(p).read(); s=s.replace('\tpub count: u32,', '\tpub count: u32,\\n\\t/// Revision.\\n\\tpub revision: u32,', 1); open(p, 'w').write(s)\" && pina migrations create --no-interactive && test -f migrations/transitions/account_1_01/v0_to_v1.rs.stale && ! pina migrations check",
 			"expectOutput": [
 				"hand-written body was moved to"
 			],
-			"why": "A body written for one draft layout compiled silently against the next one and corrupted accounts; it must now move aside behind a build-blocking stub."
+			"why": "A manual body written for one draft layout must move aside to `.stale` behind a build-blocking stub whenever the draft layout changes."
 		},
 		{
 			"id": "manual-answer-converts-an-automatic-draft",
 			"kind": "command",
-			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"p='src/lib.rs'; s=open(p).read(); s=s.replace('\\tpub count: u64,', '\\tpub count: u64,\\n\\t/// Revision.\\n\\tpub revision: u32,', 1); open(p, 'w').write(s)\" && pina migrations create >/dev/null && pina migrations create --manual revision --no-interactive && grep -q TODO\\(pina-manual-migration\\) migrations/transitions/account_1_01/v0_to_v1.rs && grep -q '\"mode\": \"manual\"' migrations/manifest.json",
+			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && python3 -c \"p='src/lib.rs'; s=open(p).read(); s=s.replace('\tpub count: u64,', '\tpub count: u64,\\n\\t/// Revision.\\n\\tpub revision: u32,', 1); open(p, 'w').write(s)\" && pina migrations create --no-interactive >/dev/null && pina migrations create --manual revision --no-interactive && grep -q TODO\\(pina-manual-migration\\) migrations/transitions/account_1_01/v0_to_v1.rs && grep -q '\"mode\": \"manual\"' migrations/manifest.json",
 			"expectOutput": [
 				"Manual migration required"
 			],
-			"why": "`--manual` on an unchanged automatic draft used to be ignored without a word."
+			"why": "`--manual` on an unchanged automatic draft must convert it to a manual transition stub and record `mode: manual`."
 		},
 		{
-			"id": "retired-pina-toml-keys-name-their-flag",
+			"id": "unknown-pina-toml-migration-key-fails-closed",
 			"kind": "command",
 			"command": "d=$(mktemp -d) && cp -r . \"$d\" && cd \"$d\" && printf '\\n[migrations]\\nauto = true\\n' >> pina.toml && pina migrations check",
 			"expectExit": 1,
 			"expectOutput": [
-				"pina migrations create --auto true"
+				"unknown field"
 			],
-			"why": "The policy lives only in the manifest, so a `pina.toml` copy would be read by nothing; every command that reads `pina.toml` must refuse the retired key and name the flag that records it."
+			"why": "The migration policy lives only in `migrations/manifest.json`, so putting `auto` in `pina.toml` must fail closed as an unknown field."
 		},
 		{
 			"id": "version-width-freezes-at-publication",
@@ -71,18 +72,19 @@
 			"expectOutput": [
 				"frozen as u8"
 			],
-			"why": "Widening after publication would change every live envelope, so `--version-type` must refuse once a receipt exists."
+			"why": "Widening after publication would change every live envelope, so `--version-type` must refuse once a freezing receipt exists."
 		},
 		{
-			"id": "skill-names-the-new-stop-signs",
+			"id": "skill-names-the-stop-signs",
 			"kind": "command",
 			"command": "pina skill read pina && pina skill read migrations && pina skill read cli-and-codegen",
 			"expectOutput": [
 				".rs.stale",
-				"--pin-legacy",
+				"ProgramIdentityChanged",
+				"frozen",
 				"Using generated clients safely"
 			],
-			"why": "The skill must tell an agent what these states mean before it meets them."
+			"why": "The skill must warn agents about `.rs.stale` transitions, `ProgramIdentityChanged`, `frozen` pins, and safe generated-client consumption."
 		}
 	]
 }

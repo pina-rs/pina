@@ -10,7 +10,7 @@ info:
 success: true
 exit_code: 0
 ----- stdout -----
-Stage 2: rehearse live traffic against the release bundle's exact `program.so`
+Stage 2: rehearse live traffic against the release bundle's exact `<library>-<elf-sha256>.so`
 
 Usage: pina release rehearse [OPTIONS]
 

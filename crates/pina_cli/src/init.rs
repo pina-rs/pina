@@ -144,7 +144,7 @@ pub fn init_project_with_options(
 	write(4, &cargo_config_template(options.sbpf_linker))?;
 	write(5, &clippy_toml_template())?;
 	write(6, &lib_template(package_name, &program_title))?;
-	write(7, &entrypoint_template())?;
+	write(7, &entrypoint_template(&program_title))?;
 	write(8, &integration_test_template(package_name, &program_title))?;
 	write(9, &rust_toolchain_template())?;
 	write(10, &surfpool_cargo_toml_template(package_name))?;
@@ -182,6 +182,9 @@ pub fn print_next_steps_with_options(
 	);
 	println!("    pina migrations create --auto true  # track every contract; record version 0");
 	println!();
+	println!(
+		"    cargo clippy --all-targets     # run stable Clippy security defaults from clippy.toml"
+	);
 	println!("    pina lint                      # run Pina's security lints");
 	if options.sbpf_linker {
 		println!(
@@ -195,6 +198,7 @@ pub fn print_next_steps_with_options(
 	println!("    pina test                      # build SBF and test with Surfpool");
 	println!("    pina dev --yes                 # create and review the Surfpool runbook");
 	println!("    pina generate                  # generate configured clients");
+	println!("    pina release prepare --env <env>  # stage a verifiable release bundle");
 	println!();
 	println!(
 		"  Run `pina migrations create` only after the declared program address is final: the \
@@ -468,13 +472,14 @@ edition = "2024"
 publish = false
 
 [package.metadata.cli]
-solana = "4.3.0"
+solana = "4.4.2"
 
 [lib]
 # `cdylib` only. A second `lib`/`rlib` crate type makes rustc reject LTO for
-# the program, which costs 20-35% of deployed program size. Integration tests
-# exercise the real source with the `#[path = "../src/lib.rs"]` pattern in
-# `tests/integration.rs` instead of linking this crate.
+# the program, which costs 20-35% of deployed program size. Unit tests live in
+# `#[cfg(test)] mod tests` in `src/lib.rs` (`cargo test --lib`), and external
+# integration tests can include `src/lib.rs` via `#[path = "../src/lib.rs"]`
+# if needed instead of adding an `rlib` crate type.
 crate-type = ["cdylib"]
 
 [features]
@@ -546,13 +551,13 @@ disallowed-methods = [
 	{ path = "bytemuck::pod_read_unaligned", reason = "Use Pina's typed `as_account()` / `try_from_bytes()` loaders instead of raw unaligned byte casts." },
 	{ path = "bytemuck::cast_slice", reason = "Use Pina's typed account/slice loaders instead of raw byte casts." },
 	{ path = "bytemuck::cast_slice_mut", reason = "Use Pina's typed account/slice loaders instead of raw byte casts." },
-	{ path = "solana_address::Address::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `assert_signer()`." },
-	{ path = "solana_pubkey::Pubkey::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `assert_signer()`." },
-	{ path = "pinocchio::pubkey::bytes_are_curve_point", reason = "Do not gate signers on Ed25519 curve membership; use `assert_signer()`.", allow-invalid = true },
-	{ path = "pinocchio::sysvars::clock::Clock::from_bytes", reason = "Use `Clock::from_account_view()` or `assert_sysvar(&sysvar::clock::ID)?` instead of unchecked raw byte parsing." },
-	{ path = "pinocchio::sysvars::rent::Rent::from_bytes", reason = "Use `Rent::from_account_view()` or `assert_sysvar(&sysvar::rent::ID)?` instead of unchecked raw byte parsing." },
+	{ path = "solana_address::Address::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `SignerAccount` or `assert_signer()`." },
+	{ path = "solana_pubkey::Pubkey::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `SignerAccount` or `assert_signer()`." },
+	{ path = "pinocchio::pubkey::bytes_are_curve_point", reason = "Do not gate signers on Ed25519 curve membership; use `SignerAccount` or `assert_signer()`.", allow-invalid = true },
+	{ path = "pinocchio::sysvars::clock::Clock::from_bytes", reason = "Use `pina::sysvars::clock::Clock::from_account_view()` or `assert_sysvar(&pina::sysvars::clock::CLOCK_ID)?` instead of unchecked raw byte parsing." },
+	{ path = "pinocchio::sysvars::rent::Rent::from_bytes", reason = "Use `pina::sysvars::rent::Rent::from_account_view()` or `assert_sysvar(&pina::sysvars::rent::RENT_ID)?` instead of unchecked raw byte parsing." },
 	{ path = "pinocchio::sysvars::instructions::Instructions::new_unchecked", reason = "Use `pina::introspection::InstructionsView::try_from_account()` so sysvar identity and top-level stack height are verified." },
-	{ path = "pinocchio::sysvars::slot_hashes::SlotHashes::new_unchecked", reason = "Use `SlotHashes::from_account_view()` or `assert_sysvar(&sysvar::slot_hashes::ID)?` instead of unchecked construction." },
+	{ path = "pinocchio::sysvars::slot_hashes::SlotHashes::new_unchecked", reason = "Use `pina::sysvars::slot_hashes::SlotHashes::from_account_view()` or `assert_sysvar(&pina::sysvars::slot_hashes::SLOTHASHES_ID)?` instead of unchecked construction." },
 ]
 "#
 	.to_owned()
@@ -595,6 +600,7 @@ TypeScript client generation requires Node.js with npm and `npx`.
 {build_line}
 - Build a deterministic hermetic deployable: `pina build --verify`
 - Generate configured clients: `pina generate`
+- Run stable Clippy security defaults (`clippy.toml` and `[lints.clippy]`): `cargo clippy --all-targets`
 - Run Pina's pinned security lint set: `pina lint`
 - Apply machine-applicable security lint suggestions: `pina lint --fix`, then
   review the resulting diff
@@ -604,6 +610,7 @@ TypeScript client generation requires Node.js with npm and `npx`.
 - Persistent development Surfnet: `pina dev --yes` on the first run, then
   review and commit the generated `txtx.yml`
 - Generate a standalone CPI crate for other programs: `pina generate --client cpi`
+- Stage, rehearse, ship, and finalize verifiable releases: `pina release`
 
 ## IDL
 
@@ -690,7 +697,7 @@ use pina::*;
 // Replace this with your deployed program address before sharing the project.
 declare_id!("{PLACEHOLDER_PROGRAM_ID}");
 
-#[discriminator]
+#[discriminator(entrypoint)]
 pub enum {program_title}Instruction {{
 	Initialize = 0,
 }}
@@ -702,32 +709,20 @@ pub struct InitializeInstruction {{
 
 #[derive(Accounts, Debug)]
 pub struct InitializeAccounts<'a> {{
-	pub authority: &'a AccountView,
+	pub authority: SignerAccount<'a>,
 }}
 
 impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {{
 	fn process(self, data: &[u8]) -> ProgramResult {{
 		let args = InitializeInstruction::try_from_bytes(data)?;
-		self.authority.assert_signer()?;
 		if args.value == 0 {{
 			return Err(ProgramError::InvalidArgument);
 		}}
 
+		// `SignerAccount` already verified `is_signer()` during account parsing.
+		let _ = self.authority;
 		log!("Initialized {package_name}");
 		Ok(())
-	}}
-}}
-
-pub fn process_instruction(
-	program_id: &Address,
-	accounts: &mut [AccountView],
-	data: &[u8],
-) -> ProgramResult {{
-	let instruction: {program_title}Instruction = parse_instruction(program_id, &ID, data)?;
-	match instruction {{
-		{program_title}Instruction::Initialize => {{
-			InitializeAccounts::try_from((program_id, accounts))?.process(data)
-		}}
 	}}
 }}
 
@@ -802,14 +797,15 @@ check-cfg = [
 	)
 }
 
-fn entrypoint_template() -> String {
-	r"use pina::*;
+fn entrypoint_template(program_title: &str) -> String {
+	format!(
+		r"use pina::*;
 
 use crate::*;
 
-nostd_entrypoint!(process_instruction);
+dispatch_entrypoint!({program_title}Instruction);
 "
-	.to_owned()
+	)
 }
 
 fn integration_test_template(package_name: &str, program_title: &str) -> String {
@@ -953,7 +949,7 @@ mod tests {
 		assert!(cargo.contains("features = [\"account-resize\", \"logs\", \"derive\"]"));
 		assert!(cargo.contains("[package.metadata.cli]"));
 		assert!(!cargo.contains("[workspace"));
-		assert!(cargo.contains("solana = \"4.3.0\""));
+		assert!(cargo.contains("solana = \"4.4.2\""));
 		assert!(!cargo.contains("[workspace.metadata.bin]"));
 		assert!(!cargo.contains("dylint"));
 		assert!(!cargo.contains("[workspace.metadata.dylint]"));
@@ -961,6 +957,8 @@ mod tests {
 		assert!(!cargo.contains("mollusk-svm"));
 
 		assert!(cargo.contains("overflow-checks = true"));
+		assert!(cargo.contains("#[cfg(test)] mod tests"));
+		assert!(cargo.contains("#[path = \"../src/lib.rs\"]"));
 		assert!(cargo.contains("[lints.clippy]"));
 		assert!(cargo.contains("arithmetic_side_effects = \"deny\""));
 		assert!(cargo.contains("large_stack_arrays = \"deny\""));
@@ -976,7 +974,17 @@ mod tests {
 		assert_eq!(threshold, Some(768));
 		assert!(clippy_toml.contains("bytemuck::from_bytes"));
 		assert!(clippy_toml.contains("solana_address::Address::is_on_curve"));
+		assert!(clippy_toml.contains("SignerAccount"));
 		assert!(clippy_toml.contains("Instructions::new_unchecked"));
+		assert!(clippy_toml.contains("pina::sysvars::clock::Clock::from_account_view()"));
+		assert!(clippy_toml.contains("pina::sysvars::rent::Rent::from_account_view()"));
+		assert!(clippy_toml.contains("pina::introspection::InstructionsView::try_from_account()"));
+		assert!(
+			clippy_toml.contains("pina::sysvars::slot_hashes::SlotHashes::from_account_view()")
+		);
+		assert!(!clippy_toml.contains("sysvar::clock::ID"));
+		assert!(!clippy_toml.contains("sysvar::rent::ID"));
+		assert!(!clippy_toml.contains("sysvar::slot_hashes::ID"));
 
 		let config = fs::read_to_string(dir.path.join("pina.toml"))
 			.unwrap_or_else(|err| panic!("expected pina.toml to be readable: {err}"));
@@ -1030,8 +1038,9 @@ mod tests {
 
 		let entrypoint = fs::read_to_string(dir.path.join("src/entrypoint.rs"))
 			.unwrap_or_else(|err| panic!("expected entrypoint.rs to be readable: {err}"));
-		assert!(entrypoint.contains("nostd_entrypoint!"));
+		assert!(entrypoint.contains("dispatch_entrypoint!(MyProgramInstruction);"));
 		assert!(entrypoint.contains("use crate::*;"));
+		assert!(!entrypoint.contains("nostd_entrypoint!"));
 		assert!(!entrypoint.contains("pub fn process_instruction"));
 	}
 
@@ -1059,8 +1068,10 @@ mod tests {
 		assert!(readme.contains("pina verify toolchains"));
 		assert!(readme.contains("[verify]"));
 		assert!(readme.contains("Node.js with npm and `npx`"));
+		assert!(readme.contains("cargo clippy --all-targets"));
 		assert!(readme.contains("pina lint"));
 		assert!(readme.contains("pina lint --fix"));
+		assert!(readme.contains("pina release"));
 	}
 
 	#[test]
@@ -1103,9 +1114,11 @@ mod tests {
 			.unwrap_or_else(|err| panic!("expected lib.rs to be readable: {err}"));
 		assert!(lib.contains("pub mod entrypoint;"));
 		assert!(!lib.contains("pub mod cpi;"));
-		assert!(lib.contains("process_instruction"));
+		assert!(lib.contains("#[discriminator(entrypoint)]"));
+		assert!(!lib.contains("pub fn process_instruction"));
 		assert!(lib.contains("pub struct InitializeInstruction"));
-		assert!(lib.contains("self.authority.assert_signer()?"));
+		assert!(lib.contains("pub authority: SignerAccount<'a>"));
+		assert!(!lib.contains("self.authority.assert_signer()?"));
 		assert!(!lib.contains("surfpool-tests"));
 	}
 

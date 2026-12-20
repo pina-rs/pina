@@ -87,7 +87,7 @@
 					</div>
 					<p class="eyebrow"><span class="dot" aria-hidden="true"></span> Built on pinocchio · <code>no_std</code> · v{{version}}</p>
 					<h1 id="hero-title">Solana programs without the <em>framework&nbsp;tax.</em></h1>
-					<p class="lede">Pina gives you macros, typed accounts, and generated clients, then compiles to the smallest binaries of any Solana framework. Compute stays at hand-written cost, and deployed programs evolve through managed ABI migrations.</p>
+					<p class="lede">Macros, typed accounts, and generated clients that compile to the smallest Solana binaries—at hand-written CU cost, with managed ABI migrations.</p>
 					<div class="hero-ctas">
 						<a class="btn btn-primary" href="getting-started.html">Get started <span aria-hidden="true">→</span></a>
 						<a class="btn btn-ghost" href="introduction.html">Read the book</a>
@@ -139,17 +139,18 @@
 
 <span class="a">#[derive(Accounts, Debug)]</span>
 <span class="k">pub struct</span> <span class="t">IncrementAccounts</span>&lt;<span class="l">'a</span>&gt; {
-    <span class="k">pub</span> authority: &amp;<span class="l">'a</span> <span class="t">AccountView</span>,
-    <span class="k">pub</span> counter: &amp;<span class="l">'a</span> <span class="k">mut</span> <span class="t">AccountView</span>,
+    <span class="k">pub</span> authority: <span class="t">SignerAccount</span>&lt;<span class="l">'a</span>&gt;,
+    <span class="k">pub</span> counter: <span class="t">WritableAccount</span>&lt;<span class="l">'a</span>&gt;,
 }
 
 <span class="k">impl</span>&lt;<span class="l">'a</span>&gt; <span class="t">ProcessAccountInfos</span>&lt;<span class="l">'a</span>&gt; <span class="k">for</span> <span class="t">IncrementAccounts</span>&lt;<span class="l">'a</span>&gt; {
     <span class="k">fn</span> <span class="f">process</span>(<span class="k">self</span>, data: &amp;[<span class="t">u8</span>]) -&gt; <span class="t">ProgramResult</span> {
         <span class="k">let</span> _ = <span class="t">IncrementInstruction</span>::<span class="f">try_from_bytes</span>(data)?;
-        <span class="k">self</span>.authority.<span class="f">assert_signer</span>()?;
 
         <span class="k">let mut</span> counter = <span class="t">CounterState</span>::<span class="f">load_pda_mut</span>(
-            <span class="k">self</span>.counter, <span class="k">self</span>.authority.<span class="f">address</span>(), &amp;<span class="t">ID</span>,
+            <span class="k">self</span>.counter.<span class="f">into_unchecked_account_view_mut</span>(),
+            <span class="k">self</span>.authority.<span class="f">address</span>(),
+            &amp;<span class="t">ID</span>,
         )?;
         <span class="k">let</span> next = counter.count.<span class="f">get</span>()
             .<span class="f">checked_add</span>(<span class="n">1</span>)
@@ -162,13 +163,13 @@
 <span class="m">dispatch_entrypoint!</span>(<span class="t">CounterInstruction</span>);</code></pre></div>
 <div class="window-body" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" tabindex="0" hidden><pre><code><span class="p">$</span> npm install --global @pina-rs/cli
 <span class="p">$</span> pina init my_program &amp;&amp; <span class="k">cd</span> my_program
-<span class="p">$</span> pina doctor                      <span class="c"># check every prerequisite</span>
-<span class="p">$</span> pina build                       <span class="c"># SBF binary and Codama IDL</span>
-<span class="p">$</span> pina test                        <span class="c"># Mollusk and Surfpool suites</span>
-<span class="p">$</span> pina lint                        <span class="c"># MIR security lints on your source</span>
-<span class="p">$</span> pina profile                     <span class="c"># static and trace CU estimates</span>
-<span class="p">$</span> pina generate                    <span class="c"># Rust, TS, Dart, CPI, and CLI clients</span>
-<span class="p">$</span> pina rehearse --network devnet   <span class="c"># replay real traffic first</span></code></pre></div>
+<span class="p">$</span> pina doctor                      <span class="c"># check prerequisites</span>
+<span class="p">$</span> pina build                       <span class="c"># SBF binary &amp; Codama IDL</span>
+<span class="p">$</span> pina test                        <span class="c"># Mollusk &amp; Surfpool suites</span>
+<span class="p">$</span> pina lint                        <span class="c"># 7 security lints</span>
+<span class="p">$</span> pina profile                     <span class="c"># static &amp; trace CU estimates</span>
+<span class="p">$</span> pina generate                    <span class="c"># Rust, TS, Dart, CPI &amp; CLI clients</span>
+<span class="p">$</span> pina release ship --env mainnet  <span class="c"># 4-stage verified release</span></code></pre></div>
 						<div class="window-foot">
 							<span><b>{{counterIncrementCu}}</b> CU per increment</span>
 							<span><b>1-byte</b> discriminators</span>
@@ -191,7 +192,7 @@
 				<header class="section-head">
 					<p class="kicker">Why Pina</p>
 					<h2 id="why-title">Framework ergonomics, <em>hand-written</em> output.</h2>
-					<p class="section-lede">Macros stay minimal and predictable. The IDL is inferred from the validation code you already write, so <code>payer.assert_signer()?</code> becomes a <code>signer</code> constraint without a second source of truth.</p>
+					<p class="section-lede">Minimal, predictable macros. Your types and checks infer the IDL—<code>WritableSignerAccount&lt;'a&gt;</code> becomes a writable <code>signer</code> with no second source of truth.</p>
 				</header>
 
 				<div class="bento">
@@ -199,12 +200,12 @@
 						<div class="card-copy">
 							<p class="card-kicker">Only in Pina</p>
 							<h3>Managed ABI migrations</h3>
-							<p>Version envelopes, generated transitions, and a publication ledger evolve account and instruction schemas without breaking deployed programs or the clients that read them.</p>
+							<p>Version envelopes, synthesized transitions, and a publication ledger evolve schemas safely across deployed programs and clients.</p>
 							<a class="card-link" href="migrations/flow.html">How migrations flow <span aria-hidden="true">→</span></a>
 						</div>
 						<ol class="ledger" aria-label="An account moving through three schema versions">
 							<li><span class="ledger-v">v0</span><span class="ledger-body"><b>CounterState</b><i>bump · count</i></span><span class="ledger-tag">published</span></li>
-							<li><span class="ledger-v">v1</span><span class="ledger-body"><b>+ authority</b><i>generated transition</i></span><span class="ledger-tag">published</span></li>
+							<li><span class="ledger-v">v1</span><span class="ledger-body"><b>+ authority</b><i>synthesized transition</i></span><span class="ledger-tag">published</span></li>
 							<li class="is-current"><span class="ledger-v">v2</span><span class="ledger-body"><b>+ last_updated</b><i>in-place on-chain upgrade</i></span><span class="ledger-tag">current</span></li>
 						</ol>
 					</article>
@@ -212,34 +213,35 @@
 					<article class="card">
 						<div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h6"/><circle cx="18" cy="16" r="3"/></svg></div>
 						<h3><code>no_std</code>, allocation-free</h3>
-						<p>Every on-chain crate compiles cleanly to Solana SBF targets with no heap and no allocator.</p>
+						<p>On-chain crates compile to Solana SBF with no heap and no allocator.</p>
 					</article>
 
 					<article class="card">
 						<div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M8 5v14M3.5 10h17"/></svg></div>
 						<h3>Validated zero-copy</h3>
-						<p>PinaPod validates account bytes before Pina hands you an in-place, typed view. No copies, no heap.</p>
+						<p>PinaPod validates bytes before handing you an in-place typed view.</p>
 					</article>
 
 					<article class="card">
 						<div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="7" width="4" height="10" rx="1.2"/><path d="M11 9.5h9.5M11 14.5h6"/></svg></div>
 						<h3>One-byte discriminators</h3>
-						<p>Accounts, instructions, and events carry a typed discriminator as their first field, one byte by default and up to <code>u64</code> when you need it.</p>
+						<p>Typed 1-byte discriminators by default (up to <code>u64</code> when needed).</p>
 					</article>
 
 					<article class="card">
 						<div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4 4 10-10"/></svg></div>
-						<h3>Declarative validation</h3>
-						<p>Chain checks on any account, or compile <code>#[pina(validate(...))]</code> rules into allocation-free code.</p>
-						<pre class="mini"><code>payer.<span class="f">assert_signer</span>()?
-     .<span class="f">assert_writable</span>()?;</code></pre>
+						<h3>Handles &amp; validation</h3>
+						<p><code>!Copy</code> handles and <code>#[pina(validate(...))]</code> compile to allocation-free checks.</p>
+						<pre class="mini"><code><span class="k">pub</span> payer: <span class="t">WritableSignerAccount</span>&lt;<span class="l">'a</span>&gt;,
+<span class="a">#[pina(validate(owner = ID))]</span>
+<span class="k">pub</span> vault: <span class="t">WritableAccount</span>&lt;<span class="l">'a</span>&gt;,</code></pre>
 					</article>
 
 					<article class="card card-wide">
 						<div class="card-copy">
 							<div class="card-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/></svg></div>
-							<h3>Typed clients in every language you ship</h3>
-							<p>Extract a Codama IDL with <code>pina idl</code> and generate Rust, Solana Kit, TypeScript, and Dart clients, on-chain CPI crates, or standalone program CLIs.</p>
+							<h3>Typed clients in every language</h3>
+							<p>Extract a Codama IDL with <code>pina idl</code> and generate Rust, Solana Kit, TypeScript, Dart, CPI, and CLI clients.</p>
 						</div>
 						<ul class="chips" aria-label="Generated client targets">
 							<li>Rust</li>
@@ -259,7 +261,7 @@
 				<header class="section-head">
 					<p class="kicker">Benchmarks</p>
 					<h2 id="bench-title">Measured, not claimed.</h2>
-					<p class="section-lede">Four programs from tiny (hello world) to large (10-instruction, 3-PDA treasury), written in five frameworks, built under one release profile, and executed in a Mollusk VM. Hand-written Pinocchio is the floor a framework has to justify. Lower is better.</p>
+					<p class="section-lede">Four programs from hello world to a 10-instruction treasury, across five frameworks under one release profile in Mollusk. Hand-written Pinocchio is the floor. Lower is better.</p>
 				</header>
 				<!-- pina:benchmarks -->
 			</div>
@@ -281,18 +283,20 @@
 				<div>
 					<p class="kicker">Tooling</p>
 					<h2 id="cli-title">One CLI from <code>init</code> to mainnet.</h2>
-					<p class="section-lede">Scaffold, build, test, lint, profile, prove, and deploy without leaving <code>pina</code>. Every command follows documented output contracts with <code>--json</code> support and built-in <code>pina skill</code> docs so scripts and coding agents can drive Pina reliably out of the box.</p>
+					<p class="section-lede">Scaffold, build, test, lint, profile, prove, and release with <code>--json</code> contracts and built-in <code>pina skill</code> docs for coding agents.</p>
 					<a class="btn btn-primary" href="cli/index.html">Browse the CLI reference <span aria-hidden="true">→</span></a>
 				</div>
 				<ul class="commands">
-					<li><a href="cli/lint.html"><code>pina lint</code><span>7 MIR security lints for deep Solana attack patterns, paired with stable-Rust capability types and Clippy defaults.</span></a></li>
-					<li><a href="cli/profile.html"><code>pina profile</code><span>Estimate compute cost from the compiled <code>.so</code>, or trace it per line from tests.</span></a></li>
-					<li><a href="cli/rehearse.html"><code>pina rehearse</code><span>Replay real traffic against an upgrade before you ship it.</span></a></li>
-					<li><a href="cli/explain.html"><code>pina explain</code><span>Name the account check that made a transaction fail.</span></a></li>
-					<li><a href="cli/dev.html"><code>pina dev</code><span>An offline Surfpool loop that rebuilds and redeploys as you edit.</span></a></li>
-					<li><a href="cli/verify.html"><code>pina verify</code><span>Compare a deployment with its source and anchor the verified build.</span></a></li>
-					<li><a href="cli/spec.html"><code>pina spec</code><span>Generate Spec Cards, Kani guard harnesses, qedsvm overlays, and CVLR skeletons.</span></a></li>
-					<li><a href="cli/skill.html"><code>pina skill</code><span>Read Pina&rsquo;s built-in agent playbook offline, topic by topic, with zero extra setup.</span></a></li>
+					<li><a href="cli/lint.html"><code>pina lint</code><span>7 compiler security lints, capability handles, and Clippy defaults.</span></a></li>
+					<li><a href="cli/profile.html"><code>pina profile</code><span>Static and per-line trace CU estimates from your <code>.so</code>.</span></a></li>
+					<li><a href="cli/rehearse.html"><code>pina rehearse</code><span>Replay live traffic against an upgrade on a local fork.</span></a></li>
+					<li><a href="cli/release.html"><code>pina release</code><span>Prepare, rehearse, ship, and finalize 4-stage releases.</span></a></li>
+					<li><a href="cli/explain.html"><code>pina explain</code><span>Name the exact check that failed a transaction.</span></a></li>
+					<li><a href="cli/dev.html"><code>pina dev</code><span>Offline Surfpool loop that rebuilds and redeploys on edit.</span></a></li>
+					<li><a href="cli/verify.html"><code>pina verify</code><span>Verify a deployed binary against source and anchor it.</span></a></li>
+					<li><a href="cli/idl.html"><code>pina idl</code><span>Extract, fetch, diff, and publish Codama IDLs in Rust.</span></a></li>
+					<li><a href="cli/spec.html"><code>pina spec</code><span>Generate Spec Cards, Kani harnesses, qedsvm, and CVLR.</span></a></li>
+					<li><a href="cli/skill.html"><code>pina skill</code><span>Read Pina&rsquo;s built-in agent playbook offline.</span></a></li>
 				</ul>
 			</div>
 		</section>
@@ -307,30 +311,30 @@
 					<li class="step" data-copy-root>
 						<span class="step-n">1</span>
 						<h3>Install the CLI</h3>
-						<p>Prebuilt for macOS, Linux, Windows, and FreeBSD. Or <code>cargo install pina_cli</code>.</p>
+						<p>Prebuilt for macOS, Linux, Windows, and FreeBSD, or <code>cargo install pina_cli</code>.</p>
 						<div class="cmd"><code data-copy-source>npm install --global @pina-rs/cli</code><button class="copy-btn" type="button" data-copy aria-label="Copy command"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div>
 					</li>
 					<li class="step" data-copy-root>
 						<span class="step-n">2</span>
 						<h3>Scaffold a program</h3>
-						<p>A <code>no_std</code> program, a typed starter instruction, and host and Surfpool tests.</p>
+						<p>A <code>no_std</code> program, typed starter instruction, and host/Surfpool tests.</p>
 						<div class="cmd"><code data-copy-source>pina init my_program</code><button class="copy-btn" type="button" data-copy aria-label="Copy command"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div>
 					</li>
 					<li class="step" data-copy-root>
 						<span class="step-n">3</span>
 						<h3>Build and test</h3>
-						<p>Compile to SBF with the Agave toolchain, then run the scaffold&rsquo;s tests.</p>
+						<p>Compile to SBF with Agave, then run the scaffold&rsquo;s tests.</p>
 						<div class="cmd"><code data-copy-source>cd my_program &amp;&amp; pina build &amp;&amp; pina test</code><button class="copy-btn" type="button" data-copy aria-label="Copy command"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div>
 					</li>
 				</ol>
 				<div class="next-links">
 					<a class="next-link" href="tutorials/first-program.html"><span class="next-k">Tutorial</span><b>Your first program</b><span>Accounts, instructions, and dispatch, end to end.</span></a>
-					<a class="next-link" href="tutorials/migrating-from-anchor.html"><span class="next-k">Guide</span><b>Migrating from Anchor</b><span>Every Anchor concept, mapped to its Pina equivalent.</span></a>
-					<a class="next-link" href="examples.html"><span class="next-k">Examples</span><b>Programs to learn from</b><span>Escrow, multisig, compact accounts, token CPI, and more.</span></a>
+					<a class="next-link" href="tutorials/migrating-from-anchor.html"><span class="next-k">Guide</span><b>Migrating from Anchor</b><span>Anchor concepts mapped to Pina equivalents.</span></a>
+					<a class="next-link" href="examples.html"><span class="next-k">Examples</span><b>Programs to learn from</b><span>Escrow, multisig, compact accounts, token CPI.</span></a>
 				</div>
 				<aside class="notice" aria-label="Readiness">
 					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l9 16H3l9-16Z"/><path d="M12 10v4.2M12 16.8v.2"/></svg>
-					<p><b>Pina is unaudited and still hardening.</b> Read the <a href="security-model.html">security model</a> and the <a href="production-readiness.html">production-readiness gate</a> before you deploy a program that holds value.</p>
+					<p><b>Pina is unaudited and hardening.</b> Read the <a href="security-model.html">security model</a> and <a href="production-readiness.html">production-readiness gate</a> before deploying programs that hold value.</p>
 				</aside>
 			</div>
 		</section>
