@@ -114,6 +114,80 @@
 				},
 				{
 					"names": [
+						"--profile"
+					],
+					"canonical_name": "--profile",
+					"hidden": false,
+					"global": false,
+					"summary": "Size optimization profile to apply (`production`, `compact`, or `none`)",
+					"description": "Size optimization profile to apply (`production`, `compact`, or `none`).\n\n`compact` keeps `opt-level = 3` (never `\"s\"` or `\"z\"`), enables fat LTO, `codegen-units = 1`, and `panic = \"abort\"`, and passes SBF-proven LLVM outlining and linker ICF flags. Overrides `[build] profile` in `pina.toml`.",
+					"value": {
+						"kind": "enum",
+						"required": false,
+						"repeatable": true,
+						"variadic": false,
+						"enum_values": [
+							"production",
+							"compact",
+							"none"
+						]
+					}
+				},
+				{
+					"names": [
+						"--outlined-spines"
+					],
+					"canonical_name": "--outlined-spines",
+					"hidden": false,
+					"global": false,
+					"summary": "Enable `<pina>/outlined-spines` when the program crate depends on `pina`",
+					"value": {
+						"kind": "flag",
+						"required": false,
+						"repeatable": false,
+						"variadic": false,
+						"enum_values": [
+							"true",
+							"false"
+						]
+					}
+				},
+				{
+					"names": [
+						"--stack-limit"
+					],
+					"canonical_name": "--stack-limit",
+					"hidden": false,
+					"global": false,
+					"summary": "Maximum allowed per-function SBF stack frame size in bytes (default: 4096)",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--allow-stack-overflow"
+					],
+					"canonical_name": "--allow-stack-overflow",
+					"hidden": false,
+					"global": false,
+					"summary": "Warn instead of failing when a function exceeds the SBF stack frame limit",
+					"value": {
+						"kind": "flag",
+						"required": false,
+						"repeatable": false,
+						"variadic": false,
+						"enum_values": [
+							"true",
+							"false"
+						]
+					}
+				},
+				{
+					"names": [
 						"--no-lto"
 					],
 					"canonical_name": "--no-lto",
@@ -3503,6 +3577,41 @@
 						"required": false,
 						"repeatable": true,
 						"variadic": false
+					}
+				},
+				{
+					"names": [
+						"--stack-limit"
+					],
+					"canonical_name": "--stack-limit",
+					"hidden": false,
+					"global": false,
+					"summary": "Per-function SBF stack frame limit in bytes for warnings and overflow checks",
+					"value": {
+						"kind": "string",
+						"required": false,
+						"repeatable": true,
+						"variadic": false,
+						"default": "4096"
+					}
+				},
+				{
+					"names": [
+						"--deny-stack-overflow"
+					],
+					"canonical_name": "--deny-stack-overflow",
+					"hidden": false,
+					"global": false,
+					"summary": "Exit with status 2 when any function exceeds `--stack-limit`",
+					"value": {
+						"kind": "flag",
+						"required": false,
+						"repeatable": false,
+						"variadic": false,
+						"enum_values": [
+							"true",
+							"false"
+						]
 					}
 				}
 			],

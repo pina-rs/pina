@@ -3330,3 +3330,85 @@ fn generate_uses_the_configured_per_language_output_directories() {
 		"the per-language output override was not honored"
 	);
 }
+
+#[test]
+fn build_intercepts_silent_llvm_stack_overflow_and_supports_compact_profile() {
+	let temp = TempDir::new().unwrap_or_else(|error| panic!("temp dir failed: {error}"));
+	let project = temp.path().join("project");
+	let target = temp.path().join("custom-target");
+	write_project(&project);
+
+	let env_log = temp.path().join("cargo-env.log");
+	let base_cargo = fake_cargo(temp.path());
+	let wrapper_cargo = temp.path().join("overflow-cargo.sh");
+	fs::write(
+		&wrapper_cargo,
+		format!(
+			r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${{1:-}}" == "build-sbf" ]]; then
+  printf 'OPT_LEVEL=%s\nPANIC=%s\nRUSTFLAGS=%s\n' \
+    "${{CARGO_PROFILE_RELEASE_OPT_LEVEL:-}}" \
+    "${{CARGO_PROFILE_RELEASE_PANIC:-}}" \
+    "${{RUSTFLAGS:-}}" > "{env_log}"
+  if [[ "${{FAKE_EMIT_OVERFLOW:-0}}" == "1" ]]; then
+    printf 'Error: Function entrypoint overflows the maximum allowed frame space by accessing an offset 1088 bytes greater than the maximum of 4096. Estimated function frame size: 5184 bytes.\n' >&2
+  fi
+fi
+exec "{base_cargo}" "$@"
+"#,
+			env_log = env_log.display(),
+			base_cargo = base_cargo.display(),
+		),
+	)
+	.unwrap_or_else(|error| panic!("write wrapper cargo: {error}"));
+	let mut perms = fs::metadata(&wrapper_cargo)
+		.unwrap_or_else(|error| panic!("stat wrapper cargo: {error}"))
+		.permissions();
+	std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+	fs::set_permissions(&wrapper_cargo, perms)
+		.unwrap_or_else(|error| panic!("chmod wrapper cargo: {error}"));
+
+	// 1. Silent exit-0 LLVM stack overflow must fail `pina build`.
+	let failed = project_command(&project, &wrapper_cargo, &target)
+		.env("FAKE_EMIT_OVERFLOW", "1")
+		.args(["build"])
+		.output()
+		.unwrap_or_else(|error| panic!("run pina build: {error}"));
+	assert!(!failed.status.success(), "silent overflow must fail build");
+	let stderr = String::from_utf8_lossy(&failed.stderr);
+	assert!(stderr.contains("entrypoint (5184 bytes)"), "{stderr}");
+	assert!(stderr.contains("dispatch = \"table\""), "{stderr}");
+	assert!(stderr.contains("--allow-stack-overflow"), "{stderr}");
+
+	// 2. `--allow-stack-overflow` permits the build with a warning.
+	let allowed = project_command(&project, &wrapper_cargo, &target)
+		.env("FAKE_EMIT_OVERFLOW", "1")
+		.args(["build", "--allow-stack-overflow"])
+		.output()
+		.unwrap_or_else(|error| panic!("run pina build --allow-stack-overflow: {error}"));
+	assert!(
+		allowed.status.success(),
+		"build with --allow-stack-overflow failed: {}",
+		String::from_utf8_lossy(&allowed.stderr)
+	);
+
+	// 3. `--profile compact` sets opt-level=3, panic=abort, and COMPACT_RUSTFLAGS.
+	let compact = project_command(&project, &wrapper_cargo, &target)
+		.args(["build", "--profile", "compact"])
+		.output()
+		.unwrap_or_else(|error| panic!("run pina build --profile compact: {error}"));
+	assert!(
+		compact.status.success(),
+		"compact build failed: {}",
+		String::from_utf8_lossy(&compact.stderr)
+	);
+	let recorded =
+		fs::read_to_string(&env_log).unwrap_or_else(|error| panic!("read cargo env log: {error}"));
+	assert!(recorded.contains("OPT_LEVEL=3"), "{recorded}");
+	assert!(recorded.contains("PANIC=abort"), "{recorded}");
+	assert!(
+		recorded.contains(pina_cli::build::COMPACT_RUSTFLAGS),
+		"{recorded}"
+	);
+}

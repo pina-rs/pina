@@ -2,7 +2,9 @@
 
 use std::io::Write;
 
+use crate::cost::DEFAULT_SBF_STACK_LIMIT;
 use crate::cost::ProgramProfile;
+use crate::cost::check_stack_frames;
 
 /// Output format selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +15,7 @@ pub enum OutputFormat {
 	Json,
 }
 
-/// Write the profile in the requested format.
+/// Write the profile in the requested format using [`DEFAULT_SBF_STACK_LIMIT`].
 ///
 /// # Errors
 ///
@@ -24,45 +26,119 @@ pub fn write_profile(
 	format: OutputFormat,
 	writer: &mut dyn Write,
 ) -> Result<(), OutputError> {
+	write_profile_with_stack_limit(profile, format, DEFAULT_SBF_STACK_LIMIT, writer)
+}
+
+/// Write the profile in the requested format using a custom per-function stack
+/// frame `stack_limit` in bytes for text warnings and overflow summaries.
+///
+/// # Errors
+///
+/// Returns an IO error if writing fails, or a serialization error if JSON
+/// formatting fails.
+pub fn write_profile_with_stack_limit(
+	profile: &ProgramProfile,
+	format: OutputFormat,
+	stack_limit: u64,
+	writer: &mut dyn Write,
+) -> Result<(), OutputError> {
 	match format {
-		OutputFormat::Text => write_text(profile, writer),
+		OutputFormat::Text => write_text(profile, stack_limit, writer),
 		OutputFormat::Json => write_json(profile, writer),
 	}
 }
 
-fn write_text(profile: &ProgramProfile, w: &mut dyn Write) -> Result<(), OutputError> {
-	writeln!(w, "Program: {}", profile.program_name)?;
-	writeln!(w, "Binary size: {} bytes", profile.binary_size)?;
-	writeln!(w, "Text section: {} bytes", profile.text_size)?;
-	writeln!(w, "Total instructions: {}", profile.total_instructions)?;
-	writeln!(w, "Total syscalls: {}", profile.total_syscalls)?;
-	writeln!(w, "Total estimated CU: {}", profile.total_cu)?;
-	writeln!(w)?;
+fn write_text(
+	profile: &ProgramProfile,
+	stack_limit: u64,
+	w: &mut dyn Write,
+) -> Result<(), OutputError> {
+	use std::fmt::Write as _;
+
+	let warn_threshold = stack_limit.saturating_mul(3) / 4;
+	let mut out = String::new();
+	let _ = writeln!(out, "Program: {}", profile.program_name);
+	let _ = writeln!(out, "Binary size: {} bytes", profile.binary_size);
+	let _ = writeln!(out, "Text section: {} bytes", profile.text_size);
+	let _ = writeln!(out, "Total instructions: {}", profile.total_instructions);
+	let _ = writeln!(out, "Total syscalls: {}", profile.total_syscalls);
+	let _ = writeln!(out, "Total estimated CU: {}", profile.total_cu);
+	let _ = writeln!(
+		out,
+		"Max stack frame: {} / {} bytes",
+		profile.max_stack_bytes, stack_limit
+	);
+	out.push('\n');
 
 	if profile.functions.is_empty() {
-		writeln!(w, "No functions found.")?;
+		let _ = writeln!(out, "No functions found.");
+		w.write_all(out.as_bytes())?;
 		return Ok(());
 	}
 
 	// Column header.
-	writeln!(
-		w,
-		"{:<50} {:>10} {:>8} {:>10}",
-		"Function", "Instrs", "Syscall", "Est. CU"
-	)?;
-	writeln!(w, "{}", "-".repeat(80))?;
+	let _ = writeln!(
+		out,
+		"{:<50} {:>10} {:>8} {:>10} {:>10}",
+		"Function", "Instrs", "Syscall", "Est. CU", "Stack"
+	);
+	let _ = writeln!(out, "{}", "-".repeat(92));
 
+	let mut near_limit = Vec::new();
 	for func in &profile.functions {
-		writeln!(
-			w,
-			"{:<50} {:>10} {:>8} {:>10}",
+		let stack_cell = format!("{} B", func.stack_bytes);
+		let marker = if func.stack_bytes > stack_limit {
+			" [OVERFLOW]"
+		} else if warn_threshold > 0 && func.stack_bytes >= warn_threshold {
+			near_limit.push(func);
+			" [WARN]"
+		} else {
+			""
+		};
+		let _ = writeln!(
+			out,
+			"{:<50} {:>10} {:>8} {:>10} {:>10}{marker}",
 			truncate_name(&func.name, 50),
 			func.instruction_count,
 			func.syscall_count,
 			func.estimated_cu,
-		)?;
+			stack_cell,
+		);
 	}
 
+	let overflows = check_stack_frames(profile, stack_limit);
+	if !overflows.is_empty() {
+		out.push('\n');
+		let _ = writeln!(
+			out,
+			"WARNING: {} function(s) exceed the {stack_limit}-byte SBF stack frame limit:",
+			overflows.len()
+		);
+		for func in overflows {
+			let _ = writeln!(
+				out,
+				"  - {} ({} bytes; +{} bytes over limit)",
+				func.name,
+				func.stack_bytes,
+				func.stack_bytes - stack_limit
+			);
+		}
+	}
+
+	if !near_limit.is_empty() {
+		out.push('\n');
+		let _ = writeln!(
+			out,
+			"Note: {} function(s) use >= {warn_threshold} bytes (>= 75% of the {stack_limit}-byte \
+			 SBF stack frame limit):",
+			near_limit.len()
+		);
+		for func in near_limit {
+			let _ = writeln!(out, "  - {} ({} bytes)", func.name, func.stack_bytes);
+		}
+	}
+
+	w.write_all(out.as_bytes())?;
 	Ok(())
 }
 
@@ -109,6 +185,8 @@ mod tests {
 			total_instructions: 100,
 			total_syscalls: 2,
 			total_cu: 298,
+			max_stack_bytes: 256,
+			stack_overflow_functions: Vec::new(),
 			functions: vec![
 				FunctionProfile {
 					name: "process_instruction".to_owned(),
@@ -117,6 +195,7 @@ mod tests {
 					instruction_count: 80,
 					syscall_count: 2,
 					estimated_cu: 278,
+					stack_bytes: 256,
 				},
 				FunctionProfile {
 					name: "helper".to_owned(),
@@ -125,6 +204,7 @@ mod tests {
 					instruction_count: 20,
 					syscall_count: 0,
 					estimated_cu: 20,
+					stack_bytes: 32,
 				},
 			],
 		}
@@ -142,6 +222,8 @@ mod tests {
 		assert!(output.contains("1024"));
 		assert!(output.contains("process_instruction"));
 		assert!(output.contains("helper"));
+		assert!(output.contains("Stack"));
+		assert!(output.contains("256 B"));
 	}
 
 	#[test]
@@ -155,6 +237,55 @@ mod tests {
 		assert!(output.contains("Total instructions: 100"));
 		assert!(output.contains("Total syscalls: 2"));
 		assert!(output.contains("Total estimated CU: 298"));
+		assert!(output.contains("Max stack frame: 256 / 4096 bytes"));
+	}
+
+	#[test]
+	fn text_output_warns_near_limit_and_overflow_functions() {
+		let profile = ProgramProfile {
+			program_name: "heavy".to_owned(),
+			binary_size: 2048,
+			text_size: 1024,
+			total_instructions: 128,
+			total_syscalls: 1,
+			total_cu: 227,
+			max_stack_bytes: 5184,
+			stack_overflow_functions: vec!["entrypoint".to_owned()],
+			functions: vec![
+				FunctionProfile {
+					name: "entrypoint".to_owned(),
+					offset: 0,
+					size: 512,
+					instruction_count: 64,
+					syscall_count: 1,
+					estimated_cu: 163,
+					stack_bytes: 5184,
+				},
+				FunctionProfile {
+					name: "near_limit_fn".to_owned(),
+					offset: 512,
+					size: 512,
+					instruction_count: 64,
+					syscall_count: 0,
+					estimated_cu: 64,
+					stack_bytes: 3200,
+				},
+			],
+		};
+		let mut buf = Vec::new();
+		write_profile(&profile, OutputFormat::Text, &mut buf).expect("write_profile Text failed");
+		let output = String::from_utf8(buf).expect("output is not valid UTF-8");
+		assert!(output.contains("[OVERFLOW]"), "{output}");
+		assert!(output.contains("[WARN]"), "{output}");
+		assert!(
+			output.contains("WARNING: 1 function(s) exceed the 4096-byte SBF stack frame limit"),
+			"{output}"
+		);
+		assert!(
+			output.contains("entrypoint (5184 bytes; +1088 bytes over limit)"),
+			"{output}"
+		);
+		assert!(output.contains("near_limit_fn (3200 bytes)"), "{output}");
 	}
 
 	#[test]
@@ -169,6 +300,8 @@ mod tests {
 			serde_json::from_str(&output).unwrap_or_else(|e| panic!("Invalid JSON: {e}"));
 		assert_eq!(parsed["program_name"], "my_program");
 		assert_eq!(parsed["total_cu"], 298);
+		assert_eq!(parsed["max_stack_bytes"], 256);
+		assert!(parsed["stack_overflow_functions"].is_array());
 		assert!(parsed["functions"].is_array());
 	}
 
@@ -181,6 +314,8 @@ mod tests {
 			total_instructions: 0,
 			total_syscalls: 0,
 			total_cu: 0,
+			max_stack_bytes: 0,
+			stack_overflow_functions: Vec::new(),
 			functions: vec![],
 		};
 		let mut buf = Vec::new();
@@ -223,6 +358,7 @@ mod tests {
 		assert!(parsed["binary_size"].is_number());
 		assert!(parsed["text_size"].is_number());
 		assert!(parsed["total_instructions"].is_number());
+		assert!(parsed["max_stack_bytes"].is_number());
 
 		let func = &parsed["functions"][0];
 		assert!(func["name"].is_string());
@@ -230,5 +366,6 @@ mod tests {
 		assert!(func["size"].is_number());
 		assert!(func["instruction_count"].is_number());
 		assert!(func["estimated_cu"].is_number());
+		assert_eq!(func["stack_bytes"], 256);
 	}
 }

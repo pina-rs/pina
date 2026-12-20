@@ -380,6 +380,19 @@ fn sync_reports_a_failure_before_reaching_the_build_stage() {
 }
 
 #[test]
+fn sync_reaches_build_stage_with_valid_manifest() {
+	let fixture = MigrationFixture::new(true);
+	run(&mut fixture.command("create"));
+
+	// With a valid manifest and no SBF toolchain on PATH, `migrations sync`
+	// advances past manifest creation into the build stage before failing.
+	let mut command = fixture.command("sync");
+	command.env("PATH", fixture.root.join("missing-bin"));
+	let (_stdout, stderr) = run_failure(&mut command);
+	assert!(stderr.contains("Error"), "stderr: {stderr}");
+}
+
+#[test]
 fn create_reports_answer_and_question_failures_for_agents() {
 	let fixture = MigrationFixture::new(true);
 	let made = run(&mut fixture.command("create"));

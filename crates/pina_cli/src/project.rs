@@ -146,6 +146,7 @@ pub struct Project {
 #[derive(Debug, Default)]
 struct ProjectConfig {
 	project: ProgramConfig,
+	build: BuildConfig,
 	clients: ClientsConfig,
 	migrations: MigrationsConfig,
 	lints: LintsConfig,
@@ -154,6 +155,21 @@ struct ProjectConfig {
 	verify: VerifyConfig,
 	environments: BTreeMap<String, EnvironmentConfig>,
 	release: ReleaseConfig,
+}
+
+/// Build profile and stack-guard settings from the `[build]` table in `pina.toml`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct BuildConfig {
+	/// Default size profile (`"production"`, `"compact"`, or `"none"`).
+	pub profile: Option<String>,
+	/// Enable Pina's `outlined-spines` Cargo feature when the crate depends on `pina`.
+	#[serde(alias = "outlined-spines")]
+	pub outlined_spines: bool,
+	/// Maximum allowed per-function SBF stack frame size in bytes (default: 4096).
+	#[serde(alias = "max-stack-bytes")]
+	pub max_stack_bytes: Option<u64>,
 }
 
 /// How a release or deployment delivers program bytecode to the target cluster.
@@ -696,6 +712,22 @@ impl Project {
 		}
 
 		Ok(read_project_config(&config_path)?.environments)
+	}
+
+	/// Read the `[build]` table from `pina.toml`.
+	///
+	/// A project discovered without `pina.toml` uses the defaults.
+	///
+	/// # Errors
+	///
+	/// Returns an error when `pina.toml` cannot be read, parsed, or validated.
+	pub fn build_config(&self) -> Result<BuildConfig, ProjectError> {
+		let config_path = self.root.join(CONFIG_FILE_NAME);
+		if !config_path.is_file() {
+			return Ok(BuildConfig::default());
+		}
+
+		Ok(read_project_config(&config_path)?.build)
 	}
 
 	/// Read the `[release]` table from `pina.toml`.
@@ -2585,6 +2617,36 @@ fn parse_project_config(root: &toml::Table) -> Result<ProjectConfig, toml::de::E
 						.insert(name.clone(), parse_environment_config(env_val)?);
 				}
 			}
+			"build" => {
+				for (k, v) in expect_table(section, val)? {
+					match k.as_str() {
+						"profile" => {
+							let profile = expect_str(k, v)?;
+							if !matches!(profile.as_str(), "production" | "compact" | "none") {
+								return Err(toml_err(format!(
+									"invalid `[build] profile` `{profile}`; expected \
+									 `\"production\"`, `\"compact\"`, or `\"none\"`"
+								)));
+							}
+							config.build.profile = Some(profile);
+						}
+						"outlined_spines" | "outlined-spines" => {
+							config.build.outlined_spines = expect_bool(k, v)?;
+						}
+						"max_stack_bytes" | "max-stack-bytes" => {
+							let raw = v
+								.as_integer()
+								.and_then(|n| u64::try_from(n).ok())
+								.filter(|&n| n > 0)
+								.ok_or_else(|| {
+									toml_err(format!("expected positive integer for `{k}`"))
+								})?;
+							config.build.max_stack_bytes = Some(raw);
+						}
+						_ => return Err(toml_err(format!("unknown field `{k}`"))),
+					}
+				}
+			}
 			"release" => {
 				for (k, v) in expect_table(section, val)? {
 					match k.as_str() {
@@ -2719,6 +2781,22 @@ pub(crate) fn compute_units_config(start: &Path) -> Result<ComputeUnitsConfig, P
 	};
 
 	Ok(read_project_config(&config_path)?.compute_units)
+}
+
+/// Read the `[build]` settings governing the program at `start` without
+/// invoking Cargo metadata discovery.
+///
+/// # Errors
+///
+/// Returns an error when `start` cannot be inspected or the configuration
+/// cannot be read or parsed.
+pub fn build_config_at(start: &Path) -> Result<BuildConfig, ProjectError> {
+	let start = normalize_start(start)?;
+	let Some(config_path) = find_ancestor_config(&start) else {
+		return Ok(BuildConfig::default());
+	};
+
+	Ok(read_project_config(&config_path)?.build)
 }
 
 fn normalize_start(start: &Path) -> Result<PathBuf, ProjectError> {
@@ -5428,6 +5506,18 @@ deploy_mode = "buffer"
 			parsed.environments["staging"].deploy_mode,
 			DeployMode::Buffer
 		);
+		assert_eq!(build_config_at(p).unwrap(), BuildConfig::default());
+		let build_dir = p.join("build-config-at");
+		fs::create_dir_all(&build_dir).unwrap();
+		fs::write(
+			build_dir.join("pina.toml"),
+			"[build]\nprofile = \"compact\"\noutlined-spines = true\nmax-stack-bytes = 2048\n",
+		)
+		.unwrap();
+		let loaded_at = build_config_at(&build_dir).unwrap();
+		assert_eq!(loaded_at.profile.as_deref(), Some("compact"));
+		assert!(loaded_at.outlined_spines);
+		assert_eq!(loaded_at.max_stack_bytes, Some(2048));
 
 		// Cover all parse_project_config error arms.
 		let bad_configs = [
@@ -5446,6 +5536,10 @@ deploy_mode = "buffer"
 			"[environments.\"../bad\"]\ncluster = \"devnet\"\n",
 			"[environments.\"\"]\ncluster = \"devnet\"\n",
 			"[verify]\nunknown_key = true\n",
+			"[build]\nprofile = \"turbo\"\n",
+			"[build]\nmax_stack_bytes = 0\n",
+			"[build]\nmax_stack_bytes = -1\n",
+			"[build]\nunknown_key = true\n",
 			"[release]\nunknown_key = true\n",
 			"unknown_top = true\n",
 		];

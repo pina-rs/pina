@@ -159,6 +159,8 @@ fn profile_source(functions: &[(&str, u64)]) -> ProfileSource {
 			total_instructions: 0,
 			total_syscalls: 0,
 			total_cu: 0,
+			max_stack_bytes: 0,
+			stack_overflow_functions: Vec::new(),
 			functions: functions
 				.iter()
 				.map(|(name, estimated_cu)| {
@@ -169,6 +171,7 @@ fn profile_source(functions: &[(&str, u64)]) -> ProfileSource {
 						instruction_count: 0,
 						syscall_count: 0,
 						estimated_cu: *estimated_cu,
+						stack_bytes: 0,
 					}
 				})
 				.collect(),

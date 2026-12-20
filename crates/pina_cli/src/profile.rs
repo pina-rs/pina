@@ -71,9 +71,27 @@ pub fn write_profile_output(
 	input: &Path,
 	output: &Path,
 ) -> Result<(), ProfileInputError> {
+	write_profile_output_with_stack_limit(
+		profile,
+		format,
+		pina_profile::DEFAULT_SBF_STACK_LIMIT,
+		input,
+		output,
+	)
+}
+
+/// Atomically publish a profile report with a custom per-function stack limit
+/// after validating the output path.
+pub fn write_profile_output_with_stack_limit(
+	profile: &pina_profile::ProgramProfile,
+	format: pina_profile::OutputFormat,
+	stack_limit: u64,
+	input: &Path,
+	output: &Path,
+) -> Result<(), ProfileInputError> {
 	validate_profile_output(input, output)?;
 	let mut file = publish_result(output, AtomicWriteFile::open(output))?;
-	pina_profile::output::write_profile(profile, format, &mut file)?;
+	pina_profile::output::write_profile_with_stack_limit(profile, format, stack_limit, &mut file)?;
 	publish_result(output, file.commit())
 }
 
@@ -204,6 +222,8 @@ mod tests {
 			total_instructions: 0,
 			total_syscalls: 0,
 			total_cu: 0,
+			max_stack_bytes: 0,
+			stack_overflow_functions: Vec::new(),
 			functions: Vec::new(),
 		};
 

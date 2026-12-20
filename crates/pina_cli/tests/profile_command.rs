@@ -745,3 +745,88 @@ fn cli_profile_compare_reports_an_unreadable_artifact() {
 	let stderr = String::from_utf8_lossy(&output.stderr);
 	assert!(stderr.contains("Error"), "{stderr}");
 }
+
+#[test]
+fn cli_profile_deny_stack_overflow_exits_2_on_overflow_and_0_within_limit() {
+	let mut obj = Object::new(BinaryFormat::Elf, Architecture::Sbf, Endianness::Little);
+	let section = obj.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+	let off: i16 = -5184;
+	let text = vec![
+		0x7b,
+		0x1a,
+		off.to_le_bytes()[0],
+		off.to_le_bytes()[1],
+		0,
+		0,
+		0,
+		0,
+		0x95,
+		0x00,
+		0x00,
+		0x00,
+		0,
+		0,
+		0,
+		0,
+	];
+	obj.set_section_data(section, text, 8);
+	obj.add_symbol(Symbol {
+		name: b"entrypoint".to_vec(),
+		value: 0,
+		size: 16,
+		kind: SymbolKind::Text,
+		scope: SymbolScope::Dynamic,
+		weak: false,
+		section: SymbolSection::Section(section),
+		flags: SymbolFlags::None,
+	});
+	let bytes = obj
+		.write()
+		.unwrap_or_else(|error| panic!("write ELF failed: {error}"));
+	let file = write_temp_elf(&bytes);
+
+	// Default 4096-byte limit with --deny-stack-overflow must exit with status 2.
+	let denied = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"profile",
+			file.path().to_str().unwrap_or(""),
+			"--deny-stack-overflow",
+		])
+		.output()
+		.unwrap_or_else(|error| panic!("run pina profile --deny-stack-overflow: {error}"));
+	assert_eq!(
+		denied.status.code(),
+		Some(2),
+		"expected exit code 2, stderr: {}",
+		String::from_utf8_lossy(&denied.stderr)
+	);
+	let stdout = String::from_utf8_lossy(&denied.stdout);
+	assert!(
+		stdout.contains("Max stack frame: 5184 / 4096 bytes"),
+		"{stdout}"
+	);
+	assert!(stdout.contains("[OVERFLOW]"), "{stdout}");
+
+	// Raising --stack-limit to 8192 allows the 5184-byte frame with status 0.
+	let allowed = Command::new(env!("CARGO_BIN_EXE_pina"))
+		.args([
+			"profile",
+			file.path().to_str().unwrap_or(""),
+			"--stack-limit",
+			"8192",
+			"--deny-stack-overflow",
+			"--json",
+		])
+		.output()
+		.unwrap_or_else(|error| panic!("run pina profile --stack-limit 8192: {error}"));
+	assert_eq!(
+		allowed.status.code(),
+		Some(0),
+		"expected exit code 0, stderr: {}",
+		String::from_utf8_lossy(&allowed.stderr)
+	);
+	let parsed: serde_json::Value = serde_json::from_slice(&allowed.stdout)
+		.unwrap_or_else(|error| panic!("parse json: {error}"));
+	assert_eq!(parsed["max_stack_bytes"], 5184);
+	assert_eq!(parsed["stack_overflow_functions"], serde_json::json!([]));
+}

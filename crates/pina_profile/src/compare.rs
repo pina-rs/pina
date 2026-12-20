@@ -486,6 +486,7 @@ fn functions_by_name(profile: &ProgramProfile) -> BTreeMap<&str, FunctionProfile
 					.saturating_add(function.instruction_count);
 				merged.syscall_count = merged.syscall_count.saturating_add(function.syscall_count);
 				merged.estimated_cu = merged.estimated_cu.saturating_add(function.estimated_cu);
+				merged.stack_bytes = merged.stack_bytes.max(function.stack_bytes);
 			})
 			.or_insert_with(|| function.clone());
 	}
@@ -603,6 +604,7 @@ mod tests {
 			instruction_count: instructions,
 			syscall_count: 0,
 			estimated_cu: cu,
+			stack_bytes: 0,
 		}
 	}
 
@@ -610,6 +612,7 @@ mod tests {
 		let total_instructions = functions.iter().map(|f| f.instruction_count).sum();
 		let total_syscalls = functions.iter().map(|f| f.syscall_count).sum();
 		let total_cu = functions.iter().map(|f| f.estimated_cu).sum();
+		let max_stack_bytes = functions.iter().map(|f| f.stack_bytes).max().unwrap_or(0);
 
 		ProgramProfile {
 			program_name: program_name.to_owned(),
@@ -618,6 +621,8 @@ mod tests {
 			total_instructions,
 			total_syscalls,
 			total_cu,
+			max_stack_bytes,
+			stack_overflow_functions: Vec::new(),
 			functions,
 		}
 	}
@@ -692,6 +697,7 @@ mod tests {
 				instruction_count: 12,
 				syscall_count: 1,
 				estimated_cu: 111,
+				stack_bytes: 0,
 			}
 		);
 	}

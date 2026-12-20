@@ -75,6 +75,7 @@ const REMAP_RUSTFLAGS: &str = "--remap-path-prefix=/work=/pina-src \
 
 /// Options configuring Pina's native hermetic container SBF build.
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NativeVerifyBuildOptions {
 	/// Optional custom `toolchain-catalog` JSON file for Day-0 toolchains.
@@ -97,6 +98,11 @@ pub struct NativeVerifyBuildOptions {
 	/// Redirect container build stdout live to stderr so JSON callers keep
 	/// stdout reserved for structured output.
 	pub(crate) quiet_stdout: bool,
+	/// Apply [`crate::build::COMPACT_RUSTFLAGS`] deterministically inside the
+	/// verified build container.
+	pub compact: bool,
+	/// Warn instead of failing when LLVM reports an SBF stack-frame overflow.
+	pub allow_stack_overflow: bool,
 }
 
 /// Errors returned by Pina's native hermetic verified builder.
@@ -271,6 +277,7 @@ pub(crate) struct RunnerOutput {
 	pub status: String,
 	pub stdout: Vec<u8>,
 	pub stderr: Vec<u8>,
+	pub stack_overflows: Vec<crate::build::StackOverflowRecord>,
 }
 
 pub(crate) trait BuilderRunner {
@@ -312,6 +319,7 @@ impl BuilderRunner for SystemBuilderRunner {
 			status: output.status.to_string(),
 			stdout: output.stdout,
 			stderr: output.stderr,
+			stack_overflows: Vec::new(),
 		})
 	}
 
@@ -326,18 +334,19 @@ impl BuilderRunner for SystemBuilderRunner {
 		} else {
 			Stdio::inherit()
 		};
-		let status = Command::new(program)
+		let mut command = Command::new(program);
+		command
 			.args(args)
 			.current_dir(cwd)
 			.stdin(Stdio::null())
-			.stdout(stdout)
-			.stderr(Stdio::inherit())
-			.status()?;
+			.stdout(stdout);
+		let (status, stack_overflows) = crate::build::spawn_and_tee_stderr(&mut command)?;
 		Ok(RunnerOutput {
 			success: status.success(),
 			status: status.to_string(),
 			stdout: Vec::new(),
 			stderr: Vec::new(),
+			stack_overflows,
 		})
 	}
 
@@ -450,6 +459,7 @@ fn build_native_from_snapshot(
 		features,
 		no_default_features,
 		user_spec: container_user_spec(&target_out),
+		compact: options.compact,
 	});
 
 	let compile_output = runner
@@ -462,6 +472,13 @@ fn build_native_from_snapshot(
 			status: compile_output.status,
 			detail: stderr_summary(&compile_output.stderr),
 		});
+	}
+	if !compile_output.stack_overflows.is_empty() && !options.allow_stack_overflow {
+		let (summary, limit) = crate::build::format_stack_overflow_records(
+			&compile_output.stack_overflows,
+			pina_profile::DEFAULT_SBF_STACK_LIMIT,
+		);
+		return Err(crate::build::BuildError::StackFrameOverflow { summary, limit }.into());
 	}
 
 	let artifact = locate_compiled_artifact(&target_out, &toolchain, &project.library_name)?;
@@ -504,8 +521,13 @@ fn build_native_from_snapshot(
 		rust_version: toolchain.rust_version.clone(),
 		builder_image: Some(resolved_image.clone()),
 	};
-	let reproduce =
-		build_reproduce_instructions(&source_info, &build_inputs, &toolchain, &resolved_image);
+	let reproduce = build_reproduce_instructions_with_compact(
+		&source_info,
+		&build_inputs,
+		&toolchain,
+		&resolved_image,
+		options.compact,
+	);
 
 	let record = VerifiedBuildRecordV2 {
 		schema: BUILD_RECORD_SCHEMA_URI.to_owned(),
@@ -1177,6 +1199,21 @@ struct ContainerCompileSpec<'a> {
 	features: &'a [String],
 	no_default_features: bool,
 	user_spec: Option<String>,
+	compact: bool,
+}
+
+fn container_rustflags(driver: VerifyDriver, compact: bool) -> Option<String> {
+	match (driver, compact) {
+		(VerifyDriver::CargoBuildSbf, false) => None,
+		(VerifyDriver::CargoBuildSbf, true) => Some(crate::build::COMPACT_RUSTFLAGS.to_owned()),
+		(VerifyDriver::SbpfLinker, false) => Some(REMAP_RUSTFLAGS.to_owned()),
+		(VerifyDriver::SbpfLinker, true) => {
+			Some(format!(
+				"{REMAP_RUSTFLAGS} {}",
+				crate::build::COMPACT_RUSTFLAGS
+			))
+		}
+	}
 }
 
 /// Build the air-gapped, read-only container invocation arguments for
@@ -1217,9 +1254,13 @@ fn build_container_compile_args(spec: &ContainerCompileSpec<'_>) -> Vec<OsString
 		args.push(OsString::from("-e"));
 		args.push(OsString::from(format!("{key}={value}")));
 	}
-	if spec.toolchain.driver == VerifyDriver::SbpfLinker {
+	if let Some(rustflags) = container_rustflags(spec.toolchain.driver, spec.compact) {
 		args.push(OsString::from("-e"));
-		args.push(OsString::from(format!("RUSTFLAGS={REMAP_RUSTFLAGS}")));
+		args.push(OsString::from(format!("RUSTFLAGS={rustflags}")));
+	}
+	if spec.compact {
+		args.push(OsString::from("-e"));
+		args.push(OsString::from("CARGO_PROFILE_RELEASE_PANIC=abort"));
 	}
 
 	args.push(OsString::from("-v"));
@@ -1330,6 +1371,19 @@ pub fn build_reproduce_instructions(
 	toolchain: &ResolvedToolchain,
 	image_ref: &str,
 ) -> ReproduceInstructions {
+	build_reproduce_instructions_with_compact(source, build, toolchain, image_ref, false)
+}
+
+/// Construct Pina-independent reproduction steps, optionally recording
+/// [`crate::build::COMPACT_RUSTFLAGS`] for `--profile compact` verified builds.
+#[must_use]
+pub fn build_reproduce_instructions_with_compact(
+	source: &BuildRecordSource,
+	build: &BuildRecordInputs,
+	toolchain: &ResolvedToolchain,
+	image_ref: &str,
+	compact: bool,
+) -> ReproduceInstructions {
 	let repo = source.repository.as_deref().unwrap_or("<REPOSITORY_URL>");
 	let rev = source.revision.as_deref().unwrap_or("<GIT_COMMIT_SHA>");
 	let manifest_rel = if build.program_path == "." {
@@ -1374,20 +1428,20 @@ pub fn build_reproduce_instructions(
 		}
 	};
 
-	let (rustflags_arg, output_so_path) = match toolchain.driver {
-		VerifyDriver::CargoBuildSbf => {
-			(
-				String::new(),
-				format!("out/deploy/{}.so", build.library_name),
-			)
-		}
+	let rustflags_arg =
+		container_rustflags(toolchain.driver, compact).map_or_else(String::new, |flags| {
+			if compact {
+				format!(" -e RUSTFLAGS=\"{flags}\" -e CARGO_PROFILE_RELEASE_PANIC=abort")
+			} else {
+				format!(" -e RUSTFLAGS=\"{flags}\"")
+			}
+		});
+	let output_so_path = match toolchain.driver {
+		VerifyDriver::CargoBuildSbf => format!("out/deploy/{}.so", build.library_name),
 		VerifyDriver::SbpfLinker => {
-			(
-				format!(" -e RUSTFLAGS=\"{REMAP_RUSTFLAGS}\""),
-				format!(
-					"out/bpfel-unknown-none/release/lib{}.so",
-					build.library_name
-				),
+			format!(
+				"out/bpfel-unknown-none/release/lib{}.so",
+				build.library_name
 			)
 		}
 	};
@@ -1534,6 +1588,7 @@ mod tests {
 				status: "exit status: 0".to_owned(),
 				stdout: stdout.as_bytes().to_vec(),
 				stderr: Vec::new(),
+				stack_overflows: Vec::new(),
 			})
 		}
 
@@ -1543,6 +1598,7 @@ mod tests {
 				status: "exit status: 1".to_owned(),
 				stdout: Vec::new(),
 				stderr: stderr.as_bytes().to_vec(),
+				stack_overflows: Vec::new(),
 			})
 		}
 	}
@@ -1700,6 +1756,7 @@ mod tests {
 			features: &features,
 			no_default_features: true,
 			user_spec: Some("1000:1000".to_owned()),
+			compact: false,
 		});
 		let rendered: Vec<String> = args
 			.iter()
@@ -1745,6 +1802,7 @@ mod tests {
 			features: &features,
 			no_default_features: true,
 			user_spec: None,
+			compact: false,
 		});
 		let linker_rendered: Vec<String> = linker_args
 			.iter()
@@ -2279,6 +2337,40 @@ mod tests {
 			Err(VerifyBuildError::PublishRecord { .. })
 		));
 
+		// 5b. Live LLVM stack-frame overflow diagnostic during container compile
+		//     must fail with BuildError::StackFrameOverflow unless allowed.
+		let overflow_runner = MockRunner::new(vec![
+			MockRunner::ok_out("Docker 29"),
+			MockRunner::ok_out("ghcr.io/pina-rs/sbf-builder@sha256:1234\n"),
+			Ok(RunnerOutput {
+				success: true,
+				status: "exit status: 0".to_owned(),
+				stdout: Vec::new(),
+				stderr: Vec::new(),
+				stack_overflows: vec![crate::build::StackOverflowRecord {
+					function: Some("entrypoint".to_owned()),
+					estimated_bytes: Some(5184),
+					limit_bytes: Some(4096),
+				}],
+			}),
+		]);
+		assert!(matches!(
+			build_native_from_snapshot(
+				&project,
+				make_snapshot(true),
+				&VerifyConfig::default(),
+				&["bpf-entrypoint".to_owned()],
+				false,
+				&NativeVerifyBuildOptions::default(),
+				&temp.path().join("c4"),
+				None,
+				&overflow_runner,
+			),
+			Err(NativeVerifyBuildError::Build(
+				crate::build::BuildError::StackFrameOverflow { limit: 4096, .. }
+			))
+		));
+
 		// 6. Local builder `docker build` spawn IO error -> Exec.
 		let catalog = builtin_toolchain_catalog();
 		let tc = resolve_toolchain(&catalog, &VerifyConfig::default(), "").unwrap();
@@ -2350,10 +2442,31 @@ mod tests {
 			features: &[],
 			no_default_features: false,
 			user_spec: None,
+			compact: false,
 		});
 		assert!(!sbf_empty.contains(&OsString::from("--tools-version")));
 		assert!(!sbf_empty.contains(&OsString::from("--features")));
 		assert!(!sbf_empty.contains(&OsString::from("--no-default-features")));
+
+		let sbf_compact = build_container_compile_args(&ContainerCompileSpec {
+			snapshot_root: Path::new("/s"),
+			workspace_relative: Path::new(""),
+			program_relative: Path::new(""),
+			vendor_dir: Path::new("/v"),
+			vendor_config_dir: Path::new("/vc"),
+			target_out: Path::new("/t"),
+			image_ref: "img:1",
+			toolchain: &tc_no_tools,
+			features: &[],
+			no_default_features: false,
+			user_spec: None,
+			compact: true,
+		});
+		assert!(sbf_compact.contains(&OsString::from(format!(
+			"RUSTFLAGS={}",
+			crate::build::COMPACT_RUSTFLAGS
+		))));
+		assert!(sbf_compact.contains(&OsString::from("CARGO_PROFILE_RELEASE_PANIC=abort")));
 
 		let linker_tc = resolve_toolchain(
 			&catalog,
@@ -2376,9 +2489,54 @@ mod tests {
 			features: &[],
 			no_default_features: false,
 			user_spec: None,
+			compact: false,
 		});
 		assert!(!linker_empty.contains(&OsString::from("--features")));
 		assert!(!linker_empty.contains(&OsString::from("--no-default-features")));
+
+		let linker_compact = build_container_compile_args(&ContainerCompileSpec {
+			snapshot_root: Path::new("/s"),
+			workspace_relative: Path::new(""),
+			program_relative: Path::new(""),
+			vendor_dir: Path::new("/v"),
+			vendor_config_dir: Path::new("/vc"),
+			target_out: Path::new("/t"),
+			image_ref: "img:2",
+			toolchain: &linker_tc,
+			features: &[],
+			no_default_features: false,
+			user_spec: None,
+			compact: true,
+		});
+		assert!(linker_compact.contains(&OsString::from(format!(
+			"RUSTFLAGS={REMAP_RUSTFLAGS} {}",
+			crate::build::COMPACT_RUSTFLAGS
+		))));
+
+		let compact_repro = build_reproduce_instructions_with_compact(
+			&BuildRecordSource {
+				repository: None,
+				revision: None,
+				source_tree_sha256: None,
+				dirty: false,
+			},
+			&BuildRecordInputs {
+				mount_path: ".".to_owned(),
+				workspace_path: ".".to_owned(),
+				program_path: ".".to_owned(),
+				library_name: "demo".to_owned(),
+				features: vec!["bpf-entrypoint".to_owned()],
+				default_features: true,
+				cargo_lock_sha256: "0".repeat(64),
+			},
+			&tc_no_tools,
+			"img:1",
+			true,
+		);
+		assert!(compact_repro.steps.iter().any(|step| {
+			step.contains("CARGO_PROFILE_RELEASE_PANIC=abort")
+				&& step.contains(crate::build::COMPACT_RUSTFLAGS)
+		}));
 
 		#[cfg(unix)]
 		{

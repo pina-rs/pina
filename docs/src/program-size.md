@@ -29,7 +29,7 @@ Four decisions account for nearly all of it. `pina build` applies the first thre
 
 A crate that declares `crate-type = ["cdylib", "lib"]` cannot be linked with LTO: rustc rejects `-C lto` when one invocation also emits an rlib, and the SBF toolchain silently drops the profile setting. Programs are therefore `crate-type = ["cdylib"]` only. See [Testing](#testing-a-cdylib-program) for how tests still reach the real code.
 
-**Check the entrypoint's stack frame after switching.** LTO inlines every instruction handler into the entrypoint, and the SBF runtime allows 4 KB of stack per frame. A program with enough handlers can exceed that, and the failure is quiet: `cargo-build-sbf` prints
+**Check the entrypoint's stack frame after switching.** LTO inlines every instruction handler into the entrypoint, and the SBF runtime allows 4 KB of stack per frame. Raw `cargo-build-sbf` fails quietly when a frame overflows — it prints
 
 ```
 Error: Function entrypoint overflows the maximum allowed frame space by accessing
@@ -37,9 +37,14 @@ an offset 1088 bytes greater than the maximum of 4096. Estimated function frame
 size: 5184 bytes.
 ```
 
-to stderr but still **exits 0 and writes the `.so`**, so a build that looks successful can produce a program that faults at runtime. A real case: a 55-instruction program at 446 KB built fine with `["cdylib", "lib"]`, and switching to `["cdylib"]` alone — before any version change — produced a 5,184-byte frame.
+to stderr but still **exits 0 and writes the `.so`**, so a raw build that looks successful can produce a program that faults at runtime. A real case: a 55-instruction program at 446 KB built fine with `["cdylib", "lib"]`, and switching to `["cdylib"]` alone — before any version change — produced a 5,184-byte frame.
 
-When this happens, either keep `["cdylib", "lib"]` and forgo LTO, or raise the limit with `cargo build-sbf --sbf-stack-size <BYTES>`. Raising it is a runtime-budget decision, not a free change, so treat it the way you would any other resource limit.
+`pina build`, `pina build --verify`, and `pina release prepare` enforce a **belt-and-suspenders 4 KiB stack guard** so silent overflows never slip through:
+
+1. **Live LLVM `stderr` interception** streams compiler diagnostics live while watching for LLVM's silent overflow message and failing the build with actionable remediation.
+2. **Post-build static ELF stack inspection** runs `pina_profile`'s CFG-safe `SBPFv3`/`SBPFv0` register tracker over the built `.so` (catching cached incremental builds where LLVM does not re-emit `stderr`), warning on any function at or above 75% of the limit (`3,072` bytes by default) and failing hard above `4,096` bytes.
+
+To shrink an overflowing frame, use `#[discriminator(entrypoint, dispatch = "table")]`, mark large handlers `#[inline(never)]`, or enable `pina/outlined-spines` (`pina build --outlined-spines` or `[build] outlined-spines = true` in `pina.toml`). Override the limit temporarily with `--stack-limit <BYTES>` (or `[build] max-stack-bytes = <BYTES>`) or bypass the failure with `--allow-stack-overflow` when testing a custom runtime stack budget.
 
 ### 2. Diagnostics
 
@@ -74,7 +79,7 @@ log_verbose!("initialized counter {} for {}", index, authority.address());
 
 The `log!` format arm collapses to the static [`DETAIL_POINTER_MESSAGE`] when `verbose-logs` is off, so the same source compiles to a small binary in production and detailed logs in development.
 
-### 3. The release profile
+### 3. The release profile and `--profile compact`
 
 `pina init` scaffolds `[profile.release]` for small, safe binaries by default:
 
@@ -90,9 +95,29 @@ overflow-checks = true
 
 `overflow-checks = true` traps on arithmetic overflow instead of wrapping silently, pairing with `clippy::arithmetic_side_effects = "deny"` in the scaffolded `[lints.clippy]` table.
 
+> [!WARNING]
+> **Avoid `opt-level = "s"` and `opt-level = "z"` on SBF.** On LLVM's SBF backend, `"s"` and `"z"` disable optimizations that eliminate redundant loads and branches and empirically **regress** deployed `.so` binary size compared to `opt-level = 3`. `pina build` detects `opt-level = "s"` / `"z"` in `[profile.release]` and emits an explicit warning recommending `opt-level = 3` paired with `--profile compact`.
+
+For the smallest SBF binaries without sacrificing `opt-level = 3`, opt into the **compact** profile via `pina build --profile compact` or `[build]` in `pina.toml`:
+
+```toml
+[build]
+profile = "compact"
+outlined-spines = true
+max-stack-bytes = 4096
+```
+
+`--profile compact` keeps `opt-level = 3`, fat LTO, `codegen-units = 1`, and `panic = "abort"`, and appends the empirically SBF-proven LLVM outlining and linker ICF flags to `RUSTFLAGS`:
+
+```
+-C passes=mergefunc -C passes=iroutliner -C llvm-args=--inline-threshold=50 -C llvm-args=--inlinehint-threshold=50 -C llvm-args=--unroll-threshold=0 -C link-arg=--icf=all
+```
+
+Passing `--outlined-spines` (or setting `[build] outlined-spines = true`) additionally appends `<pina>/outlined-spines` to Cargo features when the crate depends on `pina`. Pina's native hermetic builder (`pina build --verify`) and `pina release prepare` forward the compact flags deterministically inside the container and record them in the v2 build record's reproduction steps so compact artifacts remain verifiable.
+
 An explicit `overflow-checks = true` in the workspace release profile outranks `pina build`'s `Production` size profile. Cargo profile environment variables beat `[profile.release]`, so without that precedence rule `pina build` would silently turn the manifest's safety setting into wrapping arithmetic. When the manifest sets `overflow-checks = true`, `pina build` keeps the checks on, prints a warning, and applies the rest of the size profile (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`). Performance-critical crates that audit every arithmetic site with `checked_*` can explicitly set `overflow-checks = false` (or remove `overflow-checks = true`) in `[profile.release]` to reclaim the size win — which is also what the cross-framework benchmark suite in [Framework comparison](./framework-comparison.md) configures identically across every framework for apples-to-apples measurements. Pass `pina build --overflow-checks` to keep checks on even when the manifest omits them, or `pina build --no-size-profile` to skip every override.
 
-Deterministic verified builds (`pina build --verify`) never apply profile overrides. A verified artifact has to stay reproducible from its recorded Git revision, and an override that exists only on the command line cannot be reproduced by anyone rebuilding that revision. Declare the profile under `[profile.release]` in the workspace manifest — as `pina init` does — so the ordinary and verified backends agree. Pina warns when a requested size profile would make the two artifacts differ.
+Deterministic verified builds (`pina build --verify`) never apply manifest-level profile overrides silently. A verified artifact has to stay reproducible from its recorded Git revision, so declare `[profile.release]` (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, and `panic = "abort"` for compact builds) in the workspace manifest so the ordinary and verified backends agree. Pina warns when a requested size profile would make the two artifacts differ.
 
 Every deploy path carries the profile: `pina build`, `pina test`, and `pina dev` all build through the default `Production` size profile (respecting `[profile.release] overflow-checks = true` when declared), `pina init` writes the safe release profile above into the generated workspace manifest, and the workspace's own example programs build with `--lto` through the `cargo build-<program>` aliases and the CU-measurement scripts. Raw `cargo build-sbf` without `--lto` remains the one way to build a `["cdylib"]`-only program 12-37% larger than every supported path.
 
@@ -105,9 +130,12 @@ Only enable what the program uses. `token`, `memo`, and `compact` each pull in t
 ```sh
 pina build
 wc -c target/deploy/my_program.so
-pina profile target/deploy/my_program.so        # static CU estimates
-pina profile target/deploy/my_program.so --json # machine-readable
+pina profile target/deploy/my_program.so                                # static CU + stack frame estimates
+pina profile target/deploy/my_program.so --json                         # machine-readable (includes stack_bytes & max_stack_bytes)
+pina profile target/deploy/my_program.so --stack-limit 4096 --deny-stack-overflow # CI gate (exits 2 on overflow)
 ```
+
+`pina profile` reports per-function static stack frame usage in its `Stack` column alongside a `Max stack frame` summary, highlights functions using at least 75% of the limit (`3,072` bytes by default) with `[WARN]`, and flags functions above the limit with `[OVERFLOW]`. Passing `--deny-stack-overflow` exits with status `2` when any function exceeds `--stack-limit`.
 
 Rent follows the ELF size directly: Loader v3 stores the raw ELF in the program data account, and rent is charged per byte. Shrinking a program by 10 KB saves roughly 0.07 SOL in one-time deployment rent.
 

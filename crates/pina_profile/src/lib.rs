@@ -25,14 +25,17 @@ pub use compare::FunctionDelta;
 pub use compare::ProgramTotals;
 pub use compare::RegressionThreshold;
 pub use compare::TotalsDelta;
+pub use cost::DEFAULT_SBF_STACK_LIMIT;
+pub use cost::DEFAULT_SBF_STACK_WARN_THRESHOLD;
 pub use cost::FunctionProfile;
 pub use cost::ProgramProfile;
+pub use cost::check_stack_frames;
 pub use output::OutputFormat;
 
 /// Profile a compiled SBF program at the given path.
 ///
-/// Returns a [`ProgramProfile`] containing per-function CU estimates and
-/// binary metadata.
+/// Returns a [`ProgramProfile`] containing per-function CU estimates,
+/// stack-frame usage, and binary metadata.
 ///
 /// A stripped artifact (such as `target/deploy/<lib>.so`) only exports
 /// `entrypoint`, so its function names are recovered from the unstripped
@@ -66,16 +69,25 @@ pub fn profile_program(path: &Path) -> Result<ProgramProfile, ProfileError> {
 	let total_instructions = functions.iter().map(|f| f.instruction_count).sum();
 	let total_syscalls = functions.iter().map(|f| f.syscall_count).sum();
 	let total_cu = functions.iter().map(|f| f.estimated_cu).sum();
+	let max_stack_bytes = functions.iter().map(|f| f.stack_bytes).max().unwrap_or(0);
 
-	Ok(ProgramProfile {
+	let mut profile = ProgramProfile {
 		program_name: elf_info.program_name,
 		binary_size: data.len() as u64,
 		text_size: elf_info.text_size,
 		total_instructions,
 		total_syscalls,
 		total_cu,
+		max_stack_bytes,
+		stack_overflow_functions: Vec::new(),
 		functions,
-	})
+	};
+	profile.stack_overflow_functions = check_stack_frames(&profile, DEFAULT_SBF_STACK_LIMIT)
+		.into_iter()
+		.map(|function| function.name.clone())
+		.collect();
+
+	Ok(profile)
 }
 
 /// Errors produced during profiling.

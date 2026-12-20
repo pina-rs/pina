@@ -37,6 +37,14 @@ Options:
   -o, --output <FILE>
           Write the report to FILE instead of stdout
 
+      --stack-limit <BYTES>
+          Per-function SBF stack frame limit in bytes for warnings and overflow checks
+          
+          [default: 4096]
+
+      --deny-stack-overflow
+          Exit with status 2 when any function exceeds `--stack-limit`
+
   -h, --help
           Print help (see a summary with '-h')
 

@@ -292,4 +292,73 @@ fn json_output_end_to_end() {
 	assert_eq!(parsed["total_instructions"], 10);
 	assert!(parsed["functions"].is_array());
 	assert!(parsed["functions"][0]["name"].as_str().is_some());
+	assert_eq!(parsed["max_stack_bytes"], 0);
+	assert!(parsed["stack_overflow_functions"].as_array().is_some());
+}
+
+#[test]
+fn counter_program_debug_fixture_reports_empirical_sbpf_v3_stack_frames() {
+	let profile = pina_profile::profile_program(&fixture("counter_program.so.debug"))
+		.unwrap_or_else(|e| panic!("profile debug fixture failed: {e}"));
+
+	let stack_of = |name: &str| {
+		profile
+			.functions
+			.iter()
+			.find(|f| f.name == name)
+			.map(|f| f.stack_bytes)
+	};
+
+	assert_eq!(stack_of("entrypoint"), Some(137));
+	assert_eq!(stack_of("pina::cpi::invoke_system_cpi"), Some(178));
+	// 4-byte SystemInstruction::Assign tag at [r10 - 4096] + 32-byte owner
+	// pubkey written through `r1 = r10 - 4092; stxdw [r1 + 24]`.
+	assert_eq!(stack_of("pina::cpi::create_prefunded_account"), Some(36));
+	assert_eq!(
+		stack_of("pina::pda_sbf::sbf_verify_pda_short_prefix_addr"),
+		Some(120)
+	);
+	assert_eq!(stack_of("pina::impls::log_not_writable"), Some(0));
+	assert_eq!(profile.max_stack_bytes, 178);
+	assert!(profile.stack_overflow_functions.is_empty());
+}
+
+#[test]
+fn profile_program_records_overflowing_functions() {
+	let mut obj = Object::new(BinaryFormat::Elf, Architecture::Sbf, Endianness::Little);
+	let section = obj.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
+	// SBPFv0 (e_flags = 0): stxdw [r10 - 5184], r1; exit
+	let mut text = Vec::new();
+	let off: i16 = -5184;
+	text.extend_from_slice(&[
+		0x7b,
+		0x1a,
+		off.to_le_bytes()[0],
+		off.to_le_bytes()[1],
+		0,
+		0,
+		0,
+		0,
+	]);
+	text.extend_from_slice(&[0x95, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+	obj.set_section_data(section, text, 8);
+	obj.add_symbol(Symbol {
+		name: b"overflow_fn".to_vec(),
+		value: 0,
+		size: 16,
+		kind: SymbolKind::Text,
+		scope: SymbolScope::Dynamic,
+		weak: false,
+		section: SymbolSection::Section(section),
+		flags: SymbolFlags::None,
+	});
+	let bytes = obj
+		.write()
+		.unwrap_or_else(|error| panic!("write overflowing ELF failed: {error}"));
+	let file = write_temp_elf(&bytes);
+
+	let profile = pina_profile::profile_program(file.path())
+		.unwrap_or_else(|error| panic!("profile overflowing ELF failed: {error}"));
+	assert_eq!(profile.max_stack_bytes, 5184);
+	assert_eq!(profile.stack_overflow_functions, vec!["overflow_fn"]);
 }

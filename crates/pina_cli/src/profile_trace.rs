@@ -36,7 +36,6 @@ use serde::Serialize;
 use crate::build::BuildError;
 use crate::build::BuildOptions;
 use crate::build::SbfCompilation;
-use crate::build::SizeProfile;
 use crate::build::compile_sbf;
 use crate::build::unstripped_artifact;
 use crate::ir::InstructionIr;
@@ -286,12 +285,7 @@ pub fn trace_project(options: &TraceOptions) -> Result<TraceRun, TraceError> {
 }
 
 fn build_traceable(project: &Project, layout: &TraceLayout) -> Result<(), TraceError> {
-	let options = BuildOptions {
-		project_dir: project.root.clone(),
-		features: Vec::new(),
-		no_default_features: false,
-		size_profile: SizeProfile::default(),
-	};
+	let options = BuildOptions::for_project(&project.root);
 
 	std::fs::create_dir_all(&layout.root).map_err(prepare_error(&layout.root))?;
 	compile_sbf(
