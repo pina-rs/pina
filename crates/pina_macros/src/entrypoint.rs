@@ -18,6 +18,7 @@ use syn::spanned::Spanned;
 
 use crate::args::CapacityTestArg;
 use crate::args::DiscriminatorArgs;
+use crate::args::DispatchModeArg;
 use crate::args::DispatchVariantArgs;
 use crate::args::InlineArg;
 use crate::args::Primitive;
@@ -58,6 +59,14 @@ const INLINE_ERROR_ROUTES: usize = 4;
 /// `parse_instruction` preserves SBF's 4,096-byte entrypoint stack frame.
 const INLINE_PROCESS_ROUTES: usize = 8;
 
+/// Route count above which `dispatch = "auto"` switches from inline match arms
+/// to the `.rodata` table-driven dispatcher.
+const TABLE_DISPATCH_ROUTES: usize = 20;
+
+/// Maximum number of `#[pina(hot)]` inline fast-path variants permitted in
+/// table-dispatch mode.
+const MAX_HOT_ROUTES: usize = 4;
+
 /// One resolved variant → accounts-struct route.
 struct Route {
 	/// The enum variant this route dispatches.
@@ -68,6 +77,9 @@ struct Route {
 	accounts_name: Ident,
 	/// Concrete discriminant value when the variant uses an integer literal.
 	discriminant_value: Option<u64>,
+	/// Whether the variant carries `#[pina(hot)]` for an inline fast-path arm
+	/// ahead of table-driven dispatch.
+	hot: bool,
 }
 
 /// Extract a concrete `u64` literal value from a variant discriminant when it
@@ -84,6 +96,70 @@ fn literal_discriminant_value(expr: &Expr) -> Option<u64> {
 	}
 }
 
+/// Parse and validate all `#[pina(...)]` attributes on a discriminator enum
+/// variant, returning the span of `#[pina(hot)]` if present.
+fn parse_variant_pina_attr(variant: &syn::Variant) -> syn::Result<Option<proc_macro2::Span>> {
+	let variant_name = &variant.ident;
+	let mut hot_span = None;
+
+	for attribute in &variant.attrs {
+		if !attribute.path().is_ident("pina") {
+			continue;
+		}
+		let metas =
+			attribute.parse_args_with(Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)?;
+		if metas.is_empty() {
+			return Err(syn::Error::new_spanned(
+				attribute,
+				format!(
+					"empty `#[pina(...)]` attribute on variant `{variant_name}`; the only \
+					 supported option is `hot`"
+				),
+			));
+		}
+		for meta in &metas {
+			if let syn::Meta::Path(path) = meta
+				&& path.is_ident("hot")
+			{
+				if hot_span.is_some() {
+					return Err(syn::Error::new_spanned(
+						meta,
+						format!("duplicate `#[pina(hot)]` on variant `{variant_name}`"),
+					));
+				}
+				hot_span = Some(attribute.span());
+			} else {
+				return Err(syn::Error::new_spanned(
+					meta,
+					format!(
+						"unknown `#[pina(...)]` option on variant `{variant_name}`; the only \
+						 supported option is `hot`"
+					),
+				));
+			}
+		}
+	}
+
+	Ok(hot_span)
+}
+
+/// Reject entrypoint-only per-variant `#[pina(...)]` attributes on
+/// non-entrypoint discriminator enums.
+pub(crate) fn reject_non_entrypoint_variant_attrs(item_enum: &ItemEnum) -> syn::Result<()> {
+	for variant in &item_enum.variants {
+		if let Some(span) = parse_variant_pina_attr(variant)? {
+			return Err(syn::Error::new(
+				span,
+				"`#[pina(hot)]` only configures the generated entrypoint, but this discriminator \
+				 is not marked `entrypoint`; add the `entrypoint` argument or remove \
+				 `#[pina(hot)]`",
+			));
+		}
+	}
+
+	Ok(())
+}
+
 /// Resolve the routed variants, or report the first unusable one.
 ///
 /// Every route is resolved before anything is emitted: a diagnostic naming the
@@ -97,6 +173,7 @@ fn resolve_routes(item_enum: &ItemEnum) -> syn::Result<Vec<Route>> {
 			.discriminant
 			.as_ref()
 			.and_then(|(_, expr)| literal_discriminant_value(expr));
+		let hot = parse_variant_pina_attr(variant)?.is_some();
 		let mut declared_accounts = None;
 
 		for attribute in &variant.attrs {
@@ -160,6 +237,7 @@ fn resolve_routes(item_enum: &ItemEnum) -> syn::Result<Vec<Route>> {
 			accounts,
 			accounts_name,
 			discriminant_value,
+			hot,
 		});
 	}
 
@@ -362,9 +440,30 @@ fn expand_with_resolved_migrations(
 	// The per-variant attributes belong to this macro's grammar, not to the
 	// enum's own API, so they must not survive into the emitted enum.
 	for variant in &mut item_enum.variants {
-		variant
-			.attrs
-			.retain(|attribute| !attribute.path().is_ident("dispatch"));
+		variant.attrs.retain(|attribute| {
+			!attribute.path().is_ident("dispatch") && !attribute.path().is_ident("pina")
+		});
+	}
+
+	let use_table_dispatch = match args.dispatch.unwrap_or(DispatchModeArg::Auto) {
+		DispatchModeArg::Auto => routes.len() > TABLE_DISPATCH_ROUTES,
+		DispatchModeArg::Inline => false,
+		DispatchModeArg::Table => true,
+	};
+	if use_table_dispatch {
+		let hot_routes: Vec<&Route> = routes.iter().filter(|route| route.hot).collect();
+		if hot_routes.len() > MAX_HOT_ROUTES {
+			let fifth = hot_routes[MAX_HOT_ROUTES];
+			return Err(syn::Error::new_spanned(
+				&fifth.variant,
+				format!(
+					"at most {MAX_HOT_ROUTES} variants may be marked `#[pina(hot)]` in table \
+					 dispatch mode (found {}); remove `#[pina(hot)]` from cold routes or set \
+					 `dispatch = \"inline\"`",
+					hot_routes.len()
+				),
+			));
+		}
 	}
 
 	let primitive = &args.primitive;
@@ -381,7 +480,11 @@ fn expand_with_resolved_migrations(
 		})
 		.collect::<Vec<_>>();
 
-	let use_parse_instruction = has_envelope_gate || routes.len() > INLINE_PROCESS_ROUTES;
+	let use_parse_instruction = if use_table_dispatch {
+		has_envelope_gate
+	} else {
+		has_envelope_gate || routes.len() > INLINE_PROCESS_ROUTES
+	};
 
 	// The generated arms and bounds both name the accounts type. Building those
 	// tokens with the variant's span keeps a missing accounts struct pointing at
@@ -791,127 +894,267 @@ fn expand_with_resolved_migrations(
 			}
 		}
 	};
-	let process_body = if use_parse_instruction {
-		if let Some(migrate_fallback) = migrate_prelude {
-			quote! {
-				#program_id_check
-				let instruction: #enum_name = match <#enum_name as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
-					::core::result::Result::Ok(instruction) => instruction,
-					::core::result::Result::Err(err) => {
-						return #migrate_fallback;
-					}
-				};
 
-				match instruction {
-					#(#dispatch_arms),*
-				}
-			}
-		} else {
-			quote! {
-				let instruction: #enum_name =
-					#crate_path::parse_instruction(program_id, #checked_program_id, data)?;
+	let (
+		process_body,
+		dispatch_body,
+		dispatch_direct_body,
+		table_lookup_helper,
+		emit_shared_consts,
+	) = if use_table_dispatch {
+		let cold_routes: Vec<&Route> = routes.iter().filter(|route| !route.hot).collect();
+		let hot_indices: Vec<usize> = routes
+			.iter()
+			.enumerate()
+			.filter_map(|(index, route)| route.hot.then_some(index))
+			.collect();
+		let has_cold_routes = !cold_routes.is_empty();
+		let table_lookup_helper =
+			build_table_lookup_helper(crate_path, &enum_name, *primitive, &cold_routes, enveloped);
 
-				match instruction {
-					#(#dispatch_arms),*
-				}
-			}
-		}
-	} else {
-		let fallback_arm = match migrate_prelude {
-			Some(migrate_fallback) => quote!(#migrate_fallback),
-			None => {
-				quote! {
-					#crate_path::__log_remap_custom_error(
-						#crate_path::PinaProgramError::InvalidDiscriminator as u32,
-					);
-					::core::result::Result::Err(#crate_path::ProgramError::InvalidInstructionData)
-				}
-			}
-		};
-		quote! {
-			#program_id_check
-			let __pina_disc =
-				<#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data)?;
-			#(#primitive_disc_consts)*
-			match __pina_disc {
-				#(#dispatch_arms),*
-				_ => {
-					#fallback_arm
-				}
-			}
-		}
-	};
-	let build_dispatch_body =
-		|arms: &[proc_macro2::TokenStream],
-		 resolve_before_match: bool,
-		 migrate_fallback: Option<&proc_macro2::TokenStream>| {
-			let resolve_input = resolve_before_match.then(|| quote!(let input = input.resolve();));
-			if has_envelope_gate {
-				if let Some(migrate_fallback) = migrate_fallback {
-					quote! {
-						#program_id_check_dispatch
-						let instruction: #enum_name = match <#enum_name as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
-							::core::result::Result::Ok(instruction) => instruction,
-							::core::result::Result::Err(err) => {
-								return #migrate_fallback;
-							}
-						};
-						#resolve_input
-						match instruction {
-							#(#arms),*
-						}
-					}
+		let hot_disc_consts: Vec<proc_macro2::TokenStream> = hot_indices
+			.iter()
+			.map(|&index| primitive_disc_consts[index].clone())
+			.collect();
+		let hot_process_arms: Vec<proc_macro2::TokenStream> = hot_indices
+			.iter()
+			.map(|&index| {
+				let route = &routes[index];
+				if has_envelope_gate {
+					dispatch_arm(crate_path, &enum_name, route, enveloped)
 				} else {
-					quote! {
-						let instruction: #enum_name = match #crate_path::parse_instruction(
-							program_id,
-							#checked_program_id,
-							data,
-						) {
-							::core::result::Result::Ok(instruction) => instruction,
-							::core::result::Result::Err(err) => return #error_to_u64(err),
-						};
-						#resolve_input
-						match instruction {
-							#(#arms),*
+					let const_ident = quote::format_ident!("__PINA_DISC_{index}");
+					let Route {
+						variant, accounts, ..
+					} = route;
+					let invoke = invoke_process(crate_path, &enum_name, route, enveloped);
+					quote_spanned! {variant.span()=>
+						#const_ident => {
+							let __pina_accounts = <#accounts as ::core::convert::TryFrom<(
+								& #crate_path::Address,
+								&mut [#crate_path::AccountView],
+							)>>::try_from((program_id, accounts))?;
+
+							#invoke
 						}
+					}
+				}
+			})
+			.collect();
+		let hot_legacy_arms: Vec<proc_macro2::TokenStream> = hot_indices
+			.iter()
+			.map(|&index| dispatch_first_arms[index].clone())
+			.collect();
+		let hot_direct_arms: Vec<proc_macro2::TokenStream> = hot_indices
+			.iter()
+			.map(|&index| dispatch_direct_arms[index].clone())
+			.collect();
+
+		let table_process_body = build_table_process_body(
+			crate_path,
+			&enum_name,
+			*primitive,
+			&checked_program_id,
+			&program_id_check,
+			has_envelope_gate,
+			has_cold_routes,
+			&hot_disc_consts,
+			&hot_process_arms,
+			migrate_prelude,
+		);
+		let table_legacy_body = build_table_dispatch_body(
+			crate_path,
+			&enum_name,
+			*primitive,
+			&checked_program_id,
+			&program_id_check_dispatch,
+			has_envelope_gate,
+			has_cold_routes,
+			&hot_disc_consts,
+			&hot_legacy_arms,
+			migrate_dispatch_prelude,
+			&quote! {
+				#crate_path::__dispatch_legacy_table::<
+					{ Self::ENTRYPOINT_ACCOUNT_CAPACITY },
+					{ Self::__PINA_TABLE_HAS_COMPACT },
+					{ Self::__PINA_TABLE_HAS_SIGNER },
+				>(
+					input,
+					program_id,
+					data,
+					__pina_desc,
+				)
+			},
+		);
+		let table_direct_body = build_table_dispatch_body(
+			crate_path,
+			&enum_name,
+			*primitive,
+			&checked_program_id,
+			&program_id_check_dispatch,
+			has_envelope_gate,
+			has_cold_routes,
+			&hot_disc_consts,
+			&hot_direct_arms,
+			migrate_dispatch_direct_prelude,
+			&quote! {
+				#crate_path::__dispatch_direct_table::<
+					{ Self::__PINA_TABLE_HAS_COMPACT },
+					{ Self::__PINA_TABLE_HAS_SIGNER },
+				>(
+					input.into_migrate_input(),
+					__pina_desc,
+				)
+			},
+		);
+
+		let emit_shared_consts = !hot_indices.is_empty() || has_migrate_route;
+		(
+			table_process_body,
+			table_legacy_body,
+			table_direct_body,
+			table_lookup_helper,
+			emit_shared_consts,
+		)
+	} else {
+		let process_body = if use_parse_instruction {
+			if let Some(migrate_fallback) = migrate_prelude {
+				quote! {
+					#program_id_check
+					let instruction: #enum_name = match <#enum_name as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+						::core::result::Result::Ok(instruction) => instruction,
+						::core::result::Result::Err(err) => {
+							return #migrate_fallback;
+						}
+					};
+
+					match instruction {
+						#(#dispatch_arms),*
 					}
 				}
 			} else {
-				let fallback_arm = match migrate_fallback {
-					Some(migrate_fallback) => quote!(#migrate_fallback),
-					None => {
-						quote! {
-							#crate_path::__log_remap_custom_error(
-								#crate_path::PinaProgramError::InvalidDiscriminator as u32,
-							);
-							#crate_path::__error_to_u64(#crate_path::ProgramError::InvalidInstructionData)
-						}
-					}
-				};
 				quote! {
-					#program_id_check_dispatch
-					let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
-						::core::result::Result::Ok(disc) => disc,
-						::core::result::Result::Err(err) => return #error_to_u64(err),
-					};
-					#resolve_input
-					#(#primitive_disc_consts)*
-					match __pina_disc {
-						#(#arms),*
-						_ => {
-							#fallback_arm
-						}
+					let instruction: #enum_name =
+						#crate_path::parse_instruction(program_id, #checked_program_id, data)?;
+
+					match instruction {
+						#(#dispatch_arms),*
+					}
+				}
+			}
+		} else {
+			let fallback_arm = match migrate_prelude {
+				Some(migrate_fallback) => quote!(#migrate_fallback),
+				None => {
+					quote! {
+						#crate_path::__log_remap_custom_error(
+							#crate_path::PinaProgramError::InvalidDiscriminator as u32,
+						);
+						::core::result::Result::Err(#crate_path::ProgramError::InvalidInstructionData)
+					}
+				}
+			};
+			quote! {
+				#program_id_check
+				let __pina_disc =
+					<#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data)?;
+				#(#primitive_disc_consts)*
+				match __pina_disc {
+					#(#dispatch_arms),*
+					_ => {
+						#fallback_arm
 					}
 				}
 			}
 		};
-	let dispatch_body = build_dispatch_body(&dispatch_first_arms, false, migrate_dispatch_prelude);
-	let dispatch_direct_body = build_dispatch_body(
-		&dispatch_direct_arms,
-		shared_walk,
-		migrate_dispatch_direct_prelude,
-	);
+		let build_dispatch_body =
+			|arms: &[proc_macro2::TokenStream],
+			 resolve_before_match: bool,
+			 migrate_fallback: Option<&proc_macro2::TokenStream>| {
+				let resolve_input =
+					resolve_before_match.then(|| quote!(let input = input.resolve();));
+				if has_envelope_gate {
+					if let Some(migrate_fallback) = migrate_fallback {
+						quote! {
+							#program_id_check_dispatch
+							let instruction: #enum_name = match <#enum_name as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+								::core::result::Result::Ok(instruction) => instruction,
+								::core::result::Result::Err(err) => {
+									return #migrate_fallback;
+								}
+							};
+							#resolve_input
+							match instruction {
+								#(#arms),*
+							}
+						}
+					} else {
+						quote! {
+							let instruction: #enum_name = match #crate_path::parse_instruction(
+								program_id,
+								#checked_program_id,
+								data,
+							) {
+								::core::result::Result::Ok(instruction) => instruction,
+								::core::result::Result::Err(err) => return #error_to_u64(err),
+							};
+							#resolve_input
+							match instruction {
+								#(#arms),*
+							}
+						}
+					}
+				} else {
+					let fallback_arm = match migrate_fallback {
+						Some(migrate_fallback) => quote!(#migrate_fallback),
+						None => {
+							quote! {
+								#crate_path::__log_remap_custom_error(
+									#crate_path::PinaProgramError::InvalidDiscriminator as u32,
+								);
+								#crate_path::__error_to_u64(#crate_path::ProgramError::InvalidInstructionData)
+							}
+						}
+					};
+					quote! {
+						#program_id_check_dispatch
+						let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+							::core::result::Result::Ok(disc) => disc,
+							::core::result::Result::Err(err) => return #error_to_u64(err),
+						};
+						#resolve_input
+						#(#primitive_disc_consts)*
+						match __pina_disc {
+							#(#arms),*
+							_ => {
+								#fallback_arm
+							}
+						}
+					}
+				}
+			};
+		let dispatch_body =
+			build_dispatch_body(&dispatch_first_arms, false, migrate_dispatch_prelude);
+		let dispatch_direct_body = build_dispatch_body(
+			&dispatch_direct_arms,
+			shared_walk,
+			migrate_dispatch_direct_prelude,
+		);
+		(
+			process_body,
+			dispatch_body,
+			dispatch_direct_body,
+			quote! {},
+			true,
+		)
+	};
+
+	let shared_consts = emit_shared_consts.then(|| {
+		quote! {
+			const SHARED_WALK: bool = #shared_walk;
+			const SHARED_ERROR: bool = #shared_error;
+		}
+	});
 
 	let implementation = quote! {
 		impl #enum_name {
@@ -1016,8 +1259,7 @@ fn expand_with_resolved_migrations(
 				program_id: & #crate_path::Address,
 				data: &[u8],
 			) -> u64 {
-				const SHARED_WALK: bool = #shared_walk;
-				const SHARED_ERROR: bool = #shared_error;
+				#shared_consts
 
 				#dispatch_body
 			}
@@ -1033,12 +1275,12 @@ fn expand_with_resolved_migrations(
 				program_id: &'a #crate_path::Address,
 				data: &'a [u8],
 			) -> u64 {
-				const SHARED_WALK: bool = #shared_walk;
-				const SHARED_ERROR: bool = #shared_error;
+				#shared_consts
 
 				#dispatch_direct_body
 			}
 
+			#table_lookup_helper
 			#migrate_helper
 		}
 
@@ -1049,6 +1291,469 @@ fn expand_with_resolved_migrations(
 		uniqueness_marker,
 		implementation,
 	})
+}
+
+/// Emit the `.rodata` `DirectRouteDesc` table, non-generic 5-register route
+/// thunks, and `Self::__lookup_table_route` shared across all three entrypoints.
+fn build_table_lookup_helper(
+	crate_path: &Path,
+	enum_name: &Ident,
+	primitive: Primitive,
+	cold_routes: &[&Route],
+	enveloped: &[(u64, Ident)],
+) -> proc_macro2::TokenStream {
+	if cold_routes.is_empty() {
+		return quote! {};
+	}
+
+	let build_thunks_and_descs = |ordered: &[&Route]| {
+		let mut thunk_fns = Vec::with_capacity(ordered.len());
+		let mut route_descs = Vec::with_capacity(ordered.len());
+		for (index, route) in ordered.iter().enumerate() {
+			let thunk_ident = quote::format_ident!("__pina_route_{index}");
+			let Route {
+				variant, accounts, ..
+			} = route;
+			let invoke = invoke_process(crate_path, enum_name, route, enveloped);
+			thunk_fns.push(quote_spanned! {variant.span()=>
+				fn #thunk_ident<'a>(ctx: &mut #crate_path::TableDispatchContext<'a>) -> u64 {
+					#[inline(always)]
+					fn __run<'a>(
+						ctx: &mut #crate_path::TableDispatchContext<'a>,
+					) -> #crate_path::ProgramResult {
+						let (__pina_accounts, data): (#accounts, &'a [u8]) =
+							#crate_path::__parse_table_route::<
+								_,
+								{ #enum_name::ENTRYPOINT_ACCOUNT_CAPACITY },
+							>(ctx)?;
+						#invoke
+					}
+					#crate_path::__result_to_u64_outlined(__run(ctx))
+				}
+			});
+			route_descs.push(quote_spanned! {variant.span()=>
+				__pina_route_desc::<'static, #accounts>(#thunk_ident)
+			});
+		}
+		(thunk_fns, route_descs)
+	};
+
+	let all_literal_values: Option<Vec<(u64, &Route)>> = cold_routes
+		.iter()
+		.map(|route| route.discriminant_value.map(|val| (val, *route)))
+		.collect();
+
+	let desc_helper = quote! {
+		const fn __pina_route_desc<'a, T>(
+			handler: #crate_path::TableRouteHandler,
+		) -> #crate_path::DirectRouteDesc
+		where
+			T: #crate_path::ParseAccounts<'a> + #crate_path::TryFromAccountInfos<'a>,
+		{
+			#crate_path::__table_route_desc::<'a, T>(
+				handler,
+				#enum_name::ENTRYPOINT_ACCOUNT_CAPACITY,
+			)
+		}
+	};
+
+	let cold_count = Literal::usize_unsuffixed(cold_routes.len());
+	let table_flag_descs = cold_routes
+		.iter()
+		.map(|route| {
+			let Route {
+				variant, accounts, ..
+			} = route;
+			quote_spanned! {variant.span()=>
+				__pina_flag_desc::<'static, #accounts>()
+			}
+		})
+		.collect::<Vec<_>>();
+
+	let lookup_body = if let Some(mut literal_entries) = all_literal_values {
+		let mut unique_check = std::collections::BTreeSet::new();
+		let all_unique = literal_entries
+			.iter()
+			.all(|(val, _)| unique_check.insert(*val));
+		let min_val = literal_entries
+			.iter()
+			.map(|(val, _)| *val)
+			.min()
+			.unwrap_or(0);
+		let max_val = literal_entries
+			.iter()
+			.map(|(val, _)| *val)
+			.max()
+			.unwrap_or(0);
+		let span = max_val - min_val;
+
+		if all_unique && span <= 255 && (span as usize) + 1 == cold_routes.len() {
+			literal_entries.sort_by_key(|(val, _)| *val);
+			let sorted_routes: Vec<&Route> =
+				literal_entries.iter().map(|(_, route)| *route).collect();
+			let (thunk_fns, route_descs) = build_thunks_and_descs(&sorted_routes);
+			let base_lit = Literal::u64_unsuffixed(min_val);
+
+			quote! {
+				#desc_helper
+				#(#thunk_fns)*
+				static __PINA_ROUTES: [#crate_path::DirectRouteDesc; #cold_count] = [
+					#(#route_descs),*
+				];
+				#crate_path::__lookup_contiguous_route(disc, #base_lit, &__PINA_ROUTES)
+			}
+		} else if all_unique
+			&& u8::try_from(cold_routes.len()).is_ok()
+			&& span <= 255
+			&& (span as usize) < 2 * cold_routes.len()
+		{
+			let (thunk_fns, route_descs) = build_thunks_and_descs(cold_routes);
+			let table_len = (span as usize) + 1;
+			let mut index_table = vec![u8::MAX; table_len];
+			for (route_idx, (disc_val, _)) in literal_entries.iter().enumerate() {
+				index_table[(disc_val - min_val) as usize] = route_idx as u8;
+			}
+			let index_lits = index_table
+				.into_iter()
+				.map(Literal::u8_unsuffixed)
+				.collect::<Vec<_>>();
+			let index_len = Literal::usize_unsuffixed(index_lits.len());
+			let base_lit = Literal::u64_unsuffixed(min_val);
+
+			quote! {
+				#desc_helper
+				#(#thunk_fns)*
+				static __PINA_ROUTES: [#crate_path::DirectRouteDesc; #cold_count] = [
+					#(#route_descs),*
+				];
+				static __PINA_INDEX: [u8; #index_len] = [#(#index_lits),*];
+				#crate_path::__lookup_dense_route(disc, #base_lit, &__PINA_INDEX, &__PINA_ROUTES)
+			}
+		} else {
+			literal_entries.sort_by_key(|(val, _)| *val);
+			let sorted_routes: Vec<&Route> =
+				literal_entries.iter().map(|(_, route)| *route).collect();
+			let (thunk_fns, route_descs) = build_thunks_and_descs(&sorted_routes);
+			let disc_lits = literal_entries
+				.iter()
+				.map(|(val, _)| Literal::u64_unsuffixed(*val))
+				.collect::<Vec<_>>();
+
+			quote! {
+				#desc_helper
+				#(#thunk_fns)*
+				static __PINA_DISCS: [u64; #cold_count] = [#(#disc_lits),*];
+				static __PINA_ROUTES: [#crate_path::DirectRouteDesc; #cold_count] = [
+					#(#route_descs),*
+				];
+				#crate_path::__lookup_sparse_sorted_route(disc, &__PINA_DISCS, &__PINA_ROUTES)
+			}
+		}
+	} else {
+		let (thunk_fns, route_descs) = build_thunks_and_descs(cold_routes);
+		let disc_exprs = cold_routes
+			.iter()
+			.map(|route| {
+				let variant = &route.variant;
+				quote_spanned! {variant.span()=>
+					#enum_name::#variant as #primitive as u64
+				}
+			})
+			.collect::<Vec<_>>();
+
+		quote! {
+			#desc_helper
+			#(#thunk_fns)*
+			static __PINA_DISCS: [u64; #cold_count] = [#(#disc_exprs),*];
+			static __PINA_ROUTES: [#crate_path::DirectRouteDesc; #cold_count] = [
+				#(#route_descs),*
+			];
+			#crate_path::__lookup_sparse_unsorted_route(disc, &__PINA_DISCS, &__PINA_ROUTES)
+		}
+	};
+
+	quote! {
+		#[doc(hidden)]
+		const __PINA_TABLE_HAS_COMPACT: bool = {
+			fn __noop<'a>(_: &mut #crate_path::TableDispatchContext<'a>) -> u64 {
+				0
+			}
+			const fn __pina_flag_desc<'a, T>() -> #crate_path::DirectRouteDesc
+			where
+				T: #crate_path::ParseAccounts<'a> + #crate_path::TryFromAccountInfos<'a>,
+			{
+				#crate_path::__table_route_desc::<'a, T>(
+					__noop,
+					#enum_name::ENTRYPOINT_ACCOUNT_CAPACITY,
+				)
+			}
+			#crate_path::__table_has_compact(&[#(#table_flag_descs),*])
+		};
+
+		#[doc(hidden)]
+		const __PINA_TABLE_HAS_SIGNER: bool = {
+			fn __noop<'a>(_: &mut #crate_path::TableDispatchContext<'a>) -> u64 {
+				0
+			}
+			const fn __pina_flag_desc<'a, T>() -> #crate_path::DirectRouteDesc
+			where
+				T: #crate_path::ParseAccounts<'a> + #crate_path::TryFromAccountInfos<'a>,
+			{
+				#crate_path::__table_route_desc::<'a, T>(
+					__noop,
+					#enum_name::ENTRYPOINT_ACCOUNT_CAPACITY,
+				)
+			}
+			#crate_path::__table_has_signer(&[#(#table_flag_descs),*])
+		};
+
+		#[doc(hidden)]
+		#[inline(always)]
+		fn __lookup_table_route(
+			disc: u64,
+		) -> ::core::option::Option<&'static #crate_path::DirectRouteDesc> {
+			#lookup_body
+		}
+	}
+}
+
+/// Emit `process_instruction`'s body in table-dispatch mode (reusing the same
+/// `.rodata` table and thunks via `__dispatch_slice_table`).
+#[allow(clippy::too_many_arguments)]
+fn build_table_process_body(
+	crate_path: &Path,
+	enum_name: &Ident,
+	primitive: Primitive,
+	checked_program_id: &proc_macro2::TokenStream,
+	program_id_check: &proc_macro2::TokenStream,
+	has_envelope_gate: bool,
+	has_cold_routes: bool,
+	hot_disc_consts: &[proc_macro2::TokenStream],
+	hot_arms: &[proc_macro2::TokenStream],
+	migrate_fallback: Option<&proc_macro2::TokenStream>,
+) -> proc_macro2::TokenStream {
+	let invalid_err = quote! {
+		#crate_path::__log_remap_custom_error(
+			#crate_path::PinaProgramError::InvalidDiscriminator as u32,
+		);
+		::core::result::Result::Err(#crate_path::ProgramError::InvalidInstructionData)
+	};
+	let fallback_arm = match migrate_fallback {
+		Some(fallback) => quote!(#fallback),
+		None => invalid_err.clone(),
+	};
+	let table_call = quote! {
+		if let ::core::option::Option::Some(__pina_desc) =
+			Self::__lookup_table_route(::core::primitive::u64::from(__pina_disc))
+		{
+			return #crate_path::__dispatch_slice_table::<
+				{ Self::__PINA_TABLE_HAS_COMPACT },
+				{ Self::__PINA_TABLE_HAS_SIGNER },
+			>(program_id, accounts, data, __pina_desc);
+		}
+	};
+
+	if has_envelope_gate {
+		let decode = if let Some(fallback) = migrate_fallback {
+			quote! {
+				#program_id_check
+				let instruction: #enum_name = match <#enum_name as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+					::core::result::Result::Ok(instruction) => instruction,
+					::core::result::Result::Err(err) => {
+						return #fallback;
+					}
+				};
+			}
+		} else {
+			quote! {
+				let instruction: #enum_name =
+					#crate_path::parse_instruction(program_id, #checked_program_id, data)?;
+			}
+		};
+		if hot_arms.is_empty() {
+			quote! {
+				#decode
+				let __pina_disc: #primitive = instruction as #primitive;
+				#table_call
+				#invalid_err
+			}
+		} else if !has_cold_routes {
+			quote! {
+				#decode
+				match instruction {
+					#(#hot_arms),*
+				}
+			}
+		} else {
+			quote! {
+				#decode
+				match instruction {
+					#(#hot_arms),*
+					_ => {
+						let __pina_disc: #primitive = instruction as #primitive;
+						#table_call
+						#invalid_err
+					}
+				}
+			}
+		}
+	} else {
+		let cold_fallback = if has_cold_routes {
+			quote! {
+				#table_call
+				#fallback_arm
+			}
+		} else {
+			fallback_arm
+		};
+		if hot_arms.is_empty() {
+			quote! {
+				#program_id_check
+				let __pina_disc =
+					<#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data)?;
+				#cold_fallback
+			}
+		} else {
+			quote! {
+				#program_id_check
+				let __pina_disc =
+					<#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data)?;
+				#(#hot_disc_consts)*
+				match __pina_disc {
+					#(#hot_arms),*
+					_ => {
+						#cold_fallback
+					}
+				}
+			}
+		}
+	}
+}
+
+/// Emit `__dispatch` or `__dispatch_direct`'s body in table-dispatch mode.
+#[allow(clippy::too_many_arguments)]
+fn build_table_dispatch_body(
+	crate_path: &Path,
+	enum_name: &Ident,
+	primitive: Primitive,
+	checked_program_id: &proc_macro2::TokenStream,
+	program_id_check_dispatch: &proc_macro2::TokenStream,
+	has_envelope_gate: bool,
+	has_cold_routes: bool,
+	hot_disc_consts: &[proc_macro2::TokenStream],
+	hot_arms: &[proc_macro2::TokenStream],
+	migrate_fallback: Option<&proc_macro2::TokenStream>,
+	dispatch_table_call: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+	let invalid_status = quote! {
+		#crate_path::__log_remap_custom_error(
+			#crate_path::PinaProgramError::InvalidDiscriminator as u32,
+		);
+		#crate_path::__error_to_u64_for::<true>(#crate_path::ProgramError::InvalidInstructionData)
+	};
+	let fallback_arm = match migrate_fallback {
+		Some(fallback) => quote!(#fallback),
+		None => invalid_status.clone(),
+	};
+	let table_call = quote! {
+		if let ::core::option::Option::Some(__pina_desc) =
+			Self::__lookup_table_route(::core::primitive::u64::from(__pina_disc))
+		{
+			return #dispatch_table_call;
+		}
+	};
+
+	if has_envelope_gate {
+		let decode = if let Some(fallback) = migrate_fallback {
+			quote! {
+				#program_id_check_dispatch
+				let instruction: #enum_name = match <#enum_name as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+					::core::result::Result::Ok(instruction) => instruction,
+					::core::result::Result::Err(err) => {
+						return #fallback;
+					}
+				};
+			}
+		} else {
+			quote! {
+				let instruction: #enum_name = match #crate_path::parse_instruction(
+					program_id,
+					#checked_program_id,
+					data,
+				) {
+					::core::result::Result::Ok(instruction) => instruction,
+					::core::result::Result::Err(err) => {
+						return #crate_path::__error_to_u64_for::<true>(err);
+					}
+				};
+			}
+		};
+		if hot_arms.is_empty() {
+			quote! {
+				#decode
+				let __pina_disc: #primitive = instruction as #primitive;
+				#table_call
+				#invalid_status
+			}
+		} else if !has_cold_routes {
+			quote! {
+				#decode
+				match instruction {
+					#(#hot_arms),*
+				}
+			}
+		} else {
+			quote! {
+				#decode
+				match instruction {
+					#(#hot_arms),*
+					_ => {
+						let __pina_disc: #primitive = instruction as #primitive;
+						#table_call
+						#invalid_status
+					}
+				}
+			}
+		}
+	} else {
+		let cold_fallback = if has_cold_routes {
+			quote! {
+				#table_call
+				#fallback_arm
+			}
+		} else {
+			fallback_arm
+		};
+		if hot_arms.is_empty() {
+			quote! {
+				#program_id_check_dispatch
+				let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+					::core::result::Result::Ok(disc) => disc,
+					::core::result::Result::Err(err) => {
+						return #crate_path::__error_to_u64_for::<true>(err);
+					}
+				};
+				#cold_fallback
+			}
+		} else {
+			quote! {
+				#program_id_check_dispatch
+				let __pina_disc = match <#primitive as #crate_path::IntoDiscriminator>::discriminator_from_bytes(data) {
+					::core::result::Result::Ok(disc) => disc,
+					::core::result::Result::Err(err) => {
+						return #crate_path::__error_to_u64_for::<true>(err);
+					}
+				};
+				#(#hot_disc_consts)*
+				match __pina_disc {
+					#(#hot_arms),*
+					_ => {
+						#cold_fallback
+					}
+				}
+			}
+		}
+	}
 }
 
 /// The account counts `ENTRYPOINT_ACCOUNT_CAPACITY` must exceed: every
@@ -1591,6 +2296,7 @@ mod tests {
 			accounts: syn::parse_quote!(UpdateAccounts),
 			accounts_name: syn::parse_quote!(UpdateAccounts),
 			discriminant_value: Some(0),
+			hot: false,
 		};
 		let direct = squeezed(
 			&dispatch_arm(&crate_path, &enum_name, &literal_enveloped, &enveloped).to_string(),
@@ -1621,6 +2327,7 @@ mod tests {
 			accounts: syn::parse_quote!(OtherAccounts),
 			accounts_name: syn::parse_quote!(OtherAccounts),
 			discriminant_value: Some(1),
+			hot: false,
 		};
 		let plain_arm = squeezed(
 			&dispatch_arm(&crate_path, &enum_name, &literal_plain, &enveloped).to_string(),
@@ -1645,6 +2352,7 @@ mod tests {
 			accounts: syn::parse_quote!(UpdateAccounts),
 			accounts_name: syn::parse_quote!(UpdateAccounts),
 			discriminant_value: None,
+			hot: false,
 		};
 		let routed =
 			squeezed(&dispatch_arm(&crate_path, &enum_name, &non_literal, &enveloped).to_string());
@@ -2515,5 +3223,303 @@ mod tests {
 
 	fn ladder_of(name: &str) -> Path {
 		syn::parse_str(name).unwrap_or_else(|error| panic!("test ladder path: {error}"))
+	}
+
+	fn make_enum_with_routes(count: usize, hot_count: usize, step: u64) -> ItemEnum {
+		let variants = (0..count).map(|i| {
+			let ident = quote::format_ident!("Route{i}");
+			let disc = Literal::u64_unsuffixed(i as u64 * step);
+			if i < hot_count {
+				quote!(#[pina(hot)] #ident = #disc)
+			} else {
+				quote!(#ident = #disc)
+			}
+		});
+		enum_of(quote! {
+			pub enum ManyInstruction {
+				#(#variants),*
+			}
+		})
+	}
+
+	#[test]
+	fn auto_dispatch_threshold_20_stays_inline_and_21_switches_to_dense_table() {
+		let args_auto = args(quote!(entrypoint, capacity_test = false));
+
+		let mut enum_20 = make_enum_with_routes(20, 1, 1);
+		let exp_20 = expand(&args_auto, &mut enum_20).expect("20 routes must expand");
+		let s20 = squeezed(&exp_20.implementation.to_string());
+		assert!(
+			!s20.contains("__lookup_table_route"),
+			"20 routes must stay inline"
+		);
+		// `#[pina(hot)]` must be stripped even in inline mode.
+		assert!(
+			enum_20
+				.variants
+				.iter()
+				.all(|v| !v.attrs.iter().any(|a| a.path().is_ident("pina")))
+		);
+
+		let mut enum_21 = make_enum_with_routes(21, 2, 1);
+		let exp_21 = expand(&args_auto, &mut enum_21).expect("21 routes must expand");
+		let s21 = squeezed(&exp_21.implementation.to_string());
+		assert!(s21.contains("fn__lookup_table_route("));
+		// Cold routes 2..=20 are contiguous -> `__lookup_contiguous_route`.
+		assert!(s21.contains("__lookup_contiguous_route("));
+		assert!(s21.contains("__dispatch_direct_table::"));
+		assert!(s21.contains("__dispatch_legacy_table::"));
+		assert!(s21.contains("__dispatch_slice_table::"));
+		assert!(
+			enum_21
+				.variants
+				.iter()
+				.all(|v| !v.attrs.iter().any(|a| a.path().is_ident("pina")))
+		);
+
+		// A gap inside a dense span with a non-zero base (`10, 12, 13`) emits
+		// `__lookup_dense_route` with `__PINA_INDEX` indexed by `disc - min_val`.
+		let args_table = args(quote!(
+			entrypoint,
+			dispatch = "table",
+			capacity_test = false
+		));
+		let mut gapped = enum_of(quote! {
+			pub enum GappedDense {
+				First = 10,
+				Second = 12,
+				Third = 13,
+			}
+		});
+		let s_gapped = squeezed(
+			&expand(&args_table, &mut gapped)
+				.unwrap()
+				.implementation
+				.to_string(),
+		);
+		assert!(s_gapped.contains("__lookup_dense_route(disc,10,"));
+		assert!(s_gapped.contains("static__PINA_INDEX:[u8;4]=[0,255,1,2];"));
+
+		// Boundary of dense vs sparse-sorted (`span < 2 * len`):
+		// - `len = 3, span = 5` (`10, 11, 15`): `5 < 2 * 3` (true) vs `5 < 2 + 3` (false) -> dense.
+		// - `len = 3, span = 6` (`10, 11, 16`): `6 < 2 * 3` (false) vs `6 <= 6` / `||` -> sparse sorted.
+		let mut dense_boundary = enum_of(quote! {
+			pub enum DenseBoundary {
+				First = 10,
+				Second = 11,
+				Third = 15,
+			}
+		});
+		let s_dense_boundary = squeezed(
+			&expand(&args_table, &mut dense_boundary)
+				.unwrap()
+				.implementation
+				.to_string(),
+		);
+		assert!(s_dense_boundary.contains("__lookup_dense_route("));
+
+		let mut sparse_boundary = enum_of(quote! {
+			pub enum SparseBoundary {
+				First = 10,
+				Second = 11,
+				Third = 16,
+			}
+		});
+		let s_sparse_boundary = squeezed(
+			&expand(&args_table, &mut sparse_boundary)
+				.unwrap()
+				.implementation
+				.to_string(),
+		);
+		assert!(s_sparse_boundary.contains("__lookup_sparse_sorted_route("));
+
+		// Non-macro variant attributes survive while `#[dispatch]` and `#[pina]` are stripped.
+		let mut attr_enum = enum_of(quote! {
+			pub enum AttrRetention {
+				#[doc = "kept variant doc"]
+				#[dispatch(accounts = CustomRoute)]
+				#[pina(hot)]
+				Alpha = 0,
+				Beta = 1,
+			}
+		});
+		expand(&args_table, &mut attr_enum).expect("attr retention enum must expand");
+		let alpha_attrs = &attr_enum.variants[0].attrs;
+		assert!(alpha_attrs.iter().any(|a| a.path().is_ident("doc")));
+		assert!(!alpha_attrs.iter().any(|a| a.path().is_ident("dispatch")));
+		assert!(!alpha_attrs.iter().any(|a| a.path().is_ident("pina")));
+
+		// Explicit `dispatch = "inline"` overrides threshold on 21 routes.
+		let args_inline = args(quote!(
+			entrypoint,
+			dispatch = "inline",
+			capacity_test = false
+		));
+		let mut enum_21_inline = make_enum_with_routes(21, 0, 1);
+		let exp_21_inline =
+			expand(&args_inline, &mut enum_21_inline).expect("21 inline routes must expand");
+		assert!(
+			!squeezed(&exp_21_inline.implementation.to_string()).contains("__lookup_table_route")
+		);
+	}
+
+	#[test]
+	fn table_dispatch_emits_sparse_sorted_and_sparse_unsorted_across_widths() {
+		// Sparse sorted (span > 255) on u16/u32/u64.
+		for primitive in [quote!(u16), quote!(u32), quote!(u64)] {
+			let a = args(quote!(
+				entrypoint,
+				primitive = #primitive,
+				dispatch = "table",
+				capacity_test = false
+			));
+			let mut e = enum_of(quote! {
+				pub enum SparseLit {
+					First = 500,
+					Second = 10,
+					Third = 1000,
+				}
+			});
+			let expanded = squeezed(&expand(&a, &mut e).unwrap().implementation.to_string());
+			assert!(
+				expanded.contains("__lookup_sparse_sorted_route("),
+				"expected sparse sorted for {primitive}: {expanded}"
+			);
+			assert!(expanded.contains("static__PINA_DISCS:[u64;3]=[10,500,1000];"));
+		}
+
+		// Sparse unsorted (non-literal const expression).
+		let a = args(quote!(
+			entrypoint,
+			primitive = u8,
+			dispatch = "table",
+			capacity_test = false
+		));
+		let mut e = enum_of(quote! {
+			pub enum ConstDisc {
+				Alpha = CONST_A,
+				Beta = 2,
+			}
+		});
+		let expanded = squeezed(&expand(&a, &mut e).unwrap().implementation.to_string());
+		assert!(
+			expanded.contains("__lookup_sparse_unsorted_route("),
+			"expected sparse unsorted: {expanded}"
+		);
+		assert!(expanded.contains("ConstDisc::Alphaasu8asu64"));
+	}
+
+	#[test]
+	fn table_dispatch_handles_hot_limits_all_hot_envelope_gate_and_migrations() {
+		// Exactly `MAX_HOT_ROUTES` (4) hot routes in table mode succeeds, while 5 fails.
+		let a_table = args(quote!(
+			entrypoint,
+			dispatch = "table",
+			capacity_test = false
+		));
+		let mut four_hot = make_enum_with_routes(6, 4, 1);
+		assert!(expand(&a_table, &mut four_hot).is_ok());
+
+		let mut too_many = make_enum_with_routes(6, 5, 1);
+		let err = expand(&a_table, &mut too_many).unwrap_err();
+		assert!(err.to_string().contains("at most 4 variants"));
+
+		// Duplicate #[pina(hot)] fails.
+		let mut dup_hot = enum_of(quote! {
+			pub enum DupHot {
+				#[pina(hot)]
+				#[pina(hot)]
+				Run = 0,
+			}
+		});
+		assert!(
+			expand(&a_table, &mut dup_hot)
+				.unwrap_err()
+				.to_string()
+				.contains("duplicate `#[pina(hot)]`")
+		);
+
+		// Empty #[pina()] fails.
+		let mut empty_pina = enum_of(quote! {
+			pub enum EmptyPina {
+				#[pina()]
+				Run = 0,
+			}
+		});
+		assert!(
+			expand(&a_table, &mut empty_pina)
+				.unwrap_err()
+				.to_string()
+				.contains("empty `#[pina(...)]`")
+		);
+
+		// Unknown #[pina(foo)] fails.
+		let mut unknown_pina = enum_of(quote! {
+			pub enum UnknownPina {
+				#[pina(cold)]
+				Run = 0,
+			}
+		});
+		assert!(
+			expand(&a_table, &mut unknown_pina)
+				.unwrap_err()
+				.to_string()
+				.contains("unknown `#[pina(...)]`")
+		);
+
+		// All variants hot in table mode omits __lookup_table_route cleanly.
+		let mut all_hot = make_enum_with_routes(2, 2, 1);
+		let exp_all_hot = squeezed(
+			&expand(&a_table, &mut all_hot)
+				.unwrap()
+				.implementation
+				.to_string(),
+		);
+		assert!(!exp_all_hot.contains("fn__lookup_table_route("));
+
+		// Envelope gate + migrations + hot/cold/all-hot combinations in table mode.
+		let ladder = vec![quote!(State)];
+		let enveloped = [(0_u64, syn::parse_quote!(Route0Instruction))];
+		let a_mig = args(quote!(
+			entrypoint,
+			dispatch = "table",
+			inline = "hint",
+			skip_program_id_check,
+			capacity_test = false
+		));
+
+		// (has_envelope_gate, hot_count, with_migrations)
+		for (gate, hot_count, with_mig) in [
+			(true, 0, false),
+			(true, 1, false),
+			(true, 2, false),
+			(true, 0, true),
+			(true, 1, true),
+			(false, 0, true),
+			(false, 1, true),
+		] {
+			let mut e = make_enum_with_routes(2, hot_count, 1);
+			let migs = if with_mig { ladder.as_slice() } else { &[] };
+			let exp = expand_with_resolved_migrations(&a_mig, &mut e, gate, migs, true, &enveloped)
+				.unwrap();
+			let rendered = squeezed(&exp.implementation.to_string());
+			assert!(rendered.contains("pubfn__dispatch_direct<'a>("));
+			assert_eq!(
+				rendered.contains("constSHARED_WALK:bool="),
+				hot_count > 0 || with_mig,
+				"shared consts mismatch for (gate={gate}, hot={hot_count}, mig={with_mig}): {rendered}"
+			);
+			let has_cold = hot_count < 2;
+			assert_eq!(
+				rendered.contains("__dispatch_slice_table::"),
+				has_cold,
+				"process table dispatch mismatch for (gate={gate}, hot={hot_count}, mig={with_mig}): {rendered}"
+			);
+			assert_eq!(
+				rendered.contains("__dispatch_direct_table::"),
+				has_cold,
+				"direct table dispatch mismatch for (gate={gate}, hot={hot_count}, mig={with_mig}): {rendered}"
+			);
+		}
 	}
 }

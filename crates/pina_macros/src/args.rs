@@ -512,6 +512,30 @@ impl FromMeta for InlineArg {
 	}
 }
 
+/// The `dispatch` strategy argument on an entrypoint declaration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DispatchModeArg {
+	/// Emit inline dispatch arms for `<= 12` routes and `.rodata` table-driven
+	/// dispatch for `> 12` routes (default).
+	#[default]
+	Auto,
+	/// Always emit inline match dispatch arms regardless of route count.
+	Inline,
+	/// Always emit `.rodata` table-driven dispatch regardless of route count.
+	Table,
+}
+
+impl FromMeta for DispatchModeArg {
+	fn from_string(value: &str) -> darling::Result<Self> {
+		match value {
+			"auto" => Ok(Self::Auto),
+			"inline" => Ok(Self::Inline),
+			"table" => Ok(Self::Table),
+			other => Err(darling::Error::unknown_value(other)),
+		}
+	}
+}
+
 /// Arguments for the `#[discriminator(...)]` attribute macro.
 #[derive(Debug, FromMeta)]
 pub(crate) struct DiscriminatorArgs {
@@ -579,6 +603,12 @@ pub(crate) struct DiscriminatorArgs {
 	/// program was measured with.
 	#[darling(default, rename = "inline")]
 	pub(crate) inline: Option<InlineArg>,
+	/// Set the instruction dispatch strategy on the generated entrypoint.
+	///
+	/// Accepts `"auto"` (default: inline up to 20 routes, table-driven above
+	/// 20), `"inline"`, or `"table"`.
+	#[darling(default, rename = "dispatch")]
+	pub(crate) dispatch: Option<DispatchModeArg>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -830,5 +860,32 @@ mod tests {
 				"error must name the count and both limits: {message}"
 			);
 		}
+	}
+
+	#[test]
+	fn dispatch_mode_arg_parses_valid_modes_and_rejects_unknown_values() {
+		assert_eq!(DispatchModeArg::default(), DispatchModeArg::Auto);
+		assert_eq!(
+			DispatchModeArg::from_string("auto").unwrap(),
+			DispatchModeArg::Auto
+		);
+		assert_eq!(
+			DispatchModeArg::from_string("inline").unwrap(),
+			DispatchModeArg::Inline
+		);
+		assert_eq!(
+			DispatchModeArg::from_string("table").unwrap(),
+			DispatchModeArg::Table
+		);
+		assert!(DispatchModeArg::from_string("hybrid").is_err());
+
+		let meta: syn::Meta =
+			syn::parse_str(r#"discriminator(entrypoint, dispatch = "table")"#).unwrap();
+		let parsed = DiscriminatorArgs::from_meta(&meta).unwrap();
+		assert_eq!(parsed.dispatch, Some(DispatchModeArg::Table));
+
+		let bad_meta: syn::Meta =
+			syn::parse_str("discriminator(entrypoint, dispatch = true)").unwrap();
+		assert!(DiscriminatorArgs::from_meta(&bad_meta).is_err());
 	}
 }

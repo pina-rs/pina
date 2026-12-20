@@ -30,8 +30,8 @@ fn parse_discriminator_args(
 				"could not parse the `#[discriminator(...)]` input: {reason} Supported arguments \
 				 are `primitive = u8 | u16 | u32 | u64`, `crate = path`, `final`, `entrypoint`, \
 				 `migrations(Account, ...)`, `migrations_max_lamports = EXPR`, `capacity_test`, \
-				 `maximum_accounts = EXPR`, `program_id = EXPR`, `skip_program_id_check`, and \
-				 `inline = \"always\" | \"hint\"`"
+				 `maximum_accounts = EXPR`, `program_id = EXPR`, `skip_program_id_check`, `inline \
+				 = \"always\" | \"hint\"`, and `dispatch = \"auto\" | \"inline\" | \"table\"`"
 			),
 		)
 		.to_compile_error()
@@ -145,6 +145,7 @@ fn expand_parsed(
 				args.skip_program_id_check.is_present(),
 			),
 			("inline", args.inline.is_some()),
+			("dispatch", args.dispatch.is_some()),
 		]
 		.into_iter()
 		.find_map(|(name, present)| present.then_some(name));
@@ -158,6 +159,10 @@ fn expand_parsed(
 				),
 			)
 			.to_compile_error();
+		}
+
+		if let Err(error) = crate::entrypoint::reject_non_entrypoint_variant_attrs(&item_enum) {
+			return error.to_compile_error();
 		}
 
 		None
@@ -444,5 +449,42 @@ mod tests {
 			!non_entrypoint.contains("__pina_instruction_envelope_current"),
 			"non-entrypoint enum must not emit instruction envelope gate: {non_entrypoint}"
 		);
+	}
+
+	#[test]
+	fn dispatch_and_variant_hot_attr_require_entrypoint() {
+		let dangling_dispatch = expand_with(
+			quote::quote!(dispatch = "table"),
+			quote::quote!(
+				pub enum Kind {
+					Run = 0,
+				}
+			),
+		);
+		assert!(dangling_dispatch.contains("is not marked `entrypoint`"));
+		assert!(dangling_dispatch.contains("dispatch"));
+
+		let dangling_hot = expand_with(
+			quote::quote!(),
+			quote::quote!(
+				pub enum Kind {
+					#[pina(hot)]
+					Run = 0,
+				}
+			),
+		);
+		assert!(dangling_hot.contains("is not marked `entrypoint`"));
+		assert!(dangling_hot.contains("#[pina(hot)]"));
+
+		let unknown_pina = expand_with(
+			quote::quote!(),
+			quote::quote!(
+				pub enum Kind {
+					#[pina(cold)]
+					Run = 0,
+				}
+			),
+		);
+		assert!(unknown_pina.contains("unknown `#[pina(...)]` option"));
 	}
 }

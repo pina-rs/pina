@@ -13,6 +13,7 @@ impl<'a> pina::ParseAccounts<'a> for InitAccounts<'a> {
     const ALIAS_LAYOUT: pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -43,6 +44,7 @@ impl<'a> pina::ParseAccounts<'a> for InitAccounts<'a> {
         pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,
@@ -152,6 +154,7 @@ impl<'a> pina::ParseAccounts<'a> for TransferAccounts<'a> {
     const ALIAS_LAYOUT: pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -182,6 +185,7 @@ impl<'a> pina::ParseAccounts<'a> for TransferAccounts<'a> {
         pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,
@@ -296,6 +300,7 @@ impl<'a> pina::ParseAccounts<'a> for MutableTransferAccounts<'a> {
     const ALIAS_LAYOUT: pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -323,6 +328,7 @@ impl<'a> pina::ParseAccounts<'a> for MutableTransferAccounts<'a> {
         pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,
@@ -427,6 +433,7 @@ impl<'a> pina::ParseAccounts<'a> for DuplicateMutableRemainingAccounts<'a> {
     const ALIAS_LAYOUT: pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -453,6 +460,7 @@ impl<'a> pina::ParseAccounts<'a> for DuplicateMutableRemainingAccounts<'a> {
         pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,
@@ -560,6 +568,7 @@ impl<'a> pina::ParseAccounts<'a> for SingleAccount<'a> {
     const ALIAS_LAYOUT: pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -582,6 +591,7 @@ impl<'a> pina::ParseAccounts<'a> for SingleAccount<'a> {
         pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,
@@ -685,6 +695,7 @@ impl<'a> pina::ParseAccounts<'a> for EscrowAccounts<'a> {
     const ALIAS_LAYOUT: pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -739,6 +750,7 @@ impl<'a> pina::ParseAccounts<'a> for EscrowAccounts<'a> {
         pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,
@@ -874,6 +886,7 @@ impl<'a> ::pina::ParseAccounts<'a> for DefaultCrateAccounts<'a> {
     const ALIAS_LAYOUT: ::pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -900,6 +913,7 @@ impl<'a> ::pina::ParseAccounts<'a> for DefaultCrateAccounts<'a> {
         ::pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,
@@ -1007,6 +1021,7 @@ impl<'a> pina::ParseAccounts<'a> for MakeAccounts<'a> {
     const ALIAS_LAYOUT: pina::__AliasLayout = {
         let mut static_layout = true;
         let mut mut_mask = [0_u64; 4];
+        let mut signer_mask = [0_u64; 4];
         let mut optional_mask = [0_u64; 4];
         let mut unique_mask = [0_u64; 4];
         let mut remaining_mut_start = usize::MAX;
@@ -1045,6 +1060,7 @@ impl<'a> pina::ParseAccounts<'a> for MakeAccounts<'a> {
         pina::__AliasLayout {
             static_layout,
             mut_mask,
+            signer_mask,
             optional_mask,
             unique_mask,
             remaining_mut_start,

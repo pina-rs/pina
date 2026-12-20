@@ -89,6 +89,21 @@ impl syn::parse::Parse for DiscriminatorArgs {
 					input.parse::<syn::LitStr>()?;
 					record_once(&mut seen, &name_text, name.span())?;
 				}
+				"dispatch" => {
+					input.parse::<syn::Token![=]>()?;
+					let mode = input.parse::<syn::LitStr>()?;
+					if !matches!(mode.value().as_str(), "auto" | "inline" | "table") {
+						return Err(syn::Error::new(
+							mode.span(),
+							format!(
+								"invalid `dispatch` mode `{}`: expected \"auto\", \"inline\", or \
+								 \"table\"",
+								mode.value()
+							),
+						));
+					}
+					record_once(&mut seen, &name_text, name.span())?;
+				}
 				// A list of paths: `migrations(Account, ...)`.
 				"migrations" => {
 					let content;
@@ -522,6 +537,44 @@ mod tests {
 			enums[0].entrypoint,
 			"the flag must reach the extracted enum"
 		);
+	}
+
+	#[test]
+	fn argument_scanner_and_extractor_support_dispatch_modes() {
+		for mode in ["auto", "inline", "table"] {
+			assert!(
+				parse_discriminator_args(&format!(r#"entrypoint, dispatch = "{mode}""#)).is_ok()
+			);
+		}
+
+		let invalid = parse_discriminator_args(r#"entrypoint, dispatch = "bogus""#)
+			.err()
+			.expect("invalid dispatch mode must fail");
+		assert!(invalid.to_string().contains("invalid `dispatch` mode"));
+
+		let duplicate =
+			parse_discriminator_args(r#"entrypoint, dispatch = "table", dispatch = "auto""#)
+				.err()
+				.expect("duplicate dispatch argument must fail");
+		assert!(
+			duplicate
+				.to_string()
+				.contains("duplicate `dispatch` argument")
+		);
+
+		let source = r#"
+			#[discriminator(entrypoint, dispatch = "table")]
+			pub enum HybridInstruction {
+				#[pina(hot)]
+				Hot = 0,
+				Cold = 1,
+			}
+		"#;
+		let file = syn::parse_file(source).expect("hybrid enum source parses");
+		let enums = extract_discriminator_enums(&file).expect("extraction succeeds");
+		assert_eq!(enums.len(), 1);
+		assert!(enums[0].entrypoint);
+		assert_eq!(enums[0].variants.len(), 2);
 	}
 
 	/// Parse one enum out of `source` and return its discriminator facts.

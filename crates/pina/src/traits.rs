@@ -1399,6 +1399,7 @@ pub struct AccountsCursor<'a> {
 	remaining: &'a mut [AccountView],
 	check_duplicates: bool,
 	check_writable: bool,
+	check_signer: bool,
 }
 
 #[inline(always)]
@@ -1423,6 +1424,7 @@ impl<'a> AccountsCursor<'a> {
 			remaining: accounts,
 			check_duplicates: true,
 			check_writable: true,
+			check_signer: true,
 		}
 	}
 
@@ -1435,6 +1437,7 @@ impl<'a> AccountsCursor<'a> {
 			remaining: accounts,
 			check_duplicates: false,
 			check_writable: true,
+			check_signer: true,
 		}
 	}
 
@@ -1447,6 +1450,26 @@ impl<'a> AccountsCursor<'a> {
 			remaining: accounts,
 			check_duplicates: false,
 			check_writable: false,
+			check_signer: true,
+		}
+	}
+
+	/// Internal constructor used by table-driven dispatch thunks after the
+	/// shared dispatcher has already proved duplicate safety and optionally
+	/// verified writability and/or signer capability-handle flags.
+	#[inline(always)]
+	pub(crate) fn from_table_prechecked(
+		program_id: Address,
+		accounts: &'a mut [AccountView],
+		check_writable: bool,
+		check_signer: bool,
+	) -> Self {
+		Self {
+			program_id,
+			remaining: accounts,
+			check_duplicates: false,
+			check_writable,
+			check_signer,
 		}
 	}
 
@@ -1551,7 +1574,9 @@ impl<'a> AccountsCursor<'a> {
 			return Ok(None);
 		};
 
-		validate_writable(*account)?;
+		if self.check_writable {
+			validate_writable(*account)?;
+		}
 		if self.check_duplicates {
 			self.track_mutable_account(*account)?;
 		}
@@ -1587,7 +1612,11 @@ impl<'a> AccountsCursor<'a> {
 	#[inline(always)]
 	pub fn next_signer(&mut self) -> Result<SignerAccount<'a>, ProgramError> {
 		let account = self.next()?;
-		SignerAccount::try_new(account)
+		if self.check_signer {
+			SignerAccount::try_new(account)
+		} else {
+			Ok(SignerAccount::__from_verified(account))
+		}
 	}
 
 	/// Parse the next account as an optional validated [`SignerAccount`].
@@ -1597,14 +1626,24 @@ impl<'a> AccountsCursor<'a> {
 			return Ok(None);
 		};
 
-		SignerAccount::try_new(account).map(Some)
+		if self.check_signer {
+			SignerAccount::try_new(account).map(Some)
+		} else {
+			Ok(Some(SignerAccount::__from_verified(account)))
+		}
 	}
 
 	/// Parse the next account as a validated [`WritableSignerAccount`] handle.
 	#[inline(always)]
 	pub fn next_writable_signer(&mut self) -> Result<WritableSignerAccount<'a>, ProgramError> {
 		let account = self.next_mut()?;
-		WritableSignerAccount::__from_verified_writable(account)
+		if self.check_signer {
+			WritableSignerAccount::__from_verified_writable(account)
+		} else {
+			Ok(WritableSignerAccount::__from_verified_writable_signer(
+				account,
+			))
+		}
 	}
 
 	/// Parse the next account as an optional validated
@@ -1617,7 +1656,13 @@ impl<'a> AccountsCursor<'a> {
 			return Ok(None);
 		};
 
-		WritableSignerAccount::__from_verified_writable(account).map(Some)
+		if self.check_signer {
+			WritableSignerAccount::__from_verified_writable(account).map(Some)
+		} else {
+			Ok(Some(
+				WritableSignerAccount::__from_verified_writable_signer(account),
+			))
+		}
 	}
 
 	/// Return the unparsed trailing accounts without advancing the cursor.
@@ -1651,8 +1696,10 @@ impl<'a> AccountsCursor<'a> {
 	#[doc(hidden)]
 	pub fn __remaining_mut_unchecked(&mut self) -> Result<&'a mut [AccountView], ProgramError> {
 		let remaining = core::mem::take(&mut self.remaining);
-		for account in &*remaining {
-			validate_writable(*account)?;
+		if self.check_writable {
+			for account in &*remaining {
+				validate_writable(*account)?;
+			}
 		}
 
 		Ok(remaining)
@@ -1674,12 +1721,14 @@ impl<'a> AccountsCursor<'a> {
 	/// The check is allocation-free and preserves the original account order.
 	pub fn remaining_mut_distinct(&mut self) -> Result<&'a mut [AccountView], ProgramError> {
 		let remaining = core::mem::take(&mut self.remaining);
-		for (index, account) in remaining.iter().enumerate() {
-			validate_writable(*account)?;
-			if self.check_duplicates {
-				for previous in &remaining[..index] {
-					if previous == account {
-						return Err(PinaProgramError::DuplicateMutableAccount.into());
+		if self.check_writable {
+			for (index, account) in remaining.iter().enumerate() {
+				validate_writable(*account)?;
+				if self.check_duplicates {
+					for previous in &remaining[..index] {
+						if previous == account {
+							return Err(PinaProgramError::DuplicateMutableAccount.into());
+						}
 					}
 				}
 			}
@@ -1768,6 +1817,12 @@ pub struct __AliasLayout {
 	pub static_layout: bool,
 	/// Bitmask of positional/optional mutable slots (`&mut` and `Option<&mut>`).
 	pub mut_mask: [u64; 4],
+	/// Bitmask of positional/optional signer capability-handle slots
+	/// (`SignerAccount`, `WritableSignerAccount`, and their `Option<...>` forms).
+	///
+	/// Deliberately excludes `#[pina(validate(signer))]` rules so custom
+	/// validation error codes are preserved.
+	pub signer_mask: [u64; 4],
 	/// Bitmask of positional optional slots (`Option<&>` and `Option<&mut>`).
 	pub optional_mask: [u64; 4],
 	/// Bitmask of `#[pina(unique)]` slots.
@@ -1785,6 +1840,7 @@ impl __AliasLayout {
 	pub const DYNAMIC: Self = Self {
 		static_layout: false,
 		mut_mask: [0; 4],
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -2461,6 +2517,197 @@ where
 	}
 
 	Ok(parsed)
+}
+
+/// Compile-time classification of a routed accounts struct for the
+/// table-driven dispatcher.
+///
+/// Both [`crate::__table_route_desc`] (which populates `.rodata`
+/// [`crate::DirectRouteDesc`]) and [`__parse_table_route`] (which constructs
+/// [`AccountsCursor`] inside each thunk) derive their behavior from this single
+/// plan so the table descriptor and the route thunk can never disagree.
+#[doc(hidden)]
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TablePrecheckPlan {
+	pub precheck_mut: bool,
+	pub precheck_signer: bool,
+	pub compact_alias: bool,
+	pub rem_distinct: bool,
+	pub mut_mask: u32,
+	pub signer_mask: u32,
+	pub opt_mask: u32,
+	pub unique_mask: u32,
+	pub rem_mut_start: u8,
+	pub min_accounts: u8,
+	pub max_accounts: u8,
+	pub mode: u8,
+}
+
+impl TablePrecheckPlan {
+	/// Compute the precheck plan for accounts struct `T` under a program
+	/// entrypoint capacity of `entrypoint_capacity`.
+	pub const fn for_accounts<'a, T>(entrypoint_capacity: usize) -> Self
+	where
+		T: ParseAccounts<'a> + TryFromAccountInfos<'a>,
+	{
+		let limit = T::ACCOUNT_LIMIT;
+		let minimum = T::ACCOUNT_MINIMUM;
+		let slots = if limit <= pinocchio::MAX_TX_ACCOUNTS {
+			limit
+		} else {
+			entrypoint_capacity
+		};
+		let mode = if limit > pinocchio::MAX_TX_ACCOUNTS {
+			crate::ROUTE_UNBOUNDED
+		} else if minimum == limit {
+			crate::ROUTE_EXACT
+		} else {
+			crate::ROUTE_BOUNDED
+		};
+		let counts_fit = minimum <= u8::MAX as usize && slots <= u8::MAX as usize;
+		let min_accounts = if minimum <= u8::MAX as usize {
+			minimum as u8
+		} else {
+			u8::MAX
+		};
+		let max_accounts = if slots <= u8::MAX as usize {
+			slots as u8
+		} else {
+			u8::MAX
+		};
+
+		let layout = T::ALIAS_LAYOUT;
+		let base_static = T::__USES_DERIVED_ROUTE && layout.static_layout && counts_fit;
+		let mut_fits_32 = (layout.mut_mask[0] >> 32) == 0;
+		let simple_mut = base_static
+			&& mut_fits_32
+			&& layout.is_simple_mut_64()
+			&& match layout.mut_mask[0].checked_shr(minimum as u32) {
+				Some(rem) => rem == 0,
+				None => true,
+			};
+		let compact_alias = base_static && !simple_mut && layout.is_compact_32();
+		let precheck_mut = simple_mut || compact_alias;
+
+		let signer_fits_32 = (layout.signer_mask[0] >> 32) == 0
+			&& (layout.signer_mask[1] | layout.signer_mask[2] | layout.signer_mask[3]) == 0;
+		let precheck_signer = precheck_mut && signer_fits_32;
+
+		let mut_mask = if precheck_mut {
+			layout.mut_mask[0] as u32
+		} else {
+			0
+		};
+		let signer_mask = if precheck_signer {
+			layout.signer_mask[0] as u32
+		} else {
+			0
+		};
+		let opt_mask = if compact_alias || precheck_signer {
+			layout.optional_mask[0] as u32
+		} else {
+			0
+		};
+		let unique_mask = if compact_alias {
+			layout.unique_mask[0] as u32
+		} else {
+			0
+		};
+		let rem_mut_start = if compact_alias && layout.remaining_mut_start != usize::MAX {
+			layout.remaining_mut_start as u8
+		} else {
+			crate::ROUTE_NO_REMAINING_MUT
+		};
+		let rem_distinct = compact_alias && layout.remaining_mut_distinct;
+
+		Self {
+			precheck_mut,
+			precheck_signer,
+			compact_alias,
+			rem_distinct,
+			mut_mask,
+			signer_mask,
+			opt_mask,
+			unique_mask,
+			rem_mut_start,
+			min_accounts,
+			max_accounts,
+			mode,
+		}
+	}
+
+	/// Encode the boolean precheck flags into the bitmask stored on
+	/// [`crate::DirectRouteDesc`] and verified on [`crate::TableDispatchContext`].
+	#[inline(always)]
+	pub(crate) const fn flags(&self) -> u8 {
+		let mut flags = 0_u8;
+		if self.precheck_mut {
+			flags |= crate::ROUTE_FLAG_PRECHECK_MUT;
+		}
+		if self.precheck_signer {
+			flags |= crate::ROUTE_FLAG_PRECHECK_SIGNER;
+		}
+		if self.compact_alias {
+			flags |= crate::ROUTE_FLAG_COMPACT_ALIAS;
+		}
+		if self.rem_distinct {
+			flags |= crate::ROUTE_FLAG_REM_DISTINCT;
+		}
+		flags
+	}
+}
+
+/// Parses a routed accounts struct inside a table-dispatch thunk using the
+/// exact [`TablePrecheckPlan`] that constructed its [`crate::DirectRouteDesc`],
+/// verifying that the dispatcher actually ran every required precheck before
+/// skipping redundant cursor checks.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __parse_table_route<'a, T, const ENTRYPOINT_CAPACITY: usize>(
+	ctx: &mut crate::TableDispatchContext<'a>,
+) -> Result<(T, &'a [u8]), ProgramError>
+where
+	T: ParseAccounts<'a>
+		+ TryFromAccountInfos<'a>
+		+ TryFrom<(&'a Address, &'a mut [AccountView]), Error = ProgramError>,
+{
+	let program_id = ctx.program_id();
+	let data = ctx.data();
+	let accounts = ctx.take_accounts();
+	if const { !T::__USES_DERIVED_ROUTE } {
+		return T::try_from((program_id, accounts)).map(|parsed| (parsed, data));
+	}
+
+	let plan = const { TablePrecheckPlan::for_accounts::<T>(ENTRYPOINT_CAPACITY) };
+	if const { TablePrecheckPlan::for_accounts::<T>(ENTRYPOINT_CAPACITY).precheck_mut } {
+		if pinocchio::hint::unlikely(!ctx.verified_matches(&plan)) {
+			return Err(ProgramError::InvalidAccountData);
+		}
+		if const { T::ACCOUNT_MINIMUM == T::ACCOUNT_LIMIT } {
+			if pinocchio::hint::unlikely(accounts.len() != T::ACCOUNT_LIMIT) {
+				return Err(ProgramError::NotEnoughAccountKeys);
+			}
+		} else if const { T::ACCOUNT_MINIMUM > 0 }
+			&& pinocchio::hint::unlikely(accounts.len() < T::ACCOUNT_MINIMUM)
+		{
+			return Err(ProgramError::NotEnoughAccountKeys);
+		}
+		let mut cursor = AccountsCursor::from_table_prechecked(
+			*program_id,
+			accounts,
+			false,
+			const { !TablePrecheckPlan::for_accounts::<T>(ENTRYPOINT_CAPACITY).precheck_signer },
+		);
+		let parsed = T::__parse_accounts_inlined(&mut cursor)?;
+		if const { T::ACCOUNT_LIMIT != T::UNBOUNDED } {
+			cursor.finish_exact()?;
+		}
+		parsed.validate_accounts()?;
+		Ok((parsed, data))
+	} else {
+		T::try_from_account_infos(program_id, accounts).map(|parsed| (parsed, data))
+	}
 }
 
 /// Cursor-based parser for typed account structs.
@@ -3410,6 +3657,7 @@ mod tests {
 		const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
 			static_layout: true,
 			mut_mask: [1, 0, 0, 0],
+			signer_mask: [0; 4],
 			optional_mask: [0; 4],
 			unique_mask: [0; 4],
 			remaining_mut_start: usize::MAX,
@@ -3567,5 +3815,638 @@ mod tests {
 			(2, 0x0107u64.to_le_bytes()),
 			(2, 0x0207u64.to_le_bytes()),
 		]));
+	}
+
+	#[repr(C)]
+	struct TableTestAccount {
+		header: crate::pinocchio::account::RuntimeAccount,
+		data: [u8; 8],
+	}
+
+	impl TableTestAccount {
+		fn new(address: Address, writable: bool, signer: bool) -> Self {
+			Self {
+				header: crate::pinocchio::account::RuntimeAccount {
+					borrow_state: crate::pinocchio::account::NOT_BORROWED,
+					is_signer: u8::from(signer),
+					is_writable: u8::from(writable),
+					executable: 0,
+					padding: [0; 4],
+					address,
+					owner: Address::default(),
+					lamports: 0,
+					data_len: 8,
+				},
+				data: [0; 8],
+			}
+		}
+
+		#[allow(unsafe_code)]
+		fn view(&mut self) -> AccountView {
+			// SAFETY: `TableTestAccount` is `repr(C)` with 8 trailing bytes matching `data_len`.
+			unsafe { AccountView::new_unchecked(core::ptr::addr_of_mut!(self.header)) }
+		}
+	}
+
+	#[test]
+	fn cursor_from_table_prechecked_covers_writable_and_signer_flag_matrix() {
+		let program_id = Address::new_from_array([0xAA; 32]);
+		let mut raw_a = TableTestAccount::new(Address::new_from_array([1; 32]), false, false);
+		let mut raw_b = TableTestAccount::new(Address::new_from_array([2; 32]), false, false);
+		let mut raw_c = TableTestAccount::new(Address::new_from_array([3; 32]), false, false);
+		let mut raw_d = TableTestAccount::new(Address::new_from_array([4; 32]), false, false);
+		let mut raw_filler = TableTestAccount::new(program_id, false, false);
+
+		// check_writable = false, check_signer = false: bypasses both checks.
+		let mut views = [
+			raw_a.view(),
+			raw_b.view(),
+			raw_c.view(),
+			raw_d.view(),
+			raw_filler.view(),
+			raw_filler.view(),
+		];
+		let mut cursor =
+			AccountsCursor::from_table_prechecked(program_id, &mut views, false, false);
+		assert_eq!(
+			cursor.next_signer().unwrap().address(),
+			&Address::new_from_array([1; 32])
+		);
+		assert_eq!(
+			cursor.next_signer_opt().unwrap().unwrap().address(),
+			&Address::new_from_array([2; 32])
+		);
+		assert_eq!(
+			cursor.next_writable_signer().unwrap().address(),
+			&Address::new_from_array([3; 32])
+		);
+		assert_eq!(
+			cursor
+				.next_writable_signer_opt()
+				.unwrap()
+				.unwrap()
+				.address(),
+			&Address::new_from_array([4; 32])
+		);
+		assert!(cursor.next_signer_opt().unwrap().is_none());
+		assert!(cursor.next_writable_signer_opt().unwrap().is_none());
+
+		// Remaining mutable paths with check_writable = false, check_duplicates = false.
+		let mut rem_views = [raw_a.view(), raw_a.view()];
+		let mut cursor =
+			AccountsCursor::from_table_prechecked(program_id, &mut rem_views, false, false);
+		assert_eq!(cursor.__remaining_mut_unchecked().unwrap().len(), 2);
+
+		let mut rem_views_2 = [raw_a.view(), raw_b.view()];
+		let mut cursor =
+			AccountsCursor::from_table_prechecked(program_id, &mut rem_views_2, false, false);
+		assert_eq!(cursor.remaining_mut_distinct().unwrap().len(), 2);
+
+		// check_writable = false, check_signer = true: skips writable, enforces signer.
+		let mut views_s = [raw_a.view(), raw_b.view(), raw_c.view(), raw_d.view()];
+		let mut cursor =
+			AccountsCursor::from_table_prechecked(program_id, &mut views_s, false, true);
+		assert_eq!(
+			cursor.next_signer().unwrap_err(),
+			ProgramError::MissingRequiredSignature
+		);
+		assert_eq!(
+			cursor.next_signer_opt().unwrap_err(),
+			ProgramError::MissingRequiredSignature
+		);
+		assert_eq!(
+			cursor.next_writable_signer().unwrap_err(),
+			ProgramError::MissingRequiredSignature
+		);
+		assert_eq!(
+			cursor.next_writable_signer_opt().unwrap_err(),
+			ProgramError::MissingRequiredSignature
+		);
+
+		// check_writable = true, check_signer = false: enforces writable, skips signer.
+		let mut views_w = [raw_a.view(), raw_b.view()];
+		let mut cursor =
+			AccountsCursor::from_table_prechecked(program_id, &mut views_w, true, false);
+		assert_eq!(
+			cursor.next_mut_opt().unwrap_err(),
+			ProgramError::InvalidAccountData
+		);
+		assert_eq!(
+			cursor.__remaining_mut_unchecked().unwrap_err(),
+			ProgramError::InvalidAccountData
+		);
+
+		let mut views_w2 = [raw_a.view()];
+		let mut cursor =
+			AccountsCursor::from_table_prechecked(program_id, &mut views_w2, true, false);
+		assert_eq!(
+			cursor.remaining_mut_distinct().unwrap_err(),
+			ProgramError::InvalidAccountData
+		);
+		let mut raw_rw = TableTestAccount::new(Address::new_from_array([9; 32]), true, true);
+		let mut views_rw_dup = [raw_rw.view(), raw_rw.view()];
+		let mut cursor = AccountsCursor::new(program_id, &mut views_rw_dup);
+		assert_eq!(
+			cursor.remaining_mut_distinct().unwrap_err(),
+			PinaProgramError::DuplicateMutableAccount.into()
+		);
+	}
+
+	#[test]
+	fn table_precheck_plan_and_parse_table_route_cover_all_layouts() {
+		struct SimpleMutSigner<'a> {
+			_a: WritableSignerAccount<'a>,
+			_b: SignerAccount<'a>,
+		}
+		impl<'a> ParseAccounts<'a> for SimpleMutSigner<'a> {
+			const ACCOUNT_BOUND: usize = 2;
+			const ACCOUNT_LIMIT: usize = 2;
+			const ACCOUNT_MINIMUM: usize = 2;
+			const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
+				static_layout: true,
+				mut_mask: [0b01, 0, 0, 0],
+				signer_mask: [0b11, 0, 0, 0],
+				optional_mask: [0; 4],
+				unique_mask: [0; 4],
+				remaining_mut_start: usize::MAX,
+				remaining_mut_distinct: true,
+			};
+
+			fn parse_accounts(cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+				Ok(Self {
+					_a: cursor.next_writable_signer()?,
+					_b: cursor.next_signer()?,
+				})
+			}
+		}
+		impl<'a> TryFromAccountInfos<'a> for SimpleMutSigner<'a> {
+			const __USES_DERIVED_ROUTE: bool = true;
+
+			fn try_from_account_infos(
+				program_id: &Address,
+				accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				__parse_derived_accounts::<Self, true>(program_id, accounts)
+			}
+		}
+		impl<'a> TryFrom<(&'a Address, &'a mut [AccountView])> for SimpleMutSigner<'a> {
+			type Error = ProgramError;
+
+			fn try_from(
+				(program_id, accounts): (&'a Address, &'a mut [AccountView]),
+			) -> Result<Self, ProgramError> {
+				Self::try_from_account_infos(program_id, accounts)
+			}
+		}
+
+		struct BoundedOptSigner<'a> {
+			_a: ReadonlyAccount<'a>,
+			_b: Option<WritableSignerAccount<'a>>,
+		}
+		impl<'a> ParseAccounts<'a> for BoundedOptSigner<'a> {
+			const ACCOUNT_BOUND: usize = 2;
+			const ACCOUNT_LIMIT: usize = 2;
+			const ACCOUNT_MINIMUM: usize = 1;
+			const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
+				static_layout: true,
+				mut_mask: [0b10, 0, 0, 0],
+				signer_mask: [0b10, 0, 0, 0],
+				optional_mask: [0b10, 0, 0, 0],
+				unique_mask: [0b01, 0, 0, 0],
+				remaining_mut_start: usize::MAX,
+				remaining_mut_distinct: true,
+			};
+
+			fn parse_accounts(cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+				Ok(Self {
+					_a: cursor.next_readonly()?,
+					_b: cursor.next_writable_signer_opt()?,
+				})
+			}
+		}
+		impl<'a> TryFromAccountInfos<'a> for BoundedOptSigner<'a> {
+			const __USES_DERIVED_ROUTE: bool = true;
+
+			fn try_from_account_infos(
+				program_id: &Address,
+				accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				__parse_derived_accounts::<Self, true>(program_id, accounts)
+			}
+		}
+		impl<'a> TryFrom<(&'a Address, &'a mut [AccountView])> for BoundedOptSigner<'a> {
+			type Error = ProgramError;
+
+			fn try_from(
+				(program_id, accounts): (&'a Address, &'a mut [AccountView]),
+			) -> Result<Self, ProgramError> {
+				Self::try_from_account_infos(program_id, accounts)
+			}
+		}
+
+		struct UnboundedRem<'a> {
+			_rem: &'a mut [AccountView],
+		}
+		impl<'a> ParseAccounts<'a> for UnboundedRem<'a> {
+			const ACCOUNT_BOUND: usize = 1;
+			const ACCOUNT_LIMIT: usize = Self::UNBOUNDED;
+			const ACCOUNT_MINIMUM: usize = 0;
+			const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
+				static_layout: true,
+				mut_mask: [0; 4],
+				signer_mask: [0; 4],
+				optional_mask: [0; 4],
+				unique_mask: [0; 4],
+				remaining_mut_start: 0,
+				remaining_mut_distinct: false,
+			};
+
+			fn parse_accounts(cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+				Ok(Self {
+					_rem: cursor.__remaining_mut_unchecked()?,
+				})
+			}
+		}
+		impl<'a> TryFromAccountInfos<'a> for UnboundedRem<'a> {
+			const __USES_DERIVED_ROUTE: bool = true;
+
+			fn try_from_account_infos(
+				program_id: &Address,
+				accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				__parse_derived_accounts::<Self, false>(program_id, accounts)
+			}
+		}
+		impl<'a> TryFrom<(&'a Address, &'a mut [AccountView])> for UnboundedRem<'a> {
+			type Error = ProgramError;
+
+			fn try_from(
+				(program_id, accounts): (&'a Address, &'a mut [AccountView]),
+			) -> Result<Self, ProgramError> {
+				Self::try_from_account_infos(program_id, accounts)
+			}
+		}
+
+		struct OversizedCounts<'a>(core::marker::PhantomData<&'a ()>);
+		impl<'a> ParseAccounts<'a> for OversizedCounts<'a> {
+			const ACCOUNT_BOUND: usize = 300;
+			const ACCOUNT_LIMIT: usize = 300;
+			const ACCOUNT_MINIMUM: usize = 300;
+			const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
+				static_layout: true,
+				mut_mask: [0, 1, 0, 0],
+				signer_mask: [0, 1, 0, 0],
+				optional_mask: [0; 4],
+				unique_mask: [0; 4],
+				remaining_mut_start: usize::MAX,
+				remaining_mut_distinct: true,
+			};
+
+			fn parse_accounts(_cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		impl<'a> TryFromAccountInfos<'a> for OversizedCounts<'a> {
+			const __USES_DERIVED_ROUTE: bool = true;
+
+			fn try_from_account_infos(
+				_program_id: &Address,
+				_accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		impl<'a> TryFrom<(&'a Address, &'a mut [AccountView])> for OversizedCounts<'a> {
+			type Error = ProgramError;
+
+			fn try_from(
+				(program_id, accounts): (&'a Address, &'a mut [AccountView]),
+			) -> Result<Self, ProgramError> {
+				Self::try_from_account_infos(program_id, accounts)
+			}
+		}
+
+		struct ManualParser<'a>(core::marker::PhantomData<&'a ()>);
+		impl<'a> ParseAccounts<'a> for ManualParser<'a> {
+			fn parse_accounts(_cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		impl<'a> TryFromAccountInfos<'a> for ManualParser<'a> {
+			fn try_from_account_infos(
+				_program_id: &Address,
+				_accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		impl<'a> TryFrom<(&'a Address, &'a mut [AccountView])> for ManualParser<'a> {
+			type Error = ProgramError;
+
+			fn try_from(
+				(program_id, accounts): (&'a Address, &'a mut [AccountView]),
+			) -> Result<Self, ProgramError> {
+				Self::try_from_account_infos(program_id, accounts)
+			}
+		}
+
+		let p_simple = TablePrecheckPlan::for_accounts::<SimpleMutSigner<'_>>(8);
+		assert!(p_simple.precheck_mut);
+		assert!(p_simple.precheck_signer);
+		assert!(!p_simple.compact_alias);
+		assert_eq!(p_simple.mut_mask, 0b01);
+		assert_eq!(p_simple.signer_mask, 0b11);
+		assert_eq!(p_simple.mode, crate::ROUTE_EXACT);
+
+		let p_bounded = TablePrecheckPlan::for_accounts::<BoundedOptSigner<'_>>(8);
+		assert!(p_bounded.precheck_mut);
+		assert!(p_bounded.precheck_signer);
+		assert!(p_bounded.compact_alias);
+		assert_eq!(p_bounded.opt_mask, 0b10);
+		assert_eq!(p_bounded.unique_mask, 0b01);
+		assert_eq!(p_bounded.mode, crate::ROUTE_BOUNDED);
+
+		let p_unbounded = TablePrecheckPlan::for_accounts::<UnboundedRem<'_>>(16);
+		assert!(p_unbounded.precheck_mut);
+		assert!(p_unbounded.compact_alias);
+		assert!(!p_unbounded.rem_distinct);
+		assert_eq!(p_unbounded.rem_mut_start, 0);
+		assert_eq!(p_unbounded.max_accounts, 16);
+		assert_eq!(p_unbounded.mode, crate::ROUTE_UNBOUNDED);
+
+		let p_oversized = TablePrecheckPlan::for_accounts::<OversizedCounts<'_>>(300);
+		assert!(!p_oversized.precheck_mut);
+		assert!(!p_oversized.precheck_signer);
+		assert_eq!(p_oversized.min_accounts, u8::MAX);
+		assert_eq!(p_oversized.max_accounts, u8::MAX);
+
+		let p_manual = TablePrecheckPlan::for_accounts::<ManualParser<'_>>(8);
+		assert!(!p_manual.precheck_mut);
+		assert!(!p_manual.precheck_signer);
+
+		// Exercise `__parse_table_route` across exact, bounded, unbounded,
+		// non-prechecked derived, non-derived, and mismatched-witness paths.
+		fn noop_handler<'a>(_ctx: &mut crate::TableDispatchContext<'a>) -> u64 {
+			crate::pinocchio::SUCCESS
+		}
+		static DESC_SIMPLE: crate::DirectRouteDesc =
+			crate::__table_route_desc::<SimpleMutSigner<'_>>(noop_handler, 8);
+		static DESC_BOUNDED: crate::DirectRouteDesc =
+			crate::__table_route_desc::<BoundedOptSigner<'_>>(noop_handler, 8);
+		static DESC_UNBOUNDED: crate::DirectRouteDesc =
+			crate::__table_route_desc::<UnboundedRem<'_>>(noop_handler, 8);
+		static DESC_OVERSIZED: crate::DirectRouteDesc =
+			crate::__table_route_desc::<OversizedCounts<'_>>(noop_handler, 300);
+		static DESC_MANUAL: crate::DirectRouteDesc =
+			crate::__table_route_desc::<ManualParser<'_>>(noop_handler, 8);
+		let default_id = Address::default();
+		let mut noop_empty: [AccountView; 0] = [];
+		let mut noop_ctx =
+			crate::TableDispatchContext::new(&default_id, &mut noop_empty, &[], &DESC_MANUAL, 0);
+		assert_eq!(noop_handler(&mut noop_ctx), crate::pinocchio::SUCCESS);
+
+		let program_id = Address::new_from_array([0xAA; 32]);
+		let mut raw_a = TableTestAccount::new(Address::new_from_array([1; 32]), true, true);
+		let mut raw_b = TableTestAccount::new(Address::new_from_array([2; 32]), true, true);
+
+		let mut ok_two = [raw_a.view(), raw_b.view()];
+		let mut ctx_ok = crate::TableDispatchContext::new(
+			&program_id,
+			&mut ok_two,
+			&[7],
+			&DESC_SIMPLE,
+			p_simple.flags(),
+		);
+		let (_, data) = __parse_table_route::<SimpleMutSigner<'_>, 8>(&mut ctx_ok)
+			.expect("matching descriptor succeeds");
+		assert_eq!(data, &[7]);
+
+		// Mismatched descriptor or missing verified_flags fails closed so a
+		// non-signer/readonly account can never bypass validation.
+		let mut raw_unverified =
+			TableTestAccount::new(Address::new_from_array([9; 32]), false, false);
+		let mut unverified_two = [raw_unverified.view(), raw_unverified.view()];
+		let mut ctx_mismatch = crate::TableDispatchContext::new(
+			&program_id,
+			&mut unverified_two,
+			&[],
+			&DESC_MANUAL,
+			0,
+		);
+		assert_eq!(
+			__parse_table_route::<SimpleMutSigner<'_>, 8>(&mut ctx_mismatch).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		let mut unverified_two_flags = [raw_unverified.view(), raw_unverified.view()];
+		let mut ctx_missing_flags = crate::TableDispatchContext::new(
+			&program_id,
+			&mut unverified_two_flags,
+			&[],
+			&DESC_SIMPLE,
+			0,
+		);
+		assert_eq!(
+			__parse_table_route::<SimpleMutSigner<'_>, 8>(&mut ctx_missing_flags).err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+
+		let mut bad_one = [raw_a.view()];
+		let mut ctx_bad_one = crate::TableDispatchContext::new(
+			&program_id,
+			&mut bad_one,
+			&[],
+			&DESC_SIMPLE,
+			p_simple.flags(),
+		);
+		assert_eq!(
+			__parse_table_route::<SimpleMutSigner<'_>, 8>(&mut ctx_bad_one).err(),
+			Some(ProgramError::NotEnoughAccountKeys)
+		);
+
+		let mut empty: [AccountView; 0] = [];
+		let mut ctx_empty_bounded = crate::TableDispatchContext::new(
+			&program_id,
+			&mut empty,
+			&[],
+			&DESC_BOUNDED,
+			p_bounded.flags(),
+		);
+		assert_eq!(
+			__parse_table_route::<BoundedOptSigner<'_>, 8>(&mut ctx_empty_bounded).err(),
+			Some(ProgramError::NotEnoughAccountKeys)
+		);
+		let mut bounded_one = [raw_a.view()];
+		let mut ctx_bounded_one = crate::TableDispatchContext::new(
+			&program_id,
+			&mut bounded_one,
+			&[],
+			&DESC_BOUNDED,
+			p_bounded.flags(),
+		);
+		assert!(__parse_table_route::<BoundedOptSigner<'_>, 8>(&mut ctx_bounded_one).is_ok());
+
+		let mut rem_one = [raw_a.view()];
+		let mut ctx_rem_one = crate::TableDispatchContext::new(
+			&program_id,
+			&mut rem_one,
+			&[],
+			&DESC_UNBOUNDED,
+			p_unbounded.flags(),
+		);
+		assert!(__parse_table_route::<UnboundedRem<'_>, 8>(&mut ctx_rem_one).is_ok());
+
+		let mut empty2: [AccountView; 0] = [];
+		let mut ctx_oversized =
+			crate::TableDispatchContext::new(&program_id, &mut empty2, &[], &DESC_OVERSIZED, 0);
+		assert!(__parse_table_route::<OversizedCounts<'_>, 300>(&mut ctx_oversized).is_ok());
+		let mut ctx_manual =
+			crate::TableDispatchContext::new(&program_id, &mut empty2, &[], &DESC_MANUAL, 0);
+		assert!(__parse_table_route::<ManualParser<'_>, 8>(&mut ctx_manual).is_ok());
+
+		// Exercise test-only helper impls so the patch hits 100% line coverage.
+		let mut two_check = [raw_a.view(), raw_b.view()];
+		assert!(SimpleMutSigner::try_from((&program_id, two_check.as_mut_slice())).is_ok());
+		let mut one_check = [raw_a.view()];
+		assert!(BoundedOptSigner::try_from((&program_id, one_check.as_mut_slice())).is_ok());
+		let mut rem_check = [raw_a.view()];
+		assert!(UnboundedRem::try_from((&program_id, rem_check.as_mut_slice())).is_ok());
+		assert!(OversizedCounts::try_from((&program_id, empty2.as_mut_slice())).is_ok());
+		assert!(
+			OversizedCounts::parse_accounts(&mut AccountsCursor::new(program_id, &mut empty2))
+				.is_ok()
+		);
+		assert!(
+			ManualParser::parse_accounts(&mut AccountsCursor::new(program_id, &mut empty2)).is_ok()
+		);
+
+		// Boundary plans: high mut/signer mask bits, max_accounts overflow with small min, and
+		// remaining_mut_distinct == true.
+		struct HighSignerMask<'a>(core::marker::PhantomData<&'a ()>);
+		impl<'a> ParseAccounts<'a> for HighSignerMask<'a> {
+			const ACCOUNT_BOUND: usize = pinocchio::MAX_TX_ACCOUNTS;
+			const ACCOUNT_LIMIT: usize = pinocchio::MAX_TX_ACCOUNTS;
+			const ACCOUNT_MINIMUM: usize = pinocchio::MAX_TX_ACCOUNTS;
+			const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
+				static_layout: true,
+				mut_mask: [0b01, 0, 0, 0],
+				signer_mask: [1_u64 << 32, 0, 0, 0],
+				optional_mask: [0; 4],
+				unique_mask: [0; 4],
+				remaining_mut_start: usize::MAX,
+				remaining_mut_distinct: false,
+			};
+
+			fn parse_accounts(_cursor: &mut AccountsCursor<'a>) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		impl<'a> TryFromAccountInfos<'a> for HighSignerMask<'a> {
+			const __USES_DERIVED_ROUTE: bool = true;
+
+			fn try_from_account_infos(
+				_program_id: &Address,
+				_accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		let p_high_signer = TablePrecheckPlan::for_accounts::<HighSignerMask<'_>>(300);
+		assert!(p_high_signer.precheck_mut);
+		assert!(!p_high_signer.precheck_signer);
+		assert_eq!(p_high_signer.signer_mask, 0);
+		assert_eq!(p_high_signer.mode, crate::ROUTE_EXACT);
+		assert_eq!(p_high_signer.max_accounts, pinocchio::MAX_TX_ACCOUNTS as u8);
+		assert!(HighSignerMask::try_from_account_infos(&program_id, &mut empty2).is_ok());
+		assert!(
+			HighSignerMask::parse_accounts(&mut AccountsCursor::new(program_id, &mut empty2))
+				.is_ok()
+		);
+
+		let p_unbounded_big = TablePrecheckPlan::for_accounts::<UnboundedRem<'_>>(300);
+		assert!(!p_unbounded_big.precheck_mut);
+		assert_eq!(p_unbounded_big.min_accounts, 0);
+		assert_eq!(p_unbounded_big.max_accounts, u8::MAX);
+
+		// Exercise `AccountsCursor::from_table_prechecked` with `check_writable` and
+		// `check_signer` toggled on/off across every prechecked cursor method.
+		let mut raw_ro_nosig =
+			TableTestAccount::new(Address::new_from_array([3; 32]), false, false);
+		let mut cur_views = [
+			raw_ro_nosig.view(),
+			raw_ro_nosig.view(),
+			raw_ro_nosig.view(),
+			raw_ro_nosig.view(),
+			raw_ro_nosig.view(),
+			raw_ro_nosig.view(),
+			raw_ro_nosig.view(),
+		];
+		let mut prechecked =
+			AccountsCursor::from_table_prechecked(program_id, &mut cur_views, false, false);
+		assert!(prechecked.next_mut_opt().unwrap().is_some());
+		assert!(prechecked.next_signer().is_ok());
+		assert!(prechecked.next_signer_opt().unwrap().is_some());
+		assert!(prechecked.next_writable_signer().is_ok());
+		assert!(prechecked.next_writable_signer_opt().unwrap().is_some());
+		assert_eq!(prechecked.__remaining_mut_unchecked().unwrap().len(), 2);
+
+		let mut rem_distinct_views = [raw_ro_nosig.view(), raw_ro_nosig.view()];
+		let mut prechecked_rem = AccountsCursor::from_table_prechecked(
+			program_id,
+			&mut rem_distinct_views,
+			false,
+			false,
+		);
+		assert_eq!(prechecked_rem.remaining_mut_distinct().unwrap().len(), 2);
+		let mut distinct_writable_rem = [raw_a.view(), raw_b.view()];
+		assert_eq!(
+			AccountsCursor::new(program_id, &mut distinct_writable_rem)
+				.remaining_mut_distinct()
+				.unwrap()
+				.len(),
+			2
+		);
+		let mut dup_writable_rem = [raw_a.view(), raw_a.view()];
+		assert_eq!(
+			AccountsCursor::new(program_id, &mut dup_writable_rem)
+				.remaining_mut_distinct()
+				.err(),
+			Some(PinaProgramError::DuplicateMutableAccount.into())
+		);
+
+		let mut checked_views = [raw_ro_nosig.view()];
+		let mut checked =
+			AccountsCursor::from_table_prechecked(program_id, &mut checked_views, true, true);
+		assert_eq!(
+			checked.next_mut_opt().err(),
+			Some(ProgramError::InvalidAccountData)
+		);
+		let mut checked_views2 = [raw_ro_nosig.view()];
+		let mut checked2 =
+			AccountsCursor::from_table_prechecked(program_id, &mut checked_views2, false, true);
+		assert_eq!(
+			checked2.next_signer().err(),
+			Some(ProgramError::MissingRequiredSignature)
+		);
+		let mut checked_views3 = [raw_ro_nosig.view()];
+		let mut checked3 =
+			AccountsCursor::from_table_prechecked(program_id, &mut checked_views3, false, true);
+		assert_eq!(
+			checked3.next_signer_opt().err(),
+			Some(ProgramError::MissingRequiredSignature)
+		);
+		let mut checked_views4 = [raw_ro_nosig.view()];
+		let mut checked4 =
+			AccountsCursor::from_table_prechecked(program_id, &mut checked_views4, false, true);
+		assert_eq!(
+			checked4.next_writable_signer().err(),
+			Some(ProgramError::MissingRequiredSignature)
+		);
+		let mut checked_views5 = [raw_ro_nosig.view()];
+		let mut checked5 =
+			AccountsCursor::from_table_prechecked(program_id, &mut checked_views5, false, true);
+		assert_eq!(
+			checked5.next_writable_signer_opt().err(),
+			Some(ProgramError::MissingRequiredSignature)
+		);
 	}
 }
