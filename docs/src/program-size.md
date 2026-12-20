@@ -44,7 +44,11 @@ to stderr but still **exits 0 and writes the `.so`**, so a raw build that looks 
 1. **Live LLVM `stderr` interception** streams compiler diagnostics live while watching for LLVM's silent overflow message and failing the build with actionable remediation.
 2. **Post-build static ELF stack inspection** runs `pina_profile`'s CFG-safe `SBPFv3`/`SBPFv0` register tracker over the built `.so` (catching cached incremental builds where LLVM does not re-emit `stderr`), warning on any function at or above 75% of the limit (`3,072` bytes by default) and failing hard above `4,096` bytes.
 
-To shrink an overflowing frame, use `#[discriminator(entrypoint, dispatch = "table")]`, mark large handlers `#[inline(never)]`, or enable `pina/outlined-spines` (`pina build --outlined-spines` or `[build] outlined-spines = true` in `pina.toml`). Override the limit temporarily with `--stack-limit <BYTES>` (or `[build] max-stack-bytes = <BYTES>`) or bypass the failure with `--allow-stack-overflow` when testing a custom runtime stack budget.
+To shrink an overflowing frame, use `#[discriminator(entrypoint, dispatch = "table")]`, mark large handlers `#[inline(never)]`, or enable `pina/outlined-spines` (`pina build --outlined-spines` or `[build] outlined-spines = true` in `pina.toml`).
+
+- **Project-wide limit (`pina build`, `pina test`, `pina dev`, `pina rehearse`, and `pina release prepare`)**: configure `[build] max-stack-bytes = <BYTES>` in `pina.toml`.
+- **Per-invocation overrides (`pina build` and `pina build --verify`)**: pass `--stack-limit <BYTES>` to override the budget temporarily or `--allow-stack-overflow` to downgrade failures to warnings when testing a custom runtime stack budget.
+- **Release preflight bypass (`pina release prepare`)**: pass `--skip-checks` to bypass release preflight checks (migrations, write-lock hotspots, and the stack-frame gate).
 
 ### 2. Diagnostics
 
@@ -113,7 +117,7 @@ max-stack-bytes = 4096
 -C passes=mergefunc -C passes=iroutliner -C llvm-args=--inline-threshold=50 -C llvm-args=--inlinehint-threshold=50 -C llvm-args=--unroll-threshold=0 -C link-arg=--icf=all
 ```
 
-Passing `--outlined-spines` (or setting `[build] outlined-spines = true`) additionally appends `<pina>/outlined-spines` to Cargo features when the crate depends on `pina`. Pina's native hermetic builder (`pina build --verify`) and `pina release prepare` forward the compact flags deterministically inside the container and record them in the v2 build record's reproduction steps so compact artifacts remain verifiable.
+Passing `--outlined-spines` (or setting `[build] outlined-spines = true`) additionally appends `<pina>/outlined-spines` to Cargo features when the crate depends on `pina`. Pina's native hermetic builder (`pina build --verify`) and `pina release prepare` forward the compact flags deterministically inside the container, record `build.compact = true` structurally in the v2 build record and on-chain witness (so `pina verify program` rebuilds with the same compact flags), and embed the matching flags in the reproduction steps.
 
 An explicit `overflow-checks = true` in the workspace release profile outranks `pina build`'s `Production` size profile. Cargo profile environment variables beat `[profile.release]`, so without that precedence rule `pina build` would silently turn the manifest's safety setting into wrapping arithmetic. When the manifest sets `overflow-checks = true`, `pina build` keeps the checks on, prints a warning, and applies the rest of the size profile (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`). Performance-critical crates that audit every arithmetic site with `checked_*` can explicitly set `overflow-checks = false` (or remove `overflow-checks = true`) in `[profile.release]` to reclaim the size win — which is also what the cross-framework benchmark suite in [Framework comparison](./framework-comparison.md) configures identically across every framework for apples-to-apples measurements. Pass `pina build --overflow-checks` to keep checks on even when the manifest omits them, or `pina build --no-size-profile` to skip every override.
 

@@ -681,7 +681,6 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 	} else if env_cfg.verifiable {
 		let verify_opts = crate::verify_builder::NativeVerifyBuildOptions {
 			quiet_stdout: options.quiet_stdout,
-			compact: build_opts.size_profile.is_compact(),
 			..crate::verify_builder::NativeVerifyBuildOptions::default()
 		};
 		let verified = crate::build::build_project_verified_native(&build_opts, &verify_opts)
@@ -715,9 +714,9 @@ pub fn prepare_release(options: &ReleasePrepareOptions) -> Result<ReleaseBundle,
 		}
 	})?;
 	if !options.skip_checks {
-		crate::build::check_artifact_stack_frames(
+		crate::build::check_artifact_bytes_stack_frames(
+			&program_bytes,
 			&program_path,
-			None,
 			build_opts.stack_limit,
 			false,
 		)

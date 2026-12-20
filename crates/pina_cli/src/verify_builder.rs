@@ -101,6 +101,8 @@ pub struct NativeVerifyBuildOptions {
 	/// Apply [`crate::build::COMPACT_RUSTFLAGS`] deterministically inside the
 	/// verified build container.
 	pub compact: bool,
+	/// Optional override for the maximum per-function SBF stack frame limit in bytes.
+	pub stack_limit: Option<u64>,
 	/// Warn instead of failing when LLVM reports an SBF stack-frame overflow.
 	pub allow_stack_overflow: bool,
 }
@@ -176,6 +178,14 @@ pub struct InTotoSubject {
 	pub digest: InTotoDigest,
 }
 
+#[expect(
+	clippy::trivially_copy_pass_by_ref,
+	reason = "serde skip_serializing_if requires &T"
+)]
+const fn is_false(value: &bool) -> bool {
+	!*value
+}
+
 /// Canonical Cargo build inputs recorded in `build-record.v2.schema.json`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,6 +197,8 @@ pub struct BuildRecordInputs {
 	pub features: Vec<String>,
 	pub default_features: bool,
 	pub cargo_lock_sha256: String,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub compact: bool,
 }
 
 /// Immutable Git source commitment recorded in `build-record.v2.schema.json`.
@@ -473,11 +485,14 @@ fn build_native_from_snapshot(
 			detail: stderr_summary(&compile_output.stderr),
 		});
 	}
-	if !compile_output.stack_overflows.is_empty() && !options.allow_stack_overflow {
-		let (summary, limit) = crate::build::format_stack_overflow_records(
-			&compile_output.stack_overflows,
-			pina_profile::DEFAULT_SBF_STACK_LIMIT,
-		);
+	let stack_limit = options
+		.stack_limit
+		.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT);
+	if let Err((summary, limit)) = crate::build::check_compiler_stack_overflows(
+		&compile_output.stack_overflows,
+		stack_limit,
+		options.allow_stack_overflow,
+	) {
 		return Err(crate::build::BuildError::StackFrameOverflow { summary, limit }.into());
 	}
 
@@ -504,6 +519,7 @@ fn build_native_from_snapshot(
 		features: features.to_vec(),
 		default_features: !no_default_features,
 		cargo_lock_sha256,
+		compact: options.compact,
 	};
 	let source_info = BuildRecordSource {
 		repository: snapshot.repository.clone(),
@@ -521,13 +537,8 @@ fn build_native_from_snapshot(
 		rust_version: toolchain.rust_version.clone(),
 		builder_image: Some(resolved_image.clone()),
 	};
-	let reproduce = build_reproduce_instructions_with_compact(
-		&source_info,
-		&build_inputs,
-		&toolchain,
-		&resolved_image,
-		options.compact,
-	);
+	let reproduce =
+		build_reproduce_instructions(&source_info, &build_inputs, &toolchain, &resolved_image);
 
 	let record = VerifiedBuildRecordV2 {
 		schema: BUILD_RECORD_SCHEMA_URI.to_owned(),
@@ -644,6 +655,19 @@ pub(crate) fn parse_v2_record_from_value<'a>(
 			.and_then(serde_json::Value::as_bool)
 			.ok_or_else(|| json_de_err(&format!("missing or invalid boolean field `{key}`")))
 	};
+	let json_opt_bool = |obj: &serde_json::Map<String, serde_json::Value>,
+	                     key: &str|
+	 -> Result<bool, serde_json::Error> {
+		match obj.get(key) {
+			None | Some(serde_json::Value::Null) => Ok(false),
+			Some(serde_json::Value::Bool(flag)) => Ok(*flag),
+			Some(_) => {
+				Err(json_de_err(&format!(
+					"optional field `{key}` must be a boolean"
+				)))
+			}
+		}
+	};
 	let json_req_arr = |obj: &'a serde_json::Map<String, serde_json::Value>,
 	                    key: &str|
 	 -> Result<&'a [serde_json::Value], serde_json::Error> {
@@ -713,6 +737,7 @@ pub(crate) fn parse_v2_record_from_value<'a>(
 		features: json_req_str_vec(b, "features")?,
 		default_features: json_req_bool(b, "defaultFeatures")?,
 		cargo_lock_sha256: json_req_str(b, "cargoLockSha256")?,
+		compact: json_opt_bool(b, "compact")?,
 	};
 	let src = json_req_obj(obj, "source")?;
 	let source = BuildRecordSource {
@@ -1371,7 +1396,7 @@ pub fn build_reproduce_instructions(
 	toolchain: &ResolvedToolchain,
 	image_ref: &str,
 ) -> ReproduceInstructions {
-	build_reproduce_instructions_with_compact(source, build, toolchain, image_ref, false)
+	build_reproduce_instructions_with_compact(source, build, toolchain, image_ref, build.compact)
 }
 
 /// Construct Pina-independent reproduction steps, optionally recording
@@ -1825,6 +1850,7 @@ mod tests {
 			features: vec!["bpf-entrypoint".to_owned()],
 			default_features: false,
 			cargo_lock_sha256: "a".repeat(64),
+			compact: false,
 		};
 		let source_info = BuildRecordSource {
 			repository: Some("https://github.com/pina-rs/pina".to_owned()),
@@ -2513,7 +2539,7 @@ mod tests {
 			crate::build::COMPACT_RUSTFLAGS
 		))));
 
-		let compact_repro = build_reproduce_instructions_with_compact(
+		let compact_repro = build_reproduce_instructions(
 			&BuildRecordSource {
 				repository: None,
 				revision: None,
@@ -2528,10 +2554,10 @@ mod tests {
 				features: vec!["bpf-entrypoint".to_owned()],
 				default_features: true,
 				cargo_lock_sha256: "0".repeat(64),
+				compact: true,
 			},
 			&tc_no_tools,
 			"img:1",
-			true,
 		);
 		assert!(compact_repro.steps.iter().any(|step| {
 			step.contains("CARGO_PROFILE_RELEASE_PANIC=abort")
@@ -2684,6 +2710,7 @@ mod tests {
 				features: vec!["bpf-entrypoint".to_owned()],
 				default_features: true,
 				cargo_lock_sha256: "b".repeat(64),
+				compact: false,
 			},
 			source: BuildRecordSource {
 				repository: Some("https://example.com/repo".to_owned()),
@@ -2709,10 +2736,24 @@ mod tests {
 			diagnostics: vec!["ok".to_owned()],
 		};
 		let val = serde_json::to_value(&record).unwrap();
+		assert!(val["build"].get("compact").is_none());
 		assert_eq!(parse_v2_record_from_value(&val).unwrap(), record);
+
+		// Compact=true is serialized explicitly and round-trips through manual parsing.
+		let mut compact_record = record.clone();
+		compact_record.build.compact = true;
+		let compact_val = serde_json::to_value(&compact_record).unwrap();
+		assert_eq!(compact_val["build"]["compact"], serde_json::json!(true));
+		assert_eq!(
+			parse_v2_record_from_value(&compact_val).unwrap(),
+			compact_record
+		);
 
 		// Error cases for every helper branch.
 		assert!(parse_v2_record_from_value(&serde_json::json!(123)).is_err());
+		let mut bad = val.clone();
+		bad["build"]["compact"] = serde_json::json!("yes");
+		assert!(parse_v2_record_from_value(&bad).is_err());
 		let mut bad = val.clone();
 		bad["subject"] = serde_json::json!([123]);
 		assert!(parse_v2_record_from_value(&bad).is_err());

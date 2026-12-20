@@ -246,6 +246,7 @@ pub(crate) struct RebuildSpec {
 	pub library_name: String,
 	pub features: Vec<String>,
 	pub default_features: bool,
+	pub compact: bool,
 	pub driver: Option<String>,
 	pub agave_version: Option<String>,
 	pub platform_tools_version: Option<String>,
@@ -388,6 +389,7 @@ fn execute_git_hermetic_rebuild(
 		.container_runtime
 		.clone_from(&options.container_runtime);
 	build_opts.local_builder = options.local_builder;
+	build_opts.compact = spec.compact;
 
 	let built = build_native(
 		&project,
@@ -482,6 +484,7 @@ struct ExtractedProvenance {
 	library_name: String,
 	features: Vec<String>,
 	default_features: bool,
+	compact: bool,
 	build_surface: Option<BuildSurfaceDimension>,
 }
 
@@ -836,6 +839,7 @@ fn provenance_from_pmp(parsed: &ParsedPmpWitness, canonical: bool) -> ExtractedP
 		library_name: w.library_name.clone(),
 		features: w.features.clone(),
 		default_features: w.default_features,
+		compact: w.compact,
 		build_surface: None,
 	}
 }
@@ -898,6 +902,7 @@ fn provenance_from_otter(
 		library_name,
 		features,
 		default_features,
+		compact: false,
 		build_surface: None,
 	}
 }
@@ -972,6 +977,7 @@ fn read_attestation_file(path: &Path) -> Result<ExtractedProvenance, VerifyProgr
 			library_name: record.build.library_name,
 			features: record.build.features,
 			default_features: record.build.default_features,
+			compact: record.build.compact,
 			build_surface: record.build_time_audit.map(|audit| audit.to_dimension()),
 		});
 	}
@@ -1006,6 +1012,7 @@ fn read_attestation_file(path: &Path) -> Result<ExtractedProvenance, VerifyProgr
 		library_name: record.library_name().to_owned(),
 		features: record.features().to_vec(),
 		default_features: record.default_features(),
+		compact: false,
 		build_surface: None,
 	})
 }
@@ -1125,6 +1132,7 @@ fn rebuild_spec_from_provenance(prov: &ExtractedProvenance) -> Option<RebuildSpe
 		library_name: prov.library_name.clone(),
 		features: prov.features.clone(),
 		default_features: prov.default_features,
+		compact: prov.compact,
 		driver: prov.driver.clone().filter(|d| d != "solana-verify"),
 		agave_version: prov.agave_version.clone(),
 		platform_tools_version: prov.platform_tools_version.clone(),
@@ -1228,6 +1236,7 @@ fn build_independent_reproduction(
 		features: prov.features.clone(),
 		default_features: prov.default_features,
 		cargo_lock_sha256: prov.cargo_lock_sha256.clone().unwrap_or_default(),
+		compact: prov.compact,
 	};
 
 	let repro = build_reproduce_instructions(&source, &inputs, &resolved, image_ref);
@@ -1603,6 +1612,7 @@ mod tests {
 			program_path: "examples/counter_program".to_owned(),
 			features: vec!["bpf-entrypoint".to_owned()],
 			default_features: true,
+			compact: false,
 		}
 	}
 
@@ -2462,6 +2472,7 @@ mod tests {
 			library_name: "demo".to_owned(),
 			features: Vec::new(),
 			default_features: true,
+			compact: false,
 			driver: None,
 			agave_version: None,
 			platform_tools_version: None,
@@ -2519,6 +2530,7 @@ mod tests {
 			library_name: "demo_prog".to_owned(),
 			features: Vec::new(),
 			default_features: true,
+			compact: false,
 			driver: None,
 			agave_version: None,
 			platform_tools_version: None,
@@ -2580,6 +2592,7 @@ mod tests {
 			library_name: "demo_prog".to_owned(),
 			features: vec!["bpf-entrypoint".to_owned()],
 			default_features: true,
+			compact: false,
 			driver: Some("cargo-build-sbf".to_owned()),
 			agave_version: Some("4.4.2".to_owned()),
 			platform_tools_version: Some("v1.58".to_owned()),
@@ -2752,12 +2765,48 @@ exit 0
 			library_name: "demo".to_owned(),
 			features: Vec::new(),
 			default_features: true,
+			compact: false,
 			driver: None,
 			agave_version: None,
 			platform_tools_version: None,
 			sbpf_arch: None,
 			builder_image: None,
 		};
+		let mut compact_witness = make_witness(&prog, &hash);
+		compact_witness.compact = true;
+		let compact_parsed = ParsedPmpWitness {
+			pda: prog,
+			program: prog,
+			authority: None,
+			canonical: true,
+			mutable: false,
+			witness: compact_witness,
+		};
+		let compact_prov = provenance_from_pmp(&compact_parsed, true);
+		assert!(compact_prov.compact);
+		let compact_spec = rebuild_spec_from_provenance(&compact_prov).unwrap();
+		assert!(compact_spec.compact);
+		let compact_repro = build_independent_reproduction(
+			&prog.to_string(),
+			"mainnet",
+			&hash,
+			Some(&compact_prov),
+			&ToolchainDimension {
+				status: ToolchainStatus::Unverified,
+				driver: "cargo-build-sbf".to_owned(),
+				driver_version: Some("4.6.0".to_owned()),
+				agave_version: Some("4.4.2".to_owned()),
+				platform_tools_version: Some("v1.58".to_owned()),
+				platform_tools_sha256: None,
+				sbpf_arch: Some("v3".to_owned()),
+				rust_version: None,
+				builder_image: Some("ghcr.io/pina-rs/sbf-builder:v1.58-cbf4.6.0".to_owned()),
+			},
+		);
+		assert!(compact_repro.steps.iter().any(|step| {
+			step.contains("CARGO_PROFILE_RELEASE_PANIC=abort")
+				&& step.contains(crate::build::COMPACT_RUSTFLAGS)
+		}));
 		let mut bad_ws_spec = base_spec.clone();
 		bad_ws_spec.workspace_path = "../outside".to_owned();
 		assert!(matches!(

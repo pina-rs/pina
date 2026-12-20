@@ -77,6 +77,7 @@ pub(crate) fn run(cli: Cli) {
 				native_verify.container_runtime = container_runtime;
 				native_verify.local_builder = local_builder;
 				native_verify.compact = options.size_profile.is_compact();
+				native_verify.stack_limit = Some(options.stack_limit);
 				native_verify.allow_stack_overflow = options.allow_stack_overflow;
 				run_native_verified_build(&options, &native_verify);
 			} else {
@@ -2061,13 +2062,11 @@ fn resolve_build_options(
 			BuildProfileArg::None => SizeProfile::None,
 			BuildProfileArg::Production => size_profile(no_lto, false, overflow_checks),
 		}
-	} else if no_lto || overflow_checks {
-		size_profile(no_lto, false, overflow_checks)
 	} else {
 		match build_cfg.profile.as_deref() {
 			Some("compact") => SizeProfile::Compact,
 			Some("none") => SizeProfile::None,
-			_ => SizeProfile::Production,
+			_ => size_profile(no_lto, false, overflow_checks),
 		}
 	};
 
@@ -2076,6 +2075,8 @@ fn resolve_build_options(
 		features,
 		no_default_features,
 		size_profile: resolved_profile,
+		no_lto,
+		overflow_checks,
 		outlined_spines: cli_outlined_spines || build_cfg.outlined_spines,
 		stack_limit: cli_stack_limit
 			.or(build_cfg.max_stack_bytes)
@@ -2115,6 +2116,7 @@ fn run_build(
 			options,
 			&pina_cli::build::VerifyBuildOptions {
 				executable: solana_verify,
+				stack_limit: Some(options.stack_limit),
 				allow_stack_overflow: options.allow_stack_overflow,
 			},
 		)
@@ -4539,7 +4541,24 @@ mod size_profile_tests {
 		);
 		assert_eq!(no_size.size_profile, SizeProfile::None);
 
-		let no_lto = resolve_build_options(
+		let compact_with_switches = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			Some(BuildProfileArg::Compact),
+			false,
+			None,
+			false,
+			true,
+			false,
+			true,
+			&BuildConfig::default(),
+		);
+		assert_eq!(compact_with_switches.size_profile, SizeProfile::Compact);
+		assert!(compact_with_switches.no_lto);
+		assert!(compact_with_switches.overflow_checks);
+
+		let cfg_compact_no_lto = resolve_build_options(
 			PathBuf::from("."),
 			Vec::new(),
 			false,
@@ -4552,7 +4571,27 @@ mod size_profile_tests {
 			false,
 			&cfg,
 		);
-		assert_eq!(no_lto.size_profile, SizeProfile::ProductionWithoutLto);
+		assert_eq!(cfg_compact_no_lto.size_profile, SizeProfile::Compact);
+		assert!(cfg_compact_no_lto.no_lto);
+
+		let default_no_lto = resolve_build_options(
+			PathBuf::from("."),
+			Vec::new(),
+			false,
+			None,
+			false,
+			None,
+			false,
+			true,
+			false,
+			false,
+			&BuildConfig::default(),
+		);
+		assert_eq!(
+			default_no_lto.size_profile,
+			SizeProfile::ProductionWithoutLto
+		);
+		assert!(default_no_lto.no_lto);
 
 		let mut none_cfg = BuildConfig::default();
 		none_cfg.profile = Some("none".to_owned());

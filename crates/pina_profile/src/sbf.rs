@@ -5,6 +5,7 @@
 //! from [`crate::cost`].
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use crate::cost::BPF_CALL_IMM;
 use crate::cost::FunctionProfile;
@@ -16,6 +17,17 @@ pub const SBF_INSTRUCTION_SIZE: u64 = 8;
 
 /// SBF frame size baseline used for `SBPFv1`+ bottom-up stack slot offsets.
 const SBPF_FRAME_BASE: i64 = 4096;
+
+/// Abstract stack-pointer provenance for a single SBF register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegState {
+	/// Register holds `entry_r10 + offset` on every reaching path.
+	StackOffset(i64),
+	/// Register has non-stack provenance or conflicting incoming offsets.
+	Unknown,
+}
+
+type RegFile = [RegState; 11];
 
 /// Estimate CU and count syscalls for a byte range within the `.text` section.
 ///
@@ -54,36 +66,79 @@ const fn writes_dst(opcode: u8) -> bool {
 	matches!(opcode & 0x07, 0x00 | 0x01 | 0x04 | 0x07)
 }
 
-/// Collect intra-function jump target indices (CFG join points) in one pass.
-fn collect_join_points(instructions: &[[u8; 8]]) -> Vec<bool> {
-	let mut join_points = vec![false; instructions.len()];
-	let mut i = 0;
-
-	while i < instructions.len() {
-		let insn = &instructions[i];
-		let opcode = insn[0];
-
-		if opcode == 0x18 {
-			i += 2;
-			continue;
+/// Mark the second 8-byte slot of every `LDDW` (`0x18`) instruction.
+fn mark_lddw_tails(instructions: &[[u8; 8]]) -> Vec<bool> {
+	let mut tails = vec![false; instructions.len()];
+	let mut skip = false;
+	for (insn, tail) in instructions.iter().zip(&mut tails) {
+		if skip {
+			*tail = true;
+			skip = false;
+		} else if insn[0] == 0x18 {
+			skip = true;
 		}
-
-		let op_class = opcode & 0x07;
-		let high_nibble = opcode & 0xf0;
-		if (op_class == 0x05 || op_class == 0x06) && high_nibble != 0x80 && high_nibble != 0x90 {
-			let off = i16::from_le_bytes([insn[2], insn[3]]) as isize;
-			let target = (i as isize).saturating_add(1).saturating_add(off);
-			if let Ok(index) = usize::try_from(target)
-				&& index < join_points.len()
-			{
-				join_points[index] = true;
-			}
-		}
-
-		i += 1;
 	}
+	tails
+}
 
-	join_points
+/// Return the intra-function branch target index if `pc + 1 + delta` is in range.
+fn relative_target(pc: usize, delta: isize, len: usize) -> Option<usize> {
+	let target = (pc as isize).saturating_add(1).saturating_add(delta);
+	let index = usize::try_from(target).ok()?;
+	(index < len).then_some(index)
+}
+
+/// Merge `incoming` into `slot` using the constant-offset lattice, returning
+/// `true` when `slot` changed and `target` must be queued for re-analysis.
+fn merge_state(slot: &mut Option<RegFile>, incoming: RegFile) -> bool {
+	match slot {
+		None => {
+			*slot = Some(incoming);
+			true
+		}
+		Some(current) => {
+			let mut changed = false;
+			for (cur, inc) in current.iter_mut().zip(incoming) {
+				if let RegState::StackOffset(_) = *cur
+					&& *cur != inc
+				{
+					*cur = RegState::Unknown;
+					changed = true;
+				}
+			}
+			changed
+		}
+	}
+}
+
+/// Return `true` when `opcode` is a conditional 64-bit (`JMP`) or 32-bit
+/// (`JMP32`) branch instruction.
+const fn is_conditional_jump(opcode: u8) -> bool {
+	matches!(
+		opcode,
+		0x15 | 0x16
+			| 0x1d | 0x1e
+			| 0x25 | 0x26
+			| 0x2d | 0x2e
+			| 0x35 | 0x36
+			| 0x3d | 0x3e
+			| 0x45 | 0x46
+			| 0x4d | 0x4e
+			| 0x55 | 0x56
+			| 0x5d | 0x5e
+			| 0x65 | 0x66
+			| 0x6d | 0x6e
+			| 0x75 | 0x76
+			| 0x7d | 0x7e
+			| 0xa5 | 0xa6
+			| 0xad | 0xae
+			| 0xb5 | 0xb6
+			| 0xbd | 0xbe
+			| 0xc5 | 0xc6
+			| 0xcd | 0xce
+			| 0xd5 | 0xd6
+			| 0xdd | 0xde
+	)
 }
 
 /// Record a stack-relative byte interval `[start, end)` into `(min_start, max_end)`.
@@ -92,137 +147,208 @@ fn record_access(min_start: &mut Option<i64>, max_end: &mut Option<i64>, start: 
 	*max_end = Some(max_end.map_or(end, |current| current.max(end)));
 }
 
-/// Estimate peak stack frame usage in bytes for a single function's byte range.
+/// Apply one SBF instruction's abstract register transfer to `regs`.
 ///
-/// Uses a CFG-safe linear tracker over registers `r0..=r10` relative to entry
-/// `r10`, resetting `r0..=r9` at intra-function branch targets and `r0..=r5`
-/// across call instructions (`0x85`/`0x8d`), while skipping the second 8-byte
-/// slot of `0x18` (`LDDW`).
-///
-/// Handles both `SBPFv1`–v4 (`sbpf_version >= 1`, bottom-up from `r10 - 4096`),
-/// `SBPFv0` (`sbpf_version == 0`, top-down from `r10`), and dynamic frame
-/// adjustments via `add64`/`sub64 r10, imm`.
-#[must_use]
-pub fn estimate_stack_bytes(text_bytes: &[u8], start: u64, size: u64, sbpf_version: u32) -> u64 {
-	let end = start.saturating_add(size).min(text_bytes.len() as u64);
-	let start = start.min(end);
-	let (instructions, _) =
-		text_bytes[start as usize..end as usize].as_chunks::<{ SBF_INSTRUCTION_SIZE as usize }>();
+/// When `effects` is `Some((min_start, max_end, max_dynamic_frame))`, also
+/// records dynamic `r10` allocations, derived negative stack pointers, and
+/// stack-relative loads/stores using the converged incoming register state.
+fn transfer_instruction(
+	insn: [u8; 8],
+	regs: &mut RegFile,
+	mut effects: Option<(&mut Option<i64>, &mut Option<i64>, &mut u64)>,
+) {
+	let opcode = insn[0];
+	let dst = usize::from(insn[1] & 0x0f);
+	let src = usize::from(insn[1] >> 4);
+	let off = i16::from_le_bytes([insn[2], insn[3]]);
+	let imm = i32::from_le_bytes([insn[4], insn[5], insn[6], insn[7]]);
 
-	if instructions.is_empty() {
+	if opcode == 0x18 {
+		if dst < 10 {
+			regs[dst] = RegState::Unknown;
+		}
+		return;
+	}
+
+	match opcode {
+		// mov64 dst, src
+		0xbf => {
+			if dst < 10 && src <= 10 {
+				regs[dst] = regs[src];
+			}
+		}
+		// add64 dst, imm / sub64 dst, imm
+		0x07 | 0x17 => {
+			let delta = if opcode == 0x07 {
+				i64::from(imm)
+			} else {
+				i64::from(imm).saturating_neg()
+			};
+			if let Some(slot) = regs.get_mut(dst)
+				&& let RegState::StackOffset(base) = *slot
+			{
+				let next = base.saturating_add(delta);
+				*slot = RegState::StackOffset(next);
+				if next.is_negative() {
+					if dst == 10 {
+						if let Some((_, _, max_dynamic_frame)) = effects.as_mut() {
+							**max_dynamic_frame = (**max_dynamic_frame).max(next.unsigned_abs());
+						}
+					} else if let Some((min_start, max_end, _)) = effects.as_mut() {
+						record_access(min_start, max_end, next, next);
+					}
+				}
+			}
+		}
+		// LDX: dst = *(size *)(src + off)
+		0x61 | 0x69 | 0x71 | 0x79 => {
+			let width = memory_access_width(opcode);
+			if src <= 10
+				&& let RegState::StackOffset(base) = regs[src]
+				&& let Some((min_start, max_end, _)) = effects.as_mut()
+			{
+				// Callee reads of 6th+ stack-passed arguments live at `[r10 + off]`
+				// with `off >= 0` in the caller's frame and are not part of this frame.
+				let is_caller_arg = src == 10 && base == 0 && off >= 0;
+				if !is_caller_arg {
+					let access_start = base.saturating_add(i64::from(off));
+					let access_end = access_start.saturating_add(width);
+					record_access(min_start, max_end, access_start, access_end);
+				}
+			}
+			if dst < 10 {
+				regs[dst] = RegState::Unknown;
+			}
+		}
+		// ST / STX: *(size *)(dst + off) = imm / src
+		0x62 | 0x6a | 0x72 | 0x7a | 0x63 | 0x6b | 0x73 | 0x7b => {
+			let width = memory_access_width(opcode);
+			if dst <= 10
+				&& let RegState::StackOffset(base) = regs[dst]
+				&& let Some((min_start, max_end, _)) = effects.as_mut()
+			{
+				// Outgoing 6th+ stack-passed arguments written at `[r10 + off]`
+				// with `off >= 0` occupy the callee's argument area, not this frame.
+				let is_outgoing_arg = dst == 10 && base == 0 && off >= 0;
+				if !is_outgoing_arg {
+					let access_start = base.saturating_add(i64::from(off));
+					let access_end = access_start.saturating_add(width);
+					record_access(min_start, max_end, access_start, access_end);
+				}
+			}
+		}
+		// CALL / CALLX: clobbers caller-saved registers r0..=r5.
+		0x85 | 0x8d => {
+			regs[..=5].fill(RegState::Unknown);
+		}
+		_ => {
+			if writes_dst(opcode) && dst < 10 {
+				regs[dst] = RegState::Unknown;
+			}
+		}
+	}
+}
+
+/// Analyze a single function starting at `entry_pc` via two-phase forward CFG
+/// dataflow.
+///
+/// Phase 1 propagates register provenance (`StackOffset(k)` / `Unknown`) along
+/// actual control-flow edges until fixpoint, merging incoming states at join
+/// points and halting at `EXIT` (`0x95`). Because each register moves at most
+/// twice (`None -> StackOffset -> Unknown`), convergence is guaranteed linear.
+///
+/// Phase 2 evaluates every reachable instruction once with its converged
+/// incoming state so mutually exclusive branches never combine dynamic `r10`
+/// allocations and agreed stack-pointer provenance is preserved across jumps.
+fn estimate_function_stack_bytes(
+	instructions: &[[u8; 8]],
+	entry_pc: usize,
+	sbpf_version: u32,
+	visited: Option<&mut [bool]>,
+) -> u64 {
+	let len = instructions.len();
+	if entry_pc >= len {
 		return 0;
 	}
 
-	let join_points = collect_join_points(instructions);
-	let mut regs: [Option<i64>; 11] = [None; 11];
-	regs[10] = Some(0);
+	let mut in_states: Vec<Option<RegFile>> = vec![None; len];
+	let mut entry_state = [RegState::Unknown; 11];
+	entry_state[10] = RegState::StackOffset(0);
+	in_states[entry_pc] = Some(entry_state);
+	let mut worklist = vec![entry_pc];
+
+	while let Some(pc) = worklist.pop() {
+		let mut out = in_states[pc].unwrap_or(entry_state);
+		let insn = instructions[pc];
+		let opcode = insn[0];
+		transfer_instruction(insn, &mut out, None);
+
+		// LDDW consumes two 8-byte slots.
+		if opcode == 0x18 {
+			if let Some(next_pc) = relative_target(pc, 1, len)
+				&& merge_state(&mut in_states[next_pc], out)
+			{
+				worklist.push(next_pc);
+			}
+			continue;
+		}
+
+		// EXIT terminates this function without falling through.
+		if opcode == 0x95 {
+			continue;
+		}
+
+		// Unconditional jump (`JA`): transfer only to the jump target.
+		if opcode == 0x05 {
+			let off = i16::from_le_bytes([insn[2], insn[3]]) as isize;
+			if let Some(target) = relative_target(pc, off, len)
+				&& merge_state(&mut in_states[target], out)
+			{
+				worklist.push(target);
+			}
+			continue;
+		}
+
+		// Conditional JMP / JMP32: transfer to both branch target and fallthrough.
+		if is_conditional_jump(opcode) {
+			let off = i16::from_le_bytes([insn[2], insn[3]]) as isize;
+			if let Some(target) = relative_target(pc, off, len)
+				&& merge_state(&mut in_states[target], out)
+			{
+				worklist.push(target);
+			}
+		}
+
+		if let Some(next_pc) = relative_target(pc, 0, len)
+			&& merge_state(&mut in_states[next_pc], out)
+		{
+			worklist.push(next_pc);
+		}
+	}
 
 	let mut min_start: Option<i64> = None;
 	let mut max_end: Option<i64> = None;
 	let mut max_dynamic_frame: u64 = 0;
 
-	let mut i = 0;
-	while i < instructions.len() {
-		if join_points[i] {
-			regs[..10].fill(None);
-		}
-
-		let insn = &instructions[i];
-		let opcode = insn[0];
-		let dst = usize::from(insn[1] & 0x0f);
-		let src = usize::from(insn[1] >> 4);
-		let off = i16::from_le_bytes([insn[2], insn[3]]);
-		let imm = i32::from_le_bytes([insn[4], insn[5], insn[6], insn[7]]);
-
-		if opcode == 0x18 {
-			if dst < 10 {
-				regs[dst] = None;
-			}
-			i += 2;
+	let mut visited = visited;
+	for (pc, state) in in_states.into_iter().enumerate() {
+		let Some(mut regs) = state else {
 			continue;
+		};
+		if let Some(flags) = visited.as_deref_mut() {
+			flags[pc] = true;
 		}
-
-		match opcode {
-			// mov64 dst, src
-			0xbf => {
-				if dst < 10 && src <= 10 {
-					regs[dst] = regs[src];
-				}
-			}
-			// add64 dst, imm / sub64 dst, imm
-			0x07 | 0x17 => {
-				let delta = if opcode == 0x07 {
-					i64::from(imm)
-				} else {
-					i64::from(imm).saturating_neg()
-				};
-				if dst == 10 {
-					let next = regs[10].unwrap_or(0).saturating_add(delta);
-					regs[10] = Some(next);
-					if next < 0 {
-						max_dynamic_frame = max_dynamic_frame.max(next.unsigned_abs());
-					}
-				} else if dst < 10
-					&& let Some(base) = regs[dst]
-				{
-					let next = base.saturating_add(delta);
-					regs[dst] = Some(next);
-					if next < 0 {
-						record_access(&mut min_start, &mut max_end, next, next);
-					}
-				}
-			}
-			// LDX: dst = *(size *)(src + off)
-			0x61 | 0x69 | 0x71 | 0x79 => {
-				let width = memory_access_width(opcode);
-				if src <= 10
-					&& let Some(base) = regs[src]
-				{
-					// Callee reads of 6th+ stack-passed arguments live at `[r10 + off]`
-					// with `off >= 0` in the caller's frame and are not part of this frame.
-					let is_caller_arg = src == 10 && base == 0 && off >= 0;
-					if !is_caller_arg {
-						let access_start = base.saturating_add(i64::from(off));
-						let access_end = access_start.saturating_add(width);
-						record_access(&mut min_start, &mut max_end, access_start, access_end);
-					}
-				}
-				if dst < 10 {
-					regs[dst] = None;
-				}
-			}
-			// ST / STX: *(size *)(dst + off) = imm / src
-			0x62 | 0x6a | 0x72 | 0x7a | 0x63 | 0x6b | 0x73 | 0x7b => {
-				let width = memory_access_width(opcode);
-				if dst <= 10
-					&& let Some(base) = regs[dst]
-				{
-					// Outgoing 6th+ stack-passed arguments written at `[r10 + off]`
-					// with `off >= 0` occupy the callee's argument area, not this frame.
-					let is_outgoing_arg = dst == 10 && base == 0 && off >= 0;
-					if !is_outgoing_arg {
-						let access_start = base.saturating_add(i64::from(off));
-						let access_end = access_start.saturating_add(width);
-						record_access(&mut min_start, &mut max_end, access_start, access_end);
-					}
-				}
-			}
-			// CALL / CALLX: clobbers caller-saved registers r0..=r5.
-			0x85 | 0x8d => {
-				regs[..=5].fill(None);
-			}
-			_ => {
-				if writes_dst(opcode) && dst < 10 {
-					regs[dst] = None;
-				}
-			}
-		}
-
-		i += 1;
+		transfer_instruction(
+			instructions[pc],
+			&mut regs,
+			Some((&mut min_start, &mut max_end, &mut max_dynamic_frame)),
+		);
 	}
 
 	if max_dynamic_frame > 0 {
-		let deepest = min_start.filter(|&m| m < 0).map_or(0, i64::unsigned_abs);
+		let deepest = min_start
+			.filter(|m| m.is_negative())
+			.map_or(0, i64::unsigned_abs);
 		return max_dynamic_frame.max(deepest);
 	}
 
@@ -246,12 +372,114 @@ pub fn estimate_stack_bytes(text_bytes: &[u8], start: u64, size: u64, sbpf_versi
 	}
 }
 
+/// Estimate peak stack frame usage across a range that may contain multiple
+/// unnamed functions (e.g., symbol-less `.text` or an uncovered symbol gap).
+///
+/// Recovers independent function entries from `entry_byte_offset`, internal
+/// PC-relative `CALL` (`0x85`, `src == 1`) targets, range start `0`, and
+/// unvisited instructions immediately following `EXIT` (`0x95`), analyzing each
+/// entry with an isolated initial register state so one function's register
+/// provenance never leaks into another.
+fn estimate_multi_function_stack_bytes(
+	text_bytes: &[u8],
+	start: u64,
+	size: u64,
+	sbpf_version: u32,
+	entry_byte_offset: Option<u64>,
+) -> u64 {
+	let end = start.saturating_add(size).min(text_bytes.len() as u64);
+	let start = start.min(end);
+	let (instructions, _) =
+		text_bytes[start as usize..end as usize].as_chunks::<{ SBF_INSTRUCTION_SIZE as usize }>();
+	if instructions.is_empty() {
+		return 0;
+	}
+
+	let lddw_tails = mark_lddw_tails(instructions);
+	let mut entries = BTreeSet::new();
+	entries.insert(0usize);
+
+	if let Some(byte_off) = entry_byte_offset
+		&& byte_off.is_multiple_of(SBF_INSTRUCTION_SIZE)
+	{
+		let idx = (byte_off / SBF_INSTRUCTION_SIZE) as usize;
+		if lddw_tails.get(idx) == Some(&false) {
+			entries.insert(idx);
+		}
+	}
+
+	for (pc, insn) in instructions.iter().enumerate() {
+		if lddw_tails[pc] {
+			continue;
+		}
+		// Internal PC-relative call: opcode 0x85 with src == 1.
+		if insn[0] == BPF_CALL_IMM && (insn[1] >> 4) == 1 {
+			let imm = i32::from_le_bytes([insn[4], insn[5], insn[6], insn[7]]) as isize;
+			if let Some(target) = relative_target(pc, imm, instructions.len())
+				&& !lddw_tails[target]
+			{
+				entries.insert(target);
+			}
+		}
+	}
+
+	let mut visited = vec![false; instructions.len()];
+	let mut peak_stack = 0u64;
+
+	for entry in entries {
+		peak_stack = peak_stack.max(estimate_function_stack_bytes(
+			instructions,
+			entry,
+			sbpf_version,
+			Some(&mut visited),
+		));
+	}
+
+	// Recover any remaining isolated functions that sit immediately after an
+	// `EXIT` instruction (e.g., indirectly called or unreferenced helpers).
+	for (prev_pc, (prev_insn, &prev_is_tail)) in instructions.iter().zip(&lddw_tails).enumerate() {
+		let entry = prev_pc + 1;
+		if !prev_is_tail && prev_insn[0] == 0x95 && visited.get(entry) == Some(&false) {
+			peak_stack = peak_stack.max(estimate_function_stack_bytes(
+				instructions,
+				entry,
+				sbpf_version,
+				Some(&mut visited),
+			));
+		}
+	}
+
+	peak_stack
+}
+
+/// Estimate peak stack frame usage in bytes for a single function's byte range.
+///
+/// Uses a two-phase forward CFG dataflow tracker over registers `r0..=r10`
+/// relative to entry `r10`: merges incoming register states at join points
+/// (preserving agreed offsets and widening conflicts), halts propagation at
+/// `EXIT` (`0x95`), resets caller-saved `r0..=r5` across call instructions
+/// (`0x85`/`0x8d`), and skips the second 8-byte slot of `0x18` (`LDDW`).
+///
+/// Handles both `SBPFv1`–v4 (`sbpf_version >= 1`, bottom-up from `r10 - 4096`),
+/// `SBPFv0` (`sbpf_version == 0`, top-down from `r10`), and per-path dynamic
+/// frame adjustments via `add64`/`sub64 r10, imm`.
+#[must_use]
+pub fn estimate_stack_bytes(text_bytes: &[u8], start: u64, size: u64, sbpf_version: u32) -> u64 {
+	let end = start.saturating_add(size).min(text_bytes.len() as u64);
+	let start = start.min(end);
+	let (instructions, _) =
+		text_bytes[start as usize..end as usize].as_chunks::<{ SBF_INSTRUCTION_SIZE as usize }>();
+
+	estimate_function_stack_bytes(instructions, 0, sbpf_version, None)
+}
+
 /// Profile an uncovered range if it contains at least one complete instruction.
 fn unknown_profile(
 	text_bytes: &[u8],
 	start: u64,
 	end: u64,
 	sbpf_version: u32,
+	entry_byte_offset: Option<u64>,
 ) -> Option<FunctionProfile> {
 	let size = end.checked_sub(start)?;
 	let (instruction_count, syscall_count, estimated_cu) = estimate_range(text_bytes, start, size);
@@ -260,7 +488,9 @@ fn unknown_profile(
 		return None;
 	}
 
-	let stack_bytes = estimate_stack_bytes(text_bytes, start, size, sbpf_version);
+	let relative_entry = entry_byte_offset.and_then(|off| off.checked_sub(start));
+	let stack_bytes =
+		estimate_multi_function_stack_bytes(text_bytes, start, size, sbpf_version, relative_entry);
 
 	Some(FunctionProfile {
 		name: format!("<unknown+0x{start:x}>"),
@@ -287,11 +517,21 @@ pub fn analyze_functions(elf: &ElfInfo) -> Vec<FunctionProfile> {
 		return vec![];
 	}
 
-	// No symbols: report entire text as a single function
+	let entry_offset = elf.entry_vaddr.checked_sub(elf.text_vaddr);
+
+	// No symbols: report entire text as a single profile entry, while isolating
+	// individual functions across `EXIT`, `e_entry`, and internal `CALL` targets
+	// when estimating peak stack frame usage.
 	if elf.symbols.is_empty() {
 		let (instruction_count, syscall_count, estimated_cu) =
 			estimate_range(&elf.text_bytes, 0, text_len);
-		let stack_bytes = estimate_stack_bytes(&elf.text_bytes, 0, text_len, elf.sbpf_version);
+		let stack_bytes = estimate_multi_function_stack_bytes(
+			&elf.text_bytes,
+			0,
+			text_len,
+			elf.sbpf_version,
+			entry_offset,
+		);
 		return vec![FunctionProfile {
 			name: "<entire .text>".to_owned(),
 			offset: 0,
@@ -315,6 +555,7 @@ pub fn analyze_functions(elf: &ElfInfo) -> Vec<FunctionProfile> {
 			covered_up_to,
 			sym_offset,
 			elf.sbpf_version,
+			entry_offset,
 		));
 
 		// Determine function size.
@@ -358,6 +599,7 @@ pub fn analyze_functions(elf: &ElfInfo) -> Vec<FunctionProfile> {
 		covered_up_to,
 		text_len,
 		elf.sbpf_version,
+		entry_offset,
 	));
 
 	// Sort by estimated CU (highest first)
@@ -384,6 +626,7 @@ mod tests {
 			symbols,
 			symbol_table: crate::elf::SymbolTable::Full,
 			sbpf_version: 0,
+			entry_vaddr: 0x1000,
 		}
 	}
 
@@ -870,18 +1113,144 @@ mod tests {
 			insn(0x18, 10, 0, 0, 0),
 			insn(0x00, 0, 0, 0, 0),
 			insn(0x79, 10, 10, 0, 0),
-			// 17: out-of-bounds jump ignored
-			insn(0x05, 0, 0, 100, 0),
-			// 18: jeq r1, 0, +1 -> jumps to index 20 (join point)
+			// 17: conditional out-of-bounds jump ignored (falls through to 18)
+			insn(0x15, 1, 0, 100, 0),
+			// 18: jeq r1, 0, +1 -> jumps to index 20 with r8 = r10 + 16
 			insn(0x15, 1, 0, 1, 0),
-			// 19: ja +0 -> jumps to index 20 as well
-			insn(0x05, 0, 0, 0, 0),
-			// 20 (join point): r0..=r9 reset! stxdw [r8 - 5000], r0 must NOT count!
+			// 19: mov r8, r1 (r1 is Unknown -> conflicts with r10 + 16 at join 20)
+			insn(0xbf, 8, 1, 0, 0),
+			// 20 (conflicting join): r8 widens to Unknown, stxdw [r8 - 5000] must NOT count!
 			insn(0x7b, 8, 0, -5000, 0),
 			// 21: exit
 			insn(0x95, 0, 0, 0, 0),
 		]);
 		assert_eq!(estimate_stack_bytes(&text, 0, text.len() as u64, 0), 64);
+	}
+
+	#[test]
+	fn stack_bytes_preserves_agreed_provenance_across_jumps_and_merges() {
+		// Unconditional jump (`ja +0`) preserves r1 = r10 provenance.
+		let after_ja = encode(&[
+			insn(0xbf, 1, 10, 0, 0),    // mov64 r1, r10
+			insn(0x05, 0, 0, 0, 0),     // ja +0 (to index 2)
+			insn(0x7b, 1, 0, -5184, 0), // stxdw [r1 - 5184], r0
+			insn(0x95, 0, 0, 0, 0),     // exit
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&after_ja, 0, after_ja.len() as u64, 0),
+			5184
+		);
+
+		// Two branches arriving at a join with the same offset preserve provenance.
+		let agreeing_join = encode(&[
+			insn(0x15, 2, 0, 2, 0),     // 0: jeq r2, 0, +2 -> 3
+			insn(0xbf, 1, 10, 0, 0),    // 1: mov64 r1, r10
+			insn(0x05, 0, 0, 1, 0),     // 2: ja +1 -> 4
+			insn(0xbf, 1, 10, 0, 0),    // 3: mov64 r1, r10
+			insn(0x7b, 1, 0, -5184, 0), // 4: stxdw [r1 - 5184], r0
+			insn(0x95, 0, 0, 0, 0),     // 5: exit
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&agreeing_join, 0, agreeing_join.len() as u64, 0),
+			5184
+		);
+	}
+
+	#[test]
+	fn stack_bytes_does_not_sum_exclusive_dynamic_r10_branches() {
+		// Each branch independently allocates 3072 bytes and shares a common epilogue.
+		let exclusive_same = encode(&[
+			insn(0x15, 2, 0, 2, 0),      // 0: jeq r2, 0, +2 -> 3
+			insn(0x07, 10, 0, 0, -3072), // 1: add64 r10, -3072
+			insn(0x05, 0, 0, 1, 0),      // 2: ja +1 -> 4
+			insn(0x07, 10, 0, 0, -3072), // 3: add64 r10, -3072
+			insn(0x7b, 10, 0, 0, 0),     // 4: stxdw [r10 + 0], r0
+			insn(0x07, 10, 0, 0, 3072),  // 5: add64 r10, +3072
+			insn(0x95, 0, 0, 0, 0),      // 6: exit
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&exclusive_same, 0, exclusive_same.len() as u64, 1),
+			3072
+		);
+
+		// Asymmetric exclusive branches (-3072 vs -1024) widen r10 at join without summing.
+		let exclusive_diff = encode(&[
+			insn(0x15, 2, 0, 2, 0),      // 0: jeq r2, 0, +2 -> 3
+			insn(0x07, 10, 0, 0, -3072), // 1: add64 r10, -3072
+			insn(0x05, 0, 0, 1, 0),      // 2: ja +1 -> 4
+			insn(0x07, 10, 0, 0, -1024), // 3: add64 r10, -1024
+			insn(0x7b, 10, 0, 0, 0),     // 4: stxdw [r10 + 0], r0 (r10 widened to Unknown)
+			insn(0x95, 0, 0, 0, 0),      // 5: exit
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&exclusive_diff, 0, exclusive_diff.len() as u64, 3),
+			3072
+		);
+
+		// Loop adjusting r10 converges via lattice widening instead of looping forever.
+		let loop_dynamic = encode(&[
+			insn(0x07, 10, 0, 0, -64), // 0: add64 r10, -64
+			insn(0x15, 2, 0, -2, 0),   // 1: jeq r2, 0, -2 -> back to 0
+			insn(0x95, 0, 0, 0, 0),    // 2: exit
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&loop_dynamic, 0, loop_dynamic.len() as u64, 3),
+			0
+		);
+	}
+
+	#[test]
+	fn symbol_less_analysis_isolates_functions_across_exit_and_calls() {
+		// Function A (indices 0..=3): v3 local 8-byte store via r1 = r10 - 4096, exits.
+		// Function B (indices 4..=8, e_entry): saves input r1 in r6, calls A, restores r1,
+		// loads [r1 + 5000] (input pointer, NOT A's stack pointer!), exits.
+		// Function C (indices 9..=10, unreferenced post-EXIT function): uses 16-byte local slot.
+		let text = encode(&[
+			// A (0..=3)
+			insn(0xbf, 1, 10, 0, 0),    // 0: mov64 r1, r10
+			insn(0x07, 1, 0, 0, -4096), // 1: add64 r1, -4096
+			insn(0x7b, 1, 0, 0, 0),     // 2: stxdw [r1 + 0], r0 -> 8 bytes
+			insn(0x95, 0, 0, 0, 0),     // 3: exit
+			// B (4..=8), e_entry at 0x1000 + 32
+			insn(0xbf, 6, 1, 0, 0),    // 4: mov64 r6, r1 (input pointer)
+			insn(0x85, 0, 1, 0, -6),   // 5: call pc + 1 - 6 = 0 (Function A)
+			insn(0xbf, 1, 6, 0, 0),    // 6: mov64 r1, r6
+			insn(0x79, 0, 1, 5000, 0), // 7: ldxdw r0, [r1 + 5000] (must NOT use A's r1!)
+			insn(0x95, 0, 0, 0, 0),    // 8: exit
+			// C (9..=10), discovered post-EXIT
+			insn(0x7b, 10, 0, -4088, 0), // 9: stxdw [r10 - 4088], r0 -> 16 bytes
+			insn(0x95, 0, 0, 0, 0),      // 10: exit
+		]);
+		// Test A + B only first (indices 0..9): must report 8 bytes, not 5008.
+		let ab_bytes = text[..9 * 8].to_vec();
+		let mut elf_ab = make_elf(ab_bytes, vec![]);
+		elf_ab.sbpf_version = 3;
+		elf_ab.entry_vaddr = elf_ab.text_vaddr + 4 * 8;
+		let result_ab = analyze_functions(&elf_ab);
+		assert_eq!(result_ab.len(), 1);
+		assert_eq!(result_ab[0].name, "<entire .text>");
+		assert_eq!(result_ab[0].stack_bytes, 8);
+
+		// Test A + B + post-EXIT C (including LDDW in A/B/C coverage): reports max(8, 0, 16) = 16.
+		let mut elf_abc = make_elf(text, vec![]);
+		elf_abc.sbpf_version = 3;
+		elf_abc.entry_vaddr = elf_abc.text_vaddr + 4 * 8;
+		let result_abc = analyze_functions(&elf_abc);
+		assert_eq!(result_abc[0].stack_bytes, 16);
+
+		// Non-aligned short text (< 8 bytes) returns 0 stack bytes without panicking.
+		let short_elf = make_elf(vec![0u8; 5], vec![]);
+		let short_result = analyze_functions(&short_elf);
+		assert_eq!(short_result[0].stack_bytes, 0);
+
+		// Symbol-less text containing an LDDW followed by an internal call skips LDDW tail.
+		let lddw_and_call = encode(&[
+			insn(0x18, 1, 0, 0, 0), // 0: LDDW r1
+			insn(0x85, 0, 1, 0, 1), // 1: LDDW tail (must be skipped!)
+			insn(0x95, 0, 0, 0, 0), // 2: exit
+		]);
+		let elf_lddw = make_elf(lddw_and_call, vec![]);
+		assert_eq!(analyze_functions(&elf_lddw)[0].stack_bytes, 0);
 	}
 
 	#[test]
@@ -896,5 +1265,318 @@ mod tests {
 		]);
 		assert_eq!(estimate_stack_bytes(&text, 0, text.len() as u64, 3), 8);
 		assert_eq!(estimate_stack_bytes(&text, 0, text.len() as u64, 0), 4096);
+	}
+
+	#[test]
+	fn stack_bytes_distinguishes_access_widths_ldx_and_non_writing_opcodes() {
+		// Each SBF access width (1, 2, 4, 8 bytes) directly determines v3 bottom-up size.
+		let width_1 = encode(&[insn(0x72, 10, 0, -4096, 1), insn(0x95, 0, 0, 0, 0)]);
+		let width_2 = encode(&[insn(0x6a, 10, 0, -4096, 1), insn(0x95, 0, 0, 0, 0)]);
+		let width_4 = encode(&[insn(0x62, 10, 0, -4096, 1), insn(0x95, 0, 0, 0, 0)]);
+		let width_8 = encode(&[insn(0x7a, 10, 0, -4096, 1), insn(0x95, 0, 0, 0, 0)]);
+		assert_eq!(estimate_stack_bytes(&width_1, 0, 16, 3), 1);
+		assert_eq!(estimate_stack_bytes(&width_2, 0, 16, 3), 2);
+		assert_eq!(estimate_stack_bytes(&width_4, 0, 16, 3), 4);
+		assert_eq!(estimate_stack_bytes(&width_8, 0, 16, 3), 8);
+
+		// Non-destination-writing opcodes (conditional jump on r6) preserve r6 provenance.
+		let non_writing = encode(&[
+			insn(0xbf, 6, 10, 0, 0),   // mov64 r6, r10
+			insn(0x15, 6, 0, 0, 0),    // jeq r6, 0, +0 (must NOT clobber r6)
+			insn(0x7b, 6, 0, -128, 0), // stxdw [r6 - 128], r0
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&non_writing, 0, non_writing.len() as u64, 0),
+			128
+		);
+
+		// Writing dst == 10 via mov, lddw, ldx, or alu does NOT corrupt r10 provenance.
+		let r10_preserved = encode(&[
+			insn(0xbf, 10, 1, 0, 0),   // mov64 r10, r1 (ignored)
+			insn(0x18, 10, 0, 0, 0),   // lddw r10 (ignored)
+			insn(0x00, 0, 0, 0, 0),    // lddw tail
+			insn(0x79, 10, 10, -8, 0), // ldxdw r10, [r10 - 8] (must not clear r10)
+			insn(0xaf, 10, 10, 0, 0),  // xor64 r10, r10 (ignored)
+			insn(0x7b, 10, 0, -96, 0), /* stxdw [r10 - 96], r0 -> relies on r10 still being Offset(0) */
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&r10_preserved, 0, r10_preserved.len() as u64, 0),
+			96
+		);
+
+		// LDX alone establishes stack size, clobbers dst < 10, and skips only caller args
+		// (`src == 10 && base == 0 && off >= 0`).
+		let ldx_only_and_clobber = encode(&[
+			insn(0xbf, 6, 10, 0, 0),    // mov64 r6, r10
+			insn(0x79, 6, 10, -256, 0), // ldxdw r6, [r10 - 256] -> records 256 & clobbers r6
+			insn(0x7b, 6, 0, -5000, 0), // stxdw [r6 - 5000], r0 -> r6 was clobbered
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&ldx_only_and_clobber,
+				0,
+				ldx_only_and_clobber.len() as u64,
+				0
+			),
+			256
+		);
+
+		// v3 caller-arg load `[r10 + 0]` is ignored, whereas derived pointer `[r1 + 0]` and
+		// dynamically adjusted `[r10 + 0]` are counted.
+		let caller_arg_v3 = encode(&[
+			insn(0x79, 1, 10, 0, 0),     // caller arg at [r10 + 0] (ignored)
+			insn(0x7b, 10, 2, -4096, 0), // local 8-byte slot
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&caller_arg_v3, 0, caller_arg_v3.len() as u64, 3),
+			8
+		);
+
+		let derived_zero_off_ldx_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),
+			insn(0x07, 1, 0, 0, -4096),
+			insn(0x79, 2, 1, 0, 0), // src == 1 != 10, off == 0 -> counts 8 bytes
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&derived_zero_off_ldx_v3,
+				0,
+				derived_zero_off_ldx_v3.len() as u64,
+				3,
+			),
+			8
+		);
+
+		let dynamic_base_zero_off_ldx = encode(&[
+			insn(0x07, 10, 0, 0, -64), // base == -64 != 0
+			insn(0x79, 2, 10, 0, 0),   // reads [r10 + 0] inside dynamic frame
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&dynamic_base_zero_off_ldx,
+				0,
+				dynamic_base_zero_off_ldx.len() as u64,
+				3,
+			),
+			64
+		);
+
+		// Adding 0 to a derived pointer (`next == 0`) must NOT record a v3 bottom-up access.
+		let add_zero_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),
+			insn(0x07, 1, 0, 0, 0),
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&add_zero_v3, 0, add_zero_v3.len() as u64, 3),
+			0
+		);
+
+		// Derived pointer with `base == 0, off == 0` (`src != 10`) is NOT a caller arg.
+		let derived_base_zero_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),
+			insn(0x79, 2, 1, 0, 0),
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&derived_base_zero_v3,
+				0,
+				derived_base_zero_v3.len() as u64,
+				3,
+			),
+			4104
+		);
+	}
+
+	#[test]
+	fn cfg_edge_cases_and_multi_function_entry_discovery() {
+		// Helper for raw 8-byte instruction encoding.
+		let insn = |op: u8, dst: u8, src: u8, off: i16, imm: i32| -> [u8; 8] {
+			let mut b = [0u8; 8];
+			b[0] = op;
+			b[1] = (src << 4) | (dst & 0x0f);
+			b[2..4].copy_from_slice(&off.to_le_bytes());
+			b[4..8].copy_from_slice(&imm.to_le_bytes());
+			b
+		};
+		let encode = |insns: &[[u8; 8]]| -> Vec<u8> {
+			let mut out = Vec::with_capacity(insns.len() * 8);
+			for i in insns {
+				out.extend_from_slice(i);
+			}
+			out
+		};
+
+		// Jump targeting `index == len` (off = 0 at last instruction) must not panic,
+		// and LDDW at pc = 0 must skip its tail slot and advance to pc = 2.
+		let lddw_and_eof_jump = encode(&[
+			insn(0x18, 1, 0, 0, 0),     // pc 0: LDDW r1, ...
+			insn(0x7b, 10, 2, -512, 0), // pc 1: LDDW tail (must NOT execute)
+			insn(0x7b, 10, 2, -16, 0),  // pc 2: *(u64*)(r10 - 16) = r2 -> 16 bytes
+			insn(0x05, 0, 0, 0, 0),     // pc 3: JA +0 -> targets index == len (4)
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&lddw_and_eof_jump, 0, lddw_and_eof_jump.len() as u64, 0),
+			16
+		);
+
+		// LDDW at the very end (`pc + 2 == len`) terminates cleanly without panic.
+		let trailing_lddw = encode(&[insn(0x18, 1, 0, 0, 0), insn(0x00, 0, 0, 0, 0)]);
+		assert_eq!(
+			estimate_stack_bytes(&trailing_lddw, 0, trailing_lddw.len() as u64, 0),
+			0
+		);
+
+		// Non-branch ST instruction with positive `off = +1` before EXIT must NOT
+		// jump over EXIT into unreachable dead code (`r10 -= 256`).
+		let non_branch_positive_off = encode(&[
+			insn(0xbf, 1, 10, 0, 0),
+			insn(0x17, 1, 0, 0, 16), // r1 = r10 - 16
+			insn(0x72, 1, 0, 1, 0),  // ST *(u8*)(r1 + 1) = 0 (off = +1, NOT a jump!)
+			insn(0x95, 0, 0, 0, 0),  // EXIT
+			insn(0x17, 10, 0, 0, 256),
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&non_branch_positive_off,
+				0,
+				non_branch_positive_off.len() as u64,
+				0,
+			),
+			16
+		);
+
+		// 32-bit conditional jump (`JEQ32`, 0x16) reaches the branch target.
+		let jmp32_branch = encode(&[
+			insn(0x16, 1, 0, 1, 0), // pc 0: if r1 == 0 goto pc 2
+			insn(0x95, 0, 0, 0, 0), // pc 1: EXIT
+			insn(0x17, 10, 0, 0, 128),
+			insn(0x95, 0, 0, 0, 0),
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&jmp32_branch, 0, jmp32_branch.len() as u64, 0),
+			128
+		);
+
+		// `entry_byte_offset` discovers a non-zero entry not preceded by EXIT,
+		// while rejecting an offset pointing at an LDDW tail.
+		let entry_offset_text = encode(&[
+			insn(0x05, 0, 0, 4, 0),      // pc 0: JA +4 -> pc 5 (EXIT)
+			insn(0x18, 1, 0, 0, 0),      // pc 1: dead LDDW
+			insn(0x7b, 10, 2, -2048, 0), // pc 2: LDDW tail trap (byte offset 16)
+			insn(0xbf, 0, 0, 0, 0),      // pc 3: NOP (not EXIT!)
+			insn(0x7b, 10, 2, -512, 0),  // pc 4: entry at byte offset 32 (512 bytes)
+			insn(0x95, 0, 0, 0, 0),      // pc 5: EXIT
+		]);
+		assert_eq!(
+			estimate_multi_function_stack_bytes(
+				&entry_offset_text,
+				0,
+				entry_offset_text.len() as u64,
+				0,
+				Some(32),
+			),
+			512
+		);
+		assert_eq!(
+			estimate_multi_function_stack_bytes(
+				&entry_offset_text,
+				0,
+				entry_offset_text.len() as u64,
+				0,
+				Some(16),
+			),
+			0
+		);
+
+		// Internal PC-relative CALL (`0x85`, `src == 1`) discovers target `pc = 5`
+		// (preceded by `JA`, not `EXIT`), while syscall CALL (`src == 0`), non-CALL
+		// instructions with `src == 1`, and internal CALLs targeting an LDDW tail
+		// are ignored.
+		let call_layout = encode(&[
+			insn(0x85, 0, 1, 0, 4),      // pc 0: internal CALL +4 -> pc 5 (256 bytes)
+			insn(0x85, 0, 0, 0, 8),      // pc 1: syscall CALL +8 -> trap pc 10 if src==1 broken
+			insn(0xbf, 0, 1, 0, 7),      // pc 2: mov64 src=1, imm=7 -> trap pc 10 if op broken
+			insn(0x85, 0, 1, 0, 4),      // pc 3: internal CALL +4 -> pc 8 (LDDW tail trap)
+			insn(0x05, 0, 0, 6, 0),      // pc 4: JA +6 -> pc 11 (EXIT), so pc 5 is NOT after EXIT
+			insn(0x7b, 10, 2, -256, 0),  // pc 5: callee (256 bytes)
+			insn(0x05, 0, 0, 4, 0),      // pc 6: JA +4 -> pc 11 (EXIT), so pc 7 is NOT after EXIT
+			insn(0x18, 1, 0, 0, 0),      // pc 7: dead LDDW
+			insn(0x7b, 10, 2, -2048, 0), // pc 8: LDDW tail trap
+			insn(0xbf, 0, 0, 0, 0),      // pc 9: NOP
+			insn(0x7b, 10, 2, -2048, 0), // pc 10: unreachable trap
+			insn(0x95, 0, 0, 0, 0),      // pc 11: EXIT
+		]);
+		assert_eq!(
+			estimate_multi_function_stack_bytes(&call_layout, 0, call_layout.len() as u64, 0, None),
+			256
+		);
+
+		// Post-EXIT recovery:
+		// 1) `pc = 0` is EXIT -> discovers unreferenced helper at `pc = 1` (384 bytes).
+		let post_exit_at_zero = encode(&[
+			insn(0x95, 0, 0, 0, 0),     // pc 0: EXIT
+			insn(0x7b, 10, 2, -384, 0), // pc 1: 384 bytes
+			insn(0x95, 0, 0, 0, 0),     // pc 2: EXIT
+		]);
+		assert_eq!(
+			estimate_multi_function_stack_bytes(
+				&post_exit_at_zero,
+				0,
+				post_exit_at_zero.len() as u64,
+				0,
+				None,
+			),
+			384
+		);
+
+		// 2) An LDDW tail whose first byte happens to be `0x95` must NOT trigger
+		// post-EXIT recovery on the following unreachable instruction.
+		let fake_exit_in_lddw_tail = encode(&[
+			insn(0x05, 0, 0, 3, 0),      // pc 0: JA +3 -> pc 4
+			insn(0x18, 1, 0, 0, 0),      // pc 1: dead LDDW
+			insn(0x95, 0, 0, 0, 0),      // pc 2: LDDW tail starting with 0x95!
+			insn(0x7b, 10, 2, -2048, 0), // pc 3: unreachable trap
+			insn(0x7b, 10, 2, -32, 0),   // pc 4: real function (32 bytes)
+			insn(0x95, 0, 0, 0, 0),      // pc 5: EXIT
+		]);
+		assert_eq!(
+			estimate_multi_function_stack_bytes(
+				&fake_exit_in_lddw_tail,
+				0,
+				fake_exit_in_lddw_tail.len() as u64,
+				0,
+				None,
+			),
+			32
+		);
+
+		// 3) An already-visited instruction immediately after an EXIT must NOT be
+		// re-entered with fresh `r10 = 0` (which would inflate 8 bytes to 520).
+		let visited_after_exit = encode(&[
+			insn(0x07, 10, 0, 0, 512),  // pc 0: r10 += 512
+			insn(0x05, 0, 0, 1, 0),     // pc 1: JA +1 -> pc 3
+			insn(0x95, 0, 0, 0, 0),     // pc 2: EXIT
+			insn(0x7b, 10, 2, -520, 0), // pc 3: visited with r10=+512 -> -8 (8 bytes)
+			insn(0x95, 0, 0, 0, 0),     // pc 4: EXIT
+		]);
+		assert_eq!(
+			estimate_multi_function_stack_bytes(
+				&visited_after_exit,
+				0,
+				visited_after_exit.len() as u64,
+				0,
+				None,
+			),
+			8
+		);
 	}
 }

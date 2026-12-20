@@ -32,6 +32,8 @@ const MAX_DIAGNOSTIC_BYTES: usize = 512;
 pub struct VerifyBuildOptions {
 	/// `solana-verify` executable to invoke. Pina never installs this tool.
 	pub executable: OsString,
+	/// Optional override for the maximum per-function SBF stack frame limit in bytes.
+	pub stack_limit: Option<u64>,
 	/// Warn instead of failing when LLVM reports an SBF stack-frame overflow.
 	pub allow_stack_overflow: bool,
 }
@@ -40,6 +42,7 @@ impl Default for VerifyBuildOptions {
 	fn default() -> Self {
 		Self {
 			executable: OsString::from("solana-verify"),
+			stack_limit: None,
 			allow_stack_overflow: false,
 		}
 	}
@@ -962,11 +965,14 @@ fn build_on_supported_host(
 		});
 	}
 
-	if !output.stack_overflows.is_empty() && !options.allow_stack_overflow {
-		let (summary, limit) = crate::build::format_stack_overflow_records(
-			&output.stack_overflows,
-			pina_profile::DEFAULT_SBF_STACK_LIMIT,
-		);
+	let stack_limit = options
+		.stack_limit
+		.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT);
+	if let Err((summary, limit)) = crate::build::check_compiler_stack_overflows(
+		&output.stack_overflows,
+		stack_limit,
+		options.allow_stack_overflow,
+	) {
 		return Err(VerifyBuildError::StackFrameOverflow { summary, limit });
 	}
 

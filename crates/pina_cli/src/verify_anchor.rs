@@ -279,6 +279,16 @@ pub struct OnChainVerifyWitness {
 	pub program_path: String,
 	pub features: Vec<String>,
 	pub default_features: bool,
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub compact: bool,
+}
+
+#[expect(
+	clippy::trivially_copy_pass_by_ref,
+	reason = "serde skip_serializing_if requires &T"
+)]
+const fn is_false(value: &bool) -> bool {
+	!*value
 }
 
 /// Decoded Program Metadata Program account carrying an [`OnChainVerifyWitness`].
@@ -926,6 +936,15 @@ fn parse_on_chain_verify_witness(value: &Value) -> Result<OnChainVerifyWitness, 
 				reason: "missing or invalid boolean field `defaultFeatures`".to_owned(),
 			}
 		})?;
+	let compact = match obj.get("compact") {
+		None | Some(Value::Null) => false,
+		Some(Value::Bool(flag)) => *flag,
+		Some(_) => {
+			return Err(AnchorError::WitnessCodec {
+				reason: "invalid boolean field `compact`".to_owned(),
+			});
+		}
+	};
 
 	Ok(OnChainVerifyWitness {
 		schema_version: req_str("schemaVersion")?,
@@ -947,6 +966,7 @@ fn parse_on_chain_verify_witness(value: &Value) -> Result<OnChainVerifyWitness, 
 		program_path: req_str("programPath")?,
 		features,
 		default_features,
+		compact,
 	})
 }
 
@@ -1765,6 +1785,7 @@ pub fn witness_from_build_record(
 			program_path: v2.build.program_path.clone(),
 			features: v2.build.features.clone(),
 			default_features: v2.build.default_features,
+			compact: v2.build.compact,
 		})
 	} else {
 		Ok(OnChainVerifyWitness {
@@ -1787,6 +1808,7 @@ pub fn witness_from_build_record(
 			program_path: record.program_path().to_owned(),
 			features: record.features().to_vec(),
 			default_features: record.default_features(),
+			compact: false,
 		})
 	}
 }
@@ -2816,6 +2838,7 @@ mod tests {
 			program_path: "programs/demo".to_owned(),
 			features: vec!["bpf-entrypoint".to_owned()],
 			default_features: true,
+			compact: false,
 		}
 	}
 
@@ -5081,6 +5104,44 @@ mod tests {
 				"defaultFeatures": "yes"
 			}))
 			.is_err()
+		);
+		assert!(
+			parse_on_chain_verify_witness(&json!({
+				"features": [],
+				"defaultFeatures": true,
+				"compact": "yes"
+			}))
+			.is_err()
+		);
+		let parsed_compact = parse_on_chain_verify_witness(&json!({
+			"schemaVersion": "1",
+			"programId": "11111111111111111111111111111111",
+			"executableSha256": "a".repeat(64),
+			"repository": "https://example.com/repo",
+			"revision": "b".repeat(40),
+			"cargoLockSha256": "c".repeat(64),
+			"driver": "cargo-build-sbf",
+			"sbpfArch": "v3",
+			"libraryName": "demo",
+			"workspacePath": ".",
+			"programPath": ".",
+			"features": [],
+			"defaultFeatures": true,
+			"compact": true
+		}))
+		.unwrap();
+		assert!(parsed_compact.compact);
+		assert_eq!(
+			serde_json::to_value(&parsed_compact).unwrap()["compact"],
+			json!(true)
+		);
+		let mut non_compact = parsed_compact;
+		non_compact.compact = false;
+		assert!(
+			serde_json::to_value(&non_compact)
+				.unwrap()
+				.get("compact")
+				.is_none()
 		);
 		assert!(
 			parse_on_chain_verify_witness(&json!({

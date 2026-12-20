@@ -384,12 +384,53 @@ fn sync_reaches_build_stage_with_valid_manifest() {
 	let fixture = MigrationFixture::new(true);
 	run(&mut fixture.command("create"));
 
-	// With a valid manifest and no SBF toolchain on PATH, `migrations sync`
-	// advances past manifest creation into the build stage before failing.
+	// Use a controlled Cargo executable that records its build invocation and
+	// exits with a distinct diagnostic, proving `migrations sync` advanced past
+	// migration creation into the SBF build stage.
+	let log_path = fixture.root.join("cargo-invoked.log");
+	#[cfg(unix)]
+	let fake_cargo = {
+		use std::os::unix::fs::PermissionsExt as _;
+
+		let path = fixture.root.join("fake-cargo.sh");
+		let script = format!(
+			"#!/bin/sh\nif [ \"$1\" = \"metadata\" ]; then exec \"$REAL_CARGO\" \"$@\"; fi\nprintf \
+			 '%s\\n' \"$*\" > \"{}\"\necho 'SYNC_BUILD_STAGE_REACHED' >&2\nexit 1\n",
+			log_path.display()
+		);
+		fs::write(&path, script).unwrap_or_else(|error| panic!("write fake cargo: {error}"));
+		fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+			.unwrap_or_else(|error| panic!("chmod fake cargo: {error}"));
+		path
+	};
+	#[cfg(windows)]
+	let fake_cargo = {
+		let path = fixture.root.join("fake-cargo.cmd");
+		let script = format!(
+			"@echo off\r\nif \"%~1\"==\"metadata\" (\r\n  \"%REAL_CARGO%\" %*\r\n  exit /b \
+			 %ERRORLEVEL%\r\n)\r\necho %* > \"{}\"\r\necho SYNC_BUILD_STAGE_REACHED 1>&2\r\nexit \
+			 /b 1\r\n",
+			log_path.display()
+		);
+		fs::write(&path, script).unwrap_or_else(|error| panic!("write fake cargo: {error}"));
+		path
+	};
+
 	let mut command = fixture.command("sync");
-	command.env("PATH", fixture.root.join("missing-bin"));
+	command
+		.env("CARGO", &fake_cargo)
+		.env("REAL_CARGO", env!("CARGO"));
 	let (_stdout, stderr) = run_failure(&mut command);
-	assert!(stderr.contains("Error"), "stderr: {stderr}");
+	assert!(
+		stderr.contains("SYNC_BUILD_STAGE_REACHED"),
+		"expected controlled cargo diagnostic on stderr, got: {stderr}"
+	);
+	let recorded = fs::read_to_string(&log_path)
+		.unwrap_or_else(|error| panic!("expected fake cargo to record invocation: {error}"));
+	assert!(
+		recorded.contains("build-sbf"),
+		"expected `build-sbf` invocation, got: {recorded}"
+	);
 }
 
 #[test]

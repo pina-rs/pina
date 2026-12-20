@@ -1431,4 +1431,24 @@ mod tests {
 			assert!(matches!(refused, TraceError::UnsafeOutput { .. }));
 		}
 	}
+
+	#[test]
+	fn build_traceable_returns_prepare_error_when_layout_root_is_a_file() {
+		let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+			.parent()
+			.and_then(Path::parent)
+			.expect("workspace root");
+		let counter_dir = workspace_root.join("examples/counter_program");
+		let temp = tempfile::tempdir().expect("temp dir");
+		let mut project = Project::discover(&counter_dir).expect("discover");
+		project.target_dir = temp.path().join("target");
+		let layout = TraceLayout::new(&project);
+		let parent = layout.root.parent().expect("layout parent");
+		fs::create_dir_all(parent).expect("create layout parent");
+		fs::write(&layout.root, b"occupied").expect("block layout root with file");
+
+		let err = build_traceable(&project, &layout)
+			.expect_err("build_traceable must fail when layout.root is a file");
+		assert!(matches!(err, TraceError::Prepare { .. }), "{err}");
+	}
 }

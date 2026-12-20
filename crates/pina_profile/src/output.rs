@@ -368,4 +368,31 @@ mod tests {
 		assert!(func["estimated_cu"].is_number());
 		assert_eq!(func["stack_bytes"], 256);
 	}
+
+	#[test]
+	fn text_output_handles_exact_stack_limit_and_zero_limit_boundaries() {
+		let mut profile = sample_profile();
+		profile.functions[0].stack_bytes = 4096;
+		profile.functions[1].stack_bytes = 3071;
+		profile.max_stack_bytes = 4096;
+
+		let mut buf = Vec::new();
+		write_profile_with_stack_limit(&profile, OutputFormat::Text, 4096, &mut buf)
+			.expect("write_profile_with_stack_limit failed");
+		let output = String::from_utf8(buf).expect("valid UTF-8");
+		assert!(output.contains("4096 B [WARN]"), "{output}");
+		assert!(!output.contains("[OVERFLOW]"), "{output}");
+		assert!(!output.contains("3071 B [WARN]"), "{output}");
+
+		// When stack_limit == 0 (warn_threshold == 0), a 0-byte function must not emit [WARN].
+		profile.functions[0].stack_bytes = 0;
+		profile.functions[1].stack_bytes = 0;
+		profile.max_stack_bytes = 0;
+		let mut zero_buf = Vec::new();
+		write_profile_with_stack_limit(&profile, OutputFormat::Text, 0, &mut zero_buf)
+			.expect("write_profile_with_stack_limit(0) failed");
+		let zero_out = String::from_utf8(zero_buf).expect("valid UTF-8");
+		assert!(!zero_out.contains("[WARN]"), "{zero_out}");
+		assert!(!zero_out.contains("[OVERFLOW]"), "{zero_out}");
+	}
 }

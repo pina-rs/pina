@@ -3411,4 +3411,26 @@ exec "{base_cargo}" "$@"
 		recorded.contains(pina_cli::build::COMPACT_RUSTFLAGS),
 		"{recorded}"
 	);
+
+	// 4. Manifest `opt-level = "s"` emits the SBF size-regression warning.
+	let manifest_path = project.join("Cargo.toml");
+	let mut manifest = fs::read_to_string(&manifest_path)
+		.unwrap_or_else(|error| panic!("read project Cargo.toml: {error}"));
+	manifest.push_str("\n[profile.release]\nopt-level = \"s\"\n");
+	fs::write(&manifest_path, manifest)
+		.unwrap_or_else(|error| panic!("write project Cargo.toml: {error}"));
+	let opt_s = project_command(&project, &wrapper_cargo, &target)
+		.args(["build"])
+		.output()
+		.unwrap_or_else(|error| panic!("run pina build with opt-level=s: {error}"));
+	assert!(
+		opt_s.status.success(),
+		"build with opt-level=s failed: {}",
+		String::from_utf8_lossy(&opt_s.stderr)
+	);
+	let opt_s_stderr = String::from_utf8_lossy(&opt_s.stderr);
+	assert!(
+		opt_s_stderr.contains("opt-level = 3"),
+		"expected opt-level size warning on stderr, got: {opt_s_stderr}"
+	);
 }

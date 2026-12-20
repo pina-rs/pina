@@ -41,6 +41,7 @@ pub struct BuildOutput {
 }
 
 /// Structured inputs for a project SBF build.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildOptions {
 	pub project_dir: PathBuf,
@@ -48,6 +49,10 @@ pub struct BuildOptions {
 	pub no_default_features: bool,
 	/// Release profile overrides applied to the SBF build.
 	pub size_profile: SizeProfile,
+	/// Explicitly disable fat LTO independently of [`SizeProfile`].
+	pub no_lto: bool,
+	/// Explicitly keep arithmetic overflow checks enabled independently of [`SizeProfile`].
+	pub overflow_checks: bool,
 	/// Append `<pina_dep>/outlined-spines` to Cargo features when the crate depends on `pina`.
 	pub outlined_spines: bool,
 	/// Maximum allowed per-function SBF stack frame size in bytes (default: 4096).
@@ -83,12 +88,32 @@ impl BuildOptions {
 			features: Vec::new(),
 			no_default_features: false,
 			size_profile,
+			no_lto: false,
+			overflow_checks: false,
 			outlined_spines: cfg.outlined_spines,
 			stack_limit: cfg
 				.max_stack_bytes
 				.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT),
 			allow_stack_overflow: false,
 		})
+	}
+
+	/// Whether fat LTO should be requested after applying explicit switches.
+	#[must_use]
+	pub(crate) const fn requests_lto(&self) -> bool {
+		self.size_profile.requests_lto() && !self.no_lto
+	}
+
+	/// Whether LTO should be explicitly disabled after applying explicit switches.
+	#[must_use]
+	pub(crate) const fn forbids_lto(&self) -> bool {
+		self.size_profile.forbids_lto() || self.no_lto
+	}
+
+	/// Whether arithmetic overflow checks should remain enabled.
+	#[must_use]
+	pub(crate) const fn keeps_overflow_checks(&self) -> bool {
+		self.size_profile.keeps_overflow_checks() || self.overflow_checks
 	}
 }
 
@@ -99,6 +124,8 @@ impl Default for BuildOptions {
 			features: Vec::new(),
 			no_default_features: false,
 			size_profile: SizeProfile::default(),
+			no_lto: false,
+			overflow_checks: false,
 			outlined_spines: false,
 			stack_limit: pina_profile::DEFAULT_SBF_STACK_LIMIT,
 			allow_stack_overflow: false,
@@ -290,7 +317,13 @@ pub fn build_project(start: &Path) -> Result<BuildOutput, BuildError> {
 
 /// The options `pina build` uses without flags.
 fn default_build_options(start: &Path) -> BuildOptions {
-	BuildOptions::for_project(start)
+	let mut options = BuildOptions::for_project(start);
+	if let Ok(cfg) = crate::project::build_config_at(start)
+		&& let Some(limit) = cfg.max_stack_bytes
+	{
+		options.stack_limit = limit;
+	}
+	options
 }
 
 /// Build a project with explicit Cargo feature selection.
@@ -338,7 +371,7 @@ fn build_with_measurements(
 	if project.sbpf_linker {
 		return build_project_upstream(&project, options);
 	}
-	if options.size_profile.requests_lto() {
+	if options.requests_lto() {
 		warn_lto_unavailable(&project);
 	}
 	let compiler_artifact = compile_sbf(
@@ -475,17 +508,32 @@ fn parse_u64_after(line: &str, marker: &str) -> Option<u64> {
 	digits.parse().ok()
 }
 
-/// Format parsed LLVM stderr overflow records into `(summary, limit)`.
-#[must_use]
-pub(crate) fn format_stack_overflow_records(
+/// Filter compiler overflow diagnostics against `stack_limit` and enforce the
+/// selected stack budget unless `allow_stack_overflow` downgrades it to a
+/// warning.
+///
+/// Diagnostics whose reported frame size is within `stack_limit` (for example
+/// a 5,184-byte LLVM warning when `--stack-limit 8192` is configured) are
+/// ignored. Diagnostics with an unknown frame size are conservatively treated
+/// as exceeding `stack_limit`.
+pub(crate) fn check_compiler_stack_overflows(
 	records: &[StackOverflowRecord],
-	fallback_limit: u64,
-) -> (String, u64) {
-	let limit = records
+	stack_limit: u64,
+	allow_stack_overflow: bool,
+) -> Result<(), (String, u64)> {
+	let exceeding: Vec<&StackOverflowRecord> = records
 		.iter()
-		.find_map(|record| record.limit_bytes)
-		.unwrap_or(fallback_limit);
-	let summary = records
+		.filter(|record| {
+			record
+				.estimated_bytes
+				.is_none_or(|bytes| bytes > stack_limit)
+		})
+		.collect();
+	if exceeding.is_empty() {
+		return Ok(());
+	}
+
+	let summary = exceeding
 		.iter()
 		.map(|record| {
 			let name = record.function.as_deref().unwrap_or("<unknown>");
@@ -496,36 +544,124 @@ pub(crate) fn format_stack_overflow_records(
 		})
 		.collect::<Vec<_>>()
 		.join(", ");
-	(summary, limit)
+
+	if allow_stack_overflow {
+		eprintln!(
+			"warning: LLVM reported SBF stack frame overflow ({summary}), allowed via \
+			 `--allow-stack-overflow`"
+		);
+		return Ok(());
+	}
+
+	Err((summary, stack_limit))
 }
 
-/// Spawn `command` with piped `stderr`, teeing every line live to the parent
-/// process's `stderr` while scanning for LLVM's silent SBF stack-overflow
-/// diagnostic.
+/// Read byte lines from `reader`, forward the exact original bytes to `sink`,
+/// and lossily decode each line for LLVM stack-overflow diagnostic scanning.
+///
+/// Propagates underlying I/O read errors instead of treating them as EOF so
+/// non-UTF-8 output never truncates subsequent compiler diagnostics.
+fn tee_and_scan_stderr<R: std::io::Read, W: Write>(
+	reader: R,
+	sink: &mut W,
+) -> std::io::Result<Vec<StackOverflowRecord>> {
+	let mut scanner = StackOverflowScanner::default();
+	let mut reader = std::io::BufReader::new(reader);
+	let mut line = Vec::new();
+	loop {
+		line.clear();
+		let read = reader.read_until(b'\n', &mut line)?;
+		if read == 0 {
+			break;
+		}
+		let _ = sink.write_all(&line);
+		let decoded = String::from_utf8_lossy(&line);
+		scanner.scan_line(&decoded);
+	}
+	Ok(scanner.into_records())
+}
+
+/// Spawn `command` with piped `stderr`, teeing every byte line live to the
+/// parent process's `stderr` while scanning for LLVM's silent SBF
+/// stack-overflow diagnostic.
 pub(crate) fn spawn_and_tee_stderr(
 	command: &mut Command,
 ) -> std::io::Result<(std::process::ExitStatus, Vec<StackOverflowRecord>)> {
 	command.stderr(Stdio::piped());
 	let mut child = command.spawn()?;
-	let reader_handle = child.stderr.take().map(|pipe| {
-		std::thread::spawn(move || {
-			let mut scanner = StackOverflowScanner::default();
-			let mut reader = std::io::BufReader::new(pipe);
-			let mut line = String::new();
-			while reader.read_line(&mut line).unwrap_or(0) > 0 {
-				let _ = std::io::stderr().write_all(line.as_bytes());
-				scanner.scan_line(&line);
-				line.clear();
-			}
-			scanner.into_records()
-		})
-	});
+	let reader_handle = child
+		.stderr
+		.take()
+		.map(|pipe| std::thread::spawn(move || tee_and_scan_stderr(pipe, &mut std::io::stderr())));
 
 	let status = child.wait()?;
-	let records = reader_handle
-		.and_then(|handle| handle.join().ok())
-		.unwrap_or_default();
+	let joined = reader_handle.and_then(|h| h.join().ok());
+	let records = joined.transpose()?.unwrap_or_default();
 	Ok((status, records))
+}
+
+/// Format near-limit stack warnings for functions using `>= 75%` of
+/// `stack_limit` without exceeding it.
+fn stack_frame_warnings(
+	profile: &pina_profile::ProgramProfile,
+	display_path: &Path,
+	stack_limit: u64,
+) -> Vec<String> {
+	let warn_threshold = stack_limit.saturating_mul(3) / 4;
+	if warn_threshold == 0 {
+		return Vec::new();
+	}
+	profile
+		.functions
+		.iter()
+		.filter(|func| func.stack_bytes >= warn_threshold && func.stack_bytes <= stack_limit)
+		.map(|func| {
+			format!(
+				"warning: function `{}` uses {} bytes of stack ({}% of the {stack_limit}-byte SBF \
+				 frame limit); run `pina profile {}` to inspect",
+				func.name,
+				func.stack_bytes,
+				func.stack_bytes.saturating_mul(100) / stack_limit.max(1),
+				display_path.display(),
+			)
+		})
+		.collect()
+}
+
+/// Enforce the SBF stack-frame budget against an already-parsed program profile.
+fn check_profile_stack_frames(
+	profile: &pina_profile::ProgramProfile,
+	display_path: &Path,
+	stack_limit: u64,
+	allow_stack_overflow: bool,
+) -> Result<(), BuildError> {
+	for warning in stack_frame_warnings(profile, display_path, stack_limit) {
+		eprintln!("{warning}");
+	}
+
+	let overflows = pina_profile::check_stack_frames(profile, stack_limit);
+	if overflows.is_empty() {
+		return Ok(());
+	}
+
+	let summary = overflows
+		.into_iter()
+		.map(|func| format!("{} ({} bytes)", func.name, func.stack_bytes))
+		.collect::<Vec<_>>()
+		.join(", ");
+
+	if allow_stack_overflow {
+		eprintln!(
+			"warning: SBF stack frame limit ({stack_limit} bytes) exceeded ({summary}), allowed \
+			 via `--allow-stack-overflow`"
+		);
+		return Ok(());
+	}
+
+	Err(BuildError::StackFrameOverflow {
+		summary,
+		limit: stack_limit,
+	})
 }
 
 /// Check compiled SBF ELF stack frames after build (Layer 2).
@@ -553,46 +689,23 @@ pub(crate) fn check_artifact_stack_frames(
 		profile
 	};
 
-	let warn_threshold = stack_limit.saturating_mul(3) / 4;
-	for func in &profile.functions {
-		if warn_threshold > 0
-			&& func.stack_bytes >= warn_threshold
-			&& func.stack_bytes <= stack_limit
-		{
-			eprintln!(
-				"warning: function `{}` uses {} bytes of stack ({}% of the {stack_limit}-byte SBF \
-				 frame limit); run `pina profile {}` to inspect",
-				func.name,
-				func.stack_bytes,
-				func.stack_bytes.saturating_mul(100) / stack_limit.max(1),
-				artifact.display(),
-			);
-		}
-	}
+	check_profile_stack_frames(&profile, artifact, stack_limit, allow_stack_overflow)
+}
 
-	let overflows = pina_profile::check_stack_frames(&profile, stack_limit);
-	if overflows.is_empty() {
+/// Check compiled SBF ELF stack frames directly on an in-memory artifact
+/// snapshot, avoiding TOCTOU races between reading the artifact and checking
+/// its stack frames. Gracefully skips minimal header-only stubs that have no
+/// `.text` section or executable segment.
+pub(crate) fn check_artifact_bytes_stack_frames(
+	bytes: &[u8],
+	display_path: &Path,
+	stack_limit: u64,
+	allow_stack_overflow: bool,
+) -> Result<(), BuildError> {
+	let Ok(profile) = pina_profile::profile_program_bytes(bytes, display_path) else {
 		return Ok(());
-	}
-
-	let summary = overflows
-		.into_iter()
-		.map(|func| format!("{} ({} bytes)", func.name, func.stack_bytes))
-		.collect::<Vec<_>>()
-		.join(", ");
-
-	if allow_stack_overflow {
-		eprintln!(
-			"warning: SBF stack frame limit ({stack_limit} bytes) exceeded ({summary}), allowed \
-			 via `--allow-stack-overflow`"
-		);
-		return Ok(());
-	}
-
-	Err(BuildError::StackFrameOverflow {
-		summary,
-		limit: stack_limit,
-	})
+	};
+	check_profile_stack_frames(&profile, display_path, stack_limit, allow_stack_overflow)
 }
 
 /// Inspect a compiled SBPF v3 ELF artifact for unresolved dynamic `sol_*`
@@ -706,7 +819,9 @@ pub(crate) fn compile_sbf(
 		.args(&args);
 	keep_host_units_unstripped(&mut command);
 	let declared = declared_release_profile(project);
-	warn_opt_level_size_regression(declared.opt_level);
+	if let Some(warning) = opt_level_size_warning(declared.opt_level) {
+		eprintln!("{warning}");
+	}
 	apply_size_profile(&mut command, options, declared);
 
 	if compilation.line_tables {
@@ -731,16 +846,12 @@ pub(crate) fn compile_sbf(
 		});
 	}
 
-	if !stack_overflows.is_empty() {
-		let (summary, limit) = format_stack_overflow_records(&stack_overflows, options.stack_limit);
-		if options.allow_stack_overflow {
-			eprintln!(
-				"warning: LLVM reported SBF stack frame overflow ({summary}), allowed via \
-				 `--allow-stack-overflow`"
-			);
-		} else {
-			return Err(BuildError::StackFrameOverflow { summary, limit });
-		}
+	if let Err((summary, limit)) = check_compiler_stack_overflows(
+		&stack_overflows,
+		options.stack_limit,
+		options.allow_stack_overflow,
+	) {
+		return Err(BuildError::StackFrameOverflow { summary, limit });
 	}
 
 	let artifact = compilation
@@ -793,6 +904,24 @@ pub(crate) fn unstripped_artifact(project: &Project) -> Option<PathBuf> {
 		.find(|path| path.is_file())
 }
 
+fn merge_verify_options(options: &BuildOptions, verify: &VerifyBuildOptions) -> VerifyBuildOptions {
+	let mut merged = verify.clone();
+	merged.stack_limit = verify.stack_limit.or(Some(options.stack_limit));
+	merged.allow_stack_overflow = verify.allow_stack_overflow || options.allow_stack_overflow;
+	merged
+}
+
+fn merge_native_verify_options(
+	options: &BuildOptions,
+	native: &crate::verify_builder::NativeVerifyBuildOptions,
+) -> crate::verify_builder::NativeVerifyBuildOptions {
+	let mut merged = native.clone();
+	merged.compact = native.compact || options.size_profile.is_compact();
+	merged.stack_limit = native.stack_limit.or(Some(options.stack_limit));
+	merged.allow_stack_overflow = native.allow_stack_overflow || options.allow_stack_overflow;
+	merged
+}
+
 /// Build a project deterministically through Solana Verify 0.5.2.
 ///
 /// The ordinary build API remains unchanged. This function switches only the
@@ -809,10 +938,11 @@ pub fn build_project_verified_with_options(
 ) -> Result<VerifiedBuildOutput, BuildError> {
 	let project = Project::discover(&options.project_dir)?;
 	check_migrations_for_build(&project)?;
-	warn_verified_profile_divergence_for(&project, options.size_profile, false);
+	if let Some(warning) = verified_profile_divergence_warning(&project, options, false) {
+		eprintln!("{warning}");
+	}
 	let features = effective_features(&project, options);
-	let mut verify_opts = verify.clone();
-	verify_opts.allow_stack_overflow = verify.allow_stack_overflow || options.allow_stack_overflow;
+	let verify_opts = merge_verify_options(options, verify);
 	let verified = crate::verifiable::build(
 		&project,
 		&features,
@@ -822,8 +952,10 @@ pub fn build_project_verified_with_options(
 	check_artifact_stack_frames(
 		&verified.artifact,
 		None,
-		options.stack_limit,
-		options.allow_stack_overflow,
+		verify_opts
+			.stack_limit
+			.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT),
+		verify_opts.allow_stack_overflow,
 	)?;
 	let manifest_path = crate::verifiable::publish_record(&verified, &project.target_dir)?;
 	publish_verified_artifact_and_idl(
@@ -848,11 +980,11 @@ pub fn build_project_verified_native(
 ) -> Result<VerifiedBuildOutput, crate::verify_builder::NativeVerifyBuildError> {
 	let project = Project::discover(&options.project_dir).map_err(BuildError::from)?;
 	check_migrations_for_build(&project)?;
-	warn_verified_profile_divergence_for(&project, options.size_profile, true);
+	if let Some(warning) = verified_profile_divergence_warning(&project, options, true) {
+		eprintln!("{warning}");
+	}
 	let features = effective_features(&project, options);
-	let mut native_opts = native.clone();
-	native_opts.compact = native.compact || options.size_profile.is_compact();
-	native_opts.allow_stack_overflow = native.allow_stack_overflow || options.allow_stack_overflow;
+	let native_opts = merge_native_verify_options(options, native);
 	let verified = crate::verify_builder::build_native(
 		&project,
 		&features,
@@ -862,8 +994,10 @@ pub fn build_project_verified_native(
 	check_artifact_stack_frames(
 		&verified.artifact,
 		None,
-		options.stack_limit,
-		options.allow_stack_overflow,
+		native_opts
+			.stack_limit
+			.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT),
+		native_opts.allow_stack_overflow,
 	)?;
 	let manifest_path = crate::verify_builder::publish_v2_record(&verified, &project.target_dir)?;
 	publish_verified_artifact_and_idl(
@@ -964,6 +1098,15 @@ fn apply_size_profile(
 	);
 }
 
+/// Whether `pina build` should warn that the workspace manifest's explicit
+/// `overflow-checks = true` overrides the size profile's default.
+fn should_warn_manifest_overflow_checks(
+	options: &BuildOptions,
+	declared: DeclaredReleaseProfile,
+) -> bool {
+	!options.keeps_overflow_checks() && declared.overflow_checks == Some(true)
+}
+
 /// Applies the release profile to an SBF build command.
 ///
 /// The SBF toolchain honors Cargo profile environment overrides, so setting
@@ -986,15 +1129,14 @@ fn apply_size_profile_with_rustflags(
 		return;
 	}
 
-	if options.size_profile.requests_lto() {
+	if options.requests_lto() {
 		command.env("CARGO_PROFILE_RELEASE_LTO", "fat");
 	}
-	if options.size_profile.forbids_lto() {
+	if options.forbids_lto() {
 		command.env("CARGO_PROFILE_RELEASE_LTO", "false");
 	}
-	let overflow_checks =
-		options.size_profile.keeps_overflow_checks() || declared.overflow_checks == Some(true);
-	if overflow_checks && !options.size_profile.keeps_overflow_checks() {
+	let overflow_checks = options.keeps_overflow_checks() || declared.overflow_checks == Some(true);
+	if should_warn_manifest_overflow_checks(options, declared) {
 		warn_manifest_overflow_checks();
 	}
 	command
@@ -1049,12 +1191,6 @@ pub(crate) const fn opt_level_size_warning(opt_level: Option<OptLevel>) -> Optio
 			)
 		}
 		_ => None,
-	}
-}
-
-fn warn_opt_level_size_regression(opt_level: Option<OptLevel>) {
-	if let Some(warning) = opt_level_size_warning(opt_level) {
-		eprintln!("{warning}");
 	}
 }
 
@@ -1130,12 +1266,12 @@ fn parse_opt_level(value: &toml::Value) -> Option<OptLevel> {
 /// in the committed manifest. Pina's native container builder additionally
 /// forwards [`COMPACT_RUSTFLAGS`] deterministically when `--profile compact`
 /// (or `[build] profile = "compact"`) is selected.
-fn verified_profile_divergence_for(
+fn verified_profile_divergence_for_options(
 	declared: DeclaredReleaseProfile,
-	size_profile: SizeProfile,
+	options: &BuildOptions,
 	native_verified: bool,
 ) -> Option<&'static str> {
-	if !size_profile.applies_overrides() {
+	if !options.size_profile.applies_overrides() {
 		return None;
 	}
 
@@ -1146,15 +1282,15 @@ fn verified_profile_divergence_for(
 	let verified_codegen_units = declared.codegen_units.unwrap_or(16);
 	let verified_opt_level = declared.opt_level.unwrap_or(OptLevel::Level(3));
 	let verified_overflow_checks = declared.overflow_checks.unwrap_or(false);
-	let ordinary_lto = if size_profile.requests_lto() {
+	let ordinary_lto = if options.requests_lto() {
 		true
-	} else if size_profile.forbids_lto() {
+	} else if options.forbids_lto() {
 		false
 	} else {
 		declared.lto.unwrap_or(false)
 	};
 	let ordinary_overflow_checks =
-		size_profile.keeps_overflow_checks() || declared.overflow_checks == Some(true);
+		options.keeps_overflow_checks() || declared.overflow_checks == Some(true);
 
 	if verified_overflow_checks != ordinary_overflow_checks {
 		return Some("its `overflow-checks` setting");
@@ -1168,7 +1304,7 @@ fn verified_profile_divergence_for(
 	if verified_lto != ordinary_lto {
 		return Some("its `lto` setting");
 	}
-	if size_profile.is_compact() {
+	if options.size_profile.is_compact() {
 		if !native_verified {
 			return Some("its compact LLVM/linker flags (`--profile compact`)");
 		}
@@ -1180,23 +1316,35 @@ fn verified_profile_divergence_for(
 	None
 }
 
-/// Warn when a verified build will not match the ordinary deploy artifact.
-fn warn_verified_profile_divergence_for(
-	project: &Project,
+#[cfg(test)]
+fn verified_profile_divergence_for(
+	declared: DeclaredReleaseProfile,
 	size_profile: SizeProfile,
 	native_verified: bool,
-) {
+) -> Option<&'static str> {
+	let options = BuildOptions {
+		size_profile,
+		..BuildOptions::default()
+	};
+	verified_profile_divergence_for_options(declared, &options, native_verified)
+}
+
+/// Format a warning when a verified build will not match the ordinary deploy artifact.
+fn verified_profile_divergence_warning(
+	project: &Project,
+	options: &BuildOptions,
+	native_verified: bool,
+) -> Option<String> {
 	let declared = declared_release_profile(project);
-	if let Some(reason) = verified_profile_divergence_for(declared, size_profile, native_verified) {
-		eprintln!(
-			"warning: `pina build --verify` does not apply the size profile because a verified \
-			 artifact must stay reproducible from its recorded Git revision, so the verified \
-			 build keeps {reason} from the workspace manifest. The verified artifact will differ \
-			 from the artifact an ordinary `pina build` deploys. Declare the settings under \
-			 `[profile.release]` in the workspace manifest (as `pina init` does) so both backends \
-			 shrink, or build without `--verify` and accept the difference."
-		);
-	}
+	let reason = verified_profile_divergence_for_options(declared, options, native_verified)?;
+	Some(format!(
+		"warning: `pina build --verify` does not apply the size profile because a verified \
+		 artifact must stay reproducible from its recorded Git revision, so the verified build \
+		 keeps {reason} from the workspace manifest. The verified artifact will differ from the \
+		 artifact an ordinary `pina build` deploys. Declare the settings under `[profile.release]` \
+		 in the workspace manifest (as `pina init` does) so both backends shrink, or build without \
+		 `--verify` and accept the difference."
+	))
 }
 
 /// Arguments that delegate SBF compilation to the Agave `cargo-build-sbf`
@@ -1236,7 +1384,7 @@ fn build_sbf_args(
 		args.push(OsString::from("--no-default-features"));
 	}
 
-	if options.size_profile.requests_lto() && library_supports_lto(project) {
+	if options.requests_lto() && library_supports_lto(project) {
 		args.push(OsString::from("--lto"));
 	}
 
@@ -1403,9 +1551,8 @@ fn apply_upstream_profile(
 	if !options.size_profile.applies_overrides() {
 		return;
 	}
-	let overflow_checks =
-		options.size_profile.keeps_overflow_checks() || declared.overflow_checks == Some(true);
-	if overflow_checks && !options.size_profile.keeps_overflow_checks() {
+	let overflow_checks = options.keeps_overflow_checks() || declared.overflow_checks == Some(true);
+	if should_warn_manifest_overflow_checks(options, declared) {
 		warn_manifest_overflow_checks();
 	}
 	command
@@ -1461,7 +1608,9 @@ fn build_project_upstream_with(
 	let features = effective_features(project, options).join(",");
 	let linker_dir = ensure_sbpf_linker_runnable(linker)?;
 	let declared = declared_release_profile(project);
-	warn_opt_level_size_regression(declared.opt_level);
+	if let Some(warning) = opt_level_size_warning(declared.opt_level) {
+		eprintln!("{warning}");
+	}
 
 	let mut exports: Vec<String> = Vec::new();
 	let output = loop {
@@ -1528,8 +1677,11 @@ fn build_project_upstream_with(
 		scanner.scan_line(line);
 	}
 	let stack_overflows = scanner.into_records();
-	if !stack_overflows.is_empty() && !options.allow_stack_overflow {
-		let (summary, limit) = format_stack_overflow_records(&stack_overflows, options.stack_limit);
+	if let Err((summary, limit)) = check_compiler_stack_overflows(
+		&stack_overflows,
+		options.stack_limit,
+		options.allow_stack_overflow,
+	) {
 		return Err(BuildError::StackFrameOverflow { summary, limit });
 	}
 
@@ -2302,8 +2454,7 @@ exec "{cargo}" "$@"
 	#[test]
 	fn build_requires_checked_migration_history() {
 		let temp = TempDir::new().unwrap_or_else(|error| panic!("temp dir failed: {error}"));
-		fs::create_dir_all(temp.path().join("src"))
-			.unwrap_or_else(|error| panic!("create source: {error}"));
+		fs::create_dir_all(temp.path().join("src")).expect("create source");
 		fs::write(
 			temp.path().join("Cargo.toml"),
 			"[package]\nname = \"migration-build\"\nversion = \"0.0.0\"\nedition = \
@@ -2917,8 +3068,10 @@ exec "{cargo}" "$@"
 		);
 		let s_profile = declared_release_profile(&s_proj);
 		assert_eq!(s_profile.opt_level, Some(OptLevel::Size));
-		assert!(opt_level_size_warning(s_profile.opt_level).is_some());
-		warn_opt_level_size_regression(s_profile.opt_level);
+		assert!(
+			opt_level_size_warning(s_profile.opt_level)
+				.is_some_and(|warning| warning.contains("opt-level = 3"))
+		);
 
 		let (_tz, z_proj) = discover_workspace_fixture(
 			"opt-level-z-fixture",
@@ -2926,7 +3079,10 @@ exec "{cargo}" "$@"
 		);
 		let z_profile = declared_release_profile(&z_proj);
 		assert_eq!(z_profile.opt_level, Some(OptLevel::MinSize));
-		assert!(opt_level_size_warning(z_profile.opt_level).is_some());
+		assert!(
+			opt_level_size_warning(z_profile.opt_level)
+				.is_some_and(|warning| warning.contains("opt-level = 3"))
+		);
 
 		let (_t3, str_num_proj) = discover_workspace_fixture(
 			"opt-level-str3-fixture",
@@ -2940,7 +3096,6 @@ exec "{cargo}" "$@"
 			str_num_proj.build_config().ok(),
 			Some(crate::project::BuildConfig::default())
 		);
-		warn_opt_level_size_regression(num_profile.opt_level);
 	}
 
 	#[test]
@@ -3121,7 +3276,19 @@ exec "{cargo}" "$@"
 		warn_manifest_overflow_checks();
 
 		let (_temp, project) = discover_workspace_fixture("warn-fixture", "");
-		warn_verified_profile_divergence_for(&project, SizeProfile::Production, false);
+		let warning = verified_profile_divergence_warning(
+			&project,
+			&BuildOptions {
+				size_profile: SizeProfile::Production,
+				..BuildOptions::default()
+			},
+			false,
+		)
+		.expect("silent manifest should warn on verified build");
+		assert!(
+			warning.contains("pina build --verify") && warning.contains("codegen-units"),
+			"unexpected divergence warning: {warning}"
+		);
 
 		// A conforming manifest stays quiet rather than warning.
 		let (_conforming, conforming) = discover_workspace_fixture(
@@ -3136,8 +3303,28 @@ exec "{cargo}" "$@"
 			),
 			None
 		);
-		warn_verified_profile_divergence_for(&conforming, SizeProfile::Production, false);
-		warn_verified_profile_divergence_for(&conforming, SizeProfile::None, false);
+		assert_eq!(
+			verified_profile_divergence_warning(
+				&conforming,
+				&BuildOptions {
+					size_profile: SizeProfile::Production,
+					..BuildOptions::default()
+				},
+				false,
+			),
+			None
+		);
+		assert_eq!(
+			verified_profile_divergence_warning(
+				&conforming,
+				&BuildOptions {
+					size_profile: SizeProfile::None,
+					..BuildOptions::default()
+				},
+				false,
+			),
+			None
+		);
 	}
 
 	#[test]
@@ -3170,12 +3357,51 @@ exec "{cargo}" "$@"
 		assert_eq!(records[3].function.as_deref(), Some("no_size"));
 		assert_eq!(records[3].estimated_bytes, None);
 
-		let (summary, limit) = format_stack_overflow_records(&records, 4096);
+		let (summary, limit) = check_compiler_stack_overflows(&records, 4096, false)
+			.expect_err("records above 4096 must fail");
 		assert_eq!(limit, 4096);
 		assert!(summary.contains("entrypoint (5184 bytes)"), "{summary}");
 		assert!(summary.contains("helper (4160 bytes)"), "{summary}");
 		assert!(summary.contains("<unknown> (4300 bytes)"), "{summary}");
 		assert!(summary.contains("no_size"), "{summary}");
+
+		// A raised --stack-limit (8192) allows 5184-byte LLVM diagnostics while still
+		// rejecting records above 8192 or records without a parsed byte estimate.
+		let known_only: Vec<StackOverflowRecord> = records
+			.iter()
+			.filter(|record| record.estimated_bytes.is_some())
+			.cloned()
+			.collect();
+		assert!(check_compiler_stack_overflows(&known_only, 8192, false).is_ok());
+		let (unknown_summary, unknown_limit) =
+			check_compiler_stack_overflows(&records, 8192, false)
+				.expect_err("unknown-size overflow must fail closed");
+		assert_eq!(unknown_limit, 8192);
+		assert_eq!(unknown_summary, "no_size");
+		assert!(check_compiler_stack_overflows(&records, 4096, true).is_ok());
+	}
+
+	#[test]
+	fn tee_and_scan_stderr_handles_non_utf8_bytes_and_propagates_read_errors() {
+		struct FailingReader;
+		impl std::io::Read for FailingReader {
+			fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+				Err(std::io::Error::other("simulated pipe failure"))
+			}
+		}
+
+		let raw = b"note \xff\xfe non-utf8\nError: Function big overflows the maximum allowed frame space by accessing an offset 1088 bytes greater than the maximum of 4096.\nEstimated function frame size: 5184 bytes.\n";
+		let mut forwarded = Vec::new();
+		let records =
+			tee_and_scan_stderr(std::io::Cursor::new(&raw[..]), &mut forwarded).expect("tee ok");
+		assert_eq!(forwarded, raw);
+		assert_eq!(records.len(), 1);
+		assert_eq!(records[0].function.as_deref(), Some("big"));
+		assert_eq!(records[0].estimated_bytes, Some(5184));
+
+		let err = tee_and_scan_stderr(FailingReader, &mut Vec::new())
+			.expect_err("read failures must propagate instead of returning EOF");
+		assert!(err.to_string().contains("simulated pipe failure"), "{err}");
 	}
 
 	#[test]
@@ -3236,15 +3462,19 @@ exec "{cargo}" "$@"
 		let stub = temp.path().join("stub.so");
 		fs::write(&stub, b"fake-sbf").expect("write stub");
 		assert!(check_artifact_stack_frames(&stub, None, 4096, false).is_ok());
+		assert!(check_artifact_bytes_stack_frames(b"fake-sbf", &stub, 4096, false).is_ok());
 
 		// Near-limit (3200 B >= 3072 B) warns and passes.
 		let warn_so = temp.path().join("warn.so");
-		fs::write(&warn_so, make_stack_elf("heavy_fn", -3200)).expect("write warn ELF");
+		let warn_bytes = make_stack_elf("heavy_fn", -3200);
+		fs::write(&warn_so, &warn_bytes).expect("write warn ELF");
 		assert!(check_artifact_stack_frames(&warn_so, None, 4096, false).is_ok());
+		assert!(check_artifact_bytes_stack_frames(&warn_bytes, &warn_so, 4096, false).is_ok());
 
 		// Overflow (5184 B > 4096 B) fails unless allow_stack_overflow is true.
 		let overflow_so = temp.path().join("overflow.so");
-		fs::write(&overflow_so, make_stack_elf("entrypoint", -5184)).expect("write overflow ELF");
+		let overflow_bytes = make_stack_elf("entrypoint", -5184);
+		fs::write(&overflow_so, &overflow_bytes).expect("write overflow ELF");
 		let err = check_artifact_stack_frames(&stub, Some(&overflow_so), 4096, false)
 			.expect_err("overflowing ELF must fail hard");
 		assert!(matches!(
@@ -3255,8 +3485,77 @@ exec "{cargo}" "$@"
 		assert!(err.to_string().contains("dispatch = \"table\""));
 		assert!(err.to_string().contains("outlined-spines"));
 		assert!(err.to_string().contains("--allow-stack-overflow"));
+		let bytes_err =
+			check_artifact_bytes_stack_frames(&overflow_bytes, &overflow_so, 4096, false)
+				.expect_err("overflowing in-memory bytes must fail");
+		assert!(
+			bytes_err.to_string().contains("entrypoint (5184 bytes)"),
+			"{bytes_err}"
+		);
 
 		assert!(check_artifact_stack_frames(&overflow_so, None, 4096, true).is_ok());
+	}
+
+	#[test]
+	fn compact_profile_respects_independent_no_lto_and_overflow_checks_switches() {
+		let (_ws, project) = discover_workspace_fixture("compact-switches", "");
+		let manifest = project.program_dir.join("Cargo.toml");
+		let options = BuildOptions {
+			project_dir: project.root.clone(),
+			size_profile: SizeProfile::Compact,
+			no_lto: true,
+			overflow_checks: true,
+			..BuildOptions::default()
+		};
+		assert!(!options.requests_lto());
+		assert!(options.forbids_lto());
+		assert!(options.keeps_overflow_checks());
+
+		let args = build_sbf_args(
+			&project,
+			&manifest,
+			"bpf-entrypoint",
+			&options,
+			&project.target_dir,
+		);
+		assert!(!args.iter().any(|arg| arg == "--lto"));
+
+		let mut cmd = Command::new("cargo");
+		apply_size_profile_with_rustflags(
+			&mut cmd,
+			&options,
+			DeclaredReleaseProfile::default(),
+			None,
+		);
+		let envs: Vec<(String, String)> = cmd
+			.get_envs()
+			.filter_map(|(k, v)| {
+				Some((
+					k.to_string_lossy().into_owned(),
+					v?.to_string_lossy().into_owned(),
+				))
+			})
+			.collect();
+		assert!(envs.contains(&("CARGO_PROFILE_RELEASE_LTO".to_owned(), "false".to_owned())));
+		assert!(envs.contains(&(
+			"CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS".to_owned(),
+			"true".to_owned()
+		)));
+		assert!(envs.contains(&("CARGO_PROFILE_RELEASE_PANIC".to_owned(), "abort".to_owned())));
+		assert!(
+			envs.iter()
+				.any(|(k, v)| k == "RUSTFLAGS" && v == COMPACT_RUSTFLAGS)
+		);
+
+		// default_build_options reads [build] max-stack-bytes from pina.toml.
+		fs::write(
+			project.root.join("pina.toml"),
+			"[project]\nprogram = \"program\"\n[build]\nmax-stack-bytes = 6144\n",
+		)
+		.expect("write pina.toml");
+		let implicit = default_build_options(&project.program_dir);
+		assert_eq!(implicit.stack_limit, 6144);
+		assert_eq!(implicit.size_profile, SizeProfile::Production);
 	}
 
 	#[test]
@@ -3410,5 +3709,307 @@ exec "{cargo}" "$@"
 		fs::write(&artifact, &dynamic_bytes)
 			.unwrap_or_else(|error| panic!("write dynamic artifact: {error}"));
 		warn_sbpf_v3_dynamic_syscalls(&artifact);
+	}
+
+	#[test]
+	fn stack_frame_warnings_enforces_75_percent_and_limit_boundaries() {
+		let profile = pina_profile::ProgramProfile {
+			program_name: "demo".to_owned(),
+			binary_size: 1024,
+			text_size: 64,
+			total_instructions: 8,
+			total_syscalls: 0,
+			total_cu: 8,
+			max_stack_bytes: 4097,
+			stack_overflow_functions: vec!["over_limit".to_owned()],
+			functions: vec![
+				pina_profile::FunctionProfile {
+					name: "below_threshold".to_owned(),
+					offset: 0,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: 3071,
+				},
+				pina_profile::FunctionProfile {
+					name: "at_75_percent".to_owned(),
+					offset: 16,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: 3072,
+				},
+				pina_profile::FunctionProfile {
+					name: "at_exact_limit".to_owned(),
+					offset: 32,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: 4096,
+				},
+				pina_profile::FunctionProfile {
+					name: "over_limit".to_owned(),
+					offset: 48,
+					size: 16,
+					instruction_count: 2,
+					syscall_count: 0,
+					estimated_cu: 2,
+					stack_bytes: 4097,
+				},
+			],
+		};
+
+		let warnings = stack_frame_warnings(&profile, Path::new("demo.so"), 4096);
+		assert_eq!(warnings.len(), 2, "unexpected warnings: {warnings:?}");
+		assert!(
+			warnings[0].contains("at_75_percent") && warnings[0].contains("75% of the 4096-byte"),
+			"unexpected 75% warning: {}",
+			warnings[0]
+		);
+		assert!(
+			warnings[1].contains("at_exact_limit") && warnings[1].contains("100% of the 4096-byte"),
+			"unexpected 100% warning: {}",
+			warnings[1]
+		);
+
+		assert!(
+			stack_frame_warnings(&profile, Path::new("demo.so"), 0).is_empty(),
+			"zero stack_limit must not divide by zero or emit warnings"
+		);
+	}
+
+	#[test]
+	fn merge_verify_options_and_compiler_stack_limit_boundaries() {
+		let base = BuildOptions {
+			size_profile: SizeProfile::Production,
+			stack_limit: 3072,
+			allow_stack_overflow: false,
+			..BuildOptions::default()
+		};
+		let verify_default = VerifyBuildOptions::default();
+		let merged = merge_verify_options(&base, &verify_default);
+		assert_eq!(merged.stack_limit, Some(3072));
+		assert!(!merged.allow_stack_overflow);
+
+		let verify_explicit = VerifyBuildOptions {
+			stack_limit: Some(2048),
+			allow_stack_overflow: true,
+			..VerifyBuildOptions::default()
+		};
+		let merged_explicit = merge_verify_options(&base, &verify_explicit);
+		assert_eq!(merged_explicit.stack_limit, Some(2048));
+		assert!(merged_explicit.allow_stack_overflow);
+
+		let allow_build = BuildOptions {
+			allow_stack_overflow: true,
+			size_profile: SizeProfile::Compact,
+			..base.clone()
+		};
+		let merged_from_build = merge_verify_options(&allow_build, &verify_default);
+		assert!(merged_from_build.allow_stack_overflow);
+
+		let native_default = crate::verify_builder::NativeVerifyBuildOptions::default();
+		let merged_native_base = merge_native_verify_options(&base, &native_default);
+		assert!(!merged_native_base.compact);
+		assert_eq!(merged_native_base.stack_limit, Some(3072));
+		assert!(!merged_native_base.allow_stack_overflow);
+
+		let merged_native_compact = merge_native_verify_options(&allow_build, &native_default);
+		assert!(merged_native_compact.compact);
+		assert!(merged_native_compact.allow_stack_overflow);
+
+		let native_explicit = crate::verify_builder::NativeVerifyBuildOptions {
+			compact: true,
+			stack_limit: Some(2048),
+			allow_stack_overflow: true,
+			..crate::verify_builder::NativeVerifyBuildOptions::default()
+		};
+		let merged_native_explicit = merge_native_verify_options(&base, &native_explicit);
+		assert!(merged_native_explicit.compact);
+		assert_eq!(merged_native_explicit.stack_limit, Some(2048));
+		assert!(merged_native_explicit.allow_stack_overflow);
+
+		// Compiler stack overflow filter boundary: `estimated_bytes == stack_limit`
+		// fits, `stack_limit + 1` fails, `None` fails conservatively.
+		let exact = [StackOverflowRecord {
+			function: Some("exact_fit".to_owned()),
+			estimated_bytes: Some(4096),
+			limit_bytes: Some(4096),
+		}];
+		assert_eq!(check_compiler_stack_overflows(&exact, 4096, false), Ok(()));
+		let under = [StackOverflowRecord {
+			function: Some("under_fit".to_owned()),
+			estimated_bytes: Some(4095),
+			limit_bytes: Some(4096),
+		}];
+		assert_eq!(check_compiler_stack_overflows(&under, 4096, false), Ok(()));
+		let over = [StackOverflowRecord {
+			function: Some("over_fit".to_owned()),
+			estimated_bytes: Some(4097),
+			limit_bytes: Some(4096),
+		}];
+		assert_eq!(
+			check_compiler_stack_overflows(&over, 4096, false),
+			Err(("over_fit (4097 bytes)".to_owned(), 4096))
+		);
+		assert_eq!(check_compiler_stack_overflows(&over, 4096, true), Ok(()));
+		let unknown = [StackOverflowRecord {
+			function: None,
+			estimated_bytes: None,
+			limit_bytes: None,
+		}];
+		assert_eq!(
+			check_compiler_stack_overflows(&unknown, 4096, false),
+			Err(("<unknown>".to_owned(), 4096))
+		);
+	}
+
+	#[test]
+	fn build_options_helpers_default_build_options_and_effective_features_off() {
+		let prod = BuildOptions {
+			size_profile: SizeProfile::Production,
+			..BuildOptions::default()
+		};
+		assert!(prod.requests_lto());
+		assert!(!prod.forbids_lto());
+		assert!(!prod.keeps_overflow_checks());
+
+		let compact_no_lto_overflow = BuildOptions {
+			size_profile: SizeProfile::Compact,
+			no_lto: true,
+			overflow_checks: true,
+			..BuildOptions::default()
+		};
+		assert!(!compact_no_lto_overflow.requests_lto());
+		assert!(compact_no_lto_overflow.forbids_lto());
+		assert!(compact_no_lto_overflow.keeps_overflow_checks());
+
+		let no_lto_profile = BuildOptions {
+			size_profile: SizeProfile::ProductionWithoutLto,
+			..BuildOptions::default()
+		};
+		assert!(!no_lto_profile.requests_lto());
+		assert!(no_lto_profile.forbids_lto());
+		assert!(!no_lto_profile.keeps_overflow_checks());
+
+		let overflow_profile = BuildOptions {
+			size_profile: SizeProfile::ProductionWithOverflowChecks,
+			..BuildOptions::default()
+		};
+		assert!(overflow_profile.requests_lto());
+		assert!(!overflow_profile.forbids_lto());
+		assert!(overflow_profile.keeps_overflow_checks());
+
+		let none_profile = BuildOptions {
+			size_profile: SizeProfile::None,
+			..BuildOptions::default()
+		};
+		assert!(!none_profile.requests_lto());
+		assert!(!none_profile.forbids_lto());
+		assert!(!none_profile.keeps_overflow_checks());
+
+		let (_ws, project) = discover_workspace_fixture("defaults-fixture", "");
+		let manifest_path = project.program_dir.join("Cargo.toml");
+		let mut manifest = fs::read_to_string(&manifest_path).expect("read manifest");
+		manifest.push_str("\n[dependencies]\npina = \"0.26\"\n");
+		fs::write(&manifest_path, manifest).expect("rewrite manifest");
+
+		// When `outlined_spines` is false, `pina/outlined-spines` must not be added.
+		let without_spines = BuildOptions::for_project(&project.program_dir);
+		assert_eq!(without_spines.project_dir, project.program_dir);
+		assert_eq!(
+			effective_features(&project, &without_spines),
+			vec!["bpf-entrypoint".to_owned()]
+		);
+
+		// `default_build_options` inherits default stack limit when `pina.toml` omits it,
+		// and reads `[build] max-stack-bytes` when configured.
+		let default_without_cfg = default_build_options(&project.program_dir);
+		assert_eq!(
+			default_without_cfg.stack_limit,
+			pina_profile::DEFAULT_SBF_STACK_LIMIT
+		);
+		fs::write(
+			project.root.join("pina.toml"),
+			"[project]\nprogram = \"program\"\n[build]\nmax-stack-bytes = 2560\n",
+		)
+		.expect("write pina.toml");
+		let default_with_cfg = default_build_options(&project.program_dir);
+		assert_eq!(default_with_cfg.stack_limit, 2560);
+
+		let manifest_true = DeclaredReleaseProfile {
+			overflow_checks: Some(true),
+			..DeclaredReleaseProfile::default()
+		};
+		let manifest_false = DeclaredReleaseProfile {
+			overflow_checks: Some(false),
+			..DeclaredReleaseProfile::default()
+		};
+		assert!(should_warn_manifest_overflow_checks(&prod, manifest_true));
+		assert!(!should_warn_manifest_overflow_checks(
+			&overflow_profile,
+			manifest_true
+		));
+		assert!(!should_warn_manifest_overflow_checks(&prod, manifest_false));
+		assert!(!should_warn_manifest_overflow_checks(
+			&prod,
+			DeclaredReleaseProfile::default()
+		));
+	}
+
+	#[test]
+	#[cfg(unix)]
+	fn upstream_opt_level_warning_and_verified_none_profile_paths() {
+		let (_ws, project) = discover_workspace_fixture(
+			"opt-s-upstream-fixture",
+			"[profile.release]\nopt-level = \"s\"\n",
+		);
+		let fake_dir = project.root.join("fake");
+		fs::create_dir_all(&fake_dir).expect("create fake dir");
+		let no_op = fake_dir.join("no-op.sh");
+		fs::write(&no_op, "#!/usr/bin/env bash\nexit 0\n").expect("write no-op script");
+		let mut perms = fs::metadata(&no_op).expect("stat script").permissions();
+		perms.set_mode(0o755);
+		fs::set_permissions(&no_op, perms).expect("chmod script");
+
+		let upstream_err = build_project_upstream_with(
+			&project,
+			&BuildOptions::for_project(&project.program_dir),
+			no_op.as_os_str(),
+			no_op.as_os_str(),
+		)
+		.expect_err("no-op upstream build should fail with MissingArtifact");
+		assert!(matches!(upstream_err, BuildError::MissingArtifact { .. }));
+
+		fs::write(
+			project.program_dir.join("src/lib.rs"),
+			"use pina::*;\ndeclare_id!(\"GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS\");\n",
+		)
+		.expect("write minimal lib.rs");
+
+		let none_opts = BuildOptions {
+			project_dir: project.program_dir.clone(),
+			size_profile: SizeProfile::None,
+			..BuildOptions::default()
+		};
+		let verify_err = build_project_verified_with_options(
+			&none_opts,
+			&VerifyBuildOptions {
+				executable: OsString::from("/nonexistent/solana-verify-bin"),
+				..VerifyBuildOptions::default()
+			},
+		)
+		.expect_err("verified build with nonexistent binary must fail");
+		assert!(matches!(verify_err, BuildError::Verify(_)), "{verify_err}");
+
+		let native_err = build_project_verified_native(
+			&none_opts,
+			&crate::verify_builder::NativeVerifyBuildOptions::default(),
+		)
+		.expect_err("native verified build outside git repo must fail");
+		assert!(!native_err.to_string().is_empty());
 	}
 }
