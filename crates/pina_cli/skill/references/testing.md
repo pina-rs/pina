@@ -6,16 +6,16 @@ Choose the smallest verification layer that proves the behavior you changed, and
 
 <!-- {=pinaVerificationLadder} -->
 
-| Tier | Tool / mechanism                       | What it establishes                                                         | Runs in CI?               |
-| ---- | -------------------------------------- | --------------------------------------------------------------------------- | ------------------------- |
-| 1    | `PinaPod` & `#[account]`               | No invalid booleans, UTF-8, enum tags, discriminators, or truncated layouts | Every PR (`cargo test`)   |
-| 2    | `#[pina(validate(...))]` + `pina lint` | Account/data preconditions at decode time; missing signer/owner/close bugs  | Every PR (`lint`)         |
-| 3    | Spec Cards (`pina spec`)               | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules | Generated via `pina spec` |
-| 4    | `proptest` & `pina_fuzz`               | Stateful transition sequences, conservation laws, parser crash resistance   | Every PR (`coverage`)     |
-| 5    | `Miri`                                 | Absence of UB and aliasing violations on host-tested `unsafe` paths         | Post-merge / `ci-full`    |
-| 6    | `Kani`                                 | Bit-precise exhaustive proofs of guards, checked math, and compact sizing   | Post-merge / `ci-full`    |
-| 7    | `Surfpool` & `mollusk-svm`             | End-to-end runtime, rent, CPI, and transaction rollback on real sBPF v3     | Every PR (`surfpool`)     |
-| 8    | `qedsvm` (Lean 4) / Certora CVLR       | Machine-checked theorems over the compiled sBPF v3 `.so` bytecode           | Out-of-tree runner        |
+| Tier | Tool / mechanism                                         | What it establishes                                                                                                                                                                             | Runs in CI?                                                     |
+| ---- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 1    | `PinaPod`, `#[account]`, & Tier-1 types                  | Valid layouts/UTF-8/tags/discriminators, `!Copy` capability handles, typestate Token-2022 policies, `ClosableAccount`/`non_closable`, `InstructionsView`, & discriminator uniqueness            | Every PR (`cargo test`)                                         |
+| 2    | `#[pina(validate(...))]`, Clippy defaults, & `pina lint` | Decode-time preconditions, `clippy.toml` + `overflow-checks = true`, and 7 compiler lints (6 MIR + 1 HIR: CPI borrows, dynamic CPI targets, post-CPI reloads, remaining bounds, bumps, sysvars) | Every PR (`lint` & `security`)                                  |
+| 3    | Spec Cards (`pina spec`)                                 | Explicit invariant IDs, exact byte offsets, TCB boundaries, and error rules                                                                                                                     | Generated via `pina spec`                                       |
+| 4    | `proptest` & `pina_fuzz`                                 | Stateful transition sequences, conservation laws, parser crash resistance                                                                                                                       | Every PR (`coverage`)                                           |
+| 5    | `Miri`                                                   | Absence of UB and aliasing violations on host-tested `unsafe` paths                                                                                                                             | Post-merge / `ci-full`                                          |
+| 6    | `Kani`                                                   | Bit-precise exhaustive proofs of guards, checked math, and compact sizing                                                                                                                       | `kani-quick` on core PRs; `kani-compact` post-merge / `ci-full` |
+| 7    | `Surfpool` & `mollusk-svm`                               | End-to-end runtime, rent, CPI, and transaction rollback on real sBPF v3                                                                                                                         | Every PR (`surfpool`)                                           |
+| 8    | `qedsvm` (Lean 4) / Certora CVLR                         | Machine-checked theorems over the compiled sBPF v3 `.so` bytecode                                                                                                                               | Out-of-tree runner                                              |
 
 <!-- {/pinaVerificationLadder} -->
 
@@ -26,7 +26,8 @@ Always test rejected and adversarial paths alongside happy paths: verify exact `
 For any project created with `pina init`:
 
 ```sh
-pina lint                         # 27 compiler security lints
+cargo clippy --all-targets        # enforce scaffolded clippy.toml + [lints.clippy] defaults
+pina lint                         # 7 compiler security lints (6 MIR + 1 HIR)
 pina locks --deny-hotspots        # fail on unallowed write-lock hotspots
 pina migrations check             # verify ABI manifest, transitions, and frozen pins
 pina test --unit                  # fast native Rust / Mollusk tests (no SBF build)
@@ -36,6 +37,16 @@ pina test --record-compute-units  # records compute-units.json for generated cli
 ```
 
 Use `--filter <NAME>` with `pina test` or `pina test --unit` for focused runs. Never describe `pina test --unit` as an SBF or RPC test, and never treat a skipped SBF test as a pass when the `.so` artifact is missing.
+
+- **Unit vs. integration test layout (`cdylib`-only scaffolds):** `pina init` places unit tests directly in `#[cfg(test)] mod tests` inside `src/lib.rs` (`cargo test --lib`) and keeps `tests/integration.rs` for integration and deploy-artifact tests (`cargo test --test integration`); `pina test --unit` runs both. When placing unit or Mollusk tests in a separate `tests/*.rs` file for a `cdylib`-only crate, include the program source with `#[path = "../src/lib.rs"] mod program;` rather than adding `lib` to `crate-type`.
+- **Host `cargo clippy` and `clippy::large_stack_frames`:** `pina init` sets `large_stack_frames = "deny"` with `stack-size-threshold = 768` in `clippy.toml`. Because host `cargo clippy` runs unoptimized, macro-generated sibling `impl`s on `#[discriminator(entrypoint)]` and `#[account]` (with migrations enabled) and CPI-heavy handlers can exceed `768 B` in debug MIR even when the SBF release frame is small. Keep `large_stack_arrays = "deny"` active and SBF builds checked while factoring heavy handler helpers and scoping a host-only crate attribute:
+
+```rust
+#![cfg_attr(
+	not(any(target_os = "solana", target_arch = "bpf")),
+	allow(clippy::large_stack_frames)
+)]
+```
 
 For standalone Cargo checks (or multi-crate workspaces):
 

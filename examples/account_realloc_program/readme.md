@@ -19,11 +19,11 @@ Secure adaptation of Anchor's account reallocation safety checks.
 
 <br>
 
-Anchor's original `tests/realloc` fixture creates a single global `[b"sample"]` PDA. Its purpose is to exercise framework reallocation constraints, not to demonstrate an authorization policy. This Pina adaptation is deliberately safer and is **not ABI-compatible** with the prior Pina example:
+Anchor's original `tests/realloc` fixture creates a single global `[b"sample"]` PDA to exercise framework reallocation constraints without an authorization policy. This Pina adaptation scopes each account to an explicit authority and enforces full canonical-PDA and duplicate-target checks:
 
 - `Initialize` (discriminator `2`) creates a canonical sample PDA at `[b"sample", authority]`. Its `bump` argument must be the canonical bump.
-- `Realloc` (discriminator `0`) now requires `authority` to be writable and a signer. It can update only that authority's initialized sample.
-- `Realloc2` (discriminator `1`) is restored to the original fixture's duplicate-account regression: both authenticated sample accounts resolve to the same PDA and it returns `AccountDuplicateReallocs` without mutation. It is no longer an arbitrary two-account resize API.
+- `Realloc` (discriminator `0`) requires `authority` to be writable and a signer, and updates only that authority's initialized sample.
+- `Realloc2` (discriminator `1`) exercises Anchor's duplicate-account regression: when both authenticated sample accounts resolve to the same PDA, it returns `AccountDuplicateReallocs` without mutation.
 
 The account header stores the PDA bump, authority, and active value count. The PDA derivation provides the primary binding; storing the authority makes the authorization policy auditable and detects malformed state before reallocation. The trailing values use Pina's checked compact loader and generated Codama codecs.
 

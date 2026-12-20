@@ -23,11 +23,11 @@ pina build [OPTIONS]
 | `--toolchain-catalog <FILE>`    | built-in catalog    | Supply a Day-0 `toolchain-catalog` JSON file for newer `platform-tools` releases.          |
 | `--container-runtime <COMMAND>` | auto-detected       | Select `docker` or `podman` explicitly for native verified builds.                         |
 | `--local-builder`               | off                 | Synthesize and cache the deterministic builder image locally instead of pulling from GHCR. |
-| `--solana-verify [<COMMAND>]`   | off                 | Opt into the legacy `solana-verify` 0.5.2 wrapper instead of Pina's native builder.        |
+| `--solana-verify [<COMMAND>]`   | off                 | Use the optional external `solana-verify` 0.5.2 backend instead of Pina's native builder.  |
 
 `bpf-entrypoint` is always enabled and deduplicated from explicit features.
 
-SBF compilation delegates to the Agave CLI's `cargo-build-sbf` driver, which owns the SBF toolchain (its own `rustc` and `sbf-linker` from `platform-tools`). The Agave CLI must therefore be installed and on `PATH` for ordinary local builds; a nightly toolchain with `rust-src` is no longer required.
+SBF compilation delegates to the Agave CLI's `cargo-build-sbf` driver, which owns the SBF toolchain (its own `rustc` and `sbf-linker` from `platform-tools`). The Agave CLI must therefore be installed and on `PATH` for ordinary local builds.
 
 Every Pina SBF build passes `--arch v3` by default. `cargo-build-sbf` 4.4 and newer (Agave 4.4+) default to SBPF v3, whereas 4.3 and older silently emit SBPF v0. Once [SIMD-0500](https://solana.com/upgrades/sbpfv3-programs) is active, the network rejects new deploys and upgrades of v0, v1, and v2 programs. Install `cargo-build-sbf` 4.4 or newer. A driver older than 4.4 still works when `cargo-build-sbf --help` accepts `--arch v3`; `pina doctor` warns in that case and fails when the flag is missing. Platform-tools v1.53 or newer can emit v3.
 
@@ -115,16 +115,16 @@ Pina atomically replaces each destination file. The content-addressed artifact a
 
 A verified build does not apply Pina's implicit CLI size profile. Because anyone reproducing a program rebuilds from the committed Git revision, compiler profile settings must live in `[profile.release]` in the workspace manifest (the layout `pina init` generates) so local and verified builds compile identically. When a requested size profile would make the two artifacts differ, `pina build --verify` warns and names the missing setting.
 
-### Legacy `solana-verify` escape hatch
+### Optional external `solana-verify` backend
 
-Operators who explicitly need the legacy `solana-verify` 0.5.2 workflow can opt in with `--solana-verify`:
+Operators who want to run the external `solana-verify` 0.5.2 build wrapper instead of Pina's native builder can opt in with `--solana-verify`:
 
 ```bash
 pina build --verify --solana-verify
 pina build --verify --solana-verify /path/to/solana-verify
 ```
 
-In legacy mode, Pina requires the exact version string `solana-verify 0.5.2`, a clean Git worktree with `[workspace.metadata.cli] solana = "4.3.0"` in the Git root `Cargo.toml`, and a running Docker daemon on Linux or macOS, and emits a v1 build record.
+In `--solana-verify` mode, Pina requires the exact version string `solana-verify 0.5.2`, a clean Git worktree with `[workspace.metadata.cli] solana = "4.3.0"` in the Git root `Cargo.toml`, and a running Docker daemon on Linux or macOS, and emits a v1 build record.
 
 Project discovery uses the nearest ancestor `pina.toml`. Existing projects without that file fall back to Cargo metadata; an ambiguous workspace root fails with the candidate package names instead of guessing.
 

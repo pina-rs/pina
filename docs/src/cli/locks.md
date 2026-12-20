@@ -66,7 +66,7 @@ A hotspot is a design decision, not a bug, but it is usually an accidental one. 
 
 - **Shard the account.** Add a variable seed, such as a shard index or the user's address, so writers spread over many accounts. A global counter becomes per-shard counters that a reader sums.
 - **Split hot fields out.** Move the fields every user writes into per-user or per-position accounts, and keep the global account for values that rarely change.
-- **Make readers read-only.** An instruction that only reads a fixed account should take it as a read-only account. Two readers never conflict; a slot declared `&mut AccountView` is writable even when the handler never writes it.
+- **Make readers read-only.** An instruction that only reads a fixed account should take it as a read-only account (`ReadonlyAccount<'a>` or `&'a AccountView`). Two readers never conflict; a slot declared `WritableAccount<'a>`, `WritableSignerAccount<'a>`, or `&'a mut AccountView` is writable even when the handler never writes it.
 - **Keep the singleton and say so.** An admin configuration written only by admin instructions is a fine hotspot. Accept it in `pina.toml` so CI stops flagging it.
 
 ## Accepting a hotspot

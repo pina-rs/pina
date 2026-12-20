@@ -25,7 +25,7 @@ pina test --record-compute-units
 The default command:
 
 1. discovers the program from `--project` or the current directory;
-2. builds the release `bpfel-unknown-none` artifact with `bpf-entrypoint` enabled;
+2. builds the release SBF artifact with `bpf-entrypoint` enabled using Agave's `cargo-build-sbf --arch v3` driver (or `bpfel-unknown-none` when `pina.toml` sets `sbpf-linker = true`);
 3. fails if the expected `.so` or `tests/surfpool` package is missing;
 4. publishes the artifact at `target/deploy/<library-name>.so`;
 5. sets `PINA_SBF_ARTIFACT` and runs the ignored test in `tests/surfpool`.
@@ -89,7 +89,7 @@ Commit `compute-units.json` with the clients it produced. The file is determinis
 
 | Option                   | Meaning                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------ |
-| `--project <DIR>`        | Project directory or a directory below it                                      |
+| `-p, --project <DIR>`    | Project directory or a directory below it                                      |
 | `--unit`                 | Run only native Rust and Mollusk tests                                         |
 | `--compatibility`        | Enable historical fixtures in the complete SBF test suite                      |
 | `-f, --filter <FILTER>`  | Pass a test-name filter to Cargo                                               |

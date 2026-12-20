@@ -10,7 +10,7 @@
 
 <!-- {=cratePinaOverview} -->
 
-`pina` is a `no_std`, allocation-free Solana smart contract framework built on `pinocchio` and `pinapod`. It provides discriminator-first zero-copy account, instruction, and event layouts, composable `AccountView` validation chains, borrow-guarded typed account loaders, typed CPI builders, framework-managed ABI migrations, and opt-in token, validation, introspection, Ed25519, SHA-512, and post-quantum verification modules.
+`pina` is a `no_std`, allocation-free Solana smart contract framework built on `pinocchio` and `pinapod`. It provides discriminator-first zero-copy account, instruction, and event layouts, `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`), composable validation chains, borrow-guarded typed account loaders, default-zeroing `close_with_recipient` / `close_account_typed` helpers, typed CPI builders, framework-managed ABI migrations, top-level-by-default `InstructionsView` introspection, and opt-in typestate token (`TokenProgramHandle` + Token-2022 extension policies), validation, Ed25519, SHA-512, and post-quantum verification modules.
 
 <!-- {/cratePinaOverview} -->
 
@@ -40,12 +40,12 @@ cargo add pina --features token,compact,account-resize
 
 ## What this crate includes
 
-- Entrypoint macros (`dispatch_entrypoint!`, `nostd_entrypoint!`, `nostd_entrypoint_with_max_accounts!`, `nostd_entrypoint_with_args!`, `entrypoint!`, `lazy_entrypoint!`) for `no_std` Solana program dispatch.
+- Entrypoint macros (`dispatch_entrypoint!`, `nostd_entrypoint!`, `nostd_entrypoint_alloc!`, plus `*_legacy!` pre-SIMD-0449 fallbacks) for `no_std` Solana program dispatch.
 - `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, `#[pda]`, and `#[derive(Accounts)]` via the default `derive` feature.
-- Chainable `AccountView` validation (`assert_signer`, `assert_writable`, `assert_owner`, PDA checks, sysvar checks, and more).
+- Zero-cost `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`) and chainable `AccountView` validation (`assert_signer`, `assert_writable`, `assert_owner`, PDA checks, sysvar checks, and more).
 - Zero-copy POD wrappers (`PodU*`, `PodI*`, `PodBool`) and bounded `String<N>`, `Vec<T, N>`, and `Option<T>` schemas via `pinapod`.
-- Typed account creation, reallocation, closing, and SPL Token / Token-2022 / ATA / Memo CPI builders.
-- Opt-in declarative validation (`validation`), native `sha512` / `ed25519`, transaction `introspection`, and post-quantum verifiers (`quantum*`).
+- Typed account creation, reallocation, default-zeroing closure (`close_with_recipient`, `close_account_typed` with `#[account(..., non_closable)]`), and SPL Token / Token-2022 (`TokenProgramHandle` + typestate extension policies) / ATA / Memo CPI builders.
+- Opt-in declarative validation (`validation`), native `sha512` / `ed25519`, top-level-by-default transaction `introspection` (`InstructionsView`), and post-quantum verifiers (`quantum*`).
 
 ## Fixed accounts
 
@@ -66,7 +66,7 @@ PinaPod initializes the complete fixed representation and validates active neste
 
 Typed fixed-account creation uses `invoke::<T>()` when the discriminator plus otherwise zeroed fields is valid. Use `invoke_with::<T>(initialize)` to configure `&mut T::Zc` before final validation. The signed equivalents are `invoke_signed` and `invoke_signed_with`.
 
-Fixed accounts declared with `#[pda(bump = ...)]` also generate `load_pda` and `load_pda_mut`. Prefer these when a handler needs a typed guard: they check the account boundary and stored-bump PDA address in one pass. For other fixed accounts, prefer `as_account` or `as_account_mut`. Reserve `assert_type` for validation-only paths that do not need typed fields, and do not call it before a typed loader.
+Fixed accounts declared with `#[pda(bump = ...)]` also generate `load_pda` / `load_pda_mut` (stored-bump derivation) and `load_checked_pda` / `load_checked_pda_mut` (canonical-bump search). Prefer these when a handler needs a typed guard: they check the account boundary and PDA address in one pass. For other fixed accounts, prefer `as_account` or `as_account_mut`. Reserve `assert_type` for validation-only paths that do not need typed fields, and do not call it before a typed loader. Accounts implement `ClosableAccount` by default for `close_account_typed::<T>` (which zeroes bytes before closing); mark permanent accounts `#[account(..., non_closable)]` to reject typed closing at compile time.
 
 ## Compact accounts
 
@@ -154,7 +154,7 @@ Use `invoke_signed::<Journal>(signers)` when `rent_account` is a PDA that must s
 
 The `rent_account` field has the same meaning across `UpdateResizableAccount`, `ReallocAccount`, `ReallocAccountZeroed`, and `ReallocCompactAccount`: it funds growth and receives a shrink refund. The lower-level builders take an explicit `target_size`; the high-level builder derives it from the patch.
 
-The generated patch owns the update plan, so callers do not coordinate `set_*`, `commit`, and `ReallocCompactAccount`. Use `Journal::with_stored_bump_pda` to read a stored-bump compact PDA without a separate `assert_compact_type` or `assert_seeds` pass. End the closure before invoking `UpdateResizableAccount`.
+The generated patch owns the update plan, so callers do not coordinate `set_*`, `commit`, and `ReallocCompactAccount`. Use `Journal::with_stored_bump_pda` to read a stored-bump compact PDA without a separate `assert_compact_type` or `assert_seeds` pass, and end the closure before invoking `UpdateResizableAccount`. `ReadonlyAccount` and `WritableAccount` expose `with_compact_account` and `update_compact_account` directly; when passing capability handles to `UpdateResizableAccount`, `ReallocCompactAccount`, or `Type::with_*_pda`, bridge explicitly with `.into_unchecked_account_view_mut()` or `.as_unchecked_account_view()`.
 
 <!-- {/compactAccountResizeOrdering} -->
 
@@ -164,45 +164,82 @@ See [`examples/compact_accounts_program`](https://github.com/pina-rs/pina/tree/m
 
 ## Token account loaders
 
-Enable the `token` feature to load SPL Token and Token-2022 state. The loader name selects the canonical owner that Pina requires:
+Enable the `token` feature to load SPL Token and Token-2022 state. Prefer `TokenProgramHandle` when an instruction both loads token accounts and invokes token CPIs — it verifies once that the token program account is executable and matches an allowed canonical program ID, then scopes loads and CPIs (`transfer`, `transfer_checked`, `mint_to`, `burn`, `close_account`) to that program:
 
 ```rust
-let legacy_mint = mint.as_token_mint()?;
-let legacy_account = account.as_token_account()?;
-let token_2022_mint = mint_2022.as_token_2022_mint()?;
-let token_2022_account = account_2022.as_token_2022_account()?;
+use pina::token::TokenProgramHandle;
+
+let token_program = TokenProgramHandle::verify_readonly(
+	&self.token_program,
+	&[token::ID, token_2022::ID],
+)?;
+let mint = token_program
+	.load_mint(self.mint.as_unchecked_account_view())?
+	.assert_no_extensions()?;
+let vault = token_program
+	.load_associated_token_account(
+		self.vault.as_unchecked_account_view(),
+		self.authority.address(),
+		self.mint.address(),
+	)?
+	.assert_ata_default_extensions()?;
 ```
 
-Use `as_token_mint_for_program()` and `as_token_account_for_program()` when the instruction accepts either canonical token program at runtime. These methods reject every other program ID and require the account owner to match the selected program.
+Direct `AsTokenAccount` loaders are also implemented on `AccountView`, `ReadonlyAccount`, and `WritableAccount`. Original SPL Token loaders (`as_token_mint`, `as_token_account`) return a direct `Ref` guard. Token-2022 and multi-program loaders (`as_token_2022_mint`, `as_token_2022_account`, `as_token_mint_for_program`, `as_token_account_for_program`, `as_associated_token_account`, and `TokenProgramHandle::load_*`) return `#[must_use]` typestate guards (`UncheckedToken2022*Ref` / `UncheckedToken*Ref`) whose fields cannot be read until you declare an explicit extension policy:
 
-Load an existing ATA with `as_associated_token_account()`. This method verifies the runtime owner, derived ATA address, stored wallet, and stored mint before returning a guard-backed token view. Use `assert_associated_token_address()` only when a validation-only path does not need token data.
+```rust
+use pina::token_2022::state::ExtensionType;
+
+let spl_mint = mint.as_token_mint()?;
+let spl_account = account.as_token_account()?;
+let token_2022_mint = mint_2022
+	.as_token_2022_mint()?
+	.assert_extensions_allowed(&[ExtensionType::MintCloseAuthority])?;
+let token_2022_account = account_2022
+	.as_token_2022_account()?
+	.assert_ata_default_extensions()?;
+```
+
+Available extension-policy transitions are `.assert_no_extensions()?`, `.assert_ata_default_extensions()?` (for token accounts/ATAs, permitting `ImmutableOwner`), `.assert_extensions_allowed(&[...])?`, and `.allow_any_extensions()`. Both `load_associated_token_account` and `as_associated_token_account` verify the runtime owner, derived ATA address, stored wallet, and stored mint before returning the guard; use `assert_associated_token_address()` only on validation-only paths that do not need token data.
+
+## Introspection and safe account closure
+
+Open the Instructions sysvar through `InstructionsView::try_from_readonly` (or `try_from_account`) so top-level execution (`stack_height == 1`) is enforced by default and CPI callers cannot spoof companion instructions. Close program accounts with `close_with_recipient` (which zeroes account bytes by default) or `close_account_typed::<T>`, which rejects `#[account(..., non_closable)]` schemas at compile time:
+
+```rust
+let instructions =
+	pina::introspection::InstructionsView::try_from_readonly(&self.instructions)?;
+instructions.assert_preceding_program_id(&expected_verifier_id)?;
+
+escrow.close_account_typed::<EscrowState>(&ID, &mut recipient)?;
+```
 
 ## Feature flags
 
 <!-- {=pinaFeatureFlags} -->
 
-| Feature                        | Default | Description                                                                           |
-| ------------------------------ | ------- | ------------------------------------------------------------------------------------- |
-| `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)      |
-| `logs`                         | Yes     | Enables static, allocation-free on-chain logging via `solana-program-log`             |
-| `verbose-logs`                 | No      | Adds formatted diagnostics and `file:line:column` caller locations (implies `logs`)   |
-| `alloc`                        | No      | Enables the heap allocator and `nostd_entrypoint_alloc!`                              |
-| `compact`                      | No      | Enables compact schemas, checked loaders, and typed patch APIs (implies `derive`)     |
-| `floats`                       | No      | Enables IEEE-754 `f32`/`f64` schema fields via `PodF32`/`PodF64` (implies `derive`)   |
-| `fixed`                        | No      | Enables fixed-point `FixedI*`/`FixedU*` schema fields via `pina::fixed` (`derive`)    |
-| `validation`                   | No      | Enables declarative, allocation-free `#[pina(validate(...))]` rules (`derive`)        |
-| `token`                        | No      | Enables SPL Token, Token-2022, and Associated Token Account helpers                   |
-| `memo`                         | No      | Enables SPL Memo program CPI helpers via `pina::memo`                                 |
-| `account-resize`               | No      | Enables account reallocation, compact resize builders, and the `Migrate` route        |
-| `create-account-allow-prefund` | No      | Uses a single-CPI PDA creation sequence requiring SIMD-0312                           |
-| `const-rent`                   | No      | Exposes `default_rent()` and `minimum_balance_const()` using legacy rent constants    |
-| `sha512`                       | No      | Enables native SHA-512 hashing via `pina::sha512` (`sol_sha512`, SIMD-0512)           |
-| `ed25519`                      | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` (implies `sha512`) |
-| `quantum`                      | No      | Enables `pina::quantum` post-quantum identity, staging, and `Keccak-f[1600]`          |
-| `quantum-winternitz`           | No      | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`)          |
-| `quantum-xmss`                 | No      | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`)         |
-| `quantum-falcon`               | No      | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`)       |
-| `quantum-mldsa`                | No      | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`)           |
+| Feature                        | Default | Description                                                                                    |
+| ------------------------------ | ------- | ---------------------------------------------------------------------------------------------- |
+| `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)               |
+| `logs`                         | Yes     | Enables static, allocation-free on-chain logging via `solana-program-log`                      |
+| `verbose-logs`                 | No      | Adds formatted diagnostics and `file:line:column` caller locations (implies `logs`)            |
+| `alloc`                        | No      | Enables the heap allocator and `nostd_entrypoint_alloc!`                                       |
+| `compact`                      | No      | Enables compact schemas, checked loaders, and typed patch APIs (implies `derive`)              |
+| `floats`                       | No      | Enables IEEE-754 `f32`/`f64` schema fields via `PodF32`/`PodF64` (implies `derive`)            |
+| `fixed`                        | No      | Enables fixed-point `FixedI*`/`FixedU*` schema fields via `pina::fixed` (`derive`)             |
+| `validation`                   | No      | Enables declarative, allocation-free `#[pina(validate(...))]` rules (`derive`)                 |
+| `token`                        | No      | Enables SPL Token, Token-2022, and Associated Token Account helpers                            |
+| `memo`                         | No      | Enables SPL Memo program CPI helpers via `pina::memo`                                          |
+| `account-resize`               | No      | Enables account reallocation, compact resize builders, and the `Migrate` route                 |
+| `create-account-allow-prefund` | No      | Uses a single-CPI PDA creation sequence requiring SIMD-0312                                    |
+| `const-rent`                   | No      | Exposes `default_rent()` and `minimum_balance_const()` using fixed compile-time rent constants |
+| `sha512`                       | No      | Enables native SHA-512 hashing via `pina::sha512` (`sol_sha512`, SIMD-0512)                    |
+| `ed25519`                      | No      | Enables strict in-program Ed25519 verification via `pina::ed25519` (implies `sha512`)          |
+| `quantum`                      | No      | Enables `pina::quantum` post-quantum identity, staging, and `Keccak-f[1600]`                   |
+| `quantum-winternitz`           | No      | Enables `WinternitzVerifier` (DKKW25 one-time signatures, implies `quantum`)                   |
+| `quantum-xmss`                 | No      | Enables `XmssVerifier` (256-leaf stateful XMSS signatures, implies `quantum`)                  |
+| `quantum-falcon`               | No      | Enables `Falcon512Verifier` and `Falcon512PreparedVerifier` (implies `quantum`)                |
+| `quantum-mldsa`                | No      | Enables `MlDsa44Verifier` and `MlDsa44PreparedVerifier` (implies `quantum`)                    |
 
 <!-- {/pinaFeatureFlags} -->
 
@@ -218,9 +255,9 @@ Load an existing ATA with `as_associated_token_account()`. This method verifies 
 - `validation` enables `PinaValidate` and `#[pina(validate(...))]` rules on accounts, instructions, events, and derived account lists. It implies `derive`.
 - `logs` logs a fixed message on each failure path without linking `core::fmt`, and enables `#[event]` emission via `emit`. Disable it when you want silent runtime failures and the smallest possible binary.
 - `verbose-logs` adds formatted diagnostics and `file:line:column` caller locations to failure paths. Formatting pulls `core::fmt` into the deployed binary — roughly 2 KB on a hello world and 12 KB on a counter — so treat it as a debugging feature and leave it off for production deploys. See [Program size](https://pina.rs/program-size.html).
-- `token` enables `pina::token`, `pina::token_2022`, `pina::associated_token_account`, checked `TokenMintRef`/`TokenAccountRef` loaders, and `reconcile_debit`/`reconcile_credit_at_most`.
+- `token` enables `pina::token`, `pina::token_2022`, `pina::associated_token_account`, `TokenProgramHandle`, typestate `UncheckedTokenMintRef` / `UncheckedTokenAccountRef` / `UncheckedToken2022MintRef` / `UncheckedToken2022AccountRef` loaders that require an explicit Token-2022 extension policy before reading `TokenMintRef` / `TokenAccountRef` fields, and `reconcile_debit` / `reconcile_credit_at_most`.
 - `memo` is separate from `token`, so memo CPI support can be enabled without pulling in the token helper surface.
-- `account-resize` enables `ReallocAccount`, `ReallocAccountZeroed`, `MigrateAccount`, `MigrateContext`, and the reserved `Migrate` route. Pair it with `compact` for `UpdateResizableAccount`, `ReallocCompactAccount`, and the compact creation builders. Close helpers never implicitly resize or zero account data.
+- `account-resize` enables `ReallocAccount`, `ReallocAccountZeroed`, `MigrateAccount`, `MigrateContext`, and the reserved `Migrate` route. Pair it with `compact` for `UpdateResizableAccount`, `ReallocCompactAccount`, and the compact creation builders. Close helpers (`close_with_recipient`, `CloseAccount`, `close_account_zeroed`, `close_account_typed`) zero account data in-place by default without implicitly resizing; only raw `AccountView::close_without_zeroing` and `AccountView::close()` skip zeroing.
 - `create-account-allow-prefund` enables single-CPI PDA creation for empty and pre-funded targets on clusters with SIMD-0312 activated. It reduces deployed size at a small initialization CU cost; explicit `invoke_fresh_with` methods always use `CreateAccount` and reject pre-funded targets.
 - `const-rent` is purely additive: it exposes `default_rent()` and `minimum_balance_const()` using Pinocchio's compile-time `(128 + space) * 6_960` formula to skip the `sol_get_sysvar` call (~100 CU). It never alters default `invoke*` paths; call `Rent::get()?` once per instruction and pass `&rent` to `*_with_rent` when live cluster rent is required.
 - `sha512` enables `pina::sha512` (`hash`, `hashv`), backed by Solana's native `sol_sha512` syscall (SIMD-0512) on SBF with zero extra SBF dependencies and `sha2` on host targets.
@@ -248,13 +285,12 @@ pub struct InitializeInstruction {}
 
 #[derive(Accounts)]
 pub struct InitializeAccounts<'a> {
-	pub authority: &'a AccountView,
+	pub authority: SignerAccount<'a>,
 }
 
 impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = InitializeInstruction::try_from_bytes(data)?;
-		self.authority.assert_signer()?;
 		Ok(())
 	}
 }
@@ -264,7 +300,7 @@ dispatch_entrypoint!(Instruction);
 
 ## PDAs, accounts, and validation in practice
 
-`examples/counter_program` wires the full loop: discriminator-first instructions, a PDA-seeded account, and a validation chain that ends in a checked zero-copy mutation.
+`examples/counter_program` wires the full loop: discriminator-first instructions, a PDA-seeded account, and checked zero-copy mutation. Using capability handles enforces signer and writability privileges at parse time:
 
 ```rust
 #[account(discriminator = CounterAccountType)]
@@ -276,16 +312,19 @@ pub struct CounterState {
 
 #[derive(Accounts, Debug)]
 pub struct IncrementAccounts<'a> {
-	pub authority: &'a AccountView,
-	pub counter: &'a mut AccountView,
+	pub authority: SignerAccount<'a>,
+	pub counter: WritableAccount<'a>,
 }
 
 impl<'a> ProcessAccountInfos<'a> for IncrementAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = IncrementInstruction::try_from_bytes(data)?;
 
-		self.authority.assert_signer()?;
-		let mut counter = CounterState::load_pda_mut(self.counter, self.authority.address(), &ID)?;
+		let mut counter = CounterState::load_pda_mut(
+			self.counter.into_unchecked_account_view_mut(),
+			self.authority.address(),
+			&ID,
+		)?;
 		let next = counter
 			.count
 			.get()
@@ -305,11 +344,11 @@ For the complete program — `CreateProgramAccountWithUncheckedBump`, `dispatch_
 <!-- {=pinaInstructionAuthoringTips} -->
 
 - Use `#[discriminator(entrypoint)]` + `dispatch_entrypoint!(Instruction)` for the leanest dispatch-first entrypoint; when writing a manual entrypoint, accept `&mut [AccountView]` and dispatch with `Accounts::try_from((program_id, accounts))?.process(data)`.
-- Use `&AccountView` for read-only accounts and `&mut AccountView` only when you need mutable loaders, direct lamport mutation, `close_*` helpers, or writable IDL inference.
-- `&mut AccountView` declares and enforces a writable slot. Use `assert_writable()` or `#[pina(validate(writable))]` only when a shared `&AccountView` must arrive writable.
+- Prefer Pina's `!Copy` capability handles in `#[derive(Accounts)]`: `ReadonlyAccount<'a>`, `WritableAccount<'a>`, `SignerAccount<'a>`, `WritableSignerAccount<'a>` (plus `Option<...>` forms), and `ReadonlyAccounts<'a>` / `WritableAccounts<'a>` for `#[pina(remaining)]`. They enforce read-only, writable, and signer privileges at construction with zero CU overhead and feed `pina idl` directly.
+- Capability handles expose `as_account*`, `with_compact_account`, `update_compact_account`, `send_owned`, `close_with_recipient`, `close_account_typed`, `AsTokenAccount`, and `AccountInfoValidation` directly. When calling APIs that take `&AccountView` or `&mut AccountView` — such as `#[pda]` loaders (`load_pda*`, `load_checked_pda*`, `with_*_pda`), `Create*ProgramAccount*`, `UpdateResizableAccount`, `Realloc*`, or `TokenProgramHandle::transfer*` — bridge explicitly with `.as_unchecked_account_view()` or `.into_unchecked_account_view_mut()`. Raw `&'a AccountView` / `&'a mut AccountView` fields remain supported (`&mut AccountView` enforces writability; use `assert_writable()` or `#[pina(validate(writable))]` only when a shared `&AccountView` must arrive writable).
 - `as_account()` / `as_account_mut()` return `Ref<T>` / `RefMut<T>` borrow guards (`LoadedAccount` / `LoadedAccountMut`). Copy out the fields you need and `drop(...)` the guard before CPIs or later mutable borrows.
 - Prefer generated `load_pda*` (or `load_checked_pda*` for untrusted account selection) for stored-bump fixed PDAs, then `as_account*` for other fixed accounts. Reserve `assert_type` for validation-only paths; never call it before a typed loader.
-- Keep validation chains direct inside `process(self, ...)` or declarative via `#[pina(validate(...))]`. That makes audits easier and gives `pina idl` the clearest signal for signer, writable, PDA, and default-account inference.
+- Keep validation chains direct inside `process(self, ...)` or declarative via `#[pina(validate(...))]` (note that `#[pina(validate(signer))]` on `SignerAccount` / `WritableSignerAccount` and `#[pina(validate(writable))]` on `WritableAccount` / `WritableSignerAccount` are compile-time redundant-rule errors). That makes audits easier and gives `pina idl` the clearest signal for signer, writable, PDA, and default-account inference.
 
 <!-- {/pinaInstructionAuthoringTips} -->
 

@@ -151,7 +151,7 @@ Use `invoke_signed::<Journal>(signers)` when `rent_account` is a PDA that must s
 
 The `rent_account` field has the same meaning across `UpdateResizableAccount`, `ReallocAccount`, `ReallocAccountZeroed`, and `ReallocCompactAccount`: it funds growth and receives a shrink refund. The lower-level builders take an explicit `target_size`; the high-level builder derives it from the patch.
 
-The generated patch owns the update plan, so callers do not coordinate `set_*`, `commit`, and `ReallocCompactAccount`. Use `Journal::with_stored_bump_pda` to read a stored-bump compact PDA without a separate `assert_compact_type` or `assert_seeds` pass. End the closure before invoking `UpdateResizableAccount`.
+The generated patch owns the update plan, so callers do not coordinate `set_*`, `commit`, and `ReallocCompactAccount`. Use `Journal::with_stored_bump_pda` to read a stored-bump compact PDA without a separate `assert_compact_type` or `assert_seeds` pass, and end the closure before invoking `UpdateResizableAccount`. `ReadonlyAccount` and `WritableAccount` expose `with_compact_account` and `update_compact_account` directly; when passing capability handles to `UpdateResizableAccount`, `ReallocCompactAccount`, or `Type::with_*_pda`, bridge explicitly with `.into_unchecked_account_view_mut()` or `.as_unchecked_account_view()`.
 
 <!-- {/compactAccountResizeOrdering} -->
 
@@ -169,7 +169,7 @@ The generated patch owns the update plan, so callers do not coordinate `set_*`, 
 - Grow or shrink up to `T::MAX_SIZE` through `UpdateResizableAccount`.
 - Treat `rent_account` as both the growth funder and the shrink refund recipient.
 - Reject unsupported nesting at compile time and reject corrupt prefixes, tags, UTF-8, and elements at load time.
-- Keep signer, writable, and stored-authority checks explicit. `Type::with_stored_bump_pda` covers owner, layout, and stored-bump PDA address validation; `Type::with_checked_pda` adds the canonical bump search.
+- Enforce signer and writable privileges with capability handles (`SignerAccount`, `WritableAccount`, `WritableSignerAccount`) or explicit assertions, and keep stored-authority checks explicit. `Type::with_stored_bump_pda` covers owner, layout, and stored-bump PDA address validation; `Type::with_checked_pda` adds the canonical bump search.
 - Regenerate the IDL and clients after a compact schema changes. Do not edit generated clients by hand.
 
 <!-- {/compactAccountUseCaseChecklist} -->

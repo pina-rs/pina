@@ -36,11 +36,15 @@ const CANONICAL_FACTS = [
 	},
 	{
 		name: "reserved Migrate instruction discriminator width route",
-		fragments: ["0xff", "MigrateContext"],
+		fragments: ["0xff", "MigrateContext", "max_steps", "maxSteps"],
 	},
 	{
-		name: "inline migration step bound",
-		fragments: ["MAX_INLINE_STEPS"],
+		name: "inline migration step bound and chunked execution",
+		fragments: [
+			"MAX_INLINE_STEPS",
+			"invoke_chunked",
+			"PartiallyMigrated",
+		],
 	},
 	{
 		name: "lamports per byte rent figure",
@@ -56,7 +60,70 @@ const CANONICAL_FACTS = [
 	},
 	{
 		name: "read-only versioned account view",
-		fragments: ["try_from_bytes_versioned", "Versioned"],
+		fragments: [
+			"with_versioned_account",
+			"try_from_bytes_versioned",
+			"Versioned",
+		],
+	},
+	{
+		name: "compile-time synthesized automatic transitions",
+		fragments: ["AutomaticMovePlan", "include_bytes!"],
+	},
+	{
+		name: "typed manual transitions and workspace bound",
+		fragments: [
+			"CompactMigrationWriter",
+			"ToPatch",
+			"target_size",
+			"MAX_MIGRATION_WORKSPACE",
+		],
+	},
+	{
+		name: "ABI 0.22 deduplicated publication ledger and release tooling",
+		fragments: [
+			"0.22",
+			"processSha256",
+			"processAccounts",
+			"transitionSha256",
+			"bufferAddress",
+			"pina release",
+			"pina abi layout",
+			"pina migrations inspect",
+			"pina migrations sync",
+		],
+	},
+	{
+		name: "capability handles in SweepAccounts example",
+		fragments: [
+			"WritableSignerAccount",
+			"ReadonlyAccount",
+			"WritableAccount",
+		],
+	},
+];
+
+// Stale claims that must never reappear on either page.
+const FORBIDDEN_FRAGMENTS = [
+	{
+		name: "removed build.rs scaffolding",
+		fragment: "rerun-if-changed=migrations/manifest.json",
+	},
+	{
+		name: "false Address == [u8; 32] wire equivalence",
+		fragment: "Address` as `[u8; 32]",
+	},
+	{
+		name: "contradictory Migrate step-limit claim",
+		fragment: "enforces the same step limit",
+	},
+	{
+		name: "false manual field reordering claim",
+		fragment: "reordering fields, or moving",
+	},
+	{
+		name: "already-shipped cost preview listed as planned",
+		fragment: "Planned follow-ups (ADR 0008)",
 	},
 ];
 
@@ -75,6 +142,22 @@ for (const fact of CANONICAL_FACTS) {
 					`${name} is missing the shared fact "${fact.name}" (expected text: ${fragment})`,
 				);
 			}
+		}
+	}
+}
+
+for (const forbidden of FORBIDDEN_FRAGMENTS) {
+	for (
+		const page of [
+			["flow.md", flow],
+			["flow-interactive.html", interactive],
+		]
+	) {
+		const [name, source] = page;
+		if (source.includes(forbidden.fragment)) {
+			failures.push(
+				`${name} contains forbidden stale text "${forbidden.name}" (${forbidden.fragment})`,
+			);
 		}
 	}
 }

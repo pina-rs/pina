@@ -1,5 +1,7 @@
 # Findings: evaluating the Pina skill against real migration tasks
 
+> **Historical evaluation log:** Rounds 1–4 below record measurements taken against earlier Pina CLI and ABI revisions (including `abiVersion: "0.20"`/`"0.21"`, `build.rs`, `tests/abi_layout.rs`, `--pin-legacy`, and raw `data[34..42]` transition stubs). They are preserved for provenance; the current skill, fixtures, and scenarios in this directory target ABI `0.22`, compile-time synthesized automatic transitions, typed `From`/`To`/`Writer` manual transitions, capability handles, and default-zeroing close APIs.
+
 This is the record of what the evaluation established, including the parts that did not confirm the initial hypothesis. It is written so a later reader can tell which claims are measured and which are not.
 
 ## Question

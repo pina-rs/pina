@@ -30,9 +30,11 @@ For command-specific flags, exit codes, and JSON contracts, always inspect `--he
 pina generate --help
 pina migrations --help
 pina abi schema --help
+pina abi layout --help
 pina verify --help
 pina verify check --help
 pina verify record --help
+pina verify program --help
 pina lint --help
 pina locks --help
 pina map --help
@@ -41,6 +43,7 @@ pina test --help
 pina dev --help
 pina rehearse --help
 pina deploy --help
+pina release --help
 pina doctor --help
 pina explain --help
 pina keys --help
@@ -164,10 +167,20 @@ pina deploy \
 jq -e '.rehearsal.schemaVersion == 1 and .rehearsal.summary.total > .rehearsal.summary.skipped and .rehearsal.summary.stateChanged == 0 and .rehearsal.summary.outcomeChanged == 0' /tmp/deploy-plan.json
 ```
 
-Inspect migration state and ABI JSON Schemas without mutating files:
+Orchestrate a content-addressed 4-stage release with JSON output at every stage:
+
+```bash
+BUNDLE=$(pina release prepare --env devnet --json | jq -r .dir)
+pina release rehearse --env devnet --bundle "$BUNDLE" --json > /tmp/release-rehearsal.json
+pina release ship --env devnet --bundle "$BUNDLE" --yes --json > /tmp/release-ship.json
+pina release finalize --env devnet --bundle "$BUNDLE" --json > /tmp/release-finalize.json
+```
+
+Inspect migration state, ABI layouts, and ABI JSON Schemas without mutating files:
 
 ```bash
 pina migrations status --json | jq .
+pina abi layout --json > /tmp/abi-layout.json
 pina abi schema --document manifest > /tmp/manifest.schema.json
 pina spec --format json > /tmp/spec.json
 ```
@@ -176,20 +189,20 @@ pina spec --format json > /tmp/spec.json
 
 - Check the exit status before consuming output.
 - Prefer `pina skill read <topic>` over guessing framework conventions or macro syntax.
-- Run `pina lint` (or `pina lint --json`) before review; use `--fix` only when working-tree edits are authorized and always inspect the diff.
+- Run `pina lint` (and `cargo clippy --all-targets`) before review; use `pina lint --fix` only when working-tree edits are authorized and always inspect the diff.
 - Treat stderr as diagnostics and progress, not as part of JSON stdout.
 - Use explicit paths; relative paths depend on the process working directory.
 - Create the parent of an `idl --output` file before invoking the command.
 - Treat Codama generated directories (`src/generated/**`) as replaceable outputs; prefer default `auto` mode and never pass `--mode overwrite` without review.
 - Inspect `pina docs` before requesting a topic.
 - Never use the input `.so` path as the profile output path.
-- Treat exit code `2` from `verify check`, `verify record`, or `verify program` as a verified hash mismatch, not an operational failure. Treat exit code `3` from `verify program` as `unverified` (no matching provenance found).
+- Treat exit code `2` from `verify check`, `verify record`, `verify program`, or `release finalize` as a verified hash mismatch, not an operational failure. Treat exit code `3` from `verify program` as `unverified` (no matching provenance found).
 - Treat exit code `2` from `rehearse` as a completed rehearsal that found behaviour changes; read `transactions[].status` from the JSON report. Exit code `3` means no transaction could be compared, so nothing was verified; it is never a pass. Exit code `1` is an operational failure with empty stdout. Never pass `--allow-changes` until every `state_changed` and `outcome_changed` transaction has been reviewed.
 - `pina rehearse` sends each RPC request once and stops on the first failure. Do not loop it against a rate-limited public endpoint; use a dedicated endpoint or a smaller `--limit`.
 - Run `pina build --verify` first and pass its printed content-addressed JSON path to `pina verify record --build-record`.
-- Never infer a repository, revision, cluster, authority, or uploader. The build record binds source provenance; every network target and signing identity remains explicit.
-- Use `--yes` only for a reviewed record plan. Mainnet submissions additionally require `--acknowledge-mainnet`; transaction export requires neither flag.
-- Never put secrets in a custom RPC or remote-verifier URL. Native verification rejects user info, queries, fragments, and paths; when opting into `--solana-verify`, Pina must pass the RPC origin as argv.
+- Never infer a repository, revision, cluster, authority, or uploader. The build record binds source provenance; every network target and signing identity remains explicit (or loaded from a named `--env`).
+- Use `--yes` only for a reviewed plan. Mainnet submissions additionally require `--allow-mainnet`; transaction export requires neither flag.
+- Never put credentials in a URL passed to a child process (`deploy`, `dev`, `rehearse`, `explain`, `--remote-url`, or `--solana-verify`). Native in-process JSON-RPC verification commands (`verify check`, `verify record`, `verify program`) accept HTTPS API-key paths and query parameters (preferring `[environments.<name>].rpc_env`) and redact logs and reports to the URL origin, while rejecting userinfo and fragments. `--remote-url` on `verify submit`/`status` and optional `--solana-verify` mode enforce origin-only URLs without paths, queries, userinfo, or fragments.
 - Treat `pina explain` candidates by their `confidence`: only `confirmed` is proven by the transaction, `checked_against_current_state` reads state that may have changed after the transaction, and `possible` needs runtime values. Exit code `0` means an explanation was produced, including for a transaction that succeeded.
 - `pina explain` queries localnet unless `--network` or `--rpc-url` names another endpoint, and never retries a request.
 - Use `pina test --unit` when only native Rust or Mollusk tests are required.

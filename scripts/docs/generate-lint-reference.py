@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate `docs/src/lints.md` from the CLI's lint reference table.
+"""Generate `docs/src/lint-reference.md` from the CLI's lint reference table.
 
 The reference table in `crates/pina_cli/src/lint_reference.rs` is the single
 source of truth for what each lint enforces and how to bless an exception, so
 `pina lint --explain` and the published page cannot drift. This script renders
-that table as the docs page; `crates/pina_cli/tests/lint_reference_docs.rs`
-fails the build when the two disagree.
+that table as the docs page; `verify:docs` runs it with `--check` and fails the
+build when the two disagree.
 
 Usage: `devenv shell -- python3 scripts/docs/generate-lint-reference.py`
 """

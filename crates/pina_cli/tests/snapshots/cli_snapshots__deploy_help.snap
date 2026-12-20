@@ -41,7 +41,7 @@ Options:
           Keypair file or base58 public key (such as an off-curve PDA multisig or governance authority) authorized to upgrade the deployed program
 
       --buffer-only
-          Stage the compiled artifact in a program buffer (`solana program write-buffer`) instead of calling `solana program deploy`. Use this when the upgrade authority is an off-curve PDA multisig or governance vault
+          Stage the compiled artifact in a program buffer (`solana program write-buffer`) instead of calling `solana program deploy`. Use this when the upgrade authority is an off-curve PDA multisig or governance vault. Records a pending migration publication with the staged buffer address when the environment freezes migrations
 
       --immutable
           Permanently revoke the upgrade authority (`solana program set-upgrade-authority --final`) immediately after deployment so the program becomes immutable

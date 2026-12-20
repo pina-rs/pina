@@ -2,15 +2,15 @@
 
 ## Main crates and packages
 
-- `crates/pina` — core framework: traits, account loaders, CPI helpers, Pod types, `dispatch_entrypoint!` / `nostd_entrypoint!`
+- `crates/pina` — core framework: traits, capability handles, account loaders, CPI helpers, Pod types, `declare_id!`, `dispatch_entrypoint!` / `nostd_entrypoint!`
 - `crates/pina_abi` — versioned ABI manifest, schema, and migration contract types (`group.abi`)
-- `crates/pina_macros` — proc macros: `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, `#[pda]`, `#[derive(Accounts)]`, `declare_id!`, `dispatch_entrypoint!`
+- `crates/pina_macros` — proc macros: `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, `#[pda]`, `#[derive(Accounts)]`
 - `crates/pina_sdk_ids` — typed Solana program and sysvar IDs
-- `crates/pina_cli` — CLI for building, testing, linting, profiling, rehearsing, migrating, verifying, and generating Pina program artifacts
+- `crates/pina_cli` — CLI for building, testing, linting, profiling, rehearsing, migrating, verifying, releasing, and generating Pina program artifacts
 - `crates/pina_codama_renderer` — Codama Rust client renderer (classic SDK and Solana Kit)
 - `crates/pina_cpi_renderer` — standalone Codama renderer for on-chain CPI client crates
 - `crates/pina_cli_renderer` — standalone Codama renderer for end-user program CLIs
-- `crates/pina_lints` — 27 Pina security lints plus the nightly lint driver behind `pina lint`
+- `crates/pina_lints` — 7 Pina compiler security lints (6 MIR + 1 HIR) plus the nightly lint driver behind `pina lint`
 - `crates/pina_test` — published Surfpool-backed program test harness
 - `crates/pina_profile` — static and trace-driven CU profiler for SBF programs
 - `crates/pina_fuzz` — fuzz harness crate (workspace-internal, not published)
@@ -45,7 +45,9 @@ pub mod entrypoint {
 
 ### Account validation
 
-Prefer chained validation on `AccountView` references:
+Prefer zero-cost `!Copy` capability handles in `#[derive(Accounts)]` (`ReadonlyAccount<'a>`, `WritableAccount<'a>`, `SignerAccount<'a>`, `WritableSignerAccount<'a>`, plus `ReadonlyAccounts<'a>` / `WritableAccounts<'a>` for `#[pina(remaining)]`) so signer, writability, and duplicate-mutable invariants are enforced at parse time and preserved in the Rust type system. Use `.as_unchecked_account_view()` or `.into_unchecked_account_view_mut()` when bridging into CPI or PDA helpers that take raw `AccountView` references.
+
+When working directly with `AccountView` references, prefer chained validation:
 
 ```rust
 account.assert_signer()?.assert_writable()?.assert_owner(&program_id)?
@@ -53,18 +55,13 @@ account.assert_signer()?.assert_writable()?.assert_owner(&program_id)?
 
 These methods return the same reference type they receive, so mutable validation chains stay mutable.
 
-### Pod types
+### Schema fields and Pod types
 
-Common alignment-safe wrapper types include:
+In `#[account]`, `#[instruction]`, and `#[event]` structs, declare fields with native Rust scalars (`bool`, `u8`–`u128`, `i8`–`i128`, `Address`), fixed arrays, bounded `String<N>` and `Vec<T, N>`, and fixed `Option<T>`. Pina's macros generate validated, alignment-one `PinaPod` companion views (`*Zc`) automatically.
+
+For low-level `#[repr(C)]` structs implementing PinaPod's `ZcElem` and `ZcValidate` contracts (or when inspecting generated `*Zc` fields directly), Pina re-exports alignment-safe wrappers at the crate root:
 
 - `PodBool`
-- `PodU16`
-- `PodU32`
-- `PodU64`
-- `PodU128`
-- `PodI16`
-- `PodI32`
-- `PodI64`
-- `PodI128`
-
-Use them in `#[repr(C)]` account structs whose fields satisfy PinaPod's `ZcElem` and `ZcValidate` contracts. Pina's schema macros also accept native scalars, bounded `String` and `Vec` values, and fixed `Option` values.
+- `PodU16`, `PodU32`, `PodU64`, `PodU128`
+- `PodI16`, `PodI32`, `PodI64`, `PodI128`
+- `PodString<N, PFX>` and `PodVec<T, N, PFX>` (when explicit `1`, `2`, `4`, or `8` byte prefix widths are needed)

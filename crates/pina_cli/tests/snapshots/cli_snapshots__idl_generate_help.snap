@@ -30,7 +30,7 @@ Examples:
   pina idl generate
   pina idl generate --path ./programs/counter --output ./target/idl/counter.json
 
-Compatibility:
-  Bare 'pina idl [OPTIONS]' remains equivalent to this command.
+Shorthand:
+  Bare 'pina idl [OPTIONS]' is equivalent to this command.
 
 ----- stderr -----

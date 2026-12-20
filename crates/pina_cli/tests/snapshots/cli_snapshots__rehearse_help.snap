@@ -54,6 +54,7 @@ Options:
           Print help (see a summary with '-h')
 
 Examples:
+  pina rehearse --env devnet
   pina rehearse --network devnet
   pina rehearse --network mainnet --build --limit 100
   pina rehearse --rpc-url http://127.0.0.1:8899 --program ./target/deploy/my_program.so
@@ -76,8 +77,9 @@ Exit status:
   1 for operational errors, including any failed RPC request; stdout is then empty.
 
 Requirements:
-  Surfpool 1.6 or newer on PATH, or its path in PINA_SURFPOOL. The deployed program must
-  use the upgradeable loader, as `solana program deploy` and `pina deploy` do.
+  Surfpool 1.6 or newer via PINA_SURFPOOL, Pina's managed cache (`pina tools install
+  surfpool`), or PATH. The deployed program must use the upgradeable loader, as
+  `solana program deploy` and `pina deploy` do.
 
 Network safety:
   Pina never sends a transaction. A custom URL must be HTTP(S) without user information,

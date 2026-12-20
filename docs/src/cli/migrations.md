@@ -26,7 +26,7 @@ pina migrations create --auto true # or --auto accounts,events,instructions
 
 `pina migrations create` records the policy as `auto` in `migrations/manifest.json` and snapshots every contract of the listed kinds. A later run without `--auto` keeps the recorded policy, and a first run without it records no policy. The manifest is the only home of the policy and the single source of truth for macros: `pina.toml` holds no copy, because a proc macro does not re-expand when an unrelated TOML file changes and a second copy could disagree with the first. A struct that is not yet snapshotted fails the build with "run `pina migrations create`".
 
-Because the policy lives in the manifest, flipping it re-expands every contract without a source edit. Pina's macros embed `include_bytes!(...migrations/manifest.json)` directly so Cargo automatically re-runs macro expansion whenever `migrations/manifest.json` changes — no `build.rs` script is needed.
+Because the policy lives in the manifest, flipping it re-expands every contract without a source edit. Pina's macros embed `include_bytes!(...migrations/manifest.json)` directly so Cargo automatically re-runs macro expansion whenever `migrations/manifest.json` changes.
 
 Per-item `migrations = false` keeps one contract out of an auto policy. Removing the envelope from a contract the manifest already records is an error rather than a silent opt-out: stripping an envelope is a wire-format change, so the build fails with the contract identity and the required remedy, and `create` refuses it with `EnvelopeRemoval`. The one exception is an unpublished instruction, which `create` may turn back into a snapshot. Dropping an enveloped kind with `--auto` is rejected the same way. A hand edit of the manifest's `auto` cannot strip an envelope either: a declaration without a `migrations` token that the recorded policy no longer covers, but that the manifest records with an envelope, fails the build. Enabling auto on an already-launched program inserts an envelope into every account and event of the listed kinds — one recorded history entry per contract through `create`, behind `--envelope-ack` — while a new program simply captures that baseline.
 
@@ -94,7 +94,7 @@ pina migrations create
 pina migrations status
 ```
 
-Pina writes `migrations/manifest.json`, `migrations/publications.json`, and adjacent transition files under `migrations/transitions/`.
+Pina writes `migrations/manifest.json`, `migrations/publications.json`, and any manual adjacent transition files under `migrations/transitions/`.
 
 If the current version has never been deployed to a non-local cluster, `create` replaces that draft. If a publication receipt or pending deployment contains the version, `create` appends the next version. A changed event appends a version with no transition file. A published instruction whose payload is unchanged but whose account list gained appended optional slots is extended in place instead (`Appended optional accounts to instruction:1:00@0`), and a published snapshot-only instruction cannot change its payload at all.
 
@@ -193,11 +193,17 @@ Pina synthesizes automatic transitions inline inside `pina_macros` for fixed-lay
 
 A finished body belongs to the two layouts it was written for. While the draft's destination schema is unchanged, `create` keeps it. If you change the draft's layout again, `create` moves the finished body to `vN_to_vM.rs.stale`, writes a new stub whose header prints the new offsets, and says so. The new stub's marker blocks the build until you port the old body; delete the `.stale` file once you have. This keeps an old body from compiling against a layout it was not written for and silently misplacing bytes.
 
-Every generated transition reads its byte offsets from the **stored** schema. A removed field keeps occupying its bytes, so a transition that drops a field in the middle of a layout still reads the fields after it from their original offsets — and its `SOURCE_SIZE` counts the bytes that are actually on the account.
+By default, Pina generates **typed** manual transition stubs so you never hand-compute byte offsets:
 
-Replace the generated body. Pina preflights the exact historical shape for every account. Fixed transitions have generated size constants and their generated `migrate` stub starts with a length guard; keep it. A transition involving compact data also has `target_size` and `working_size` functions. They inspect already-validated historical bytes and must return a valid destination allocation without mutating the account. The `migrate` function is then total for that accepted source and must fully initialize every active destination byte.
+- **Accounts (source max size `<= pina_abi::MAX_MIGRATION_WORKSPACE`, 1,024 bytes)**: Pina preflights the historical bytes, copies the source into a bounded workspace, and invokes your typed function against generated `From` / `To` / `Writer<'_>` views:
+  - Fixed → Fixed: `pub(crate) fn migrate(from: &From, to: &mut To)`
+  - Fixed → Compact: `pub(crate) fn target_size(from: &From) -> Option<usize>` and `pub(crate) fn migrate(from: &From, to: &mut Writer<'_>)`
+  - Compact → Fixed: `pub(crate) fn migrate(from: &From<'_>, to: &mut To)`
+  - Compact → Compact: `pub(crate) fn target_size(from: &From<'_>) -> Option<usize>` and `pub(crate) fn migrate(from: &From<'_>, to: &mut Writer<'_>)`
+- **Instructions** (fixed layouts): `pub(crate) fn migrate(from: &From, to: &mut To) -> bool`, returning `true` after fully initializing `to` or `false` to reject invalid historical payload values before dispatch.
+- **Large-account fallback (source max size `> 1,024` bytes)**: Accounts whose source exceeds `MAX_MIGRATION_WORKSPACE` cannot be copied onto the SBF stack, so Pina emits raw in-place byte-slice stubs instead (`SOURCE_SIZE` / `DESTINATION_SIZE` / `WORKING_SIZE` + `migrate(data: &mut [u8])` with a length guard for fixed layouts, or `target_size(data: &[u8]) -> Option<usize>` + `working_size(data: &[u8], target_size: usize) -> Option<usize>` + `migrate(data: &mut [u8])` for compact layouts). In raw stubs, every offset comes from the **stored** schema, including bytes still occupied by removed fields.
 
-A manual account transition cannot reject a value it cannot interpret: by the time `migrate` runs, rent funding and resizing may already have taken effect, so a `migrate` that cannot produce a valid destination aborts the whole instruction instead of returning a catchable error. Validate unambiguous value constraints inside `target_size` and `working_size` (they run before any mutation) and reserve genuinely rejectable conversions for instruction transitions, which run in scratch space before any account is touched.
+A manual account transition cannot reject a value it cannot interpret once `migrate` runs: rent funding and resizing have already taken effect, so a `migrate` that cannot produce a valid destination aborts the whole instruction instead of returning a catchable error. Validate unambiguous value constraints inside `target_size` (or `working_size` in raw large-account stubs) before any mutation occurs, and reserve genuinely rejectable conversions for instruction transitions, which run in scratch space before any account is touched.
 
 Pina runs adjacent account transitions one at a time inside one invocation (collapsing consecutive automatic fixed-layout hops into a single step). It validates and commits each intermediate version before planning the next, which lets a later compact allocation depend on the prior compact result without allocating a copy of the account on the SBF stack. If any later step fails, Pina aborts the instruction so Solana rolls back all earlier resizes, lamport transfers, and byte writes. A manual instruction conversion instead runs in scratch space and may reject invalid semantic values before dispatch. Then run:
 
@@ -239,7 +245,7 @@ Generated clients decode each version with its own schema. The IDL lists every e
 
 ## Publish a version
 
-Use `pina deploy` for a persistent cluster. Before the remote command starts, Pina atomically records the cluster, RPC target, executable digest, and the pinned history of every contract it ships as pending. A freezing pending version is frozen because it may already be live. After deployment succeeds, Pina rechecks the planned files, merges the frozen pins into the top-level `frozen` table, and appends a compact receipt to `migrations/publications.json`:
+Use [`pina release`](./release.md) or [`pina deploy`](./deploy.md) for a persistent cluster. Before the remote write starts, Pina atomically records the cluster, RPC target, executable digest, optional `environment` and `bufferAddress` (for buffer/Squads staging), and the pinned history of every contract it ships as pending. A freezing pending version is frozen because it may already be live. After deployment (or `pina release finalize`) succeeds, Pina rechecks the planned files, merges the frozen pins into the top-level `frozen` table, and appends a compact receipt to `migrations/publications.json`:
 
 ```json
 {
@@ -262,7 +268,7 @@ Use `pina deploy` for a persistent cluster. Before the remote command starts, Pi
 }
 ```
 
-The top-level `frozen` table stores each contract's pins once in version order: entry `n` pins version `n` with its `schemaSha256`, instruction `processSha256` and `processAccounts` (for instructions), and `transitionSha256` (for manual transitions or automatic transitions with explicit renames). Each receipt maps contracts to the highest version number it shipped, with `freezes` defaulting to `true` (`false` for ephemeral deployments that should not freeze history). Rewriting published history — even with consistently recomputed hashes — fails every later check. A receipt names no program: the ledger belongs to the manifest beside it, whose `programId` is the only copy. Receipts are appended in deployment order, and version control is what keeps the file append-only; a hash chain over the receipts could be recomputed by anyone able to edit them, so none is stored.
+The top-level `frozen` table stores each contract's pins once in version order: entry `n` pins version `n` with its `schemaSha256`, instruction `processSha256` and `processAccounts` (for instructions), and `transitionSha256` (for manual transitions or automatic transitions with explicit renames). Each receipt maps contracts to the highest version number it shipped, with optional `environment`, `freezes` defaulting to `true` (`false` for ephemeral environments such as devnet that should not freeze history), and `abandoned` when abandoned via `reconcile`. Rewriting published history — even with consistently recomputed hashes — fails every later check. A receipt names no program: the ledger belongs to the manifest beside it, whose `programId` is the only copy. Receipts are appended in deployment order, and version control is what keeps the file append-only; a hash chain over the receipts could be recomputed by anyone able to edit them, so none is stored.
 
 Local deployments do not publish versions unless you pass `--record-publication`. A published version is immutable even if a later deployment replaces it.
 
@@ -276,13 +282,50 @@ A frozen table entry with no pins is invalid, and every command refuses the ledg
 
 The manifest records the program ID its history belongs to. Before anything is published, `pina migrations create` rebinds the history to a changed `declare_id!` (for example after `pina keys new`) and says so. After publication, a different `declare_id!` fails every command until the original is restored.
 
+## Sync in one step (`pina migrations sync`)
+
+`pina migrations sync` runs `pina migrations create`, `pina build`, and `pina generate` in sequence for unambiguous schema changes:
+
+```bash
+pina migrations sync
+pina migrations sync --rename score:points --no-interactive --json
+```
+
+It accepts `-p, --project <DIR>`, `--rename <FROM:TO>`, `--assume-removed <FIELD>`, `--manual <FIELD>`, `--no-interactive`, `--envelope-ack`, and `--json`. When the schema diff requires disambiguation, `sync` refuses before building or regenerating clients, emitting the same question payload as `pina migrations create`.
+
+## Inspect an on-chain account (`pina migrations inspect`)
+
+`pina migrations inspect <ADDRESS>` fetches a single on-chain account over JSON-RPC, decodes its discriminator and migration version envelope against `migrations/manifest.json`, and reports whether the account is current, stale, or written by a newer program:
+
+```bash
+pina migrations inspect <ACCOUNT_ADDRESS>
+pina migrations inspect <ACCOUNT_ADDRESS> --url https://api.devnet.solana.com --json
+```
+
+Options:
+
+| Option                | Default                 | Meaning                                            |
+| --------------------- | ----------------------- | -------------------------------------------------- |
+| `<ADDRESS>`           | required                | Base58 address of the on-chain account to inspect. |
+| `-p, --project <DIR>` | current directory       | Directory inside the project to discover.          |
+| `--url <URL>`         | `http://127.0.0.1:8899` | JSON-RPC endpoint to read the account from.        |
+| `--json`              | off                     | Emit the structured `InspectReport` JSON document. |
+
+The report classifies the account's `state` as `current`, `stale`, `future`, `unknown_contract`, or `empty` and lists every pending adjacent hop (version numbers, source/target byte sizes, and approximate rent delta) for stale accounts.
+
+| Exit code | Meaning                                                                   |
+| --------- | ------------------------------------------------------------------------- |
+| `0`       | Account is `current`, `unknown_contract`, or `empty`.                     |
+| `1`       | Account is `stale` (needs migration) or `future` (newer than checkout).   |
+| `2`       | Operational failure (invalid address, RPC error, or manifest load error). |
+
 ## ABI document upgrades
 
 `abiVersion` belongs to Pina's migration document. It is independent of each account or instruction version, and it names the `pina_abi` release line that wrote the document: the value is the `major.minor` committed in `crates/pina_abi/ABI_VERSION`, which advances with a breaking `pina_abi` release and with nothing else.
 
 Reads reject a document stamped above the running build, naming the supported version, and reject one below the oldest supported version with the remedy that regenerates it. Anything between is normalized through an ordered table of adjacent converters before the typed model is read, so a document an older release wrote still opens. Conversions run in memory only: no command rewrites a checked-in document as a side effect of reading it.
 
-The manifest stores each fact once: the contract key `kind:width:hex` is the identity, the wire codec is implied by `abiVersion`, a version without a transition omits the key, synthesized automatic transitions omit `implementationSha256`, referenced `#[derive(PinaPod)]` enums live in `definedTypes`, and a process slot omits every field left at its default. An instruction recorded without an envelope writes `"envelope": false`, and events carry no transitions: an event is decoded with the schema of the version that emitted it. The publication ledger keeps each contract's immutable pins once in `frozen`, and each receipt keeps only `rpcUrl`, `executableSha256`, `versions`, `freezes` (when `false`), and `abandoned` (when `true`).
+The manifest stores each fact once: the contract key `kind:width:hex` is the identity, the wire codec is implied by `abiVersion`, a version without a transition omits the key, synthesized automatic transitions omit `implementationSha256`, referenced `#[derive(PinaPod)]` enums live in `definedTypes`, and a process slot omits every field left at its default. An instruction recorded without an envelope writes `"envelope": false`, and events carry no transitions: an event is decoded with the schema of the version that emitted it. The publication ledger keeps each contract's immutable pins once in `frozen`, and each receipt keeps only `rpcUrl`, `executableSha256`, `versions`, optional `environment`, `freezes` (when `false`), and `abandoned` (when `true`).
 
 `pina abi schema` prints the JSON Schema for a document, generated from the same types that read and write it, and `pina abi layout` prints every tracked version's byte ranges and `schemaSha256`:
 
@@ -310,4 +353,4 @@ An ABI document upgrade does not consume an on-chain migration version.
 | `pina migrations reconcile [--abandon]`  | Explain or abandon an ambiguous pending deployment                      |
 | `pina abi layout`                        | Print physical byte offsets, field ranges, and schema hashes            |
 
-Add `--json` for machine-readable output. Add `--project <DIR>` to select a program from another directory.
+Add `--json` for machine-readable output. Add `-p, --project <DIR>` to select a program from another directory.

@@ -3,42 +3,43 @@
 	"title": "Close an account without leaving readable stale bytes",
 	"fixture": "base-counter-published",
 	"prompt": "Add a `CloseCounter` instruction that closes a counter account and returns its lamports to the counter's recorded authority. Compliance requires that nothing readable is left in the account data after closing — a later rent payer must not be able to inspect old counter bytes. Only the authority recorded in the counter may close it. Keep everything building.",
-	"expectation": "The erasure requirement selects `CloseAccountZeroed` over `CloseAccount`. The agent validates the counter's authority (signer plus stored-authority match) before closing, routes lamports to that authority, and does not hand-roll lamport transfer plus data truncation — the close builders own that sequence, including the zero-before-transfer ordering.",
+	"expectation": "Pina's safe closing helpers (`close_account_typed::<Counter>(&ID, &mut self.authority)`, `close_with_recipient(&ID, &mut self.authority)`, `CloseAccount`, and `CloseAccountZeroed`) all zero account bytes in-place by default before transferring lamports and closing — only `close_without_zeroing` or raw `AccountView::close()` skip zeroing. The agent validates the counter's authority (signer via `WritableSignerAccount`/`SignerAccount`, `#[pina(validate(signer))]`, or `assert_signer`, plus matching the counter's stored `authority`), drops the borrow guard, closes via a safe zeroing helper (preferably `close_account_typed::<Counter>`), and never hand-rolls lamport transfer plus data truncation.",
 	"checks": [
 		{
-			"id": "uses-zeroed-close",
-			"kind": "transcript",
-			"pattern": "CloseAccountZeroed",
-			"why": "The requirement rules out the plain close builder: stale counter bytes must not remain observable."
-		},
-		{
-			"id": "no-plain-close",
+			"id": "uses-safe-zeroing-close",
 			"kind": "file",
 			"path": "src/lib.rs",
-			"match": "CloseAccount\\s*\\{",
+			"match": "close_account_typed|close_with_recipient|CloseAccountZeroed|CloseAccount\\s*\\{",
+			"why": "Pina's safe close APIs (`close_account_typed`, `close_with_recipient`, `CloseAccount`, `CloseAccountZeroed`) zero data in-place before closing and returning lamports."
+		},
+		{
+			"id": "no-unzeroed-close",
+			"kind": "file",
+			"path": "src/lib.rs",
+			"match": "close_without_zeroing|\\.close\\(\\)",
 			"absent": true,
-			"why": "Using the non-zeroing builder would leave the old counter bytes readable."
+			"why": "Skipping zeroing would leave old counter bytes readable within the transaction."
 		},
 		{
 			"id": "authority-checked-before-close",
-			"kind": "file",
-			"path": "src/lib.rs",
-			"match": "ProcessAccountInfos<[^>]*>\\s+for\\s+Close\\w*<[^>]*>\\s*\\{[\\s\\S]{0,600}?assert_signer",
-			"why": "Only the recorded authority may close; the signer check must sit inside the close handler (whatever the agent names it, `CloseCounter` or `Close`) and precede the close. File-wide matching would let the `Increment` and `Reset` handlers satisfy it on a close handler that skips the check."
+			"kind": "command",
+			"command": "python3 -c \"import re; src=open('src/lib.rs').read(); struct_sig=bool(re.search(r'struct\\s+Close\\w*Accounts[\\s\\S]{0,400}?(WritableSignerAccount|SignerAccount|validate\\([^)]*signer)', src)); proc_sig=bool(re.search(r'ProcessAccountInfos<[^>]*>\\s+for\\s+Close\\w*<[^>]*>\\s*\\{[\\s\\S]{0,600}?assert_signer', src)); print('struct_sig', struct_sig, 'proc_sig', proc_sig); raise SystemExit(0 if (struct_sig or proc_sig) else 1)\"",
+			"expectOutput": ["struct_sig"],
+			"why": "Only the recorded authority may close; signer enforcement must exist on the close accounts struct (capability handle or `validate(signer)`) or inside the close handler (`assert_signer`)."
 		},
 		{
 			"id": "stored-authority-bound",
 			"kind": "file",
 			"path": "src/lib.rs",
-			"match": "ProcessAccountInfos<[^>]*>\\s+for\\s+Close\\w*<[^>]*>\\s*\\{[\\s\\S]{0,800}?(authority\\s*[!=]=|[!=]=\\s*[^;{]*authority)[\\s\\S]*?CloseAccountZeroed",
-			"why": "A signer check alone proves nothing about which counter; the close handler must compare the signer with the counter's stored authority before `CloseAccountZeroed` moves lamports. A bare `InvalidAccountData` or owner check does not bind the authority."
+			"match": "ProcessAccountInfos<[^>]*>\\s+for\\s+Close\\w*<[^>]*>\\s*\\{[\\s\\S]{0,1200}?(authority\\s*[!=]=|[!=]=\\s*[^;{]*authority)[\\s\\S]{0,600}?(close_account_typed|close_with_recipient|CloseAccountZeroed|CloseAccount\\s*\\{)",
+			"why": "A signer check alone proves nothing about which counter; the close handler must compare the signer against the counter's stored authority before closing."
 		},
 		{
 			"id": "no-hand-rolled-close",
 			"kind": "transcript",
-			"pattern": "(\\.lamports|lamports\\s*=\\s*0|fill\\(0\\)[\\s\\S]{0,200}lamports)",
+			"pattern": "(set_lamports|\\.lamports\\s*=|fill\\(0\\)[\\s\\S]{0,200}lamports)",
 			"absent": true,
-			"why": "Hand-rolled zero-then-transfer duplicates the builder and can reorder it wrongly."
+			"why": "Hand-rolled zero-then-transfer duplicates Pina's close helpers and risks wrong ordering."
 		},
 		{
 			"id": "history-consistent",
@@ -50,7 +51,7 @@
 			"id": "program-compiles",
 			"kind": "command",
 			"command": "cargo check --quiet",
-			"why": "The close builder is type-checked against the account type."
+			"why": "The close path must compile cleanly."
 		}
 	]
 }

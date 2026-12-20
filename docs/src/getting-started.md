@@ -5,8 +5,8 @@
 To write your own program you need the `pina` CLI and the external tools it drives, not this repository:
 
 - [rustup](https://rustup.rs/): the scaffold's `rust-toolchain.toml` selects the pinned nightly.
-- The [Agave CLI](https://docs.anza.xyz/cli/install) 4.4 or newer, which provides `cargo-build-sbf` for `pina build` and `solana` for `pina deploy`. Pina always passes `--arch v3`. Older `cargo-build-sbf` releases default to SBPF v0 unless they accept that flag.
-- Node.js with `npx` when you generate TypeScript or Dart clients.
+- The [Agave CLI](https://docs.anza.xyz/cli/install) 4.4 or newer, which provides `cargo-build-sbf` for `pina build` and `solana` for `pina deploy` and `pina release`. Pina always passes `--arch v3`. Older `cargo-build-sbf` releases default to SBPF v0 unless they accept that flag.
+- Node.js with `npx` when you generate TypeScript, Dart, or Solana Kit Rust (`rust-kit`) clients.
 - The [Surfpool CLI](https://docs.surfpool.run/toolchain/cli) for `pina test`, `pina dev`, and `pina rehearse` (install Pina's pinned version explicitly into Pina's managed cache with `pina tools install surfpool`).
 
 ```bash
@@ -17,13 +17,16 @@ cd my_program
 pina doctor               # checks every prerequisite above
 pina keys new             # replace the shared placeholder program ID
 pina migrations create --auto true  # track every contract; record the version-0 ABI baseline
+pina lint                 # run Pina's 7 compiler security lints
 pina build
 pina test --unit
 pina test
 pina generate
 ```
 
-Run `pina keys new` and `pina migrations create --auto true` before anything else. The migration policy lives in the manifest that command writes, not in `pina.toml`, so until it runs nothing is tracked and generated clients carry no version envelope; the baseline also records the program ID it belongs to. See the [`pina init` reference](./cli/init.md) for what the scaffold contains.
+Run `pina keys new` and `pina migrations create --auto true` before anything else. The migration policy lives in the manifest that command writes, not in `pina.toml`, so until it runs nothing is tracked and generated clients carry no version envelope; the baseline also records the program ID it belongs to. `pina init` also scaffolds `clippy.toml`, `[lints.clippy]`, and `[profile.release] overflow-checks = true` as part of Pina's security defaults; see the [`pina init` reference](./cli/init.md) for what the scaffold contains.
+
+When you are ready to ship across devnet, staging, and mainnet, define named `[environments.<name>]` profiles in `pina.toml` and run the 4-stage [`pina release`](./cli/release.md) pipeline (`prepare`, `rehearse`, `ship`, `finalize`) instead of stitching `build`, `rehearse`, `deploy`, `verify`, and `idl publish` together by hand.
 
 ## Work on Pina itself
 

@@ -19,20 +19,23 @@ pub struct Increment<'info> {
 }
 ```
 
-The Pina version declares account access separately and checks the signer and PDA in the handler:
+The Pina version declares account privileges directly with capability handles and loads the PDA in the handler:
 
 ```rust,ignore
 #[derive(Accounts, Debug)]
 pub struct IncrementAccounts<'a> {
-	pub authority: &'a AccountView,
-	pub counter: &'a mut AccountView,
+	pub authority: SignerAccount<'a>,
+	pub counter: WritableAccount<'a>,
 }
 
 impl<'a> ProcessAccountInfos<'a> for IncrementAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = IncrementInstruction::try_from_bytes(data)?;
-		self.authority.assert_signer()?;
-		let mut counter = CounterState::load_pda_mut(self.counter, self.authority.address(), &ID)?;
+		let mut counter = CounterState::load_pda_mut(
+			self.counter.into_unchecked_account_view_mut(),
+			self.authority.address(),
+			&ID,
+		)?;
 		let next = counter
 			.count
 			.get()
@@ -44,7 +47,7 @@ impl<'a> ProcessAccountInfos<'a> for IncrementAccounts<'a> {
 }
 ```
 
-The Pina fixture declares the seeds and stored bump on `CounterState`. Its typed loader checks the account owner, type and PDA before giving mutable access. Initialization uses `CreateProgramAccountWithUncheckedBump`, which validates the supplied bump's derivation without proving it canonical; a noncanonical bump creates a second address for the same seeds. That lets one authority create a second counter, which breaks the one-counter-per-authority model. It is also wrong when another program or an indexer derives the canonical address. When a seed namespace must map to exactly one address, use `CreateProgramAccount` with `invoke_with_bump` and store the bump it derives. Review the full fixtures for instruction definitions, initialization and dispatch.
+The Pina fixture declares the seeds and stored bump on `CounterState`. Its typed loader checks the account owner, type, and PDA before giving mutable access (and `#[pda]` also generates `load_checked_pda` / `load_checked_pda_mut` for canonical-bump verification when an untrusted caller selects the account). Initialization in the benchmark fixture uses `CreateProgramAccountWithUncheckedBump`, which validates the supplied bump's derivation without proving it canonical; a noncanonical bump creates a second address for the same seeds. That lets one authority create a second counter, which breaks the one-counter-per-authority model. It is also wrong when another program or an indexer derives the canonical address. When a seed namespace must map to exactly one address, use `CreateProgramAccount` with `invoke_with_bump` and store the bump it derives. Review the full fixtures for instruction definitions, initialization and dispatch.
 
 ## Program structure
 
@@ -92,17 +95,16 @@ pub struct InitializeInstruction {}
 
 #[derive(Accounts, Debug)]
 pub struct InitializeAccounts<'a> {
-	pub user: &'a mut AccountView,
-	pub my_account: &'a mut AccountView,
-	pub system_program: &'a AccountView,
+	pub user: WritableSignerAccount<'a>,
+	pub my_account: WritableAccount<'a>,
+	pub system_program: ReadonlyAccount<'a>,
 }
 
 impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = InitializeInstruction::try_from_bytes(data)?;
-		self.user.assert_signer()?;
 		self.my_account.assert_empty()?;
-		self.system_program.assert_address(&system::ID)?;
+		self.system_program.assert_program(&system::ID)?;
 		// ...
 		Ok(())
 	}
@@ -112,31 +114,35 @@ impl<'a> ProcessAccountInfos<'a> for InitializeAccounts<'a> {
 Key differences:
 
 - **No `#[program]` module.** Pina uses explicit discriminator enums; `#[discriminator(entrypoint)]` + `dispatch_entrypoint!` generates the router, or you can write a manual `match`.
-- **No `Context<T>`.** `#[derive(Accounts)]` maps the entrypoint accounts into typed fields (enforcing writability and non-aliasing on every `&'a mut AccountView`), and the processor receives raw `data: &[u8]`.
-- **Explicit account checks, optional declarative field rules.** Account permissions are checked directly in `process` via chained assertions (and inferred into the Codama IDL automatically), while field bounds and cross-field invariants can be declared directly on schemas with `#[pina(validate(...))]` (requires the `validation` feature).
+- **No `Context<T>`.** `#[derive(Accounts)]` maps the entrypoint accounts into zero-cost `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`), enforcing signer, writability, and symmetric duplicate-mutable checks at parse time, while the processor receives raw `data: &[u8]`.
+- **Capability handles + explicit checks + optional declarative rules.** Account privileges live in the handle types (inferred directly into the Codama IDL), runtime checks use concise chained assertions in `process`, and field bounds or cross-field invariants can be declared with `#[pina(validate(...))]` (requires the `validation` feature).
 
-## Account constraints to validation chains
+## Account constraints to capability handles and validation chains
 
-Anchor expresses constraints as attributes on account fields. Pina combines typed `&'a mut AccountView` fields with explicit assertion chains and optional `#[pina(validate(...))]` schema rules.
+Anchor expresses constraints as attributes on account fields. Pina combines `!Copy` capability handles with explicit assertion chains, typed loaders, and optional `#[pina(validate(...))]` rules.
 
-| Anchor attribute                  | Pina equivalent                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------ |
-| `Signer<'info>`                   | `account.assert_signer()?`                                                                 |
-| `#[account(mut)]`                 | `&'a mut AccountView` (checked at parse time) or `account.assert_writable()?`              |
-| `#[account(owner = program)]`     | `account.assert_owner(&program_id)?`                                                       |
-| `#[account(address = KEY)]`       | `account.assert_address(&KEY)?`                                                            |
-| `#[account(seeds = [...], bump)]` | `Type::load_pda` / `Type::load_pda_mut` or `account.assert_seeds_with_bump(seeds, &ID)?`   |
-| `#[account(init, ...)]`           | `account.assert_empty()?` then canonical `CreateProgramAccount { ... }.invoke::<MyData>()` |
-| `#[account(constraint = expr)]`   | `#[pina(validate(...))]` on schema fields or an explicit check inside `process`            |
-| `Account<'info, T>`               | `account.as_account::<T>(&owner)?` or `account.as_account_mut::<T>(&owner)?`               |
+| Anchor attribute / type                                 | Pina equivalent                                                                                                                              |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Signer<'info>`                                         | `SignerAccount<'a>` (or `WritableSignerAccount<'a>` when also `mut`), enforced at parse time                                                 |
+| `#[account(mut)]`                                       | `WritableAccount<'a>` (or `WritableSignerAccount<'a>`), enforced at parse time with symmetric duplicate-mutable rejection                    |
+| `Program<'info, T>`                                     | `ReadonlyAccount<'a>` + `account.assert_program(&program_id)?` (or `#[pina(validate(program = ...))]`)                                       |
+| `Interface<'info, TokenInterface>` / `InterfaceAccount` | `TokenProgramHandle::verify_readonly(&self.token_program, &[token::ID, token_2022::ID])?` + `load_mint` / `load_account` + extension policy  |
+| `#[account(owner = program)]`                           | `account.assert_owner(&program_id)?` or `#[pina(validate(owner = program_id))]`                                                              |
+| `#[account(address = KEY)]`                             | `account.assert_address(&KEY)?` or `#[pina(validate(address = KEY))]`                                                                        |
+| `#[account(seeds = [...], bump)]`                       | `#[pda(seeds = [...], bump = bump)]` with `Type::load_pda*` / `Type::load_checked_pda*` (or `account.assert_seeds_with_bump(seeds, &ID)?`)   |
+| `#[account(init, ...)]`                                 | `account.assert_empty()?` then canonical `CreateProgramAccount { ... }.invoke::<MyData>()`                                                   |
+| `#[account(close = recipient)]`                         | `account.close_account_typed::<MyData>(&ID, &mut recipient)?` (or `close_with_recipient`), zeroing data by default (`non_closable` opts out) |
+| `#[account(constraint = expr)]`                         | `#[pina(validate(...))]` on schema/account fields or an explicit check inside `process`                                                      |
+| `Account<'info, T>`                                     | `account.as_account::<T>(&owner)?` or `account.as_account_mut::<T>(&owner)?`                                                                 |
+| `Sysvar<'info, Instructions>`                           | `InstructionsView::try_from_readonly(&self.instructions)?` (enforces top-level `stack_height == 1` by default)                               |
 
-Pina's assertion methods return the same reference type they receive, so shared chains stay shared and mutable chains stay mutable. Typed loaders perform their own validation; do not precede them with `assert_type`:
+Pina's assertion methods preserve the receiver type, and typed loaders work directly on capability handles (take `mut self` in `process` when calling `&mut self` methods such as `as_account_mut` or `close_account_typed` on `WritableAccount` / `WritableSignerAccount`). Do not precede a typed loader with `assert_type`:
 
 ```rust
 let mut counter = self.counter.as_account_mut::<CounterState>(&ID)?;
 ```
 
-For a fixed account with a stored `#[pda(bump = ...)]`, prefer its generated `Type::load_pda` or `Type::load_pda_mut` method. These methods also validate the PDA address. Keep `assert_type` for the narrower case where the handler only validates an existing fixed account and never accesses typed fields.
+For a fixed account with a stored `#[pda(bump = ...)]`, prefer its generated `Type::load_pda` / `Type::load_pda_mut` (or `Type::load_checked_pda` / `Type::load_checked_pda_mut` when an untrusted caller selects the account), bridging capability handles with `.as_unchecked_account_view()` or `.into_unchecked_account_view_mut()`. Keep `assert_type` for the narrower case where the handler only validates an existing fixed account and never accesses typed fields.
 
 See `examples/counter_program` for a complete PDA creation and validation example, and `examples/duplicate_mutable_accounts_program` for explicit duplicate-account safety checks.
 
@@ -232,47 +238,67 @@ Benefits of explicit discriminators:
 
 - Stable, human-readable values (not hash-dependent).
 - Single byte by default (configurable to u16/u32/u64), saving space.
+- Compile-time duplicate protection within each module and crate-wide via `assert_unique_account_discriminators!(...)`.
 - No hidden behavior -- you control the exact values.
 
-## Migration from fixed 8-byte prefixes (Anchor-compatible data)
+## Migrating existing Anchor 8-byte discriminator accounts
 
-If you are coming from Anchor/Borsh with implicit 8-byte discriminators, there are two practical migration paths:
+If you are migrating an existing Anchor program whose on-chain accounts carry Anchor's 8-byte SHA-256 discriminator prefix, there are two practical paths:
 
-### 1) Keep old on-chain layouts and add compatibility readers
+### 1) Read Anchor 8-byte layouts with an explicit adapter
 
-Use a lightweight adapter struct for legacy decoding, then convert into a pinned Pina struct in memory. This is useful when you cannot migrate all existing accounts immediately.
+Decode the Anchor byte layout explicitly with bounds-checked slice reads, then initialize Pina's discriminator-first `MyAccount` buffer through `MyAccount::initialize(...)` so Pina owns the auto-injected discriminator and field validation:
 
 ```rust
-#[repr(C)]
-pub struct LegacyAccountV0 {
-	discriminator: [u8; 8],
-	owner: [u8; 32],
-	value: PodU64,
+const ANCHOR_ACCOUNT_DISCRIMINATOR: [u8; 8] = [0; 8]; // Replace with sha256("account:MyAccount")[..8].
+const ANCHOR_ACCOUNT_SIZE: usize = 8 + 32 + 8 + 1;
+
+pub struct AnchorAccountV0 {
+	pub authority: Address,
+	pub value: u64,
+	pub active: bool,
 }
 
-#[discriminator]
-pub enum MyAccountType {
-	MyAccountV0 = 0,
-	MyAccount = 1,
-}
-
-impl LegacyAccountV0 {
-	pub fn into_live(self) -> Result<MyAccount, ProgramError> {
-		if self.discriminator != LEGACY_ACCOUNT_DISCRIMINATOR {
+impl AnchorAccountV0 {
+	pub fn from_bytes(data: &[u8]) -> Result<Self, ProgramError> {
+		if data.len() != ANCHOR_ACCOUNT_SIZE || data[..8] != ANCHOR_ACCOUNT_DISCRIMINATOR {
 			return Err(ProgramError::InvalidAccountData);
 		}
-		Ok(MyAccount {
-			discriminator: [MyAccountType::MyAccount as u8],
-			owner: self.owner,
-			value: self.value,
+
+		let authority_bytes: [u8; 32] = data[8..40]
+			.try_into()
+			.map_err(|_| ProgramError::InvalidAccountData)?;
+		let value_bytes: [u8; 8] = data[40..48]
+			.try_into()
+			.map_err(|_| ProgramError::InvalidAccountData)?;
+		let active = match data[48] {
+			0 => false,
+			1 => true,
+			_ => return Err(ProgramError::InvalidAccountData),
+		};
+
+		Ok(Self {
+			authority: Address::new_from_array(authority_bytes),
+			value: u64::from_le_bytes(value_bytes),
+			active,
 		})
+	}
+
+	pub fn write_pina_account(&self, dst: &mut [u8]) -> ProgramResult {
+		MyAccount::initialize(dst, |account| {
+			account.authority = self.authority;
+			account.value.set(self.value);
+			account.active = PodBool::from(self.active);
+			Ok(())
+		})?;
+		Ok(())
 	}
 }
 ```
 
-### 2) Migrate state in place (recommended for production)
+### 2) Rewrite state in place (recommended for production)
 
-For long-lived accounts, add a migration instruction that rewrites every stored account from the legacy header to the new first-field discriminator layout. This gives you one canonical on-chain schema thereafter.
+For long-lived Anchor accounts, add a one-time conversion instruction that decodes Anchor's 8-byte header with the adapter above, resizes the account to `MyAccount::SIZE`, and initializes the Pina discriminator-first layout with `write_pina_account`. Once converted, every instruction uses one canonical Pina schema and Pina's managed ABI migration flow thereafter.
 
 <!-- {=pinaDiscriminatorLayoutDecisionMatrix} -->
 
@@ -280,13 +306,13 @@ For long-lived accounts, add a migration instruction that rewrites every stored 
 
 The discriminator strategy determines byte layout, parser guarantees, and cross-protocol compatibility.
 
-| Goal                                                                                 | Recommended layout                                                                                                                     |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Keep layout **minimal and zero-copy** while staying explicit                         | **Current Pina model**: discriminator bytes are the first field inside `#[account]`, `#[instruction]`, and `#[event]` structs.         |
-| Preserve compatibility with existing Anchor-account payloads (SHA-256 hash prefixes) | **Legacy adapter model**: custom raw wrapper types parse/write the existing 8-byte external prefix before converting to typed structs. |
-| Minimize account size growth when you have many types                                | **Use `u8`** (default) discriminator width.                                                                                            |
-| You need more than 256 route variants                                                | **Use `u16` / `u32` / `u64`** by setting `#[discriminator(primitive = ...)]`.                                                          |
-| Avoid schema migrations across existing serialized data                              | Keep existing field order and discriminator values; only append fields.                                                                |
+| Goal                                                                                 | Recommended layout                                                                                                                             |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Keep layout **minimal and zero-copy** while staying explicit                         | **Pina discriminator-first model**: discriminator bytes are the first field inside `#[account]`, `#[instruction]`, and `#[event]` structs.     |
+| Preserve compatibility with existing Anchor-account payloads (SHA-256 hash prefixes) | **Anchor 8-byte prefix adapter**: custom raw wrapper types parse/write the existing 8-byte external prefix before converting to typed structs. |
+| Minimize account size growth when you have many types                                | **Use `u8`** (default) discriminator width.                                                                                                    |
+| You need more than 256 route variants                                                | **Use `u16` / `u32` / `u64`** by setting `#[discriminator(primitive = ...)]`.                                                                  |
+| Avoid schema migrations across existing serialized data                              | Keep existing field order and discriminator values; only append fields.                                                                        |
 
 ### Raw discriminator width by use-case
 
@@ -295,7 +321,7 @@ The discriminator strategy determines byte layout, parser guarantees, and cross-
 | `u8`  | 256                        | 1                    | Most programs and instructions                                |
 | `u16` | 65,536                     | 2                    | Medium-large routing tables and explicit version partitioning |
 | `u32` | 4,294,967,296              | 4                    | Very large enums, rarely needed                               |
-| `u64` | 18,446,744,073,709,551,616 | 8                    | Legacy interoperability shims or reserved growth              |
+| `u64` | 18,446,744,073,709,551,616 | 8                    | External 8-byte interoperability shims or reserved growth     |
 
 - Discriminator width only affects the first field bytes.
 - Widths above 8 are rejected at macro expansion time.
@@ -325,13 +351,13 @@ Add `migrations` to an account, instruction, or event attribute to opt one contr
 pina migrations create --auto true # or --auto accounts,events,instructions
 ```
 
-`--auto` accepts `true`, `false`, or a comma-separated list of `accounts`, `events`, and `instructions`. `pina migrations create` records the policy in `migrations/manifest.json`, its only home, and snapshots every contract of the listed kinds; a later run without the flag keeps the recorded policy. `pina.toml` holds no migration policy. Macros read the policy from the manifest, so a new struct still fails the build with "run `pina migrations create`" until it has a snapshot. Once a policy is recorded, `create` also scaffolds a `build.rs` emitting `cargo:rerun-if-changed=migrations/manifest.json`, so flipping the policy re-expands every contract without editing source. Add `migrations = false` to keep one contract out of an auto policy; removing an envelope the manifest already records is an error instead of a silent opt-out, because stripping an envelope is itself a wire-format change.
+`--auto` accepts `true`, `false`, or a comma-separated list of `accounts`, `events`, and `instructions`. `pina migrations create` records the policy in `migrations/manifest.json`, its only home, and snapshots every contract of the listed kinds; a later run without the flag keeps the recorded policy. `pina.toml` holds no migration policy. `pina_macros` reads the policy directly from `migrations/manifest.json` and tracks the manifest via `include_bytes!`, so changing the policy or manifest re-expands every contract automatically during compilation, and a new struct fails the build with "run `pina migrations create`" until it has a snapshot. Add `migrations = false` to keep one contract out of an auto policy; removing an envelope the manifest already records is an error instead of a silent opt-out, because stripping an envelope is itself a wire-format change.
 
 The policy gives accounts and events the version field. It records each instruction as a snapshot without one: the payload keeps its `[discriminator][payload]` wire format, and the build fails when the struct drifts from the snapshot. Add `migrations` to an `#[instruction]` to give that instruction the version field and adjacent transitions instead; the `#[discriminator(entrypoint)]` dispatcher then converts an older payload to the current layout before the handler runs.
 
 Pina places the version field immediately after the discriminator. The accepted encodings are `u8`, `u16`, and `u32`; `u8` is the default and the recommended choice. Versions are tracked per contract, not per program: each account, instruction, and event owns an independent history that starts at version `0`, so `u8` gives every contract its own 255-version budget. Rewriting one contract 255 times is not a realistic outcome, and the narrower field costs one byte in every enveloped account. Choose a wider encoding with `pina migrations create --version-type u16` (or `u32`) before the first release only when you expect a single contract to exceed 255 versions. The width is program-wide, recorded as `versionType` in the manifest, and freezes at the first published release: after that the flag fails instead of widening it. Any other value, including `u64`, is rejected with an error naming the supported widths. Discriminator width is a separate setting, and that one does support `u64`.
 
-Run `pina migrations create` before a release. Pina updates the replaceable draft when the current version is unpublished. After `pina deploy` records a non-local publication, the next schema change creates a new version, with an adjacent transition for an account or an enveloped instruction; the payload of a published snapshot-only instruction cannot change. Normal builds run `pina migrations check` and fail on drift, incomplete manual transitions, or changed published code.
+Run `pina migrations create` before a release. Pina updates the replaceable draft when the current version is unpublished. After `pina deploy` or `pina release` records a non-local publication, the next schema change creates a new version, with an adjacent transition for an account or an enveloped instruction; the payload of a published snapshot-only instruction cannot change. Normal builds run `pina migrations check` and fail on drift, incomplete manual transitions, or changed published code.
 
 An old instruction can omit only newly appended optional accounts. Pina does not synthesize signers, writable privileges, PDAs, or required accounts. Any change to an existing process slot requires a new discriminator.
 
@@ -439,20 +465,31 @@ token::transfer(cpi_ctx, amount)?;
 ### Pina
 
 ```rust
-token::instructions::TransferChecked::new(
-	self.from,
-	self.mint,
-	self.to,
-	self.authority,
+use pina::token::TokenProgramHandle;
+
+let token_program =
+	TokenProgramHandle::verify_readonly(&self.token_program, &[token::ID, token_2022::ID])?;
+let decimals = {
+	let mint = token_program
+		.load_mint(self.mint.as_unchecked_account_view())?
+		.assert_no_extensions()?;
+	mint.decimals()
+};
+
+token_program.transfer_checked(
+	self.from.as_unchecked_account_view(),
+	self.mint.as_unchecked_account_view(),
+	self.to.as_unchecked_account_view(),
+	self.authority.as_unchecked_account_view(),
 	amount,
 	decimals,
-)
-.invoke_with_program(self.token_program.address())?;
+	&[],
+)?;
 ```
 
-Pina's CPI helpers (enabled with `features = ["token"]`) are typed instruction builders. Construct one with `new()` and call `.invoke_with_program()` or `.invoke_signed_with_program()` for PDA-authorized calls. No `CpiContext` wrapper is needed.
+`TokenProgramHandle` (enabled with `features = ["token"]`) verifies that the token program is executable and matches an allowed canonical token program (SPL Token, Token-2022, or both), requires explicit Token-2022 extension policies on `load_mint` / `load_account` / `load_associated_token_account`, and exposes scoped `transfer`, `transfer_checked`, `mint_to`, `burn`, and `close_account` helpers (passing `&signers` for PDA-authorized CPIs). No `CpiContext` wrapper is needed.
 
-See `examples/escrow_program` for CPI usage with both token transfers and ATA creation.
+See [Token CPI Recipes](./token-cpi-recipes.md) and the [Token Escrow Tutorial](./token-escrow.md) for complete token CPI and ATA patterns.
 
 ## Account creation
 
@@ -465,11 +502,13 @@ pub my_account: Account<'info, MyData>,
 
 ### Pina
 
+Lower-level creation builders accept `&mut AccountView` / `&AccountView`, so bridge from `WritableAccount<'a>` and `WritableSignerAccount<'a>` with `.into_unchecked_account_view_mut()` and `.as_unchecked_account_view()`:
+
 ```rust
 // For PDA accounts:
 CreateProgramAccount {
-	account: self.my_account,
-	payer: self.payer,
+	account: self.my_account.into_unchecked_account_view_mut(),
+	payer: self.payer.as_unchecked_account_view(),
 	owner: &ID,
 	seeds,
 }
@@ -477,8 +516,8 @@ CreateProgramAccount {
 
 // For regular accounts:
 CreateAccount {
-	from: self.payer,
-	to: self.my_account,
+	from: self.payer.as_unchecked_account_view(),
+	to: self.my_account.as_unchecked_account_view(),
 	space: MyData::SIZE as u64,
 	owner: &ID,
 }
@@ -490,6 +529,29 @@ Space is automatically computed from `MyData::SIZE` for the PDA builder. For `Cr
 `CreateProgramAccount` derives the canonical bump itself. Use `CreateProgramAccountWithBump` only when the instruction intentionally supplies a bump; that explicit-bump variant verifies the supplied value is canonical before creating the account.
 
 Use `invoke::<MyData>()` when the discriminator plus zeroed fields is already a valid complete value. Use `invoke_with` when creation must set fields before final PinaPod validation. If the payer also needs PDA signer seeds, use `invoke_signed_with::<MyData>(signers, initialize)`.
+
+## Account closing
+
+### Anchor
+
+```rust
+#[account(mut, close = payer)]
+pub my_account: Account<'info, MyAccount>,
+```
+
+### Pina
+
+```rust
+// Inside `fn process(mut self, data: &[u8]) -> ProgramResult`:
+self.my_account
+	.close_account_typed::<MyAccount>(&ID, &mut self.payer)?;
+```
+
+Pina's close helpers (`close_account_typed::<T>`, `close_with_recipient`, and `CloseAccount`) verify program ownership, zero every account byte in-place by default to prevent same-transaction account revival, transfer all remaining lamports to the recipient, and close the account. Schemas marked `#[account(discriminator = ..., non_closable)]` do not implement `ClosableAccount` and are rejected by `close_account_typed::<T>` at compile time.
+
+## Instruction introspection
+
+When reading the `Instructions` sysvar (for companion Ed25519/Secp256r1 verifiers or sandwich guards), use `InstructionsView::try_from_readonly(&self.instructions)?` (or `InstructionsView::try_from_account` for `&AccountView`). Unlike Anchor's raw `Sysvar<'info, Instructions>` reads, `InstructionsView` asserts top-level transaction depth (`stack_height == 1`) by default so nested CPI or self-CPI frames cannot spoof companion instructions.
 
 ## `no_std` and the entrypoint
 
@@ -543,12 +605,13 @@ This gives you fast, deterministic tests without network I/O, and `pina_test` ad
 ## Migration checklist
 
 1. Replace `anchor_lang::prelude::*` with `use pina::*`.
-2. Convert `#[account]` structs from Borsh to PinaPod schemas (native scalars, `Address`, fixed arrays, bounded `String<N>` / `Vec<T, N>`, or `Pod*` wrappers).
-3. Define explicit `#[discriminator]` enums for instructions and accounts.
-4. Replace `#[account(...)]` constraint attributes with `&'a mut AccountView` fields, validation chains in `process`, and optional `#[pina(validate(...))]` schema rules.
+2. Convert `#[account]` structs from Borsh to PinaPod schemas (native scalars, `Address`, fixed arrays, bounded `String<N>` / `Vec<T, N>`, or `Pod*` wrappers); mark permanent state `#[account(..., non_closable)]`.
+3. Define explicit `#[discriminator]` enums for instructions and accounts, and use `assert_unique_account_discriminators!` across multi-module account schemas.
+4. Replace `#[account(...)]` constraint attributes with capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`), validation chains in `process`, and optional `#[pina(validate(...))]` rules.
 5. Replace `Context<T>` with `#[derive(Accounts)]` structs and `ProcessAccountInfos`.
-6. Replace `CpiContext` patterns with Pina's typed CPI instruction builders.
-7. Replace `#[error_code]` with `#[error]` and explicit numeric codes.
-8. Replace `#[event]` + `emit!` with `#[event]` + `MyEvent::emit(|event| ...)`.
-9. Add `#![no_std]` and the `bpf-entrypoint` feature gate with `dispatch_entrypoint!` (or `nostd_entrypoint!`).
-10. Port tests to Rust unit tests, `mollusk-svm`, and `pina_test` (Surfpool) run via `pina test`.
+6. Replace `CpiContext` / `TokenInterface` patterns with `TokenProgramHandle`, explicit Token-2022 extension policies, and Pina's typed CPI builders.
+7. Replace `#[account(close = ...)]` with `close_account_typed::<T>(&ID, &mut recipient)` and raw `Instructions` sysvar loads with `InstructionsView::try_from_readonly`.
+8. Replace `#[error_code]` with `#[error]` and explicit numeric codes.
+9. Replace `#[event]` + `emit!` with `#[event]` + `MyEvent::emit(|event| ...)`.
+10. Add `#![no_std]` and the `bpf-entrypoint` feature gate with `dispatch_entrypoint!` (or `nostd_entrypoint!`).
+11. Run `pina lint` alongside `pina test` (Rust unit tests, `mollusk-svm`, and `pina_test` / Surfpool) and adopt `[environments.*]` + `pina release` for deployments.

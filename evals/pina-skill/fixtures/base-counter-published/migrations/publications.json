@@ -1,25 +1,34 @@
 {
-	"abiVersion": "0.21",
+	"abiVersion": "0.22",
+	"frozen": {
+		"account:1:01": [
+			{
+				"schemaSha256": "fdb8caca28a0e275c5149cbb74a395f5a0b10ba23253e26f6715bb18cbb628a6"
+			}
+		],
+		"instruction:1:00": [
+			{
+				"schemaSha256": "b883a87466c9662fda9abde04df710e5eb31718b0d9dd740c4de1da8980eea96",
+				"processSha256": "665ca2f04ed10cc5ccbe73d986d62e912d65a9482751ffe9f809d46af210ccee",
+				"processAccounts": 4
+			}
+		],
+		"instruction:1:01": [
+			{
+				"schemaSha256": "c6007589c1827dda3e45fcd0facfc3979fe3982e2c0aa226fb79657844a3cba1",
+				"processSha256": "ca0da60c877abf72c5c2e711a90d7d41ce6114a0dd0878122dcec923da713641",
+				"processAccounts": 2
+			}
+		]
+	},
 	"receipts": [
 		{
 			"rpcUrl": "fixture",
 			"executableSha256": "0000000000000000000000000000000000000000000000000000000000000000",
 			"versions": {
-				"account:1:01": [
-					{
-						"schemaSha256": "fdb8caca28a0e275c5149cbb74a395f5a0b10ba23253e26f6715bb18cbb628a6"
-					}
-				],
-				"instruction:1:00": [
-					{
-						"schemaSha256": "b883a87466c9662fda9abde04df710e5eb31718b0d9dd740c4de1da8980eea96"
-					}
-				],
-				"instruction:1:01": [
-					{
-						"schemaSha256": "c6007589c1827dda3e45fcd0facfc3979fe3982e2c0aa226fb79657844a3cba1"
-					}
-				]
+				"account:1:01": 0,
+				"instruction:1:00": 0,
+				"instruction:1:01": 0
 			}
 		}
 	]

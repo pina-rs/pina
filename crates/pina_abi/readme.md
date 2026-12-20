@@ -10,7 +10,7 @@
 
 <!-- {=cratePinaAbiOverview} -->
 
-`pina_abi` owns the versioned ABI document contract for Pina migrations: the checked-in `migrations/manifest.json`, the append-only `migrations/publications.json` ledger, wire-type schema comparison, transition planning, and deterministic Draft 2020-12 JSON Schema generation.
+`pina_abi` owns the versioned ABI document contract for Pina migrations: the checked-in `migrations/manifest.json` (including `definedTypes`), the append-only `migrations/publications.json` ledger (with deduplicated `frozen` pins, `environment`, and `bufferAddress` tracking), wire-type schema comparison, compile-time automatic transition planning, layout/offset inspection (`pina abi layout`), and deterministic Draft 2020-12 JSON Schema generation.
 
 <!-- {/cratePinaAbiOverview} -->
 
@@ -30,9 +30,9 @@
 
 `pina_abi` is a host-side crate shared by `pina_cli` and `pina_macros` so migration planning, macro validation, and client generation agree on a single canonical representation of every versioned account, instruction, and event schema. It is never linked into on-chain SBF programs.
 
-- **Checked-in manifest** (`migrations/manifest.json`): records every schema version, field layout, discriminator, and transition step.
-- **Publication ledger** (`migrations/publications.json`): append-only cluster deployment receipts pinning published schema hashes.
-- **Document versioning**: `abiVersion` tracks the `pina_abi` document contract independently from application contract versions, and implies `SCHEMA_CODEC` (the PinaPod wire encoding).
-- **JSON Schema export**: `pina abi schema --document manifest|publications` emits Draft 2020-12 schemas directly from the Rust types.
+- **Checked-in manifest** (`migrations/manifest.json`): records the `auto` policy, program-wide `versionType`, referenced `#[derive(PinaPod)]` unit enums (`definedTypes`), and every contract's schema versions, instruction process contracts, and transitions. Automatic fixed-layout transitions are planned deterministically by `pina_abi::plan::AutomaticMovePlan` and synthesized inline at compile time by `pina_macros` with zero checked-in `.rs` files; only manual transitions carry external `.rs` files.
+- **Publication ledger** (`migrations/publications.json`): append-only deployment receipts and recoverable `pending` records referencing deduplicated per-contract `frozen` pins (`schemaSha256`, instruction `processSha256`/`processAccounts`, and `transitionSha256`), plus `versions`, `freezes`, optional `environment`, and optional `bufferAddress` for staged multisig/Squads releases.
+- **Document versioning**: `abiVersion` (`"0.22"` baseline) tracks the `pina_abi` document contract independently from application contract versions, and implies `SCHEMA_CODEC` (the PinaPod wire encoding).
+- **Schema export and layout inspection**: `pina abi schema --document manifest|publications` emits Draft 2020-12 JSON Schemas directly from the Rust types, and `pina abi layout [--json]` prints derived byte offsets, sizes, and compact layout descriptors from the manifest.
 
 See the [ABI Versioning](https://pina.rs/migrations/abi-versioning.html) and [Migration Flow](https://pina.rs/migrations/flow.html) guides for full details.

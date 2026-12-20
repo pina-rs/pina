@@ -1,13 +1,13 @@
 //! <!-- {=cratePinaMacrosOverview|trim|linePrefix:"//! ":true} -->
-//! `pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (alias-checked positional, optional, nested, and `remaining` account parsers with optional `#[pina(validate(...))]` rules).<!-- {/cratePinaMacrosOverview} -->
+//! `pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and auto-derived reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`, `non_closable`, and module-scoped discriminator uniqueness guards), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (capability handles plus alias-checked positional, optional, nested, and `remaining` account parsers with documented `distinct = false` opt-outs and optional `#[pina(validate(...))]` rules).<!-- {/cratePinaMacrosOverview} -->
 //!
 //! ## Macro index
 //!
 //! - [`macro@account`] defines fixed or compact account data (and optional `migrations`).
 //! - [`macro@instruction`] defines fixed or compact instruction data (and optional `migrations`).
 //! - [`macro@event`] defines event data.
-//! - [`derive@Accounts`] parses instruction accounts (shared, mutable, optional, nested, and `remaining`).
-//! - [`macro@discriminator`] defines typed discriminator enums and optional `entrypoint` routing.
+//! - [`derive@Accounts`] parses instruction accounts into capability handles (or raw `AccountView` references), including optional, nested, and `remaining` fields.
+//! - [`macro@discriminator`] defines typed discriminator enums, optional `entrypoint` routing, and auto-derived chunkable `Migrate` dispatch.
 //! - [`macro@pda`] defines typed PDA seeds and checked loaders.
 //! - [`macro@error`] maps custom errors to Solana program errors with reserved-range checks.
 //!
@@ -39,44 +39,51 @@ mod validation;
 
 /// Parses an account slice into a named-field struct.
 ///
-/// Fields can be shared or mutable `AccountView` references. A final slice
-/// field annotated with `#[pina(remaining)]` captures all trailing accounts.
-/// Mutable trailing-account addresses are distinct by default. Use
-/// `#[pina(remaining, distinct = false)]` only when duplicate addresses are an
-/// intentional part of the instruction contract, and document the safety
-/// invariant on the field.
+/// Fields can be `!Copy` capability handles (`ReadonlyAccount<'a>`,
+/// `WritableAccount<'a>`, `SignerAccount<'a>`, `WritableSignerAccount<'a>`,
+/// and `Option<...>` of each handle) or raw shared/mutable `AccountView`
+/// references, as well as nested `Accounts` structs. A final field annotated
+/// with `#[pina(remaining)]` captures all trailing accounts as
+/// `ReadonlyAccounts<'a>`, `WritableAccounts<'a>`, `&'a [AccountView]`, or
+/// `&'a mut [AccountView]`. Mutable trailing-account addresses are distinct by
+/// default. Use `#[pina(remaining, distinct = false)]` only when duplicate
+/// addresses are an intentional part of the instruction contract — the macro
+/// requires a field doc comment of at least 5 words explaining the safety
+/// invariant at compile time.
 ///
 /// With the `validation` feature, fields accept `signer`, `writable`,
 /// `executable`, `address`, `addresses`, `owner`, `owners`, `program`,
 /// `sysvar`, `empty`, `not_empty`, `data_len`, `distinct_from`, and `error`
-/// inside `#[pina(validate(...))]`. Mutable account references already enforce
-/// writability. Add `#[pina(validate(with = function))]` to the struct for a
-/// final cross-field hook. Parsing calls the generated `PinaValidate`
-/// implementation automatically.
+/// inside `#[pina(validate(...))]`. Repeating `signer` on `SignerAccount` /
+/// `WritableSignerAccount` or `writable` on `WritableAccount` /
+/// `WritableSignerAccount` / `&mut AccountView` is a compile-time error. Add
+/// `#[pina(validate(with = function))]` to the struct for a final cross-field
+/// hook. Parsing calls the generated `PinaValidate` implementation
+/// automatically.
 ///
 /// # Example
 ///
 /// ```ignore
 /// #[derive(Accounts)]
 /// struct InitializeAccounts<'a> {
-///     payer: &'a AccountView,
-///     state: &'a mut AccountView,
+///     payer: WritableSignerAccount<'a>,
+///     state: WritableAccount<'a>,
 ///     #[pina(remaining)]
-///     remaining: &'a [AccountView],
+///     remaining: ReadonlyAccounts<'a>,
 /// }
 ///
 /// #[derive(Accounts)]
 /// struct SettleAccounts<'a> {
-///     authority: &'a AccountView,
+///     authority: SignerAccount<'a>,
 ///     #[pina(remaining)]
-///     positions: &'a mut [AccountView],
+///     positions: WritableAccounts<'a>,
 /// }
 ///
 /// #[derive(Accounts)]
 /// struct WeightedAccounts<'a> {
 ///     /// Duplicate entries intentionally apply the same account's weight more than once.
 ///     #[pina(remaining, distinct = false)]
-///     positions: &'a mut [AccountView],
+///     positions: WritableAccounts<'a>,
 /// }
 /// ```
 #[proc_macro_derive(Accounts, attributes(pina))]
@@ -101,7 +108,7 @@ pub fn accounts_derive(input: TokenStream) -> TokenStream {
 ///     Increment = 1,
 /// }
 ///
-/// nostd_entrypoint!(CounterInstruction::process_instruction);
+/// dispatch_entrypoint!(CounterInstruction);
 /// ```
 ///
 /// The macro emits `CounterInstruction::process_instruction` and
@@ -117,9 +124,16 @@ pub fn accounts_derive(input: TokenStream) -> TokenStream {
 /// struct reads. `dispatch_entrypoint!` requires SIMD-0449
 /// (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) and slices the runtime's
 /// direct account-pointer table without walking records or reserving a stack
-/// array. For legacy runtimes without SIMD-0449, `dispatch_entrypoint_legacy!`
-/// walks serialized records into a stack array; programs with many routes may
-/// also compare against `nostd_entrypoint!` (or `nostd_entrypoint_legacy!`).
+/// array. For runtimes without SIMD-0449, `dispatch_entrypoint_legacy!` walks
+/// serialized records into a stack array; programs with many routes may also
+/// compare against `nostd_entrypoint!` (or `nostd_entrypoint_legacy!`).
+///
+/// When `migrations/manifest.json` records migratable accounts,
+/// `#[discriminator(entrypoint)]` automatically derives the self-describing,
+/// chunkable reserved `Migrate` route (`Self::process_migrate`), accepting
+/// `[payer, systemProgram, ...accounts]` in any order (repeating any migratable
+/// account type) under one shared lamport budget, with an optional trailing
+/// `max_steps: u8` byte in instruction data.
 ///
 /// At most one enum in a program may opt in: a module-level marker collides if
 /// a second one does. Only the instruction enum needs the flag; account-type
@@ -140,11 +154,13 @@ pub fn accounts_derive(input: TokenStream) -> TokenStream {
 ///   `MAX_INSTRUCTION_ACCOUNTS`. Defaults to `pinocchio::MAX_TX_ACCOUNTS`.
 /// - `capacity_test` / `capacity_test = false` — emit or suppress the
 ///   self-verifying assertions. Emitted by default.
-/// - `migrations(Account, ...)` — route the reserved `Migrate` instruction
-///   through `Self::process_migrate`, listing migratable contracts in
-///   reserved-instruction slot order.
+/// - `migrations(Account, ...)` — optional explicit allowlist restricting which
+///   migratable account contracts `Self::process_migrate` dispatches. Omit this
+///   argument to auto-derive the full set from `migrations/manifest.json` and
+///   dispatch every passed account by discriminator.
 /// - `migrations_max_lamports = EXPR` — the lamport budget shared by every
-///   slot. Defaults to zero, so payer funding requires an explicit budget.
+///   migrated account in one `Migrate` call. Defaults to zero, so payer funding
+///   requires an explicit budget.
 /// - `inline = "hint"` — emit `#[inline]` instead of the default
 ///   `#[inline(always)]` on the generated entrypoint. The two spellings differ
 ///   at the codegen level, so match whichever the program was measured with.
@@ -171,6 +187,17 @@ pub fn discriminator(args: TokenStream, input: TokenStream) -> TokenStream {
 /// `Vec<T, N>` fields whose active contents, rather than their full capacities,
 /// occupy account data. Compact accounts require the `compact` crate feature.
 ///
+/// Accounts implement `ClosableAccount` by default so callers can close them
+/// via `close_account_typed::<T>`. Add `non_closable` to omit
+/// `ClosableAccount` and implement `NonClosableAccount` instead, rejecting
+/// typed closing at compile time (for example, on permanent stateful
+/// post-quantum key accounts).
+///
+/// Each `#[account]` emits a module-scoped compile-time uniqueness guard for
+/// its `(discriminator_enum, variant)` pair. Use
+/// `pina::assert_unique_account_discriminators!(...)` at crate root whenever a
+/// program defines accounts across multiple modules or discriminator enums.
+///
 /// With the `validation` feature, schema fields accept comparisons over the
 /// field's `value` and its `len`, so the annotation reads as the check it
 /// generates: `#[pina(validate(value >= 1 && value <= 10, len <= 64))]`. Add
@@ -185,14 +212,14 @@ pub fn discriminator(args: TokenStream, input: TokenStream) -> TokenStream {
 /// #[account(discriminator = AccountType::Counter)]
 /// struct Counter {
 ///     authority: Address,
-///     value: PodU64,
+///     value: u64,
 /// }
 ///
 /// #[account(discriminator = AccountType::History, compact)]
 /// struct History {
 ///     authority: Address,
 ///     featured: Option<u64>,
-///     title: PodString<32>,
+///     title: String<32>,
 ///     values: Vec<u64, 64>,
 ///     tags: Vec<u8, 128>,
 /// }
@@ -227,10 +254,13 @@ pub fn pda(args: TokenStream, input: TokenStream) -> TokenStream {
 	pda::expand(args.into(), input.into()).into()
 }
 
-/// Defines discriminator-first, fixed-size instruction data.
+/// Defines discriminator-first fixed or compact instruction data.
 ///
 /// Generated helpers enforce exact length, discriminator, and `PinaPod` field
-/// validation at the instruction boundary.
+/// validation at the instruction boundary. Add `compact` (requiring the
+/// `compact` crate feature) to allow a trailing suffix of bounded `String<N>`
+/// and `Vec<T, N>` fields encoded at their active lengths rather than full
+/// capacities.
 ///
 /// Enable `validation` for field-level comparisons over the field's `value`
 /// and its `len`, plus an `error = ERROR` override. A `validate(with =
@@ -252,6 +282,11 @@ pub fn pda(args: TokenStream, input: TokenStream) -> TokenStream {
 /// #[instruction(discriminator = Instruction::Initialize)]
 /// struct InitializeInstruction {
 ///     bump: u8,
+/// }
+///
+/// #[instruction(discriminator = Instruction::SetLabel, compact)]
+/// struct SetLabelInstruction {
+///     label: String<32>,
 /// }
 /// ```
 #[proc_macro_attribute]

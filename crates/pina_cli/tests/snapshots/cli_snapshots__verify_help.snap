@@ -9,9 +9,9 @@ info:
 success: true
 exit_code: 0
 ----- stdout -----
-Verify deployed programs and publish source-build records.
+Verify deployed programs, audit build surfaces, and publish source-build records.
 
-`check` compares local SBF executables against deployed programs or pre-deploy buffers natively over JSON-RPC without external tools. `record` writes on-chain verification metadata; `submit` and `status` query the remote verifier.
+`program` evaluates a deployed program or buffer across six trust dimensions and emits a Multidimensional Trust Verdict (optionally with an SLSA VSA). `check` compares local SBF executables against deployed programs or pre-deploy buffers natively over JSON-RPC. `record` anchors on-chain verification metadata; `submit` and `status` query a remote verifier API; `audit-build` inventories compile-time attack surfaces without executing code; `toolchains` inspects pinned platform-tools; `schema` prints versioned verification JSON Schemas.
 
 Usage: pina verify [OPTIONS] <COMMAND>
 
@@ -37,12 +37,13 @@ Commands:
 
 Options:
       --solana-verify <COMMAND>
-          Legacy solana-verify 0.5.2 executable. Pina never installs it
+          Optional external `solana-verify` 0.5.2 backend executable. Pina never installs it
 
   -h, --help
           Print help (see a summary with '-h')
 
 Examples:
+  pina verify program <PROGRAM_ID> --cluster devnet --json
   pina verify check --program-id <ADDRESS> --cluster devnet
   pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
   pina verify record --program-id <ADDRESS> --cluster devnet \
@@ -50,5 +51,8 @@ Examples:
     --authority ./authority.json --yes
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
   pina verify status --program-id <ADDRESS>
+  pina verify audit-build --json
+  pina verify toolchains
+  pina verify schema --list
 
 ----- stderr -----

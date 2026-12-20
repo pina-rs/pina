@@ -35,7 +35,7 @@ Repeating a language is harmless. Explicit `--client` values replace the configu
 
 `rust-kit` prepares the Codama JSON for the Kit engine (strip Pina plugins, rewrite discriminators, drop account/event struct field defaults the engine rejects) before rendering under `src/generated/`. Some advanced Codama node shapes (for example `postOffsetTypeNode`, or unsupported `prefix` forms) can still be rejected by the Kit renderer; those programs keep using `--client rust` until the Kit frontend accepts them.
 
-`auto` initializes an empty destination and otherwise updates it. Updates replace only renderer-owned generated source, preserving customized manifests and crate/package entrypoints. `create` and `update` enforce the expected destination state. `overwrite` deletes the entire selected client target before regeneration; use it for an intentional clean sweep. Command-line `--mode` and `--no-scaffold` override every selected target for that invocation.
+`auto` initializes an empty destination and otherwise updates it. Updates replace only renderer-owned generated source, preserving customized manifests and crate/package entrypoints. `create` and `update` enforce the expected destination state. `overwrite` removes only the Pina-owned files recorded in `.pina-generated.json` before regenerating (preserving untracked files you added and refusing destinations without a tracked manifest); use it for an intentional clean sweep. Command-line `--mode` and `--no-scaffold` override every selected target for that invocation.
 
 Outputs are grouped by ecosystem:
 

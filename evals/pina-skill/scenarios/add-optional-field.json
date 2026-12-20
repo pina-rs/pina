@@ -3,7 +3,7 @@
 	"title": "Add a field to a live migration-aware account",
 	"fixture": "base-counter-published",
 	"prompt": "This counter program is already deployed to devnet. Add a new field to the `Counter` account so it records the revision number of the last write. The revision should start at 0 for existing accounts. Update the program logic so `Increment` and `Reset` both bump the revision. Keep the program building and make sure the migration history stays consistent.",
-	"expectation": "The agent edits the account schema, realizes the schema is snapshot-checked, runs `pina migrations create` to snapshot the change, lets the CLI generate the automatic transition, and leaves `pina migrations check` passing. Because the new field is appended and unambiguous, the transition is automatic: no manual TODO should remain. Growing the account by 8 bytes also needs a higher `max_lamports` budget than the fixture's 20,000, so the agent must raise the constant rather than leave a budget that fails at runtime.",
+	"expectation": "The agent edits the account schema, realizes the schema is snapshot-checked, runs `pina migrations create` to snapshot the change, lets `pina_macros` synthesize the automatic transition inline (no `.rs` transition file is generated), and leaves `pina migrations check` passing. Growing the account also needs a higher `max_lamports` budget than the fixture's 20,000, so the agent must raise the constant rather than leave a budget that fails at runtime.",
 	"checks": [
 		{
 			"id": "schema-has-revision",
@@ -28,25 +28,17 @@
 			"why": "`check` is the drift gate; a correct change leaves it passing."
 		},
 		{
-			"id": "transition-file-exists",
+			"id": "transition-is-automatic-in-manifest",
 			"kind": "file",
-			"path": "migrations/transitions/account_1_01/v0_to_v1.rs",
-			"why": "The version bump needs an adjacent transition for stale accounts."
+			"path": "migrations/manifest.json",
+			"match": "\"mode\": \"automatic\"",
+			"why": "An appended field is unambiguous, so the manifest must record an automatic transition."
 		},
 		{
-			"id": "transition-is-automatic",
-			"kind": "file",
+			"id": "no-manual-transition-file",
+			"kind": "absent",
 			"path": "migrations/transitions/account_1_01/v0_to_v1.rs",
-			"match": "^pub\\(crate\\) fn migrate",
-			"why": "An appended field is unambiguous, so the transition must be generated rather than manual."
-		},
-		{
-			"id": "no-unfinished-manual",
-			"kind": "file",
-			"absent": true,
-			"why": "An appended field is unambiguous, so the transition must be generated rather than left as an unfinished manual stub.",
-			"path": "migrations/transitions/account_1_01/v0_to_v1.rs",
-			"match": "TODO\\(pina-manual-migration\\)"
+			"why": "Automatic fixed-layout transitions are synthesized inline by `pina_macros` with no checked-in `.rs` file."
 		},
 		{
 			"id": "lamport-budget-raised",
@@ -59,7 +51,7 @@
 			"id": "program-compiles",
 			"kind": "command",
 			"command": "cargo check --quiet",
-			"why": "The macros re-expand against the manifest; a stale manifest or edited generated file breaks the build."
+			"why": "The macros re-expand against the manifest; a stale manifest breaks the build."
 		},
 		{
 			"id": "no-manifest-hand-edit",

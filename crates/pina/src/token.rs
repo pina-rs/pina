@@ -1,4 +1,21 @@
-//! SPL Token re-exports and safe multi-program token views.
+//! SPL Token re-exports, verified multi-program token handles, and typestate
+//! Token-2022 extension policies.
+//!
+//! - [`TokenProgramHandle`] verifies once that a program account is executable
+//!   and matches an allowed canonical token program (`token::ID` and/or
+//!   `token_2022::ID`), then scopes mint/account/ATA loads and token CPIs
+//!   (`transfer`, `transfer_checked`, `mint_to`, `burn`, `close_account`) to
+//!   that single program ID.
+//! - Multi-program and Token-2022 loaders return `#[must_use]` typestate guards
+//!   ([`UncheckedTokenMintRef`], [`UncheckedTokenAccountRef`],
+//!   [`UncheckedToken2022MintRef`], [`UncheckedToken2022AccountRef`]) whose
+//!   fields are unreadable until the caller declares an explicit extension
+//!   policy: `assert_no_extensions`, `assert_ata_default_extensions` (for token
+//!   accounts/ATAs, permitting [`ATA_DEFAULT_EXTENSIONS`]),
+//!   `assert_extensions_allowed`, or `allow_any_extensions`.
+//! - Once checked, [`TokenMintRef`] and [`TokenAccountRef`] expose unified
+//!   read-only accessors across SPL Token and Token-2022, while [`verified`]
+//!   reconciles pre- and post-CPI vault balance changes.
 
 pub use pinocchio_token::*;
 

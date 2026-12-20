@@ -3,6 +3,9 @@
 `pina rehearse` replays a deployed program's real transactions against the binary you are about to ship, before you ship it. Every recent transaction runs twice on the same forked state, once against the deployed program and once against the candidate, and every difference in outcome, written account state, and compute units is reported.
 
 ```bash
+# Rehearse against a named environment from `[environments.<name>]` in `pina.toml`.
+pina rehearse --env devnet
+
 # Rehearse the conventional artifact against the latest 25 devnet transactions.
 pina rehearse --network devnet
 
@@ -141,7 +144,7 @@ Every key is always present; absent values are `null`. `status` and `skip.reason
 
 ## Requirements and limits
 
-- Surfpool 1.6.0 or newer must be on `PATH`, or named by `PINA_SURFPOOL`. Pina checks the version before reading the project.
+- Surfpool 1.6.0 or newer must be available via `PINA_SURFPOOL`, Pina's managed cache (`pina tools install surfpool`), or `PATH`. Pina checks the version before reading the project.
 - On Windows, Surfpool runs as a direct child: it is stopped on every normal exit path, but a console interrupt that terminates `pina` while Surfpool is still starting can leave it running.
 - The deployed program must use the upgradeable loader, as `solana program deploy` and `pina deploy` do.
 - The program ID is the project's `declare_id!`. The candidate defaults to `<cargo-target>/deploy/<library-name>.so`; `--program` names another file and `--build` runs the same build as `pina build` first.
@@ -157,16 +160,17 @@ A custom `--rpc-url` must use HTTP or HTTPS with a host. Pina rejects user infor
 
 ## Options
 
-| Option                   | Meaning                                                    |
-| ------------------------ | ---------------------------------------------------------- |
-| `--project <DIR>`        | Project directory or a directory below it                  |
-| `--network <CLUSTER>`    | Rehearse against `mainnet`, `devnet`, or `testnet`         |
-| `--rpc-url <URL>`        | Rehearse against a credential-free HTTP(S) RPC endpoint    |
-| `--program <PROGRAM.SO>` | Candidate binary; conflicts with `--build`                 |
-| `--build`                | Run the `pina build` build first and rehearse its artifact |
-| `--limit <N>`            | Recent transactions to replay, 1 to 1000 (default 25)      |
-| `--signature <SIG>`      | Rehearse this transaction instead; repeatable              |
-| `--json`                 | Print the stable JSON report                               |
-| `--allow-changes`        | Exit `0` even when behaviour changed                       |
+| Option                   | Meaning                                                                   |
+| ------------------------ | ------------------------------------------------------------------------- |
+| `-p, --project <DIR>`    | Project directory or a directory below it. Alias: `--path`.               |
+| `--env <NAME>`           | Named environment from `[environments.<name>]` in `pina.toml`.            |
+| `--network <CLUSTER>`    | Rehearse against `mainnet`, `devnet`, or `testnet`. Alias: `--cluster`.   |
+| `--rpc-url <URL>`        | Rehearse against a credential-free HTTP(S) RPC endpoint.                  |
+| `--program <PROGRAM.SO>` | Candidate binary; conflicts with `--build`.                               |
+| `--build`                | Run the `pina build` build first and rehearse its artifact.               |
+| `--limit <N>`            | Recent transactions to replay, 1 to 1000 (default 25).                    |
+| `--signature <SIG>`      | Rehearse this transaction instead; repeatable (conflicts with `--limit`). |
+| `--json`                 | Print the stable JSON report.                                             |
+| `--allow-changes`        | Exit `0` even when behaviour changed.                                     |
 
 Run `pina rehearse --help` for the authoritative command contract.

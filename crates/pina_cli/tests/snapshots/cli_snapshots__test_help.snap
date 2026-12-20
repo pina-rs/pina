@@ -50,6 +50,6 @@ Compute units:
   --record-compute-units runs the complete Surfpool suite and writes compute-units.json beside Cargo.toml: the most compute units each instruction consumed in a successful simulation. `pina generate` turns each measurement into the limit clients request, adding [compute_units] margin_percent (default 20) and the compute budget instructions' cost. Commit the file with the clients it produced.
 
 Safety:
-  Embedded Surfpool tests allocate isolated ports and must stop their instance before returning. Missing SBF artifacts and incomplete Surfpool test packages are hard failures.
+  Embedded Surfpool tests allocate isolated ports and must stop their instance before returning. Surfpool resolves from `PINA_SURFPOOL`, Pina's managed cache (`pina tools install surfpool`), or `PATH`. Missing SBF artifacts and incomplete Surfpool test packages are hard failures.
 
 ----- stderr -----

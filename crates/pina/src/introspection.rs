@@ -3,6 +3,12 @@
 //! These utilities enable on-chain programs to inspect the transaction-level
 //! instruction list. Common use cases include:
 //!
+//! - **Top-level authorization via [`InstructionsView`]** — open the
+//!   Instructions sysvar with [`InstructionsView::try_from_account`] or
+//!   [`InstructionsView::try_from_readonly`], which enforce top-level execution
+//!   (`stack_height == 1`, via [`assert_top_level_instruction`]) by default so
+//!   CPI callers (including self-CPIs) cannot spoof companion verifier
+//!   instructions.
 //! - **Program checks** — verify the transaction-level instruction at the
 //!   current or preceding index targets the expected program.
 //! - **Sandwich detection** — check whether a specific program appears before or
@@ -12,8 +18,13 @@
 //!   sysvar while excluding a signature byte range with a single `sol_sha256`
 //!   call.
 //!
-//! All functions accept a reference to the Instructions sysvar account
-//! (`&AccountView`) and validate its address before reading data.
+//! Prefer [`InstructionsView`] for authorization checks; use
+//! [`InstructionsView::try_from_account_allowing_cpi`] or
+//! [`InstructionsView::try_from_readonly_allowing_cpi`] only for explicit
+//! non-authorization telemetry inside a CPI. The standalone free functions
+//! accept `&AccountView` (and validate the Instructions sysvar address before
+//! reading data); pair them with [`assert_top_level_instruction`] whenever
+//! trusting sysvar entries for authorization.
 
 use pinocchio::AccountView;
 use pinocchio::Address;
@@ -31,7 +42,10 @@ use crate::ProgramResult;
 ///
 /// The Instructions sysvar does not expose CPI stack height. A self-CPI has the
 /// same program ID as its transaction-level parent, so this check must not be
-/// used as a no-CPI or flash-loan guard.
+/// used as a no-CPI or flash-loan guard. Prefer
+/// [`InstructionsView::try_from_account`] (or
+/// [`InstructionsView::try_from_readonly`]), or pair this helper with
+/// [`assert_top_level_instruction`], whenever rejecting CPI callers.
 ///
 /// # Arguments
 ///
@@ -48,8 +62,11 @@ use crate::ProgramResult;
 /// index is out of bounds.
 ///
 /// Returns `ProgramError::InvalidAccountData` if the program ID at the
-/// current instruction index does not match the provided `program_id`,
-/// indicating the instruction is being invoked via CPI.
+/// current transaction-level instruction index does not match the provided
+/// `program_id` (for example, when invoked via CPI from another program; note
+/// that a self-CPI shares the parent's program ID, so use
+/// [`InstructionsView::try_from_account`] or [`assert_top_level_instruction`]
+/// to reject CPI callers).
 ///
 /// # Example
 ///

@@ -19,14 +19,14 @@ test:idl
 ## Formatting and linting
 
 - Rust and markdown formatting are enforced through `dprint`.
-- Clippy runs with strict workspace lint settings, including the `pina_lints` crate that holds every Pina lint.
-- `security:pina-lint` runs every registered Pina lint over all example programs and secure security fixtures. It builds the workspace `pina_lint_driver` and runs cargo with it as `RUSTC_WORKSPACE_WRAPPER`.
-- The [Security Lints](./security-lints.md) reference documents each rule, compliant patterns, and heuristic limitations.
+- Clippy (`lint:clippy`) runs with strict workspace lint settings. Scaffolded programs also ship with `clippy.toml` and `[lints.clippy]` defaults (`arithmetic_side_effects`, `large_stack_arrays`, `large_stack_frames`, and `disallowed_methods`).
+- `pina_lints` is a separate rustc driver (`pina_lint_driver`) implementing Pina's 7 compiler security lints (6 MIR + 1 HIR), invoked by `pina lint` in user projects and by `security:pina-lint` in this workspace (which runs cargo with `pina_lint_driver` as `RUSTC_WORKSPACE_WRAPPER` over all example programs and security fixtures).
+- The [Security Lints](./security-lints.md) reference documents each rule, compliant patterns, and how `pina lint` pairs with stable-Rust capability types and Clippy.
 
 ## Reusable documentation blocks
 
-- Template providers live in `templates/*.t.md`.
-- Prefer updating the shared provider block first when the same guidance appears in the README, crate readmes, and mdBook.
+- Template providers live in `templates/*.t.md` and `api-docs.t.md` (for shared rustdoc blocks).
+- Prefer updating the shared provider block first when the same guidance appears in the README, crate readmes, rustdocs, and mdBook.
 - Run `docs:sync` after changing provider blocks to refresh all consumer blocks.
 - Run `docs:check` (or `verify:docs`) in CI to ensure docs stay synchronized.
 

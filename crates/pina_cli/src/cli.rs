@@ -18,22 +18,23 @@ use pina_cli::GenerationMode;
 	version,
 	about = "Build, test, inspect, and generate artifacts for Pina Solana programs",
 	long_about = "Build, test, inspect, and generate artifacts for Pina Solana programs.\n\nUse \
-	              'pina init' to start a program, 'pina lint' for the 7-rule MIR security lint set, \
-	              'pina locks' and 'pina map' to inspect account locking and program topology, \
+	              'pina init' to start a program, 'pina lint' for the 7-rule compiler security lint \
+	              set, 'pina locks' and 'pina map' to inspect account locking and program topology, \
 	              'pina spec' to scaffold formal-verification specs (Kani, qedsvm, CVLR), 'pina \
 	              migrations' and 'pina abi' for versioned on-chain account migrations, 'pina \
 	              build' for SBF binaries and IDLs, 'pina test' for SBF integration, 'pina test \
 	              --unit' for the fast native/Mollusk loop, 'pina dev' for a persistent Surfpool \
 	              network, 'pina generate' for typed clients (Rust, Solana Kit, TypeScript, Dart, \
 	              CPI crates, CLIs), 'pina rehearse' to replay real traffic against an upgrade, \
-	              'pina deploy' for explicit cluster deployment, and 'pina verify' for \
-	              deployed-program verification. Use 'pina cpi' for standalone CPI crates, 'pina \
-	              import' to adopt another program's IDL, 'pina profile' for static and DWARF \
-	              trace CU profiling, 'pina explain' to decode errors, 'pina doctor' for \
-	              agent-readable diagnostics, 'pina tools' for managed tools such as Surfpool, \
-	              'pina keys' for program identity, 'pina skill' and 'pina docs' for offline \
-	              agent and reference docs, 'pina snapshot' for CLI surface contracts, and 'pina \
-	              completions' for shell integration.",
+	              'pina deploy' for explicit cluster deployment, 'pina release' for 4-stage \
+	              content-addressed releases, and 'pina verify' for deployed-program verification. \
+	              Use 'pina cpi' for standalone CPI crates, 'pina import' to adopt another \
+	              program's IDL, 'pina profile' for static and DWARF trace CU profiling, 'pina \
+	              explain' to decode errors, 'pina doctor' for agent-readable diagnostics, 'pina \
+	              tools' for managed tools such as Surfpool, 'pina keys' for program identity, \
+	              'pina skill' and 'pina docs' for offline agent and reference docs, 'pina \
+	              snapshot' for CLI surface contracts, and 'pina completions' for shell \
+	              integration.",
 	next_line_help = true,
 	arg_required_else_help = true,
 	after_help = "Examples:\n  pina init counter_program\n  cd counter_program && pina build\n  \
@@ -45,7 +46,8 @@ use pina_cli::GenerationMode;
 	              ./programs/counter_program --output ./idls/counter_program.json\n  pina profile \
 	              ./target/deploy/counter_program.so --json\n  pina rehearse --network devnet\n  \
 	              pina deploy --cluster localnet --payer ~/.config/solana/id.json \
-	              --upgrade-authority ~/.config/solana/id.json --dry-run\n\nAgent discovery:\n  \
+	              --upgrade-authority ~/.config/solana/id.json --dry-run\n  pina release prepare \
+	              --env mainnet --json\n\nAgent discovery:\n  \
 	              Run 'pina skill' to list all bundled agent skill topics (pina, project-setup, \
 	              program-authoring, migrations, cli-and-codegen, testing).\n  Run 'pina skill \
 	              read <topic>' to print raw Markdown for any topic offline, or 'pina skill \
@@ -77,8 +79,8 @@ pub(crate) enum Commands {
 		              --project ./programs/counter\n\nVerified builds:\n  --verify runs Pina's \
 		              native two-phase hermetic container build (Docker or Podman) with \
 		              --network=none, --read-only, and SHA-256-pinned platform-tools, emitting a \
-		              v2 in-toto build record. Pass --solana-verify to opt into the legacy \
-		              solana-verify 0.5.2 wrapper instead. This creates a deterministic build; it \
+		              v2 in-toto build record. Pass --solana-verify to use the optional external \
+		              solana-verify 0.5.2 backend instead. This creates a deterministic build; it \
 		              does not compare with an on-chain program.\n\nProject discovery:\n  Pina \
 		              searches from --project (or the current directory) toward the filesystem \
 		              root for pina.toml. Existing Cargo projects without pina.toml are \
@@ -259,11 +261,13 @@ pub(crate) enum Commands {
 		command: Box<MigrationCommands>,
 	},
 
-	/// Inspect the Pina ABI document contract.
+	/// Inspect the Pina ABI document contract and computed layouts.
 	///
 	/// `schema` prints the JSON Schema of a document version, so editors, CI
 	/// jobs, and non-Rust toolchains can validate a checked-in manifest or
-	/// publication ledger without trusting its bytes.
+	/// publication ledger without trusting its bytes. `layout` prints the
+	/// computed byte layout, field offsets, sizes, and SHA-256 hashes for every
+	/// contract recorded in `migrations/manifest.json`.
 	Abi {
 		#[command(subcommand)]
 		command: AbiCommands,
@@ -272,8 +276,8 @@ pub(crate) enum Commands {
 	/// Generate configured clients for the current Pina program.
 	///
 	/// Discovers the project, refreshes its IDL, and generates only the selected
-	/// client ecosystems. Repeat --client to override pina.toml. CPI-only and
-	/// Rust-only generation do not invoke Node.js.
+	/// client ecosystems. Repeat --client to override pina.toml. CPI (`cpi`),
+	/// Rust (`rust`), and Rust CLI (`cli-rust`) generation do not invoke Node.js.
 	#[command(
 		after_help = "Examples:\n  pina generate\n  pina generate --client rust\n  pina generate \
 		              --client typescript --client dart\n  pina generate --project \
@@ -438,14 +442,16 @@ pub(crate) enum Commands {
 
 	/// Generate, inspect, and publish canonical Codama IDLs.
 	///
-	/// Bare invocation preserves local generation: it parses PATH and emits a
-	/// Codama root-node JSON document. Fetch, diff, and publish manage canonical
-	/// `idl` metadata for a deployed program through the pinned official Program
-	/// Metadata client.
+	/// Bare invocation parses PATH and emits a Codama root-node JSON document.
+	/// `fetch`, `diff`, and `publish` manage canonical `idl` metadata for a
+	/// deployed program natively in Rust over JSON-RPC with zero Node.js or
+	/// `npx` dependency.
 	#[command(after_help = "Examples:\n  pina idl\n  pina idl --path \
 	                        ./programs/counter_program\n  pina idl -p ./programs/counter_program \
 	                        -o ./idls/counter_program.json\n  pina idl -p \
-	                        ./programs/counter_program --compact")]
+	                        ./programs/counter_program --compact\n  pina idl fetch --env mainnet \
+	                        --output ./idl.json\n  pina idl diff --env devnet\n  pina idl publish \
+	                        --env devnet --yes")]
 	Idl {
 		/// IDL generation and canonical on-chain publication operation.
 		#[command(subcommand)]
@@ -514,8 +520,9 @@ pub(crate) enum Commands {
 	/// Initialize a new Pina program project.
 	///
 	/// Creates a buildable program scaffold with Pina dependencies, source
-	/// layout, and a starter instruction. Existing scaffold files are preserved
-	/// unless --force is supplied.
+	/// layout, a starter instruction, and security defaults (`clippy.toml`,
+	/// `[lints.clippy]`, and `[profile.release] overflow-checks = true`).
+	/// Existing scaffold files are preserved unless --force is supplied.
 	#[command(
 		after_help = "Examples:\n  pina init counter_program\n  pina init counter_program --path \
 		              ./programs/counter_program\n  pina init counter_program --path \
@@ -726,8 +733,9 @@ pub(crate) enum Commands {
 		              [compute_units] margin_percent (default 20) and the compute budget \
 		              instructions' cost. Commit the file with the clients it produced.\n\nSafety:\n  \
 		              Embedded Surfpool tests allocate isolated ports and must stop their \
-		              instance before returning. Missing SBF artifacts and incomplete Surfpool \
-		              test packages are hard failures."
+		              instance before returning. Surfpool resolves from `PINA_SURFPOOL`, Pina's \
+		              managed cache (`pina tools install surfpool`), or `PATH`. Missing SBF \
+		              artifacts and incomplete Surfpool test packages are hard failures."
 	)]
 	Test {
 		/// Project directory or a directory below it. Defaults to the current directory.
@@ -767,8 +775,10 @@ pub(crate) enum Commands {
 		              dev\n  pina dev --network devnet\n  pina dev \
 		              --rpc-url https://api.mainnet-beta.solana.com\n\nBehavior:\n  Pina builds \
 		              the SBF artifact, then runs Surfpool in the foreground with --watch. Build \
-		              again in another terminal to trigger redeployment. Surfpool inherits terminal \
-		              input, output, and errors; Ctrl-C is handled by that foreground process.\n\nRunbook safety:\n  Surfpool can create or \
+		              again in another terminal to trigger redeployment. Surfpool resolves from \
+		              `PINA_SURFPOOL`, Pina's managed cache (`pina tools install surfpool`), or \
+		              `PATH`, and inherits terminal input, output, and errors; Ctrl-C is handled by \
+		              that foreground process.\n\nRunbook safety:\n  Surfpool can create or \
 		              update txtx.yml. Pina refuses a missing runbook unless --yes explicitly \
 		              authorizes first-run changes. Commit and review txtx.yml before subsequent \
 		              runs.\n\nNetwork safety:\n  The default is --offline. Pina never opts into \
@@ -868,6 +878,7 @@ pub(crate) enum Commands {
 	/// state, and compute units is reported. Nothing is sent to the cluster and
 	/// no project file is written.
 	#[command(after_help = r"Examples:
+  pina rehearse --env devnet
   pina rehearse --network devnet
   pina rehearse --network mainnet --build --limit 100
   pina rehearse --rpc-url http://127.0.0.1:8899 --program ./target/deploy/my_program.so
@@ -890,8 +901,9 @@ Exit status:
   1 for operational errors, including any failed RPC request; stdout is then empty.
 
 Requirements:
-  Surfpool 1.6 or newer on PATH, or its path in PINA_SURFPOOL. The deployed program must
-  use the upgradeable loader, as `solana program deploy` and `pina deploy` do.
+  Surfpool 1.6 or newer via PINA_SURFPOOL, Pina's managed cache (`pina tools install
+  surfpool`), or PATH. The deployed program must use the upgradeable loader, as
+  `solana program deploy` and `pina deploy` do.
 
 Network safety:
   Pina never sends a transaction. A custom URL must be HTTP(S) without user information,
@@ -899,25 +911,33 @@ Network safety:
   anywhere in it. Reports show only the URL's origin.")]
 	Rehearse(Box<RehearseArgs>),
 
-	/// Verify deployed programs and publish source-build records.
+	/// Verify deployed programs, audit build surfaces, and publish source-build records.
 	///
-	/// `check` compares local SBF executables against deployed programs or
-	/// pre-deploy buffers natively over JSON-RPC without external tools. `record`
-	/// writes on-chain verification metadata; `submit` and `status` query the
-	/// remote verifier.
+	/// `program` evaluates a deployed program or buffer across six trust
+	/// dimensions and emits a Multidimensional Trust Verdict (optionally with an
+	/// SLSA VSA). `check` compares local SBF executables against deployed
+	/// programs or pre-deploy buffers natively over JSON-RPC. `record` anchors
+	/// on-chain verification metadata; `submit` and `status` query a remote
+	/// verifier API; `audit-build` inventories compile-time attack surfaces
+	/// without executing code; `toolchains` inspects pinned platform-tools;
+	/// `schema` prints versioned verification JSON Schemas.
 	#[command(after_help = r#"Examples:
+  pina verify program <PROGRAM_ID> --cluster devnet --json
   pina verify check --program-id <ADDRESS> --cluster devnet
   pina verify check --buffer <BUFFER_ADDRESS> --cluster mainnet --json
   pina verify record --program-id <ADDRESS> --cluster devnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
     --authority ./authority.json --yes
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
-  pina verify status --program-id <ADDRESS>"#)]
+  pina verify status --program-id <ADDRESS>
+  pina verify audit-build --json
+  pina verify toolchains
+  pina verify schema --list"#)]
 	Verify {
 		#[command(subcommand)]
 		command: Box<VerifyCommands>,
 
-		/// Legacy solana-verify 0.5.2 executable. Pina never installs it.
+		/// Optional external `solana-verify` 0.5.2 backend executable. Pina never installs it.
 		#[arg(long, value_name = "COMMAND")]
 		solana_verify: Option<OsString>,
 	},
@@ -982,9 +1002,10 @@ Rehearsal:
 
 	/// Orchestrate a content-addressed 4-stage program release (`prepare`, `rehearse`, `ship`, `finalize`).
 	///
-	/// Produces an immutable release bundle binding `program.so`, `idl.json`,
-	/// `build-record.json`, `manifest.snapshot.json`, and `compute-units.json`
-	/// by SHA-256 so every stage operates on the exact same verified artifact.
+	/// Produces an immutable release bundle binding `<library>-<elf-sha256>.so`,
+	/// `idl.json`, `<library>-<elf-sha256>.json`, `manifest.snapshot.json`, and
+	/// `compute-units.json` by SHA-256 so every stage operates on the exact same
+	/// verified artifact.
 	#[command(after_help = r#"Examples:
   BUNDLE=$(pina release prepare --env mainnet --json | jq -r .dir)
   pina release rehearse --env mainnet --bundle "$BUNDLE"
@@ -1044,7 +1065,7 @@ pub(crate) struct BuildArgs {
 	#[arg(long)]
 	pub(crate) verify: bool,
 
-	/// Opt into the legacy solana-verify 0.5.2 wrapper instead of Pina's native builder.
+	/// Use the optional external `solana-verify` 0.5.2 backend instead of Pina's native builder.
 	#[arg(
 		long,
 		num_args = 0..=1,
@@ -1223,7 +1244,9 @@ pub(crate) struct DeployArgs {
 
 	/// Stage the compiled artifact in a program buffer (`solana program write-buffer`)
 	/// instead of calling `solana program deploy`. Use this when the upgrade
-	/// authority is an off-curve PDA multisig or governance vault.
+	/// authority is an off-curve PDA multisig or governance vault. Records a
+	/// pending migration publication with the staged buffer address when the
+	/// environment freezes migrations.
 	#[arg(long)]
 	pub(crate) buffer_only: bool,
 
@@ -1359,7 +1382,7 @@ pub(crate) enum ReleaseCommands {
 		json: bool,
 	},
 
-	/// Stage 2: rehearse live traffic against the release bundle's exact `program.so`.
+	/// Stage 2: rehearse live traffic against the release bundle's exact `<library>-<elf-sha256>.so`.
 	Rehearse {
 		#[command(flatten)]
 		target: ReleaseTargetArgs,
@@ -1598,7 +1621,7 @@ pub(crate) struct IdlGenerateArgs {
 	#[arg(long)]
 	pub(crate) compact: bool,
 
-	/// Preserve compatibility with the former explicit pretty-print flag.
+	/// Explicitly request pretty-printed JSON (the default).
 	#[arg(long, hide = true, conflicts_with = "compact")]
 	pub(crate) pretty: bool,
 }
@@ -1645,8 +1668,8 @@ pub(crate) enum IdlCommands {
 	/// Generate a Codama IDL from local Pina source.
 	#[command(
 		after_help = "Examples:\n  pina idl generate\n  pina idl generate --path \
-		              ./programs/counter --output ./target/idl/counter.json\n\nCompatibility:\n  \
-		              Bare 'pina idl [OPTIONS]' remains equivalent to this command."
+		              ./programs/counter --output ./target/idl/counter.json\n\nShorthand:\n  \
+		              Bare 'pina idl [OPTIONS]' is equivalent to this command."
 	)]
 	Generate(IdlGenerateArgs),
 
@@ -2131,10 +2154,10 @@ Output and status:
 	/// the deployed program over JSON-RPC and writes a compact, zlib-compressed
 	/// `pina-verify` witness to Solana's Program Metadata Program without
 	/// requiring `solana-verify` or Node.js. Supports separate `--payer`,
-	/// `--priority-fee`, third-party `--non-canonical` witnesses, legacy
+	/// `--priority-fee`, third-party `--non-canonical` witnesses, optional
 	/// `--compat otter-verify` PDAs, and unsigned Squads `--export`. Pass
-	/// `--solana-verify` on `pina verify` to use the legacy `solana-verify 0.5.2`
-	/// repository-rebuild flow instead.
+	/// `--solana-verify <COMMAND>` on `pina verify` to use the optional external
+	/// `solana-verify 0.5.2` repository-rebuild backend instead.
 	#[command(after_help = r#"Examples:
   pina verify record --program-id <ADDRESS> --cluster devnet \
     --build-record ./target/pina/verifiable/my_program-<HASH>.json \
@@ -2209,7 +2232,7 @@ Safety:
 		#[arg(long)]
 		non_canonical: bool,
 
-		/// On-chain anchor protocol: `pmp` (default) or `otter-verify` (legacy compatibility).
+		/// On-chain anchor protocol: `pmp` (default) or `otter-verify` (optional compatibility backend).
 		#[arg(long, value_name = "BACKEND")]
 		compat: Option<String>,
 
@@ -2257,8 +2280,8 @@ Safety:
 	/// The default endpoints look up an `otter-verify` PDA, so programs
 	/// submitted there must first be recorded with `pina verify record --compat
 	/// otter-verify`; custom endpoints via `--remote-url` may accept other
-	/// witness formats. Pass `--solana-verify` on `pina verify` to delegate to
-	/// the legacy CLI.
+	/// witness formats. Pass `--solana-verify <COMMAND>` on `pina verify` to
+	/// delegate to the optional external `solana-verify` backend.
 	#[command(after_help = r#"Examples:
   pina verify submit --program-id <ADDRESS> --uploader <ADDRESS>
   pina verify submit --env mainnet --uploader <ADDRESS> --json
@@ -2305,7 +2328,8 @@ UPLOADER is the public address that created the on-chain verification record; it
 	///
 	/// Queries the remote verifier HTTP API directly (`https://verify.osec.io` on
 	/// mainnet, `https://verify-devnet.osec.io` on devnet, or `--remote-url`).
-	/// Pass `--solana-verify` on `pina verify` to delegate to the legacy CLI.
+	/// Pass `--solana-verify <COMMAND>` on `pina verify` to delegate to the
+	/// optional external `solana-verify` backend.
 	#[command(after_help = r#"Examples:
   pina verify status --program-id <ADDRESS>
   pina verify status --env devnet --json
@@ -2464,7 +2488,7 @@ Output and exit codes:
 		)]
 		buffer: Option<String>,
 
-		/// Target Solana cluster alias or credential-free RPC URL. Defaults to `mainnet`.
+		/// Target Solana cluster alias or HTTP(S) RPC URL. Defaults to `mainnet`.
 		#[arg(long, default_value = "mainnet", value_name = "CLUSTER")]
 		cluster: String,
 

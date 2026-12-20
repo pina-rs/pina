@@ -98,23 +98,26 @@ Prefer logical values in instruction data. Let the generated patch calculate byt
 
 Use `CreateCompactProgramAccount` when Pina should derive the canonical bump. Pass an ordinary patch to `invoke`, or use `invoke_with_bump` when the patch stores that bump. `CreateCompactProgramAccountWithBump` accepts instruction data only when it matches the canonical bump. The builders perform this validation themselves, so do not call `assert_canonical_bump` or `assert_seeds_with_bump` first.
 
+Because `CreateCompactProgramAccount` accepts `&mut AccountView` / `&AccountView`, bridge from `WritableAccount<'a>` and `WritableSignerAccount<'a>` with `.into_unchecked_account_view_mut()` and `.as_unchecked_account_view()`:
+
 ```rust
+// With `self.journal: WritableAccount<'a>` and `self.authority: WritableSignerAccount<'a>`:
 CreateCompactProgramAccount {
-	account: journal,
-	payer: authority,
+	account: self.journal.into_unchecked_account_view_mut(),
+	payer: self.authority.as_unchecked_account_view(),
 	owner: &ID,
-	seeds: &Journal::seeds(authority.address()).as_slices(),
+	seeds: &Journal::seeds(self.authority.address()).as_slices(),
 	space: Journal::HEADER_SIZE,
 }
 .invoke_with_bump::<Journal, _>(|bump| {
 	JournalPatch::new()
 		.bump(bump)
-		.authority(*authority.address())
+		.authority(*self.authority.address())
 		.revision(0)
 })?;
 ```
 
-The typed create builder applies the patch while it initializes the account. Omitted patch fields use their zero, empty, or absent representation. Use `JournalPatch::new()` when all header fields may remain zero and every tail starts empty. To create nonempty tails, add their replacement methods to the patch and allocate enough `space` for the encoded values. `UpdateResizableAccount` can populate or replace several tails later.
+The typed create builder applies the patch while it initializes the account. Omitted patch fields use their zero, empty, or absent representation. On the generated `*Patch` type, fixed header fields and `String<N>` / `Option<String<N>>` tails use `.<field>(...)`, while `Vec<T, N>` / `PodVec<T, N, PFX>` tails use `.replace_<field>(&[PodT])` (for example, `.replace_entries(&[])` or `.replace_entries(&[PodU64::from(1)])`). Use `JournalPatch::new()` when all header fields may remain zero and every tail starts empty. To create nonempty tails, add their replacement methods to the patch and allocate enough `space` for the encoded values. `UpdateResizableAccount` can populate or replace several tails later.
 
 ## Grow, update, shrink, and clear
 
@@ -143,7 +146,7 @@ Use `invoke_signed::<Journal>(signers)` when `rent_account` is a PDA that must s
 
 The `rent_account` field has the same meaning across `UpdateResizableAccount`, `ReallocAccount`, `ReallocAccountZeroed`, and `ReallocCompactAccount`: it funds growth and receives a shrink refund. The lower-level builders take an explicit `target_size`; the high-level builder derives it from the patch.
 
-The generated patch owns the update plan, so callers do not coordinate `set_*`, `commit`, and `ReallocCompactAccount`. Use `Journal::with_stored_bump_pda` to read a stored-bump compact PDA without a separate `assert_compact_type` or `assert_seeds` pass. End the closure before invoking `UpdateResizableAccount`.
+The generated patch owns the update plan, so callers do not coordinate `set_*`, `commit`, and `ReallocCompactAccount`. Use `Journal::with_stored_bump_pda` to read a stored-bump compact PDA without a separate `assert_compact_type` or `assert_seeds` pass, and end the closure before invoking `UpdateResizableAccount`. `ReadonlyAccount` and `WritableAccount` expose `with_compact_account` and `update_compact_account` directly; when passing capability handles to `UpdateResizableAccount`, `ReallocCompactAccount`, or `Type::with_*_pda`, bridge explicitly with `.into_unchecked_account_view_mut()` or `.as_unchecked_account_view()`.
 
 <!-- {/compactAccountResizeOrdering} -->
 
@@ -151,20 +154,46 @@ Solana limits the per-instruction increase of account data. A schema can declare
 
 ## Load safely
 
-Immutable reads are closure-scoped so Pinocchio's borrow guard stays alive for the compact view:
+Immutable reads are closure-scoped so Pinocchio's borrow guard stays alive for the compact view. Because generated `#[pda]` compact loaders take `&AccountView`, bridge from `WritableAccount<'a>` or `ReadonlyAccount<'a>` with `.as_unchecked_account_view()`:
 
 ```rust
+// With `self.journal: WritableAccount<'a>` (or `ReadonlyAccount<'a>`)
+// and `self.authority: SignerAccount<'a>`:
 let (revision, count) = Journal::with_stored_bump_pda(
-	journal,
-	authority,
+	self.journal.as_unchecked_account_view(),
+	self.authority.address(),
 	&ID,
 	|state| Ok((state.revision.get(), state.entries().len())),
 )?;
 ```
 
-`Journal::with_stored_bump_pda` checks the owner, discriminator, size, prefixes, active elements, and the address the stored bump derives before the closure runs, using a single derivation. `Journal::with_checked_pda` searches for the canonical bump instead, which also rejects a shadow account created at a noncanonical bump; use it when an untrusted caller chooses which account the handler loads. Check the signer and stored authority separately because loading an account does not grant authority.
+`Journal::with_stored_bump_pda` checks the owner, discriminator, size, prefixes, active elements, and the address the stored bump derives before the closure runs, using a single derivation. `Journal::with_checked_pda` searches for the canonical bump instead, which also rejects a shadow account created at a noncanonical bump; use it when an untrusted caller chooses which account the handler loads. Declaring `authority` as `SignerAccount<'a>` (or `WritableSignerAccount<'a>`) enforces the signer check at parse time, and you still verify `state.authority == *self.authority.address()` inside the closure because loading a PDA does not authorize a mutation on its own.
 
-For a compact account without a stored bump, use `with_compact_account::<T, _>`. Use `assert_compact_type::<T>` only when code validates the account without reading its fields. Calling it before either loader repeats the complete compact-data validation.
+For a compact account without a stored bump, `with_compact_account::<T, _>` and `update_compact_account::<T>` work directly on `ReadonlyAccount`, `WritableAccount`, and `WritableSignerAccount` (note that `update_compact_account` updates in place within the current allocation; use `UpdateResizableAccount` whenever a patch may grow or shrink the account). Use `assert_compact_type::<T>` only when code validates the account without reading its fields. Calling it before either loader repeats the complete compact-data validation.
+
+## Unit-test compact codecs
+
+In host unit tests (`#[cfg(test)] mod tests` inside `src/lib.rs`), exercise compact schemas directly with `Type::initialize` and `Type::try_from_bytes` without constructing runtime accounts:
+
+```rust
+let entries = [PodU64::from(10), PodU64::from(20)];
+let mut buf = [0u8; Journal::MAX_SIZE];
+let len = Journal::initialize(
+	&mut buf,
+	&JournalPatch::new()
+		.bump(255)
+		.authority(Address::new_from_array([7; 32]))
+		.revision(1)
+		.title("launch")
+		.replace_entries(&entries)
+		.note(Some("ready")),
+)?;
+
+let view = Journal::try_from_bytes(&buf[..len])?;
+assert_eq!(view.title(), "launch");
+assert_eq!(view.entries(), &entries);
+assert_eq!(view.note(), Some("ready"));
+```
 
 ## Codama clients
 
@@ -182,7 +211,7 @@ For a compact account without a stored bump, use `with_compact_account::<T, _>`.
 - Grow or shrink up to `T::MAX_SIZE` through `UpdateResizableAccount`.
 - Treat `rent_account` as both the growth funder and the shrink refund recipient.
 - Reject unsupported nesting at compile time and reject corrupt prefixes, tags, UTF-8, and elements at load time.
-- Keep signer, writable, and stored-authority checks explicit. `Type::with_stored_bump_pda` covers owner, layout, and stored-bump PDA address validation; `Type::with_checked_pda` adds the canonical bump search.
+- Enforce signer and writable privileges with capability handles (`SignerAccount`, `WritableAccount`, `WritableSignerAccount`) or explicit assertions, and keep stored-authority checks explicit. `Type::with_stored_bump_pda` covers owner, layout, and stored-bump PDA address validation; `Type::with_checked_pda` adds the canonical bump search.
 - Regenerate the IDL and clients after a compact schema changes. Do not edit generated clients by hand.
 
 <!-- {/compactAccountUseCaseChecklist} -->

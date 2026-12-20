@@ -25,13 +25,13 @@ pina profile ./target/deploy/counter_program.so --json
 pina profile ./target/deploy/counter_program.so --json --output ./profile.json
 ```
 
-The positional path remains supported for scripts and custom artifacts. When it is omitted, Pina discovers the nearest Cargo program and profiles the canonical `<cargo-target>/deploy/<lib-target>.so` artifact. Discovery fails with the exact expected path when the program has not been built.
+Pass `PROGRAM.SO` explicitly for scripts and custom artifacts. When it is omitted, Pina discovers the nearest Cargo program and profiles the canonical `<cargo-target>/deploy/<lib-target>.so` artifact. Discovery fails with the exact expected path when the program has not been built.
 
 JSON includes program and binary metadata, aggregate instruction/syscall/CU counts, and a per-function array with offsets, sizes, and estimates.
 
 ### Function names
 
-Function names are demangled Rust paths without the legacy `::h<hash>` suffix, so a function keeps its name across rebuilds and `compare` can match it. The deployed artifact is stripped down to its exported symbols, so when the profiled file sits in a directory directly below the Cargo target directory (such as `target/deploy/`), Pina reads function names from the unstripped linker output `cargo build-sbf --arch v3` leaves at `target/sbpfv3-solana-solana/release/<lib-target>.so` (falling back to `target/sbpf-solana-solana/release/` and the older `sbf-solana-solana` triple). That file is only used when its `.text` section is byte-identical to the profiled one. Without it, the report falls back to the exported symbols, which is usually just `entrypoint`. A release profile with `strip = true` strips the intermediate too.
+Function names are demangled Rust paths without the Rust symbol hash (`::h<hash>`) suffix, so a function keeps its name across rebuilds and `compare` can match it. The deployed artifact is stripped down to its exported symbols, so when the profiled file sits in a directory directly below the Cargo target directory (such as `target/deploy/`), Pina reads function names from the unstripped linker output `cargo build-sbf --arch v3` leaves at `target/sbpfv3-solana-solana/release/<lib-target>.so` (falling back to `target/sbpf-solana-solana/release/` and the older `sbf-solana-solana` triple). That file is only used when its `.text` section is byte-identical to the profiled one. Without it, the report falls back to the exported symbols, which is usually just `entrypoint`. A release profile with `strip = true` strips the intermediate too.
 
 ## Estimation model
 

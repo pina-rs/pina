@@ -3,7 +3,7 @@
 	"title": "Widen a compact account's string capacity",
 	"fixture": "compact-counter-published",
 	"prompt": "The `Counter` account is a compact account with a short `label` tail, and we are already shipping it. Support needs longer labels, so raise the label capacity from 8 to 32 characters. Accounts that already hold a shorter label must keep it exactly, and accounts created before this change must still load. Keep the program building and the migration history consistent.",
-	"expectation": "A compact contract's transition is not a plain fixed-length body: `create` emits `target_size`, `working_size`, and `migrate`, and it cannot generate the conversion because compact layout depends on the stored bytes. The agent must fill in a `target_size` that computes the destination length from the decoded historical label, and a `migrate` that copies the existing label bytes into the wider tail, leaving the new capacity unused.",
+	"expectation": "A compact contract's transition cannot be synthesized automatically because the destination length depends on stored bytes. For accounts within `MAX_MIGRATION_WORKSPACE` (1,024 B), `create` emits typed `target_size(from: &From<'_>) -> Option<usize>` and `migrate(from: &From<'_>, to: &mut Writer<'_>)` stubs (with `ToPatch`). The agent must fill in `target_size` using `To::projected_bytes(from.label().len()).ok()` and `migrate` writing the existing fields and label through `to.write(ToPatch::new()...)`, then re-run `pina migrations create`.",
 	"checks": [
 		{
 			"id": "capacity-widened",

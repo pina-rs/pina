@@ -47,6 +47,19 @@ pina abi layout --project ./programs/counter_program
 pina abi layout --json
 ```
 
-Compile-time layout size checks and `ABI_VERSION` / `SCHEMA_SHA256` constants are emitted directly by Pina's macros on every tracked struct, so `pina abi layout` gives on-demand human and JSON inspection without checking in a generated `tests/abi_layout.rs` file.
+### Options
+
+| Flag                  | Default           | Purpose                                                                 |
+| --------------------- | ----------------- | ----------------------------------------------------------------------- |
+| `-p, --project <DIR>` | current directory | Directory inside the project used to locate `migrations/manifest.json`. |
+| `--json`              | off               | Emit the computed layout report as a machine-readable JSON document.    |
+
+### Output contract
+
+- `stdout` receives an aligned text layout table by default, or with `--json` a camelCase JSON document containing `abiVersion`, `programId`, `versionType`, and `contracts[]` (each with `identity`, `kind`, `rustName`, `envelope`, `discriminatorBytes`, `versionBytes`, and `versions[]` holding `version`, `layout`, `schemaSha256`, `headerBytes`, optional `fixedTotalBytes`, `maxTotalBytes`, and `fields[]` with `name`, `rustType`, `offset`, `size`, and optional `tail`).
+- `stderr` receives project-discovery or manifest-loading errors.
+- Exit code `0` on success, `1` when the project or `migrations/manifest.json` cannot be loaded or validated.
+
+Compile-time layout size checks and `ABI_VERSION` / `SCHEMA_SHA256` constants are emitted directly by Pina's macros on every tracked struct, and `pina abi layout` provides on-demand human and JSON inspection of the manifest's computed layouts.
 
 See [ABI Document Versioning](../migrations/abi-versioning.md) for the `abiVersion` compatibility contract.

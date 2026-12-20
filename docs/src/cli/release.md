@@ -3,10 +3,10 @@
 `pina release` orchestrates the end-to-end 4-stage release lifecycle (`prepare` → `rehearse` → `ship` → `finalize`) backed by immutable, content-addressed release bundles and `[environments.<name>]` profiles in `pina.toml`.
 
 ```text
-pina release prepare  [--env <NAME>] [--program <SO> --build-record <JSON>] [--skip-checks] [--json]
-pina release rehearse [--env <NAME>] [--bundle <DIR>] [--cluster <CLUSTER|URL>] [--limit <N>] [--allow-changes] [--json]
-pina release ship     [--env <NAME>] [--bundle <DIR>] [--buffer <ADDR>] [--yes] [--allow-mainnet] [--json]
-pina release finalize [--env <NAME>] [--bundle <DIR>] [--cluster <CLUSTER|URL>] [--allow-mainnet] [--json]
+pina release prepare  [OPTIONS]
+pina release rehearse [OPTIONS]
+pina release ship     [OPTIONS]
+pina release finalize [OPTIONS]
 ```
 
 ## Why release bundles exist
@@ -37,15 +37,39 @@ pina release prepare --env devnet --json
 
 Pass `--program <SO>` (plus `--build-record <JSON>` when `verifiable = true`) to bundle an artifact built earlier in CI without rebuilding.
 
+### `prepare` options
+
+| Option                   | Default                 | Meaning                                                                             |
+| ------------------------ | ----------------------- | ----------------------------------------------------------------------------------- |
+| `-p, --project <DIR>`    | current directory       | Project directory for `pina.toml` or Cargo metadata discovery. Alias: `--path`.     |
+| `--env <NAME>`           | `[release].default_env` | Named environment from `[environments.<name>]` in `pina.toml`.                      |
+| `--program <PROGRAM.SO>` | build from source       | Existing SBF shared object to bundle instead of building.                           |
+| `--build-record <FILE>`  | built with `--verify`   | Existing verified build record JSON matching `--program`.                           |
+| `--skip-checks`          | off                     | Skip configured migration (`migrations check`) and write-lock (`locks`) preflights. |
+| `--json`                 | off                     | Emit the prepared release bundle manifest as JSON.                                  |
+
 ## Stage 2: `pina release rehearse`
 
-Verifies the release bundle and confirms the checkout declares the bundled program ID, replays recent cluster transactions (or explicit `--signature` transactions) against the bundle's exact `.so` on a private Surfpool fork, and writes `rehearsal.json` into the bundle directory:
+Verifies the release bundle and confirms the checkout declares the bundled program ID, replays recent cluster transactions (or explicit `--signature` transactions) against the bundle's exact `<library>-<elf-sha256>.so` on a private Surfpool fork, and writes `rehearsal.json` into the bundle directory:
 
 ```bash
 pina release rehearse --env mainnet --bundle "$BUNDLE" --limit 50 --json
 ```
 
 Always pass the exact `--bundle "$BUNDLE"` returned by `prepare` across subsequent stages; omitting `--bundle` independently selects the newest manifest for the environment, and `ship` does not automatically require or inspect `rehearsal.json`.
+
+### `rehearse` options
+
+| Option                    | Default                 | Meaning                                                                                    |
+| ------------------------- | ----------------------- | ------------------------------------------------------------------------------------------ |
+| `-p, --project <DIR>`     | current directory       | Project directory for discovery. Alias: `--path`.                                          |
+| `--env <NAME>`            | `[release].default_env` | Named environment from `[environments.<name>]` in `pina.toml`.                             |
+| `--bundle <DIR>`          | latest for environment  | Release bundle directory to rehearse. Alias: `--release`.                                  |
+| `--cluster <CLUSTER       | URL>`                   | from environment                                                                           | Override the environment's cluster or RPC URL. Alias: `--network`. |
+| `--limit <N>`             | `25`                    | Number of recent transactions to replay (`1..=1000`). Conflicts with `--signature`.        |
+| `--signature <SIGNATURE>` | recent transactions     | Replay this specific transaction instead of recent ones (repeatable; conflicts `--limit`). |
+| `--allow-changes`         | off                     | Exit `0` even when replayed transactions change outcome or account state.                  |
+| `--json`                  | off                     | Emit the rehearsal report as JSON.                                                         |
 
 Exit codes match `pina rehearse`: `0` clean, `2` outcome or state change (`--allow-changes` accepts after review), `3` completed report with zero comparable transactions, `1` operational error (including an undeployed program) or tamper failure.
 
@@ -81,6 +105,27 @@ pina release ship --env devnet --bundle "$DEVNET_BUNDLE" --yes
 pina release ship --env mainnet --bundle "$BUNDLE" --buffer <BUFFER_ADDRESS> --allow-mainnet --yes --json
 ```
 
+### `ship` options
+
+| Option                           | Default                                       | Meaning                                                                                                                      |
+| -------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `-p, --project <DIR>`            | current directory                             | Project directory for discovery. Alias: `--path`.                                                                            |
+| `--env <NAME>`                   | `[release].default_env`                       | Named environment from `[environments.<name>]` in `pina.toml`.                                                               |
+| `--bundle <DIR>`                 | latest for environment                        | Release bundle directory to ship. Alias: `--release`.                                                                        |
+| `--cluster <CLUSTER              | URL>`                                         | from environment                                                                                                             | Override the environment's cluster or RPC URL. Alias: `--network`. |
+| `--authority <KEYPAIR            | PUBKEY>`                                      | from environment                                                                                                             | Override upgrade authority keypair path or bare base58 multisig address. Alias: `--upgrade-authority`. |
+| `--payer <KEYPAIR>`              | from environment (`authority` in direct mode) | Override fee-payer keypair path.                                                                                             |
+| `--program-keypair <KEYPAIR>`    | conventional deploy keypair                   | Keypair whose public key is the deployed program address (first deployment only).                                            |
+| `--upgrade-only`                 | off                                           | Upgrade the program already deployed at `declare_id!` without reading a program keypair. Conflicts with `--program-keypair`. |
+| `--buffer <ADDRESS>`             | stage new buffer                              | Pre-staged program buffer address (for `buffer` / `squads` deploy modes).                                                    |
+| `--priority-fee <MICROLAMPORTS>` | `0`                                           | Priority fee in microlamports per compute unit for PMP verify and IDL transactions.                                          |
+| `--export-encoding <base64       | base58>`                                      | `base64`                                                                                                                     | Encoding for exported unsigned Squads/multisig transactions. |
+| `--yes`                          | off                                           | Skip interactive confirmation prompts.                                                                                       |
+| `--allow-mainnet`                | off                                           | Acknowledge shipping to mainnet or a custom remote RPC. Alias: `--acknowledge-mainnet`.                                      |
+| `--record-publication`           | off                                           | Record migration publications even on local targets.                                                                         |
+| `--remote-command <COMMAND>`     | `solana program deploy` / `write-buffer`      | Custom deployment command replacing Solana CLI execution.                                                                    |
+| `--json`                         | off                                           | Emit the ship outcome as JSON.                                                                                               |
+
 ## Stage 4: `pina release finalize`
 
 After a Squads or governance multisig executes the upgrade on-chain, `finalize` verifies the bundle, reads the `Program` and `ProgramData` accounts atomically from a single `finalized` bank over JSON-RPC, confirms the trailing-zero-stripped executable SHA-256 matches `release.json`, promotes any matching target-bound `PendingPublication` into an immutable `PublicationReceipt` when present, and marks `release.json` `finalized = true`:
@@ -88,6 +133,17 @@ After a Squads or governance multisig executes the upgrade on-chain, `finalize` 
 ```bash
 pina release finalize --env mainnet --bundle "$BUNDLE" --allow-mainnet --json
 ```
+
+### `finalize` options
+
+| Option                | Default                 | Meaning                                                                                        |
+| --------------------- | ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `-p, --project <DIR>` | current directory       | Project directory for discovery. Alias: `--path`.                                              |
+| `--env <NAME>`        | `[release].default_env` | Named environment from `[environments.<name>]` in `pina.toml`.                                 |
+| `--bundle <DIR>`      | latest for environment  | Release bundle directory to finalize. Alias: `--release`.                                      |
+| `--cluster <CLUSTER   | URL>`                   | from environment                                                                               | Override the environment's cluster or RPC URL. Alias: `--network`. |
+| `--allow-mainnet`     | off                     | Acknowledge finalizing against mainnet or a custom remote RPC. Alias: `--acknowledge-mainnet`. |
+| `--json`              | off                     | Emit the finalize outcome as JSON.                                                             |
 
 | Exit code | Meaning                                                                                                                                              |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |

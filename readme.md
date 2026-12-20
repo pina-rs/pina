@@ -45,19 +45,20 @@
 
 - **Smallest binaries, hand-written compute**: built directly on `pinocchio` with dispatch-first SIMD-0449 entrypoints (`dispatch_entrypoint!`), producing smaller `.so` binaries than hand-written Pinocchio while retaining full safety checks.
 - **`no_std` and allocation-free**: every on-chain crate compiles for Solana SBF targets with zero heap allocations and no allocator (with opt-in `alloc` only when explicitly requested).
-- **Framework-managed ABI migrations**: version envelopes, generated transitions, cost previews, and a publication ledger evolve account, instruction, and event schemas without breaking deployed programs or clients.
+- **Type-enforced capability handles & safe defaults**: `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`) enforce privilege invariants at compile time with zero CU cost, paired with default-zeroing `close_with_recipient`/`close_account_typed`, typestate `TokenProgramHandle` + `UncheckedToken*Ref` Token-2022 extension policies, and top-level-by-default `InstructionsView`.
+- **Framework-managed ABI migrations**: version envelopes, synthesized transitions, cost previews, and a publication ledger evolve account, instruction, and event schemas without breaking deployed programs or clients.
 - **Validated zero-copy accounts**: PinaPod validates every discriminator, boolean, UTF-8 string, prefix, and nested field before Pina exposes a borrow-guarded in-place view — for both fixed and variable-length compact schemas.
-- **One-byte discriminators & declarative validation**: explicit `u8`–`u64` discriminators, composable `AccountView` assertion chains, and opt-in allocation-free `#[pina(validate(...))]` rules.
-- **Full-lifecycle CLI & 7 MIR security lints**: scaffold, lint (`pina lint`), detect write-lock hotspots (`pina locks` / `pina map`), generate formal specs (`pina spec`), profile per-line CU (`pina profile trace`), rehearse upgrades against live traffic (`pina rehearse`), and verify deployments (`pina verify`) from one binary.
+- **One-byte discriminators & declarative validation**: explicit `u8`–`u64` discriminators, composable validation chains, and opt-in allocation-free `#[pina(validate(...))]` rules.
+- **Full-lifecycle CLI & 7 compiler security lints**: scaffold (`clippy.toml` + `overflow-checks = true`), lint (`pina lint` — 6 MIR + 1 HIR lints), detect write-lock hotspots (`pina locks` / `pina map`), generate formal specs (`pina spec`), profile per-line CU (`pina profile trace`), rehearse upgrades against live traffic (`pina rehearse`), verify deployments (`pina verify`), and ship 4-stage releases (`pina release`) from one binary.
 - **Multi-language clients & post-quantum crypto**: generate Rust, Solana Kit (`rust-kit`), TypeScript, Dart, CPI crates, and full CLIs from source; opt into in-program Ed25519 (`pina::ed25519`), native SHA-512 (`pina::sha512`), and post-quantum verifiers (`pina::quantum`).
 
 <!-- {/pinaFeatureHighlights} -->
 
-Macros stay minimal and predictable. The Codama IDL is inferred directly from the validation code you already write (`self.authority.assert_signer()?` becomes a `signer` constraint in the generated IDL), and one source of truth drives on-chain Rust plus generated Rust, Solana Kit, TypeScript, Dart, CPI, and CLI clients. Read the [project goals](https://pina.rs/project-goals.html) for the full design philosophy.
+Macros stay minimal and predictable. The Codama IDL is inferred directly from the capability handles and validation code you already write (`SignerAccount<'a>` becomes a `signer` constraint, `WritableAccount<'a>` becomes `writable`, and `assert_signer()` or `#[pina(validate(...))]` work the same way), and one source of truth drives on-chain Rust plus generated Rust, Solana Kit, TypeScript, Dart, CPI, and CLI clients. Read the [project goals](https://pina.rs/project-goals.html) for the full design philosophy.
 
 ## At a glance
 
-A complete `no_std` PDA counter with dispatch-first routing, validated zero-copy storage, and checked arithmetic — compiling to ~5.4 KB on SBF and spending 346 CU per increment:
+A complete `no_std` PDA counter with dispatch-first routing, `!Copy` capability handles, validated zero-copy storage, and checked arithmetic — compiling to ~5.4 KB on SBF and spending 346 CU per increment:
 
 ```rust
 #![no_std]
@@ -89,16 +90,19 @@ pub struct IncrementInstruction {}
 
 #[derive(Accounts, Debug)]
 pub struct IncrementAccounts<'a> {
-	pub authority: &'a AccountView,
-	pub counter: &'a mut AccountView,
+	pub authority: SignerAccount<'a>,
+	pub counter: WritableAccount<'a>,
 }
 
 impl<'a> ProcessAccountInfos<'a> for IncrementAccounts<'a> {
 	fn process(self, data: &[u8]) -> ProgramResult {
 		let _ = IncrementInstruction::try_from_bytes(data)?;
-		self.authority.assert_signer()?;
 
-		let mut counter = CounterState::load_pda_mut(self.counter, self.authority.address(), &ID)?;
+		let mut counter = CounterState::load_pda_mut(
+			self.counter.into_unchecked_account_view_mut(),
+			self.authority.address(),
+			&ID,
+		)?;
 		let next = counter
 			.count
 			.get()
@@ -120,21 +124,22 @@ pub mod entrypoint {
 
 ### Capabilities
 
-| Capability                       | Pina                                                                                          | Anchor v1                        | Anchor v2 (`lang-v2`)      | Quasar                    |
-| -------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------- | ------------------------- |
-| **Version compared**             | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.26.1<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.4                 | rev `5d6adbb`             |
-| IDL generated from source        | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
-| Declarative account validation   | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
-| Typed generated clients          | ✅ Rust · Solana Kit · JS/TS · Dart · CPI · CLI                                               | ✅ TS · Rust CPI                 | 🟡 Rust · TS (alpha)       | ✅ Rust · JS · Solana Kit |
-| `no_std` on-chain runtime        | ✅ allocation-free                                                                            | ❌ std + heap                    | 🟡 allocator by default    | ✅ zero-allocation        |
-| Validated zero-copy accounts     | ✅ validated views                                                                            | 🟡 opt-in `AccountLoader`        | ✅ Pod accounts by default | ✅ pointer-cast views     |
-| One-byte discriminators          | ✅ default (`u8`–`u64`)                                                                       | ❌ 8-byte hash                   | 🟡 opt-in                  | ✅                        |
-| Managed ABI migrations           | ✅ version envelopes · transitions · publication ledger                                       | ❌ off-chain migrate script only | ❌                         | ❌                        |
-| Versioned events                 | ✅ every released schema decodable by clients                                                 | ❌                               | ❌                         | ❌                        |
-| Security lints on program source | ✅ `pina lint` (7 MIR lints + stable Clippy)                                                  | ❌                               | ❌                         | ❌                        |
-| CU profiler                      | ✅ static `.so` + Mollusk trace flamegraphs                                                   | 🟡 trace flamegraphs only        | 🟡 shares the Anchor CLI   | ✅ static + flamegraph    |
-| Upgrade rehearsal before deploy  | ✅ `pina rehearse` / `pina deploy --rehearse`                                                 | ❌                               | ❌                         | ❌                        |
-| Built-in agent skill & `--json`  | ✅ `pina skill` · `@pina-rs/skill` · `--json`                                                 | ❌                               | ❌                         | ❌                        |
+| Capability                          | Pina                                                                                          | Anchor v1                        | Anchor v2 (`lang-v2`)      | Quasar                    |
+| ----------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------- | ------------------------- |
+| **Version compared**                | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.26.1<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.4                 | rev `5d6adbb`             |
+| IDL generated from source           | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
+| Declarative account validation      | ✅ `!Copy` capability handles · `#[pina(validate(...))]`                                      | ✅                               | ✅                         | ✅                        |
+| Token-2022 extension policies       | ✅ typestate guards · `TokenProgramHandle`                                                    | ❌                               | ❌                         | ❌                        |
+| Typed generated clients             | ✅ Rust · Solana Kit · JS/TS · Dart · CPI · CLI                                               | ✅ TS · Rust CPI                 | 🟡 Rust · TS (alpha)       | ✅ Rust · JS · Solana Kit |
+| `no_std` on-chain runtime           | ✅ allocation-free                                                                            | ❌ std + heap                    | 🟡 allocator by default    | ✅ zero-allocation        |
+| Validated zero-copy accounts        | ✅ validated views                                                                            | 🟡 opt-in `AccountLoader`        | ✅ Pod accounts by default | ✅ pointer-cast views     |
+| One-byte discriminators             | ✅ default (`u8`–`u64`)                                                                       | ❌ 8-byte hash                   | 🟡 opt-in                  | ✅                        |
+| Managed ABI migrations              | ✅ version envelopes · transitions · publication ledger                                       | ❌ off-chain migrate script only | ❌                         | ❌                        |
+| Versioned events                    | ✅ every released schema decodable by clients                                                 | ❌                               | ❌                         | ❌                        |
+| Security lints on program source    | ✅ `pina lint` (7 compiler lints + `clippy.toml` defaults)                                    | ❌                               | ❌                         | ❌                        |
+| CU profiler                         | ✅ static `.so` + Mollusk trace flamegraphs                                                   | 🟡 trace flamegraphs only        | 🟡 shares the Anchor CLI   | ✅ static + flamegraph    |
+| Staged releases & upgrade rehearsal | ✅ `pina release` · `[environments.*]` · `pina rehearse`                                      | ❌                               | ❌                         | ❌                        |
+| Built-in agent skill & `--json`     | ✅ `pina skill` · `@pina-rs/skill` · `--json`                                                 | ❌                               | ❌                         | ❌                        |
 
 ✅ first-class · 🟡 partial · ❌ not available.
 
@@ -192,7 +197,7 @@ Four programs spanning tiny (`hello`), small (`counter`), medium (`vault`), and 
 
 <!-- END GENERATED: readme-framework-comparison -->
 
-The unchecked hello is a benchmark opt-in that omits program-ID, signer, and exact payload-length checks. The SIMD-0312 rows enable `create-account-allow-prefund`, requiring that runtime feature on the target cluster. Default builds retain every check and the legacy pre-funded creation fallback. See the [comparison methodology](./docs/src/framework-comparison.md) for validation and account-layout differences.
+The unchecked hello is a benchmark opt-in that omits program-ID, signer, and exact payload-length checks. The SIMD-0312 rows enable `create-account-allow-prefund`, requiring that runtime feature on the target cluster. Default builds retain every check and the pre-SIMD-0312 pre-funded creation fallback. See the [comparison methodology](./docs/src/framework-comparison.md) for validation and account-layout differences.
 
 ## Getting started
 
@@ -252,7 +257,7 @@ The [Pina Book](https://pina.rs/introduction.html) is the documentation home; Ru
 - [Your first program](https://pina.rs/tutorials/first-program.html) — accounts, instructions, and dispatch, end to end.
 - [Core concepts](https://pina.rs/core-concepts.html) — accounts, instructions, discriminators, PDAs, and validation chains.
 - [How ABI migrations flow](https://pina.rs/migrations/flow.html) — version envelopes, transitions, and the publication ledger.
-- [Pina CLI reference](https://pina.rs/cli/index.html) — all 26 commands (`lint`, `profile`, `rehearse`, `explain`, `spec`, `verify`, `skill`, and more).
+- [Pina CLI reference](https://pina.rs/cli/index.html) — all 27 commands (`lint`, `profile`, `rehearse`, `release`, `explain`, `spec`, `verify`, `skill`, and more).
 - [Codama workflow](https://pina.rs/codama-workflow.html) — IDL extraction and client generation for Rust, Solana Kit, JS/TS, Dart, CPI crates, and CLIs.
 - [Security model](https://pina.rs/security-model.html), [security lints](https://pina.rs/security-lints.html), and the [security guide](./security/readme.md) — vulnerable and secure patterns for all 14 Solana attack categories.
 - [Provable programs](https://pina.rs/provable-programs.html) — Spec Cards, Kani harnesses, Miri, and sBPF v3 bytecode proofs.
@@ -289,7 +294,7 @@ Thirty-one examples live in [`examples/`](./examples); the complete annotated in
 | `pina_codama_renderer`         | `crates/pina_codama_renderer`  | Codama Rust client renderer matching Pina's discriminator-first PinaPod layouts.         |
 | `pina_cpi_renderer`            | `crates/pina_cpi_renderer`     | Standalone Codama renderer generating `no_std` Pina CPI client crates.                   |
 | `pina_cli_renderer`            | `crates/pina_cli_renderer`     | Codama renderer generating clap-based Rust CLI applications from program IDLs.           |
-| `pina_lints`                   | `crates/pina_lints`            | 7 MIR Solana security lints and the rustc driver behind `pina lint`.                     |
+| `pina_lints`                   | `crates/pina_lints`            | 7 MIR/HIR Solana security lints and the rustc driver behind `pina lint`.                 |
 | `pina_test`                    | `crates/pina_test`             | Surfpool-backed program test harness with Transaction v1 and historical fixture helpers. |
 | `pina_profile`                 | `crates/pina_profile`          | Static `.so` CU estimator, baseline differ, and DWARF/Mollusk trace-driven CU profiler.  |
 | `pina_sdk_ids`                 | `crates/pina_sdk_ids`          | `no_std` typed constants for well-known Solana program and sysvar IDs.                   |
@@ -304,7 +309,7 @@ Thirty-one examples live in [`examples/`](./examples); the complete annotated in
 
 ## Security
 
-Pina validates account identity, signer status, writability, ownership, and data shape before any cast, mutation, or CPI, and its 27 [security lints](./crates/pina_lints/readme.md) catch common Solana mistakes at compile time:
+Pina encodes account privileges, Token-2022 extension policies, top-level introspection, and closability in the type system, validates account ownership and data shape before any cast, mutation, or CPI, and runs 7 [compiler security lints](./crates/pina_lints/readme.md) (paired with scaffolded `clippy.toml` and `overflow-checks = true` defaults) to catch subtle Solana bugs at compile time:
 
 ```sh
 pina lint

@@ -95,7 +95,7 @@ Accepted. Decisions 1 to 5 and 10 are implemented as described below, which refi
 5. **Roll out per program.** `dispatch_entrypoint!` ships alongside `nostd_entrypoint!`.
    - Every runtime pina tests on passes the `r2` pointer: Mollusk, which the comparison verifier and `tests/compute_units.rs` use, and Surfpool, whose suites for every converted example pass on the new entrypoint. The TypeScript LiteSVM suite (`codama/tests/litesvm`) loads only `role_registry_program` and `optional_accounts_program`, which keep `nostd_entrypoint!`, so it does not run the new entrypoint yet.
    - The comparison fixtures and the `counter`, `migrations`, `escrow`, and `staking_rewards` examples use it. `multisig_program` keeps `nostd_entrypoint!`, because its twenty routes measured larger (see the [results](#results)).
-   - `pina init` generates a hand-written `process_instruction`, not the `#[discriminator(entrypoint)]` router, so it keeps `nostd_entrypoint!` until its template moves to the router.
+   - `pina init` now scaffolds `#[discriminator(entrypoint)]` with `dispatch_entrypoint!` (plus `SignerAccount` capability handles), so every new program starts on the dispatch-first router.
 
 6. **Supersede ADR 0010 decision 2** and the claim in its decision 3 that going below Anchor v2's size requires removing checks. The counter already measures under Anchor v2 with every check intact.
 
@@ -115,7 +115,7 @@ Accepted. Decisions 1 to 5 and 10 are implemented as described below, which refi
 
 ## Results
 
-> **Amended 2026-11-01.** The comparison now tracks Anchor v1 1.2.2, Anchor v2 2.0.0-rc.2, and Quasar `863ee77` (0.2.0). The proposed raw enum-tag conversion remains rejected because Rust does not guarantee that representation. Entrypoints retain the dependency standard conversion. The current account-creation optimization uses SIMD-0312 `CreateAccountAllowPrefund`, which requires runtime activation and brings the permissive counter to 6,376 bytes. The generated current table and an explicitly unchecked hello variant live in [Framework comparison](../framework-comparison.md).
+> **Amended (SIMD-0449 & current comparison):** Default `dispatch_entrypoint!`, `nostd_entrypoint!`, and `nostd_entrypoint_alloc!` now slice SIMD-0449's direct account-pointer table (`ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK`) instead of walking serialized account records into a stack array; `dispatch_entrypoint_legacy!`, `nostd_entrypoint_legacy!`, and `nostd_entrypoint_alloc_legacy!` retain the record-walking path described in this ADR for pre-SIMD-0449 runtimes (see [Program size](../program-size.md) and [Security Model](../security-model.md)). The proposed raw enum-tag conversion remains rejected because Rust does not guarantee that representation. The generated current comparison table across `hello`, `counter`, `vault`, and `treasury` fixtures lives in [Framework comparison](../framework-comparison.md).
 
 Measured against `main` after the `sha256` loaders, the creation check, and the capacity fix had merged.
 

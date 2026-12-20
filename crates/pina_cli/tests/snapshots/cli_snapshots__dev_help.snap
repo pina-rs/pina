@@ -40,7 +40,7 @@ Examples:
   pina dev --rpc-url https://api.mainnet-beta.solana.com
 
 Behavior:
-  Pina builds the SBF artifact, then runs Surfpool in the foreground with --watch. Build again in another terminal to trigger redeployment. Surfpool inherits terminal input, output, and errors; Ctrl-C is handled by that foreground process.
+  Pina builds the SBF artifact, then runs Surfpool in the foreground with --watch. Build again in another terminal to trigger redeployment. Surfpool resolves from `PINA_SURFPOOL`, Pina's managed cache (`pina tools install surfpool`), or `PATH`, and inherits terminal input, output, and errors; Ctrl-C is handled by that foreground process.
 
 Runbook safety:
   Surfpool can create or update txtx.yml. Pina refuses a missing runbook unless --yes explicitly authorizes first-run changes. Commit and review txtx.yml before subsequent runs.

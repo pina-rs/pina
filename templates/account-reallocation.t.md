@@ -34,7 +34,7 @@ ReallocAccount {
 .invoke_signed(rent_account_signers)?;
 ```
 
-`ReallocAccountZeroed` has the same field names. Its name records the caller's intent that newly allocated bytes start at zero. The current Solana runtime zero-initializes new bytes for both builders.
+`ReallocAccountZeroed` has the same field names. Its name records the caller's intent that newly allocated bytes start at zero. The Solana runtime zero-initializes new bytes for both builders.
 
 <!-- {/accountReallocationLowLevelExample} -->
 

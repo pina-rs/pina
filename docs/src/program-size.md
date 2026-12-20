@@ -76,21 +76,25 @@ The `log!` format arm collapses to the static [`DETAIL_POINTER_MESSAGE`] when `v
 
 ### 3. The release profile
 
+`pina init` scaffolds `[profile.release]` for small, safe binaries by default:
+
 ```toml
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-overflow-checks = false
+panic = "abort"
+strip = true
+overflow-checks = true
 ```
 
-`overflow-checks = false` lets arithmetic overflow wrap instead of panicking, which is why it is opt-in. Use `pina build --overflow-checks` when a program must fail loudly. `pina build --no-size-profile` skips every override.
+`overflow-checks = true` traps on arithmetic overflow instead of wrapping silently, pairing with `clippy::arithmetic_side_effects = "deny"` in the scaffolded `[lints.clippy]` table.
 
-An explicit `overflow-checks = true` in the workspace release profile outranks the size profile. Cargo profile environment variables beat `[profile.release]`, so without that precedence rule `pina build` would silently turn the manifest's opt-in into wrapping arithmetic. When the manifest opts in, `pina build` keeps the checks on, warns, and gives up only that part of the profile.
+An explicit `overflow-checks = true` in the workspace release profile outranks `pina build`'s `Production` size profile. Cargo profile environment variables beat `[profile.release]`, so without that precedence rule `pina build` would silently turn the manifest's safety setting into wrapping arithmetic. When the manifest sets `overflow-checks = true`, `pina build` keeps the checks on, prints a warning, and applies the rest of the size profile (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`). Performance-critical crates that audit every arithmetic site with `checked_*` can explicitly set `overflow-checks = false` (or remove `overflow-checks = true`) in `[profile.release]` to reclaim the size win — which is also what the cross-framework benchmark suite in [Framework comparison](./framework-comparison.md) configures identically across every framework for apples-to-apples measurements. Pass `pina build --overflow-checks` to keep checks on even when the manifest omits them, or `pina build --no-size-profile` to skip every override.
 
 Deterministic verified builds (`pina build --verify`) never apply profile overrides. A verified artifact has to stay reproducible from its recorded Git revision, and an override that exists only on the command line cannot be reproduced by anyone rebuilding that revision. Declare the profile under `[profile.release]` in the workspace manifest — as `pina init` does — so the ordinary and verified backends agree. Pina warns when a requested size profile would make the two artifacts differ.
 
-Every deploy path carries the profile: `pina build`, `pina test`, and `pina dev` all build through the default `Production` size profile, `pina init` writes the settings above into the generated workspace manifest, and the workspace's own example programs build with `--lto` through the `cargo build-<program>` aliases and the CU-measurement scripts. Raw `cargo build-sbf` without `--lto` remains the one way to build a `["cdylib"]`-only program 12-37% larger than every supported path.
+Every deploy path carries the profile: `pina build`, `pina test`, and `pina dev` all build through the default `Production` size profile (respecting `[profile.release] overflow-checks = true` when declared), `pina init` writes the safe release profile above into the generated workspace manifest, and the workspace's own example programs build with `--lto` through the `cargo build-<program>` aliases and the CU-measurement scripts. Raw `cargo build-sbf` without `--lto` remains the one way to build a `["cdylib"]`-only program 12-37% larger than every supported path.
 
 ### 4. Dependency features
 

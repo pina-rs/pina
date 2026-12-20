@@ -11,7 +11,7 @@ exit_code: 0
 ----- stdout -----
 Initialize a new Pina program project.
 
-Creates a buildable program scaffold with Pina dependencies, source layout, and a starter instruction. Existing scaffold files are preserved unless --force is supplied.
+Creates a buildable program scaffold with Pina dependencies, source layout, a starter instruction, and security defaults (`clippy.toml`, `[lints.clippy]`, and `[profile.release] overflow-checks = true`). Existing scaffold files are preserved unless --force is supplied.
 
 Usage: pina init [OPTIONS] <NAME>
 

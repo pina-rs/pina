@@ -1,98 +1,60 @@
-# ADR 0008: Migration ergonomics, client-driven migration, and legacy adoption
+# ADR 0008: Migration ergonomics and client-driven migration
 
-- Status: Proposed; amended 2026-09-30 for ABI 0.21 (see [Amendment](#amendment-abi-021-2026-09-30))
+- Status: Accepted
 - Date: 2026-09-10
 - Owners: Pina maintainers
-- Related: [ADR 0007](./0007-first-class-versioned-abi.md)
+- Related: [ADR 0007](./0007-first-class-versioned-abi.md), [How ABI migrations flow](../migrations/flow.md)
 
 ## Context
 
-ADR 0007 established the versioned ABI, on-demand account migration, and the publication ledger. Dogfooding the full developer loop while advancing the migrations example to a second generation confirmed the core experience:
+[ADR 0007](./0007-first-class-versioned-abi.md) established the versioned ABI, on-demand account migration, and the publication ledger. Turning migrations on via `pina migrations create --auto true` gives a program automatic drift gating, replaceable drafts, and pinned release history, while keeping inline migration atomic inside the touching transaction.
 
-- opting in is one annotation and one `pina.toml` setting;
-- forgetting `pina migrations create` fails the build with the exact remedy;
-- drafts are replaceable, published history is pinned, and `deploy` records publication automatically;
-- inline migration works with an explicitly capped payer.
+Two ergonomics gaps had to be solved to match the mental model — "turn migrations on, then stop thinking about them":
 
-Three gaps remain between that experience and the intended mental model — "turn migrations on, then stop thinking about them":
-
-1. **A stale account whose business instruction carries no authorized payer cannot migrate.** Every instruction that touches a migratable account must thread a `migration_payer` slot through its process contract, or the instruction fails with `MigrationRequired`. ADR 0007 describes a stable migration instruction that clients invoke before the real operation; that instruction was never implemented.
-2. **Clients have no migrate-first flow.** Generated clients know each account's current version (the IDL already carries it as an omitted constant) but never act on it.
-3. **Programs launched before migrations cannot adopt them.** ADR 0007 explicitly refuses to interpret unversioned bytes as version zero, so an existing program that adds `migrations` strands every live account.
+1. **Stale accounts whose business instruction carries no payer — or that sit more than `MAX_INLINE_STEPS` behind — need a framework-owned migration route.** Requiring every business instruction to thread a `migration_payer` slot pollutes instruction account lists, and inline ladders capped at `MAX_INLINE_STEPS = 8` must not strand older accounts.
+2. **Clients and operators need built-in migration visibility and composition.** Clients need per-account envelope checks and a self-describing `Migrate` composer without hand-building account metas, and operators need pre-deploy rent/CU cost previews, live RPC inspection, and reproducible disambiguation answers in CI.
 
 ## Decision
 
-### Reserved migration instruction
+### Reserved chunkable `Migrate` instruction
 
-Pina reserves one instruction discriminator per program — the all-ones value of the program's instruction discriminator width — for a framework-generated `Migrate` instruction. The `#[discriminator]` macro rejects a user variant that claims the reserved value. Because no Pina program is live today, the reservation is not a breaking change; it is part of the migrations feature contract from its first release.
+Pina reserves one instruction discriminator per program — the all-ones value of the program's instruction discriminator width (`0xff`, `0xffff`, `0xffff_ffff`, or `0xffff_ffff_ffff_ffff`) — for a framework-generated `Migrate` instruction. `#[discriminator]` rejects any user variant that claims the reserved value at compile time.
 
-When a program declares at least one migratable account, the framework generates:
+`#[discriminator(entrypoint)]` auto-wires the reserved route directly from `migrations/manifest.json` with no manual match arm required (optional `migrations_max_lamports = <CAP>` raises the total lamport cap above the default of zero). Its wire contract is:
 
-```rust,ignore
-pub mod __pina_migrate {
-	// data: [reserved discriminator] (no payload)
-	// accounts:
-	//   [0] payer — writable signer, optional when no step needs funding
-	//   [1..] program-owned accounts to migrate, each self-describing
-	//         through its account discriminator
-	pub fn process(
-		program_id: &Address,
-		accounts: &mut [AccountView],
-		data: &[u8],
-	) -> ProgramResult;
-}
-```
+- **Instruction data:** `[reserved discriminator]` or `[reserved discriminator, max_steps: u8]` (`1..=255`).
+- **Accounts:** `[payer, systemProgram, ...accounts]`, where slot 0 is a writable payer (or the program address when no step needs funding), slot 1 is the System Program, and every trailing slot is a program-owned, self-describing migratable account in any order (including repeated instances of the same account type, with program-address placeholders skipped).
 
-The handler dispatches each account by its leading discriminator to the matching `MigratableAccount` implementation and runs the same executor the inline path uses, with the same step, growth, and lamport caps. Accounts whose discriminator matches no migratable contract, accounts not owned by the program, and duplicated mutable accounts fail closed. The developer wires one match arm in the program entrypoint (`Migrate => __pina_migrate::process(...)`) so instruction routing stays explicit, and `pina migrations create` fails the build until that arm exists.
+`MigrateContext::for_each_account` validates ownership, rejects duplicated account slots and payer aliasing, dispatches every trailing account by its leading discriminator, and executes each slot through `MigrateAccount::invoke_chunked` / `invoke_signed_chunked` (which returns `AccountMigrationOutcome::PartiallyMigrated` when advancing an intermediate chunk). Callers with ladders longer than `MAX_INLINE_STEPS` confirm each chunk in its own transaction until the account reaches the current version; when a single chunk completes the ladder, callers can prepend `[Migrate { payer, accounts }, ...real instructions]` in one transaction so the real instruction observes current data or the entire transaction rolls back.
 
-This is the instruction clients prepend when an account is stale: the payer authorizes exactly the migration cost, then the business instruction runs without migration plumbing in its own account list. Business instructions keep their inline-migration behavior; the dedicated instruction is the escape hatch for payers that the historical request could not name.
+### Generated client helpers
 
-### Client migrate-first flow
+Generated TypeScript, Dart, and Rust clients emit:
 
-Generated clients gain a `migrateIfNeeded` helper per program:
+- `<Account>MIGRATION_VERSION` — the schema version the client was generated from;
+- `<account>NeedsMigration(bytes)` — a lightweight envelope check returning `true` only when the bytes carry this account's discriminator and a version older than the client's schema;
+- a self-describing, chunkable `Migrate` composer (`getMigrateInstruction` in TypeScript and Dart, `Migrate::new().instruction()` in Rust) defaulting `systemProgram`, accepting arbitrary `accounts`, and accepting optional `maxSteps`.
 
-1. fetch the program-owned accounts named by the operation;
-2. compare each account's version envelope against the client's frozen current version (already embedded in the IDL as an omitted constant);
-3. build a transaction of `[Migrate { payer }, ...real instructions]` when at least one account is stale, otherwise send the real instructions alone.
+A higher-level `migrateIfNeeded` RPC convenience wrapper that fetches accounts, checks envelopes, and submits `Migrate` chunks automatically remains tracked in [#339](https://github.com/pina-rs/pina/issues/339).
 
-The helper never migrates silently at rest: migration happens inside a transaction the caller signs, with the payer the caller chose, and the real operation follows in the same transaction so it observes current data or the whole transaction fails.
+### Operator inspection, cost preview, and persisted answers
 
-### Legacy adoption
+- **`pina migrations status`** derives a pre-deploy rent and static SBF CU cost preview (reusing `pina_profile`) per contract, per instruction, and for the most expensive touching transaction so teams can size `max_lamports` and chunk budgets before deploying.
+- **`pina migrations inspect <ADDRESS>`** queries a live account over RPC and reports its stored version, pending steps, and estimated rent deficit.
+- **`[migrations.answers]` in `pina.toml`** persists rename and removal disambiguation answers so CI and fresh checkouts replay decisions deterministically without repeating flags.
 
-A program that launched without migrations adopts them with `#[account(discriminator = ..., migrations, legacy)]`:
-
-- The first `pina migrations create` records a `legacyBase` schema — the pre-migration wire layout without the version envelope — alongside version zero, whose payload is the legacy payload unchanged.
-- The generated planner recognizes legacy bytes before any versioned layout: exact-shape validation of the legacy base runs last, after every versioned current and historical layout has had its exact chance. Two layouts accepting the same bytes is an ambiguity error at generation time, so runtime detection stays deterministic.
-- The legacy-to-v0 transition is generated: insert the version envelope (version zero) and shift the payload; growth follows the ordinary rent and payer rules.
-- Instructions and events adopt the same way. Unversioned historical instruction data is shorter by the version width, which the existing exact-length historical replay already distinguishes.
-
-> **Amended (ABI 0.21):** instructions and events no longer adopt through a legacy-to-v0 transition. See the [Amendment](#amendment-abi-021-2026-09-30).
-
-Existing accounts migrate on their next touch with no client change; a client that keeps sending legacy instruction data keeps working until the program retires that history explicitly.
-
-## Amendment (ABI 0.21, 2026-09-30)
-
-ABI 0.21 changes what legacy adoption has to cover. Accounts are unaffected: the reserved `Migrate` instruction, the client flow, and the `legacy` design above still apply to them.
-
-- **Instructions.** Under an `auto` policy an instruction is recorded as a snapshot without an envelope, so its wire format stays `[discriminator][payload]`, the same bytes a program launched before migrations accepts. Covering a launched program's instructions with `auto` therefore needs no bridge: the snapshot records the live payload and gates later changes. Only an instruction that opts in with `#[instruction(discriminator = X, migrations)]` gains an envelope, which changes its live wire format, so it still needs a new discriminator or a deliberate bridge. Once an instruction is published as a snapshot, `create` refuses to add the envelope (`EnvelopeAddition`).
-- **Events.** Events are versioned, not migrated: the program emits only the current version and generated clients decode each historical version with its own schema. A legacy event therefore needs a generated decoder for its unversioned layout rather than a legacy-to-v0 transition.
-- **Opting in.** The context above describes opting in with one annotation and one `pina.toml` setting. The policy now lives only in the manifest: `pina migrations create --auto` records it and `--version-type` records the width, and `pina.toml` refuses the retired `[migrations].auto` and `[migrations].version_type` keys. The mental model is unchanged: turn migrations on once, then stop thinking about them.
+For programs migrating external 8-byte-prefix accounts (such as Anchor accounts) onto Pina's discriminator-first model, use an explicit typed adapter and bridge instruction as documented in [Migrating from Anchor](../tutorials/migrating-from-anchor.md) rather than ambiguous runtime layout guessing.
 
 ## Security consequences
 
-- The reserved discriminator removes a value from every program's instruction space; the discriminator macro enforces the reservation at compile time.
-- `Migrate` is a privileged-sized surface: it mutates only program-owned accounts, caps lamports per invocation, and refuses accounts that fail ownership or discriminator checks before any mutation.
-- Client `migrateIfNeeded` decisions are advisory; the on-chain boundary re-validates every version and shape, so a stale or malicious client cannot downgrade data by skipping migration.
-- Legacy detection must be unambiguous by construction: generation fails on any byte-shape overlap between the legacy base and a versioned layout.
+- The reserved discriminator removes one value from every program's instruction space; `#[discriminator]` enforces the reservation at compile time.
+- `Migrate` mutates only program-owned accounts, validates ownership and writability before reading bytes, rejects duplicate slots and payer aliasing, enforces the compile-time `migrations_max_lamports` cap across the entire invocation, and aborts on any framework invariant failure after the first mutation so partial state can never commit.
+- Client `needsMigration` checks are advisory; the on-chain boundary re-validates every discriminator, version, and layout so a stale or malicious client can never downgrade data or skip a step.
+- Chunked `Migrate` returns success after committing a validated intermediate version; clients must confirm partial chunks in separate transactions before submitting business instructions so a still-stale business rejection does not roll back completed chunk progress.
 
-## Open questions
+## Consequences
 
-- Should `Migrate` accept a maximum-lamports argument, or is the generated per-program cap sufficient? (Current inline path uses a compile-time cap.)
-- Should `migrateIfNeeded` batch multiple stale accounts into one `Migrate` per transaction, or one per account to bound per-transaction rent exposure?
-- Does legacy adoption need an off-chain bulk-migration command (`pina migrations sweep`) for programs that want to pre-migrate instead of migrating on touch?
-
-## Implementation order
-
-1. Reserved discriminator enforcement in `#[discriminator]` and the `Migrate` handler generated for migratable programs.
-2. `migrateIfNeeded` in the Rust client, then TypeScript and Dart.
-3. `legacy` adoption: manifest `legacyBase`, planner detection, generated legacy-to-v0 transition, and an adopted-after-launch example test.
+- Business instructions no longer need a `migration_payer` slot to handle account growth.
+- Arbitrarily long migration ladders advance safely across transactions via `max_steps` chunking without stranding accounts.
+- TypeScript, Dart, and Rust clients construct `Migrate` instructions and detect stale accounts without hand-assembled account metas.
+- Pre-deploy rent/CU cost previews, live account inspection, and persisted CI answers ship directly in `pina_cli`.

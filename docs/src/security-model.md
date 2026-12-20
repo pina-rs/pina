@@ -6,10 +6,10 @@ The [Security Lints](./security-lints.md) page maps these invariants to the comp
 
 ## Core invariants
 
-- Type correctness: account bytes must match expected discriminator and layout.
-- Authority correctness: signer/owner checks must precede mutation.
+- Type correctness: account bytes must match expected discriminator, migration envelope, and layout, and account discriminators must be unique and prefix-free at compile time (`#[account]` module-scoped slot guards plus `assert_unique_account_discriminators!`).
+- Authority correctness: signer, writable, and owner checks must precede mutation — enforced at compile time by Pina's `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`), symmetric mutable-aliasing checks (requiring a doc comment of at least 5 words for `#[pina(remaining, distinct = false)]`), and top-level-by-default `InstructionsView::try_from_account`.
 - PDA correctness: seed and bump checks must gate PDA-bound operations.
-- Value correctness: arithmetic and balance mutations must be checked.
+- Value correctness: arithmetic and balance mutations must be checked, backed by `overflow-checks = true` and `clippy::arithmetic_side_effects = "deny"` in `pina init` scaffolds.
 
 See [ADR 0001](./adrs/0001-discriminator-first-layout.md), [ADR 0002](./adrs/0002-zero-copy-account-model.md), and [ADR 0003](./adrs/0003-guard-backed-typed-account-loaders.md) for the durable rationale behind these invariants, and [Spec Cards](./specs/index.md) ([Framework Invariants](./specs/framework-invariants.md)) for their machine-checked verification matrix and explicit TCB boundaries.
 
@@ -43,13 +43,13 @@ Add `migrations` to an account, instruction, or event attribute to opt one contr
 pina migrations create --auto true # or --auto accounts,events,instructions
 ```
 
-`--auto` accepts `true`, `false`, or a comma-separated list of `accounts`, `events`, and `instructions`. `pina migrations create` records the policy in `migrations/manifest.json`, its only home, and snapshots every contract of the listed kinds; a later run without the flag keeps the recorded policy. `pina.toml` holds no migration policy. Macros read the policy from the manifest, so a new struct still fails the build with "run `pina migrations create`" until it has a snapshot. Once a policy is recorded, `create` also scaffolds a `build.rs` emitting `cargo:rerun-if-changed=migrations/manifest.json`, so flipping the policy re-expands every contract without editing source. Add `migrations = false` to keep one contract out of an auto policy; removing an envelope the manifest already records is an error instead of a silent opt-out, because stripping an envelope is itself a wire-format change.
+`--auto` accepts `true`, `false`, or a comma-separated list of `accounts`, `events`, and `instructions`. `pina migrations create` records the policy in `migrations/manifest.json`, its only home, and snapshots every contract of the listed kinds; a later run without the flag keeps the recorded policy. `pina.toml` holds no migration policy. `pina_macros` reads the policy directly from `migrations/manifest.json` and tracks the manifest via `include_bytes!`, so changing the policy or manifest re-expands every contract automatically during compilation, and a new struct fails the build with "run `pina migrations create`" until it has a snapshot. Add `migrations = false` to keep one contract out of an auto policy; removing an envelope the manifest already records is an error instead of a silent opt-out, because stripping an envelope is itself a wire-format change.
 
 The policy gives accounts and events the version field. It records each instruction as a snapshot without one: the payload keeps its `[discriminator][payload]` wire format, and the build fails when the struct drifts from the snapshot. Add `migrations` to an `#[instruction]` to give that instruction the version field and adjacent transitions instead; the `#[discriminator(entrypoint)]` dispatcher then converts an older payload to the current layout before the handler runs.
 
 Pina places the version field immediately after the discriminator. The accepted encodings are `u8`, `u16`, and `u32`; `u8` is the default and the recommended choice. Versions are tracked per contract, not per program: each account, instruction, and event owns an independent history that starts at version `0`, so `u8` gives every contract its own 255-version budget. Rewriting one contract 255 times is not a realistic outcome, and the narrower field costs one byte in every enveloped account. Choose a wider encoding with `pina migrations create --version-type u16` (or `u32`) before the first release only when you expect a single contract to exceed 255 versions. The width is program-wide, recorded as `versionType` in the manifest, and freezes at the first published release: after that the flag fails instead of widening it. Any other value, including `u64`, is rejected with an error naming the supported widths. Discriminator width is a separate setting, and that one does support `u64`.
 
-Run `pina migrations create` before a release. Pina updates the replaceable draft when the current version is unpublished. After `pina deploy` records a non-local publication, the next schema change creates a new version, with an adjacent transition for an account or an enveloped instruction; the payload of a published snapshot-only instruction cannot change. Normal builds run `pina migrations check` and fail on drift, incomplete manual transitions, or changed published code.
+Run `pina migrations create` before a release. Pina updates the replaceable draft when the current version is unpublished. After `pina deploy` or `pina release` records a non-local publication, the next schema change creates a new version, with an adjacent transition for an account or an enveloped instruction; the payload of a published snapshot-only instruction cannot change. Normal builds run `pina migrations check` and fail on drift, incomplete manual transitions, or changed published code.
 
 An old instruction can omit only newly appended optional accounts. Pina does not synthesize signers, writable privileges, PDAs, or required accounts. Any change to an existing process slot requires a new discriminator.
 
@@ -59,9 +59,10 @@ Historical events are immutable, so Pina versions events instead of migrating th
 
 ## High-priority guardrails
 
-- Prefer checked arithmetic (`checked_add`, `checked_sub`) for all user-facing or balance-affecting values.
-- Ensure all token account types used by helper traits implement `AccountValidation`.
-- Keep close/transfer helpers conservation-safe (no temporary double-crediting).
+- **Compile-time discriminator uniqueness (stable Rust).** Every `#[account]` emits a module-scoped duplicate-item guard (`const __PINA_ACCOUNT_DISCRIMINATOR_SLOT_<DiscPath>_<Variant>: () = ();`) so two accounts in the same module cannot share a discriminator variant. Whenever a program defines accounts across multiple modules or multiple `#[discriminator]` enums (including mixed widths), invoke `pina::assert_unique_account_discriminators!(AccountA, AccountB, ...)` at program root to prove prefix-free uniqueness at compile time with zero runtime cost.
+- **Symmetric mutable-aliasing checks and `distinct = false` rationale.** `#[derive(Accounts)]` rejects duplicate writable addresses across `&'a mut AccountView`, `WritableAccount<'a>`, `WritableSignerAccount<'a>`, and mutable remaining slices (`WritableAccounts<'a>` / `&'a mut [AccountView]`) regardless of field order. Opting out with `#[pina(remaining, distinct = false)]` fails to compile unless the field carries a doc comment of at least 5 words explaining the invariant that makes duplicate writable addresses safe.
+- **Tier-2 Clippy and release-profile defaults.** `pina init` scaffolds `[profile.release] overflow-checks = true`, `[lints.clippy]` (`arithmetic_side_effects`, `large_stack_arrays`, `large_stack_frames`, and `disallowed_methods` set to `"deny"`), and `clippy.toml` (`stack-size-threshold = 768` plus 14 `disallowed-methods` blocking raw `bytemuck::*` casts, `is_on_curve` / `bytes_are_curve_point` signer checks, and unchecked sysvar constructors). Pair these with `pina lint`'s 7 compiler security lints (6 MIR dataflow + 1 HIR) and checked arithmetic (`checked_add`, `checked_sub`) for all balance-affecting values.
+- **Token and lamport conservation.** Scope SPL Token / Token-2022 loads and CPIs through `TokenProgramHandle` and typestate `UncheckedToken*Ref` extension policies, ensure all token account types used by helper traits implement `AccountValidation`, and keep close/transfer helpers conservation-safe (no temporary double-crediting).
 
 ## Closing accounts safely
 
@@ -159,10 +160,12 @@ PinaPod initializes the full capacity of fixed strings, vectors, and options. Sh
 
 Compact patches clear bytes removed by a tail replacement. Typed creation and update builders accept the account's exact generated patch through `PinaCompactPatch`; an unrelated `PinaPodPatch` implementation cannot bypass that boundary. `UpdateResizableAccount` preflights the structural patch and target size before moving rent or changing account bytes. A failed preflight leaves both data and lamports unchanged. With the `validation` feature, application rules run on the completed representation after the patch is written. Propagate every update error so Solana rolls back the bytes and any earlier rent movement.
 
-## Testing strategy
+## Testing and release strategy
 
 - Unit tests for negative validation cases.
 - Regression tests for every previously fixed bug class.
 - Integration tests for cross-account invariants where mutation order matters.
+- Static gates: keep the scaffolded `clippy.toml` (`stack-size-threshold = 768`, 14 disallowed methods), `[lints.clippy]`, and `[profile.release] overflow-checks = true` enabled, and pass `pina lint` (7 compiler security lints), `pina locks --deny-hotspots`, and `pina migrations check`.
+- Release verification: build reproducibly with `pina build --verify`, orchestrate cluster upgrades through the 4-stage `pina release` pipeline (`prepare` → `rehearse` → `ship` → `finalize`) using `[environments.<name>]`, and verify deployed bytecode with `pina verify program` / `pina verify record`.
 
 These framework guarantees do not validate an application's economic design. Use the [Production Readiness](./production-readiness.md) gate before deploying an asset-bearing program.

@@ -1,0 +1,20 @@
+# Solana SBF stack frames are capped at 4,096 bytes. Keep single local arrays
+# and stack frames well below that limit to avoid silent SBF stack overflow.
+stack-size-threshold = 768
+
+disallowed-methods = [
+	{ path = "bytemuck::from_bytes", reason = "Use Pina's typed `as_account()` / `try_from_bytes()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::from_bytes_mut", reason = "Use Pina's typed `as_account_mut()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::try_from_bytes", reason = "Use Pina's typed `as_account()` / `try_from_bytes()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::try_from_bytes_mut", reason = "Use Pina's typed `as_account_mut()` loaders so discriminator, owner, and size checks are never bypassed." },
+	{ path = "bytemuck::pod_read_unaligned", reason = "Use Pina's typed `as_account()` / `try_from_bytes()` loaders instead of raw unaligned byte casts." },
+	{ path = "bytemuck::cast_slice", reason = "Use Pina's typed account/slice loaders instead of raw byte casts." },
+	{ path = "bytemuck::cast_slice_mut", reason = "Use Pina's typed account/slice loaders instead of raw byte casts." },
+	{ path = "solana_address::Address::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `SignerAccount` or `assert_signer()`." },
+	{ path = "solana_pubkey::Pubkey::is_on_curve", reason = "Do not gate signers on Ed25519 curve membership; off-curve PDA smart accounts and multisig vaults are valid authorities. Use `SignerAccount` or `assert_signer()`." },
+	{ path = "pinocchio::pubkey::bytes_are_curve_point", reason = "Do not gate signers on Ed25519 curve membership; use `SignerAccount` or `assert_signer()`.", allow-invalid = true },
+	{ path = "pinocchio::sysvars::clock::Clock::from_bytes", reason = "Use `Clock::from_account_view()` or `assert_sysvar(&sysvar::clock::ID)?` instead of unchecked raw byte parsing." },
+	{ path = "pinocchio::sysvars::rent::Rent::from_bytes", reason = "Use `Rent::from_account_view()` or `assert_sysvar(&sysvar::rent::ID)?` instead of unchecked raw byte parsing." },
+	{ path = "pinocchio::sysvars::instructions::Instructions::new_unchecked", reason = "Use `pina::introspection::InstructionsView::try_from_account()` so sysvar identity and top-level stack height are verified." },
+	{ path = "pinocchio::sysvars::slot_hashes::SlotHashes::new_unchecked", reason = "Use `SlotHashes::from_account_view()` or `assert_sysvar(&sysvar::slot_hashes::ID)?` instead of unchecked construction." },
+]

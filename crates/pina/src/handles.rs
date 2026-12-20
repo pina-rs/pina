@@ -18,7 +18,9 @@
 //! - [`SignerAccount`] — validated signer at construction (read-only); derefs
 //!   to [`ReadonlyAccount`].
 //! - [`WritableSignerAccount`] — validated writable and signer at construction;
-//!   derefs (mutably) to [`WritableAccount`].
+//!   derefs (immutably) to [`WritableAccount`] and forwards mutating methods
+//!   explicitly without implementing `DerefMut`, so callers cannot overwrite
+//!   the inner handle with a non-signer.
 //! - [`ReadonlyAccounts`] and [`WritableAccounts`] — capability-preserving
 //!   wrappers for `#[pina(remaining)]` trailing account slices.
 
