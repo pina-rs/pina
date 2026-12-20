@@ -24,6 +24,8 @@ import {
 } from "@solana/kit";
 import { Surfnet } from "@solana/surfpool";
 
+import { startSurfnetWithRetry } from "./surfnet.ts";
+
 type TestSigner = Awaited<ReturnType<typeof createKeyPairSignerFromBytes>>;
 
 const DEFAULT_COMPUTE_UNIT_LIMIT = 200_000;
@@ -1076,7 +1078,7 @@ async function runAnchorReallocGuards(
 }
 
 async function runExample(descriptor: ExampleDescriptor): Promise<void> {
-	const surfnet = Surfnet.startWithConfig({
+	const surfnet = await startSurfnetWithRetry({
 		offline: true,
 		blockProductionMode: "transaction",
 		enableFeatures: [

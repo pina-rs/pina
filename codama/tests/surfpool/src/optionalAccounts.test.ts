@@ -44,6 +44,8 @@ import {
 } from "@solana/kit";
 import { Surfnet } from "@solana/surfpool";
 
+import { startSurfnetWithRetry } from "./surfnet.ts";
+
 const DEFAULT_COMPUTE_UNIT_LIMIT = 200_000;
 const DEFAULT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 64 * 1024 * 1024;
 const ROOT = resolve(import.meta.dirname, "../../../..");
@@ -100,7 +102,7 @@ async function createSubmitter(surfnet: Surfnet): Promise<{
 async function withSurfnet(
 	operation: (surfnet: Surfnet) => Promise<void>,
 ): Promise<void> {
-	const surfnet = Surfnet.startWithConfig({
+	const surfnet = await startSurfnetWithRetry({
 		offline: true,
 		blockProductionMode: "transaction",
 		enableFeatures: ["ptr9umikaeAS7ZBBp2fsfRhie16F1V2jCKA2y6gXNAK"],
