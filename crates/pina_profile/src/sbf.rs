@@ -22,24 +22,27 @@ const SBPF_FRAME_BASE: i64 = 4096;
 /// Abstract stack-pointer provenance for a single SBF register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegState {
-	/// Register holds `entry_r10 + offset` for some `offset` in `[min, max]`.
+	/// Register holds `entry_r10` directly (`entry_fp == true`) and/or a
+	/// derived stack pointer at `entry_r10 + offset` for `offset` in
+	/// `local = Some((min, max))`.
 	///
-	/// An exact known offset has `min == max`. Forward joins widen differing
-	/// offsets into their convex interval `[min1.min(min2), max1.max(max2)]` so
-	/// post-join allocations preserve peak reachable depth without summing
-	/// exclusive branches.
-	StackRange { min: i64, max: i64 },
+	/// Keeping `entry_fp` separate from `local` preserves the distinction
+	/// between caller/outgoing argument accesses (`[entry_r10 + off]` with
+	/// `off >= 0`) and local frame accesses across forward CFG joins without
+	/// suppressing genuine overflows through derived local pointers.
+	Stack {
+		entry_fp: bool,
+		local: Option<(i64, i64)>,
+	},
 	/// Register has non-stack provenance or cyclic conflicting incoming offsets.
 	Unknown,
 }
 
 impl RegState {
-	const fn exact(offset: i64) -> Self {
-		Self::StackRange {
-			min: offset,
-			max: offset,
-		}
-	}
+	const ENTRY_FP: Self = Self::Stack {
+		entry_fp: true,
+		local: None,
+	};
 }
 
 type RegFile = [RegState; 11];
@@ -103,33 +106,44 @@ fn relative_target(pc: usize, delta: isize, len: usize) -> Option<usize> {
 	(index < len).then_some(index)
 }
 
+/// Return the convex hull of two optional derived stack-offset intervals.
+fn union_local(a: Option<(i64, i64)>, b: Option<(i64, i64)>) -> Option<(i64, i64)> {
+	match (a, b) {
+		(None, other) | (other, None) => other,
+		(Some((amin, amax)), Some((bmin, bmax))) => Some((amin.min(bmin), amax.max(bmax))),
+	}
+}
+
 /// Merge one incoming register state into `cur`, returning `Some(next)` only
 /// when `cur` strictly widens.
 ///
 /// Forward edges (`allow_range_join == true`) merge distinct stack ranges into
-/// their bounding interval `[min, max]`; backward edges (`allow_range_join ==
-/// false`) widen conflicting stack offsets to [`RegState::Unknown`] to
-/// guarantee linear fixpoint termination across loops.
+/// their bounding interval `[min, max]` while keeping `entry_fp` provenance
+/// separate; backward edges (`allow_range_join == false`) widen conflicting
+/// stack states to [`RegState::Unknown`] to guarantee linear fixpoint
+/// termination across loops.
 fn merge_reg(cur: RegState, inc: RegState, allow_range_join: bool) -> Option<RegState> {
-	let RegState::StackRange {
-		min: cmin,
-		max: cmax,
+	let RegState::Stack {
+		entry_fp: c_fp,
+		local: c_local,
 	} = cur
 	else {
 		return None;
 	};
 	match inc {
 		RegState::Unknown => Some(RegState::Unknown),
-		RegState::StackRange {
-			min: imin,
-			max: imax,
+		RegState::Stack {
+			entry_fp: i_fp,
+			local: i_local,
 		} => {
-			if imin >= cmin && imax <= cmax {
+			let next_fp = c_fp || i_fp;
+			let next_local = union_local(c_local, i_local);
+			if next_fp == c_fp && next_local == c_local {
 				None
 			} else if allow_range_join {
-				Some(RegState::StackRange {
-					min: cmin.min(imin),
-					max: cmax.max(imax),
+				Some(RegState::Stack {
+					entry_fp: next_fp,
+					local: next_local,
 				})
 			} else {
 				Some(RegState::Unknown)
@@ -219,6 +233,33 @@ fn record_access(min_start: &mut Option<i64>, max_end: &mut Option<i64>, start: 
 	*max_end = Some(max_end.map_or(end, |current| current.max(end)));
 }
 
+/// Record local stack frame byte range accessed by a load or store at
+/// `[base + off .. base + off + width)`.
+///
+/// Direct `entry_fp` accesses with `off >= 0` address caller/outgoing 6th+
+/// stack arguments and are excluded, while derived `local` stack ranges always
+/// contribute to the frame bounds (even when joined with `entry_fp`).
+fn record_stack_memory_access(
+	base: RegState,
+	off: i16,
+	width: i64,
+	min_start: &mut Option<i64>,
+	max_end: &mut Option<i64>,
+) {
+	let RegState::Stack { entry_fp, local } = base else {
+		return;
+	};
+	let off = i64::from(off);
+	if entry_fp && off.is_negative() {
+		record_access(min_start, max_end, off, off.saturating_add(width));
+	}
+	if let Some((min, max)) = local {
+		let access_start = min.saturating_add(off);
+		let access_end = max.saturating_add(off).saturating_add(width);
+		record_access(min_start, max_end, access_start, access_end);
+	}
+}
+
 /// Apply one SBF instruction's abstract register transfer to `regs`.
 ///
 /// When `effects` is `Some((min_start, max_end, max_dynamic_frame))`, also
@@ -257,15 +298,30 @@ fn transfer_instruction(
 				i64::from(imm).saturating_neg()
 			};
 			if let Some(slot) = regs.get_mut(dst)
-				&& let RegState::StackRange { min, max } = *slot
+				&& let RegState::Stack { entry_fp, local } = *slot
 			{
-				let next_min = min.saturating_add(delta);
-				let next_max = max.saturating_add(delta);
-				*slot = RegState::StackRange {
-					min: next_min,
-					max: next_max,
+				let (next_entry_fp, next_local) = if delta == 0 {
+					(entry_fp, local)
+				} else {
+					let shifted = union_local(
+						local.map(|(min, max)| {
+							(min.saturating_add(delta), max.saturating_add(delta))
+						}),
+						entry_fp.then_some((delta, delta)),
+					);
+					if shifted == Some((0, 0)) {
+						(true, None)
+					} else {
+						(false, shifted)
+					}
 				};
-				if next_min.is_negative() {
+				*slot = RegState::Stack {
+					entry_fp: next_entry_fp,
+					local: next_local,
+				};
+				if let Some((next_min, next_max)) = next_local
+					&& next_min.is_negative()
+				{
 					if dst == 10 {
 						if let Some((_, _, max_dynamic_frame)) = effects.as_mut() {
 							**max_dynamic_frame =
@@ -286,18 +342,9 @@ fn transfer_instruction(
 		0x61 | 0x69 | 0x71 | 0x79 => {
 			let width = memory_access_width(opcode);
 			if src <= 10
-				&& let RegState::StackRange { min, max } = regs[src]
 				&& let Some((min_start, max_end, _)) = effects.as_mut()
 			{
-				// Callee reads of 6th+ stack-passed arguments live at `[entry_r10 + off]`
-				// with `off >= 0` in the caller's frame (whether accessed directly via
-				// `r10` or through a copy of the entry frame pointer).
-				let is_caller_arg = min == 0 && max == 0 && off >= 0;
-				if !is_caller_arg {
-					let access_start = min.saturating_add(i64::from(off));
-					let access_end = max.saturating_add(i64::from(off)).saturating_add(width);
-					record_access(min_start, max_end, access_start, access_end);
-				}
+				record_stack_memory_access(regs[src], off, width, min_start, max_end);
 			}
 			if dst < 10 {
 				regs[dst] = RegState::Unknown;
@@ -307,17 +354,9 @@ fn transfer_instruction(
 		0x62 | 0x6a | 0x72 | 0x7a | 0x63 | 0x6b | 0x73 | 0x7b => {
 			let width = memory_access_width(opcode);
 			if dst <= 10
-				&& let RegState::StackRange { min, max } = regs[dst]
 				&& let Some((min_start, max_end, _)) = effects.as_mut()
 			{
-				// Outgoing 6th+ stack-passed arguments written at `[entry_r10 + off]`
-				// with `off >= 0` occupy the callee's argument area, not this frame.
-				let is_outgoing_arg = min == 0 && max == 0 && off >= 0;
-				if !is_outgoing_arg {
-					let access_start = min.saturating_add(i64::from(off));
-					let access_end = max.saturating_add(i64::from(off)).saturating_add(width);
-					record_access(min_start, max_end, access_start, access_end);
-				}
+				record_stack_memory_access(regs[dst], off, width, min_start, max_end);
 			}
 		}
 		// CALL / CALLX: clobbers caller-saved registers r0..=r5.
@@ -335,9 +374,10 @@ fn transfer_instruction(
 /// Analyze a single function starting at `entry_pc` via two-phase forward CFG
 /// dataflow.
 ///
-/// Phase 1 propagates register provenance (`StackRange { min, max }` / `Unknown`)
-/// along actual control-flow edges in ascending PC order until fixpoint,
-/// joining forward merges into offset intervals, widening cyclic back-edge
+/// Phase 1 propagates register provenance (`Stack { entry_fp, local }` /
+/// `Unknown`) along actual control-flow edges in ascending PC order until
+/// fixpoint, joining forward merges into offset intervals while keeping
+/// `entry_fp` distinct from derived local offsets, widening cyclic back-edge
 /// conflicts to `Unknown`, and halting at `EXIT` (`0x95`).
 ///
 /// Phase 2 evaluates every reachable instruction once with its converged
@@ -356,7 +396,7 @@ fn estimate_function_stack_bytes(
 	}
 
 	let mut entry_state = [RegState::Unknown; 11];
-	entry_state[10] = RegState::exact(0);
+	entry_state[10] = RegState::ENTRY_FP;
 	workspace.slot_of[entry_pc] = 0;
 	workspace.states.push((entry_pc, entry_state));
 	workspace.worklist.push(Reverse(entry_pc));
@@ -1698,42 +1738,63 @@ mod tests {
 		};
 
 		// Direct unit coverage of `merge_reg` lattice transitions.
-		assert_eq!(merge_reg(RegState::Unknown, RegState::exact(0), true), None);
+		let local = |offset: i64| {
+			RegState::Stack {
+				entry_fp: false,
+				local: Some((offset, offset)),
+			}
+		};
+		assert_eq!(merge_reg(RegState::Unknown, RegState::ENTRY_FP, true), None);
 		assert_eq!(
-			merge_reg(RegState::exact(0), RegState::Unknown, true),
+			merge_reg(RegState::ENTRY_FP, RegState::Unknown, true),
 			Some(RegState::Unknown)
 		);
-		assert_eq!(
-			merge_reg(RegState::exact(-64), RegState::exact(-64), false),
-			None
-		);
+		assert_eq!(merge_reg(local(-64), local(-64), false), None);
 		assert_eq!(
 			merge_reg(
-				RegState::StackRange {
-					min: -3072,
-					max: -1024,
+				RegState::Stack {
+					entry_fp: false,
+					local: Some((-3072, -1024)),
 				},
-				RegState::exact(-2048),
+				local(-2048),
 				false,
 			),
 			None
 		);
 		assert_eq!(
-			merge_reg(RegState::exact(-1024), RegState::exact(-3072), true),
-			Some(RegState::StackRange {
-				min: -3072,
-				max: -1024,
+			merge_reg(local(-1024), local(-3072), true),
+			Some(RegState::Stack {
+				entry_fp: false,
+				local: Some((-3072, -1024)),
 			})
 		);
 		assert_eq!(
-			merge_reg(RegState::exact(-3072), RegState::exact(-1024), true),
-			Some(RegState::StackRange {
-				min: -3072,
-				max: -1024,
+			merge_reg(local(-3072), local(-1024), true),
+			Some(RegState::Stack {
+				entry_fp: false,
+				local: Some((-3072, -1024)),
 			})
 		);
 		assert_eq!(
-			merge_reg(RegState::exact(-16), RegState::exact(-64), false),
+			merge_reg(RegState::ENTRY_FP, local(-4096), true),
+			Some(RegState::Stack {
+				entry_fp: true,
+				local: Some((-4096, -4096)),
+			})
+		);
+		assert_eq!(
+			merge_reg(local(-4096), RegState::ENTRY_FP, true),
+			Some(RegState::Stack {
+				entry_fp: true,
+				local: Some((-4096, -4096)),
+			})
+		);
+		assert_eq!(
+			merge_reg(local(-4096), RegState::ENTRY_FP, false),
+			Some(RegState::Unknown)
+		);
+		assert_eq!(
+			merge_reg(local(-16), local(-64), false),
 			Some(RegState::Unknown)
 		);
 
@@ -1754,20 +1815,93 @@ mod tests {
 			5120
 		);
 
-		// Derived pointer straddling [-16, 0] after a diamond is NOT purely [entry_r10 + 0],
-		// so `add64 r1, 0` and `ldxdw r2, [r1 + 0]` count local stack rather than being
-		// skipped as caller-arg accesses.
+		// SBPFv3 join of entry_r10 (outgoing/caller arg) and derived local pointer
+		// (`r10 - 4096`) must report 8 bytes, not 4104, for both stores and loads.
+		let joined_arg_and_local_store_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),   // pc 0: r1 = r10
+			insn(0x15, 2, 0, 1, 0),    // pc 1: if r2 == 0 goto pc 3
+			insn(0x17, 1, 0, 0, 4096), // pc 2: r1 -= 4096
+			insn(0x7b, 1, 0, 0, 0),    // pc 3: stxdw [r1 + 0], r0
+			insn(0x95, 0, 0, 0, 0),    // pc 4: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&joined_arg_and_local_store_v3,
+				0,
+				joined_arg_and_local_store_v3.len() as u64,
+				3,
+			),
+			8
+		);
+
+		let joined_arg_and_local_load_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),   // pc 0: r1 = r10
+			insn(0x15, 2, 0, 1, 0),    // pc 1: if r2 == 0 goto pc 3
+			insn(0x17, 1, 0, 0, 4096), // pc 2: r1 -= 4096
+			insn(0x79, 0, 1, 0, 0),    // pc 3: ldxdw r0, [r1 + 0]
+			insn(0x95, 0, 0, 0, 0),    // pc 4: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&joined_arg_and_local_load_v3,
+				0,
+				joined_arg_and_local_load_v3.len() as u64,
+				3,
+			),
+			8
+		);
+
+		// Genuine overflow through the derived local alternative at a join is
+		// still reported (4104 bytes) rather than suppressed by the entry_fp branch.
+		let joined_genuine_overflow_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),   // pc 0: r1 = r10
+			insn(0x15, 2, 0, 1, 0),    // pc 1: if r2 == 0 goto pc 3
+			insn(0x17, 1, 0, 0, 4096), // pc 2: r1 -= 4096
+			insn(0x7b, 1, 0, 4096, 0), // pc 3: stxdw [r1 + 4096], r0 -> local [0, 8) -> 4104
+			insn(0x95, 0, 0, 0, 0),    // pc 4: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&joined_genuine_overflow_v3,
+				0,
+				joined_genuine_overflow_v3.len() as u64,
+				3,
+			),
+			4104
+		);
+
+		// Restoring a derived pointer back to exact offset 0 re-establishes
+		// `entry_fp` so a subsequent `[r1 + 0]` outgoing-arg write does not
+		// report a false 4104-byte SBPFv3 overflow.
+		let restored_fp_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),   // pc 0: r1 = r10
+			insn(0x17, 1, 0, 0, 4096), // pc 1: r1 -= 4096 (local access at -4096)
+			insn(0x07, 1, 0, 0, 4096), // pc 2: r1 += 4096 -> back to entry_fp
+			insn(0x7b, 1, 0, 0, 0),    // pc 3: outgoing arg write at [entry_r10 + 0]
+			insn(0x95, 0, 0, 0, 0),    // pc 4: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&restored_fp_v3, 0, restored_fp_v3.len() as u64, 3),
+			0
+		);
+
+		// Shifting a joined `{ entry_fp, local: -32 }` pointer by `+16` produces a
+		// derived range `[-16, +16]` (`next_min < 0`, `next_max >= 0`) and records
+		// the negative side (`-16` -> 16 bytes on SBPFv0).
 		let straddling_derived = encode(&[
-			insn(0xbf, 1, 10, 0, 0), // pc 0: r1 = r10 (0)
+			insn(0xbf, 1, 10, 0, 0), // pc 0: r1 = r10 (entry_fp)
 			insn(0x15, 2, 0, 1, 0),  // pc 1: if r2 == 0 goto pc 3
-			insn(0x17, 1, 0, 0, 16), // pc 2: r1 -= 16
-			insn(0x07, 1, 0, 0, 0),  // pc 3: r1 += 0 -> [-16, 0] (next_min < 0, next_max == 0)
-			insn(0x79, 3, 1, 0, 0),  // pc 4: ldxdw r3, [r1 + 0] (not purely min==0 && max==0)
-			insn(0x95, 0, 0, 0, 0),  // pc 5: EXIT
+			insn(0x17, 1, 0, 0, 32), // pc 2: r1 -= 32
+			insn(0x07, 1, 0, 0, 16), // pc 3: r1 += 16 -> local [-16, +16]
+			insn(0x95, 0, 0, 0, 0),  // pc 4: EXIT
 		]);
 		assert_eq!(
 			estimate_stack_bytes(&straddling_derived, 0, straddling_derived.len() as u64, 0),
-			16
+			32
+		);
+		assert_eq!(
+			estimate_stack_bytes(&straddling_derived, 0, straddling_derived.len() as u64, 3),
+			4080
 		);
 
 		// Derived pointer joining two negative offsets [-4096, -4000] then adding 0
