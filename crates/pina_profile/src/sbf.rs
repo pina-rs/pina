@@ -21,10 +21,24 @@ const SBPF_FRAME_BASE: i64 = 4096;
 /// Abstract stack-pointer provenance for a single SBF register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegState {
-	/// Register holds `entry_r10 + offset` on every reaching path.
-	StackOffset(i64),
-	/// Register has non-stack provenance or conflicting incoming offsets.
+	/// Register holds `entry_r10 + offset` for some `offset` in `[min, max]`.
+	///
+	/// An exact known offset has `min == max`. Forward joins widen differing
+	/// offsets into their convex interval `[min1.min(min2), max1.max(max2)]` so
+	/// post-join allocations preserve peak reachable depth without summing
+	/// exclusive branches.
+	StackRange { min: i64, max: i64 },
+	/// Register has non-stack provenance or cyclic conflicting incoming offsets.
 	Unknown,
+}
+
+impl RegState {
+	const fn exact(offset: i64) -> Self {
+		Self::StackRange {
+			min: offset,
+			max: offset,
+		}
+	}
 }
 
 type RegFile = [RegState; 11];
@@ -88,21 +102,54 @@ fn relative_target(pc: usize, delta: isize, len: usize) -> Option<usize> {
 	(index < len).then_some(index)
 }
 
-/// Merge `incoming` into `slot` using the constant-offset lattice, returning
-/// `true` when `slot` changed and `target` must be queued for re-analysis.
-fn merge_state(slot: &mut Option<RegFile>, incoming: RegFile) -> bool {
+/// Merge one incoming register state into `cur`, returning `Some(next)` only
+/// when `cur` strictly widens.
+///
+/// Forward edges (`allow_range_join == true`) merge distinct stack ranges into
+/// their bounding interval `[min, max]`; backward edges (`allow_range_join ==
+/// false`) widen conflicting stack offsets to [`RegState::Unknown`] to
+/// guarantee linear fixpoint termination across loops.
+fn merge_reg(cur: RegState, inc: RegState, allow_range_join: bool) -> Option<RegState> {
+	let RegState::StackRange {
+		min: cmin,
+		max: cmax,
+	} = cur
+	else {
+		return None;
+	};
+	match inc {
+		RegState::Unknown => Some(RegState::Unknown),
+		RegState::StackRange {
+			min: imin,
+			max: imax,
+		} => {
+			if imin >= cmin && imax <= cmax {
+				None
+			} else if allow_range_join {
+				Some(RegState::StackRange {
+					min: cmin.min(imin),
+					max: cmax.max(imax),
+				})
+			} else {
+				Some(RegState::Unknown)
+			}
+		}
+	}
+}
+
+/// Merge `incoming` into `slot`, returning `true` when `slot` changed and
+/// `target` must be queued for re-analysis.
+fn merge_state(slot: &mut Option<RegFile>, incoming: &RegFile, allow_range_join: bool) -> bool {
 	match slot {
 		None => {
-			*slot = Some(incoming);
+			*slot = Some(*incoming);
 			true
 		}
 		Some(current) => {
 			let mut changed = false;
-			for (cur, inc) in current.iter_mut().zip(incoming) {
-				if let RegState::StackOffset(_) = *cur
-					&& *cur != inc
-				{
-					*cur = RegState::Unknown;
+			for (cur, &inc) in current.iter_mut().zip(incoming) {
+				if let Some(next) = merge_reg(*cur, inc, allow_range_join) {
+					*cur = next;
 					changed = true;
 				}
 			}
@@ -185,17 +232,27 @@ fn transfer_instruction(
 				i64::from(imm).saturating_neg()
 			};
 			if let Some(slot) = regs.get_mut(dst)
-				&& let RegState::StackOffset(base) = *slot
+				&& let RegState::StackRange { min, max } = *slot
 			{
-				let next = base.saturating_add(delta);
-				*slot = RegState::StackOffset(next);
-				if next.is_negative() {
+				let next_min = min.saturating_add(delta);
+				let next_max = max.saturating_add(delta);
+				*slot = RegState::StackRange {
+					min: next_min,
+					max: next_max,
+				};
+				if next_min.is_negative() {
 					if dst == 10 {
 						if let Some((_, _, max_dynamic_frame)) = effects.as_mut() {
-							**max_dynamic_frame = (**max_dynamic_frame).max(next.unsigned_abs());
+							**max_dynamic_frame =
+								(**max_dynamic_frame).max(next_min.unsigned_abs());
 						}
 					} else if let Some((min_start, max_end, _)) = effects.as_mut() {
-						record_access(min_start, max_end, next, next);
+						let end = if next_max.is_negative() {
+							next_max
+						} else {
+							next_min
+						};
+						record_access(min_start, max_end, next_min, end);
 					}
 				}
 			}
@@ -204,15 +261,16 @@ fn transfer_instruction(
 		0x61 | 0x69 | 0x71 | 0x79 => {
 			let width = memory_access_width(opcode);
 			if src <= 10
-				&& let RegState::StackOffset(base) = regs[src]
+				&& let RegState::StackRange { min, max } = regs[src]
 				&& let Some((min_start, max_end, _)) = effects.as_mut()
 			{
-				// Callee reads of 6th+ stack-passed arguments live at `[r10 + off]`
-				// with `off >= 0` in the caller's frame and are not part of this frame.
-				let is_caller_arg = src == 10 && base == 0 && off >= 0;
+				// Callee reads of 6th+ stack-passed arguments live at `[entry_r10 + off]`
+				// with `off >= 0` in the caller's frame (whether accessed directly via
+				// `r10` or through a copy of the entry frame pointer).
+				let is_caller_arg = min == 0 && max == 0 && off >= 0;
 				if !is_caller_arg {
-					let access_start = base.saturating_add(i64::from(off));
-					let access_end = access_start.saturating_add(width);
+					let access_start = min.saturating_add(i64::from(off));
+					let access_end = max.saturating_add(i64::from(off)).saturating_add(width);
 					record_access(min_start, max_end, access_start, access_end);
 				}
 			}
@@ -224,15 +282,15 @@ fn transfer_instruction(
 		0x62 | 0x6a | 0x72 | 0x7a | 0x63 | 0x6b | 0x73 | 0x7b => {
 			let width = memory_access_width(opcode);
 			if dst <= 10
-				&& let RegState::StackOffset(base) = regs[dst]
+				&& let RegState::StackRange { min, max } = regs[dst]
 				&& let Some((min_start, max_end, _)) = effects.as_mut()
 			{
-				// Outgoing 6th+ stack-passed arguments written at `[r10 + off]`
+				// Outgoing 6th+ stack-passed arguments written at `[entry_r10 + off]`
 				// with `off >= 0` occupy the callee's argument area, not this frame.
-				let is_outgoing_arg = dst == 10 && base == 0 && off >= 0;
+				let is_outgoing_arg = min == 0 && max == 0 && off >= 0;
 				if !is_outgoing_arg {
-					let access_start = base.saturating_add(i64::from(off));
-					let access_end = access_start.saturating_add(width);
+					let access_start = min.saturating_add(i64::from(off));
+					let access_end = max.saturating_add(i64::from(off)).saturating_add(width);
 					record_access(min_start, max_end, access_start, access_end);
 				}
 			}
@@ -252,14 +310,14 @@ fn transfer_instruction(
 /// Analyze a single function starting at `entry_pc` via two-phase forward CFG
 /// dataflow.
 ///
-/// Phase 1 propagates register provenance (`StackOffset(k)` / `Unknown`) along
-/// actual control-flow edges until fixpoint, merging incoming states at join
-/// points and halting at `EXIT` (`0x95`). Because each register moves at most
-/// twice (`None -> StackOffset -> Unknown`), convergence is guaranteed linear.
+/// Phase 1 propagates register provenance (`StackRange { min, max }` / `Unknown`)
+/// along actual control-flow edges in ascending PC order until fixpoint,
+/// joining forward merges into offset intervals, widening cyclic back-edge
+/// conflicts to `Unknown`, and halting at `EXIT` (`0x95`).
 ///
 /// Phase 2 evaluates every reachable instruction once with its converged
-/// incoming state so mutually exclusive branches never combine dynamic `r10`
-/// allocations and agreed stack-pointer provenance is preserved across jumps.
+/// incoming state so mutually exclusive branches never sum dynamic `r10`
+/// allocations while shared post-join allocations preserve peak reachable depth.
 fn estimate_function_stack_bytes(
 	instructions: &[[u8; 8]],
 	entry_pc: usize,
@@ -273,11 +331,11 @@ fn estimate_function_stack_bytes(
 
 	let mut in_states: Vec<Option<RegFile>> = vec![None; len];
 	let mut entry_state = [RegState::Unknown; 11];
-	entry_state[10] = RegState::StackOffset(0);
+	entry_state[10] = RegState::exact(0);
 	in_states[entry_pc] = Some(entry_state);
-	let mut worklist = vec![entry_pc];
+	let mut worklist = BTreeSet::from([entry_pc]);
 
-	while let Some(pc) = worklist.pop() {
+	while let Some(pc) = worklist.pop_first() {
 		let mut out = in_states[pc].unwrap_or(entry_state);
 		let insn = instructions[pc];
 		let opcode = insn[0];
@@ -286,9 +344,9 @@ fn estimate_function_stack_bytes(
 		// LDDW consumes two 8-byte slots.
 		if opcode == 0x18 {
 			if let Some(next_pc) = relative_target(pc, 1, len)
-				&& merge_state(&mut in_states[next_pc], out)
+				&& merge_state(&mut in_states[next_pc], &out, true)
 			{
-				worklist.push(next_pc);
+				worklist.insert(next_pc);
 			}
 			continue;
 		}
@@ -301,10 +359,11 @@ fn estimate_function_stack_bytes(
 		// Unconditional jump (`JA`): transfer only to the jump target.
 		if opcode == 0x05 {
 			let off = i16::from_le_bytes([insn[2], insn[3]]) as isize;
-			if let Some(target) = relative_target(pc, off, len)
-				&& merge_state(&mut in_states[target], out)
-			{
-				worklist.push(target);
+			if let Some(target) = relative_target(pc, off, len) {
+				let is_forward = matches!(target.cmp(&pc), std::cmp::Ordering::Greater);
+				if merge_state(&mut in_states[target], &out, is_forward) {
+					worklist.insert(target);
+				}
 			}
 			continue;
 		}
@@ -312,17 +371,18 @@ fn estimate_function_stack_bytes(
 		// Conditional JMP / JMP32: transfer to both branch target and fallthrough.
 		if is_conditional_jump(opcode) {
 			let off = i16::from_le_bytes([insn[2], insn[3]]) as isize;
-			if let Some(target) = relative_target(pc, off, len)
-				&& merge_state(&mut in_states[target], out)
-			{
-				worklist.push(target);
+			if let Some(target) = relative_target(pc, off, len) {
+				let is_forward = matches!(target.cmp(&pc), std::cmp::Ordering::Greater);
+				if merge_state(&mut in_states[target], &out, is_forward) {
+					worklist.insert(target);
+				}
 			}
 		}
 
 		if let Some(next_pc) = relative_target(pc, 0, len)
-			&& merge_state(&mut in_states[next_pc], out)
+			&& merge_state(&mut in_states[next_pc], &out, true)
 		{
-			worklist.push(next_pc);
+			worklist.insert(next_pc);
 		}
 	}
 
@@ -558,15 +618,18 @@ pub fn analyze_functions(elf: &ElfInfo) -> Vec<FunctionProfile> {
 			entry_offset,
 		));
 
-		// Determine function size.
-		let func_size = if sym.size > 0 {
-			sym.size
-		} else {
+		// Determine function size. A zero-sized symbol (common in stripped ELFs
+		// that export only `entrypoint`) spans up to the next symbol or end of
+		// `.text` and may encompass multiple internal helper functions.
+		let inferred_range = sym.size == 0;
+		let func_size = if inferred_range {
 			let next_offset = elf
 				.symbols
 				.get(i + 1)
 				.map_or(text_len, |s| s.address.saturating_sub(elf.text_vaddr));
 			next_offset.saturating_sub(sym_offset)
+		} else {
+			sym.size
 		};
 
 		// Clamp to uncovered region to avoid double-counting.
@@ -578,8 +641,17 @@ pub fn analyze_functions(elf: &ElfInfo) -> Vec<FunctionProfile> {
 		let clamped_size = func_end - func_start;
 
 		let (ic, sc, cu) = estimate_range(&elf.text_bytes, func_start, clamped_size);
-		let stack_bytes =
-			estimate_stack_bytes(&elf.text_bytes, func_start, clamped_size, elf.sbpf_version);
+		let stack_bytes = if inferred_range {
+			estimate_multi_function_stack_bytes(
+				&elf.text_bytes,
+				func_start,
+				clamped_size,
+				elf.sbpf_version,
+				entry_offset.and_then(|off| off.checked_sub(func_start)),
+			)
+		} else {
+			estimate_stack_bytes(&elf.text_bytes, func_start, clamped_size, elf.sbpf_version)
+		};
 
 		functions.push(FunctionProfile {
 			name: sym.name.clone(),
@@ -1378,20 +1450,23 @@ mod tests {
 			0
 		);
 
-		// Derived pointer with `base == 0, off == 0` (`src != 10`) is NOT a caller arg.
-		let derived_base_zero_v3 = encode(&[
+		// Copied entry frame pointer (`mov64 r1, r10; ldxdw r2, [r1 + 0]` and
+		// `stxdw [r1 + 8], r2`) accesses the caller/outgoing argument area and
+		// reports 0 local stack bytes on SBPFv3.
+		let copied_fp_arg_access_v3 = encode(&[
 			insn(0xbf, 1, 10, 0, 0),
 			insn(0x79, 2, 1, 0, 0),
+			insn(0x7b, 1, 2, 8, 0),
 			insn(0x95, 0, 0, 0, 0),
 		]);
 		assert_eq!(
 			estimate_stack_bytes(
-				&derived_base_zero_v3,
+				&copied_fp_arg_access_v3,
 				0,
-				derived_base_zero_v3.len() as u64,
+				copied_fp_arg_access_v3.len() as u64,
 				3,
 			),
-			4104
+			0
 		);
 	}
 
@@ -1578,5 +1653,203 @@ mod tests {
 			),
 			8
 		);
+	}
+
+	#[test]
+	fn stack_range_joins_back_edges_and_inferred_symbol_helpers() {
+		let insn = |op: u8, dst: u8, src: u8, off: i16, imm: i32| -> [u8; 8] {
+			let mut b = [0u8; 8];
+			b[0] = op;
+			b[1] = (src << 4) | (dst & 0x0f);
+			b[2..4].copy_from_slice(&off.to_le_bytes());
+			b[4..8].copy_from_slice(&imm.to_le_bytes());
+			b
+		};
+		let encode = |insns: &[[u8; 8]]| -> Vec<u8> {
+			let mut out = Vec::with_capacity(insns.len() * 8);
+			for i in insns {
+				out.extend_from_slice(i);
+			}
+			out
+		};
+
+		// Direct unit coverage of `merge_reg` lattice transitions.
+		assert_eq!(merge_reg(RegState::Unknown, RegState::exact(0), true), None);
+		assert_eq!(
+			merge_reg(RegState::exact(0), RegState::Unknown, true),
+			Some(RegState::Unknown)
+		);
+		assert_eq!(
+			merge_reg(RegState::exact(-64), RegState::exact(-64), false),
+			None
+		);
+		assert_eq!(
+			merge_reg(
+				RegState::StackRange {
+					min: -3072,
+					max: -1024,
+				},
+				RegState::exact(-2048),
+				false,
+			),
+			None
+		);
+		assert_eq!(
+			merge_reg(RegState::exact(-1024), RegState::exact(-3072), true),
+			Some(RegState::StackRange {
+				min: -3072,
+				max: -1024,
+			})
+		);
+		assert_eq!(
+			merge_reg(RegState::exact(-3072), RegState::exact(-1024), true),
+			Some(RegState::StackRange {
+				min: -3072,
+				max: -1024,
+			})
+		);
+		assert_eq!(
+			merge_reg(RegState::exact(-16), RegState::exact(-64), false),
+			Some(RegState::Unknown)
+		);
+
+		// Forward diamond: branches allocate 3072 and 1024 bytes, then after joining
+		// both allocate another 2048 bytes and store through r10 -> 5120 bytes
+		// (not 3072 and not 3072 + 1024 + 2048 = 6144).
+		let diamond_join_v1 = encode(&[
+			insn(0x15, 1, 0, 2, 0),     // pc 0: if r1 == 0 goto pc 3
+			insn(0x17, 10, 0, 0, 3072), // pc 1: r10 -= 3072
+			insn(0x05, 0, 0, 1, 0),     // pc 2: JA +1 -> pc 4 (join)
+			insn(0x17, 10, 0, 0, 1024), // pc 3: r10 -= 1024
+			insn(0x17, 10, 0, 0, 2048), // pc 4: r10 -= 2048 -> [-5120, -3072]
+			insn(0x7b, 10, 2, 0, 0),    // pc 5: *(u64*)(r10 + 0) = r2
+			insn(0x95, 0, 0, 0, 0),     // pc 6: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&diamond_join_v1, 0, diamond_join_v1.len() as u64, 1),
+			5120
+		);
+
+		// Derived pointer straddling [-16, 0] after a diamond is NOT purely [entry_r10 + 0],
+		// so `add64 r1, 0` and `ldxdw r2, [r1 + 0]` count local stack rather than being
+		// skipped as caller-arg accesses.
+		let straddling_derived = encode(&[
+			insn(0xbf, 1, 10, 0, 0), // pc 0: r1 = r10 (0)
+			insn(0x15, 2, 0, 1, 0),  // pc 1: if r2 == 0 goto pc 3
+			insn(0x17, 1, 0, 0, 16), // pc 2: r1 -= 16
+			insn(0x07, 1, 0, 0, 0),  // pc 3: r1 += 0 -> [-16, 0] (next_min < 0, next_max == 0)
+			insn(0x79, 3, 1, 0, 0),  // pc 4: ldxdw r3, [r1 + 0] (not purely min==0 && max==0)
+			insn(0x95, 0, 0, 0, 0),  // pc 5: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&straddling_derived, 0, straddling_derived.len() as u64, 0),
+			16
+		);
+
+		// Derived pointer joining two negative offsets [-4096, -4000] then adding 0
+		// preserves `next_max = -4000` for SBPFv3 bottom-up accounting (96 bytes).
+		let negative_joined_derived_v3 = encode(&[
+			insn(0xbf, 1, 10, 0, 0),   // pc 0: r1 = r10
+			insn(0x15, 2, 0, 2, 0),    // pc 1: if r2 == 0 goto pc 4
+			insn(0x17, 1, 0, 0, 4096), // pc 2: r1 -= 4096
+			insn(0x05, 0, 0, 1, 0),    // pc 3: JA +1 -> pc 5
+			insn(0x17, 1, 0, 0, 4000), // pc 4: r1 -= 4000
+			insn(0x07, 1, 0, 0, 0),    // pc 5: r1 += 0 -> [-4096, -4000]
+			insn(0x95, 0, 0, 0, 0),    // pc 6: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(
+				&negative_joined_derived_v3,
+				0,
+				negative_joined_derived_v3.len() as u64,
+				3,
+			),
+			96
+		);
+
+		// Back-edge loop: unchanged `r10` stays exact `[0, 0]` after the loop
+		// (recording 64 bytes), while a conflicting back-edge `r1` widens to `Unknown`
+		// rather than keeping an unsound interval across the loop header.
+		let back_edge_loop = encode(&[
+			insn(0xbf, 1, 10, 0, 0),   // pc 0: r1 = r10 (0)
+			insn(0x17, 1, 0, 0, 16),   // pc 1: r1 = -16
+			insn(0x15, 0, 0, 3, 0),    // pc 2 (loop header): if r0 == 0 goto pc 6
+			insn(0xbf, 1, 10, 0, 0),   // pc 3: r1 = r10
+			insn(0x17, 1, 0, 0, 64),   // pc 4: r1 = -64
+			insn(0x05, 0, 0, -4, 0),   // pc 5: JA -4 -> pc 2 (back-edge: r1 conflicts!)
+			insn(0x7b, 1, 2, -100, 0), // pc 6: r1 is Unknown after back-edge conflict (0)
+			insn(0x7b, 10, 2, -64, 0), // pc 7: r10 stayed [0, 0] -> 64 bytes
+			insn(0x95, 0, 0, 0, 0),    // pc 8: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&back_edge_loop, 0, back_edge_loop.len() as u64, 0),
+			64
+		);
+
+		// Conditional back-edge (`JNE`) with conflicting `r1` also widens to `Unknown`.
+		let cond_back_edge_loop = encode(&[
+			insn(0xbf, 1, 10, 0, 0),   // pc 0: r1 = r10
+			insn(0x17, 1, 0, 0, 16),   // pc 1: r1 = -16
+			insn(0x15, 0, 0, 3, 0),    // pc 2: if r0 == 0 goto pc 6
+			insn(0xbf, 1, 10, 0, 0),   // pc 3: r1 = r10
+			insn(0x17, 1, 0, 0, 64),   // pc 4: r1 = -64
+			insn(0x55, 0, 0, -4, 0),   // pc 5: if r0 != 0 goto pc 2 (conditional back-edge!)
+			insn(0x7b, 1, 2, -100, 0), // pc 6: r1 is Unknown -> 0
+			insn(0x7b, 10, 2, -64, 0), // pc 7: r10 stayed [0, 0] -> 64 bytes
+			insn(0x95, 0, 0, 0, 0),    // pc 8: EXIT
+		]);
+		assert_eq!(
+			estimate_stack_bytes(&cond_back_edge_loop, 0, cond_back_edge_loop.len() as u64, 0),
+			64
+		);
+
+		// Zero-sized `entrypoint` inferred range discovers internal helper called
+		// across `EXIT` (5184 bytes), while an explicitly sized symbol ignores
+		// unreachable dead instructions after its `EXIT`.
+		let stripped_with_helper = encode(&[
+			insn(0x85, 0, 1, 0, 1),      // pc 0: internal CALL +1 -> pc 2 (helper)
+			insn(0x95, 0, 0, 0, 0),      // pc 1: EXIT
+			insn(0x7b, 10, 0, -5184, 0), // pc 2: helper overflowing 5184 bytes
+			insn(0x95, 0, 0, 0, 0),      // pc 3: EXIT
+		]);
+		let inferred_elf = ElfInfo {
+			program_name: "stripped".to_owned(),
+			text_bytes: stripped_with_helper.clone(),
+			text_vaddr: 0x1000,
+			text_size: stripped_with_helper.len() as u64,
+			entry_vaddr: 0x1000,
+			sbpf_version: 0,
+			symbols: vec![Symbol {
+				name: "entrypoint".to_owned(),
+				address: 0x1000,
+				size: 0,
+			}],
+			symbol_table: crate::elf::SymbolTable::Dynamic,
+		};
+		let inferred_funcs = analyze_functions(&inferred_elf);
+		assert_eq!(inferred_funcs.len(), 1);
+		assert_eq!(inferred_funcs[0].stack_bytes, 5184);
+
+		let sized_with_dead_tail = encode(&[
+			insn(0x95, 0, 0, 0, 0),      // pc 0: EXIT
+			insn(0x7b, 10, 0, -2048, 0), // pc 1: dead unreachable tail inside sized symbol
+		]);
+		let sized_elf = ElfInfo {
+			program_name: "sized".to_owned(),
+			text_bytes: sized_with_dead_tail.clone(),
+			text_vaddr: 0x1000,
+			text_size: sized_with_dead_tail.len() as u64,
+			entry_vaddr: 0x1000,
+			sbpf_version: 0,
+			symbols: vec![Symbol {
+				name: "sized_fn".to_owned(),
+				address: 0x1000,
+				size: sized_with_dead_tail.len() as u64,
+			}],
+			symbol_table: crate::elf::SymbolTable::Full,
+		};
+		let sized_funcs = analyze_functions(&sized_elf);
+		assert_eq!(sized_funcs.len(), 1);
+		assert_eq!(sized_funcs[0].stack_bytes, 0);
 	}
 }

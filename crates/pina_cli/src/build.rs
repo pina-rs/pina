@@ -78,13 +78,26 @@ impl BuildOptions {
 	/// Returns [`ProjectError`] when `pina.toml` cannot be read or parsed.
 	pub fn from_project(project: &Project) -> Result<Self, ProjectError> {
 		let cfg = project.build_config()?;
+		Ok(Self::from_config(project.program_dir.clone(), &cfg))
+	}
+
+	/// Resolve default build options from `start`'s `[build]` table in
+	/// `pina.toml`, falling back to defaults when `pina.toml` is absent.
+	#[must_use]
+	pub fn from_project_path(start: impl Into<PathBuf>) -> Self {
+		let project_dir = start.into();
+		let cfg = crate::project::build_config_at(&project_dir).unwrap_or_default();
+		Self::from_config(project_dir, &cfg)
+	}
+
+	fn from_config(project_dir: PathBuf, cfg: &crate::project::BuildConfig) -> Self {
 		let size_profile = match cfg.profile.as_deref() {
 			Some("compact") => SizeProfile::Compact,
 			Some("none") => SizeProfile::None,
 			_ => SizeProfile::Production,
 		};
-		Ok(Self {
-			project_dir: project.program_dir.clone(),
+		Self {
+			project_dir,
 			features: Vec::new(),
 			no_default_features: false,
 			size_profile,
@@ -95,7 +108,7 @@ impl BuildOptions {
 				.max_stack_bytes
 				.unwrap_or(pina_profile::DEFAULT_SBF_STACK_LIMIT),
 			allow_stack_overflow: false,
-		})
+		}
 	}
 
 	/// Whether fat LTO should be requested after applying explicit switches.
@@ -317,13 +330,7 @@ pub fn build_project(start: &Path) -> Result<BuildOutput, BuildError> {
 
 /// The options `pina build` uses without flags.
 fn default_build_options(start: &Path) -> BuildOptions {
-	let mut options = BuildOptions::for_project(start);
-	if let Ok(cfg) = crate::project::build_config_at(start)
-		&& let Some(limit) = cfg.max_stack_bytes
-	{
-		options.stack_limit = limit;
-	}
-	options
+	BuildOptions::from_project_path(start)
 }
 
 /// Build a project with explicit Cargo feature selection.
@@ -735,20 +742,42 @@ fn warn_sbpf_v3_dynamic_syscalls(artifact: &Path) {
 }
 
 /// Resolve the dependency key name under `[dependencies]` that refers to `pina`
-/// (either `"pina"` directly or a renamed table with `package = "pina"`).
-pub(crate) fn resolve_pina_dependency_name(manifest_path: &Path) -> Option<String> {
+/// (either `"pina"` directly, a renamed table with `package = "pina"`, or a
+/// `workspace = true` entry whose `[workspace.dependencies]` entry specifies
+/// `package = "pina"`).
+pub(crate) fn resolve_pina_dependency_name(
+	manifest_path: &Path,
+	workspace_manifest_path: &Path,
+) -> Option<String> {
 	let text = std::fs::read_to_string(manifest_path).ok()?;
 	let manifest = crate::parse_toml_value(&text).ok()?;
 	let deps = manifest.get("dependencies")?.as_table()?;
 	if deps.contains_key("pina") {
 		return Some("pina".to_owned());
 	}
+	let workspace_deps = std::fs::read_to_string(workspace_manifest_path)
+		.ok()
+		.and_then(|ws| crate::parse_toml_value(&ws).ok())
+		.and_then(|ws| {
+			ws.get("workspace")
+				.and_then(|table| table.get("dependencies"))
+				.and_then(toml::Value::as_table)
+				.cloned()
+		});
 	deps.iter().find_map(|(name, spec)| {
-		let renamed = spec
-			.as_table()
-			.and_then(|table| table.get("package"))
+		let table = spec.as_table()?;
+		let direct = table.get("package").and_then(toml::Value::as_str);
+		if direct == Some("pina") {
+			return Some(name.clone());
+		}
+		let inherited = table.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+		let ws_pkg = workspace_deps
+			.as_ref()
+			.and_then(|ws| ws.get(name))
+			.and_then(toml::Value::as_table)
+			.and_then(|ws_spec| ws_spec.get("package"))
 			.and_then(toml::Value::as_str);
-		(renamed == Some("pina")).then(|| name.clone())
+		(inherited && ws_pkg == Some("pina")).then(|| name.clone())
 	})
 }
 
@@ -758,10 +787,18 @@ pub(crate) fn resolve_pina_dependency_name(manifest_path: &Path) -> Option<Strin
 pub(crate) fn effective_features(project: &Project, options: &BuildOptions) -> Vec<String> {
 	let mut set: BTreeSet<String> = options.features.iter().cloned().collect();
 	set.insert("bpf-entrypoint".to_owned());
-	if options.outlined_spines
-		&& let Some(dep) = resolve_pina_dependency_name(&project.program_dir.join("Cargo.toml"))
-	{
-		set.insert(format!("{dep}/outlined-spines"));
+	if options.outlined_spines {
+		let ws_root = project.workspace_root().ok();
+		let workspace_manifest = ws_root
+			.as_deref()
+			.unwrap_or(&project.root)
+			.join("Cargo.toml");
+		if let Some(dep) = resolve_pina_dependency_name(
+			&project.program_dir.join("Cargo.toml"),
+			&workspace_manifest,
+		) {
+			set.insert(format!("{dep}/outlined-spines"));
+		}
 	}
 	set.into_iter().collect()
 }
@@ -3547,24 +3584,29 @@ exec "{cargo}" "$@"
 				.any(|(k, v)| k == "RUSTFLAGS" && v == COMPACT_RUSTFLAGS)
 		);
 
-		// default_build_options reads [build] max-stack-bytes from pina.toml.
+		// default_build_options / from_project_path reads all [build] settings from pina.toml.
 		fs::write(
 			project.root.join("pina.toml"),
-			"[project]\nprogram = \"program\"\n[build]\nmax-stack-bytes = 6144\n",
+			"[project]\nprogram = \"program\"\n[build]\nprofile = \"compact\"\n\
+			 outlined-spines = true\nmax-stack-bytes = 6144\n",
 		)
 		.expect("write pina.toml");
 		let implicit = default_build_options(&project.program_dir);
 		assert_eq!(implicit.stack_limit, 6144);
-		assert_eq!(implicit.size_profile, SizeProfile::Production);
+		assert_eq!(implicit.size_profile, SizeProfile::Compact);
+		assert!(implicit.outlined_spines);
 	}
 
 	#[test]
 	fn resolve_pina_dep_and_build_options_from_project_honor_pina_toml() {
 		let temp = TempDir::new().expect("temp dir failed");
+		let empty_ws = temp.path().join("empty_ws.toml");
+		fs::write(&empty_ws, "[workspace]\nmembers = []\n").expect("write empty workspace");
+
 		let direct = temp.path().join("direct.toml");
 		fs::write(&direct, "[dependencies]\npina = \"0.26\"\n").expect("write direct manifest");
 		assert_eq!(
-			resolve_pina_dependency_name(&direct).as_deref(),
+			resolve_pina_dependency_name(&direct, &empty_ws).as_deref(),
 			Some("pina")
 		);
 
@@ -3575,15 +3617,58 @@ exec "{cargo}" "$@"
 		)
 		.expect("write renamed manifest");
 		assert_eq!(
-			resolve_pina_dependency_name(&renamed).as_deref(),
+			resolve_pina_dependency_name(&renamed, &empty_ws).as_deref(),
 			Some("pina_sdk")
+		);
+
+		let ws_renamed = temp.path().join("ws_renamed.toml");
+		fs::write(
+			&ws_renamed,
+			"[workspace.dependencies]\npina_sdk = { package = \"pina\", version = \"0.26\" }\n\
+			 other_sdk = { package = \"serde\", version = \"1\" }\n",
+		)
+		.expect("write workspace deps manifest");
+		let inherited = temp.path().join("inherited.toml");
+		fs::write(
+			&inherited,
+			"[dependencies]\npina_sdk = { workspace = true }\n",
+		)
+		.expect("write inherited manifest");
+		assert_eq!(
+			resolve_pina_dependency_name(&inherited, &ws_renamed).as_deref(),
+			Some("pina_sdk")
+		);
+
+		let not_inherited = temp.path().join("not_inherited.toml");
+		fs::write(
+			&not_inherited,
+			"[dependencies]\npina_sdk = { workspace = false, version = \"0.26\" }\n",
+		)
+		.expect("write non-inherited manifest");
+		assert_eq!(
+			resolve_pina_dependency_name(&not_inherited, &ws_renamed),
+			None
+		);
+
+		let inherited_other = temp.path().join("inherited_other.toml");
+		fs::write(
+			&inherited_other,
+			"[dependencies]\nother_sdk = { workspace = true }\n",
+		)
+		.expect("write inherited other manifest");
+		assert_eq!(
+			resolve_pina_dependency_name(&inherited_other, &ws_renamed),
+			None
 		);
 
 		let none = temp.path().join("none.toml");
 		fs::write(&none, "[dependencies]\nserde = \"1\"\n").expect("write none manifest");
-		assert_eq!(resolve_pina_dependency_name(&none), None);
+		assert_eq!(resolve_pina_dependency_name(&none, &empty_ws), None);
 
-		let (_ws, project) = discover_workspace_fixture("outlined-fixture", "");
+		let (_ws, project) = discover_workspace_fixture(
+			"outlined-fixture",
+			"[workspace.dependencies]\npina_sdk = { package = \"pina\", version = \"0.26\" }\n",
+		);
 		fs::write(
 			project.root.join("pina.toml"),
 			"[project]\nprogram = \"program\"\n[build]\nprofile = \"compact\"\n\
@@ -3594,17 +3679,21 @@ exec "{cargo}" "$@"
 		assert_eq!(opts.size_profile, SizeProfile::Compact);
 		assert!(opts.outlined_spines);
 		assert_eq!(opts.stack_limit, 3584);
+		assert_eq!(
+			effective_features(&project, &opts),
+			vec!["bpf-entrypoint".to_owned()]
+		);
 
-		// Add direct `pina` dependency to manifest to verify feature expansion.
+		// Workspace-inherited renamed `pina_sdk` expands to `pina_sdk/outlined-spines`.
 		let manifest_path = project.program_dir.join("Cargo.toml");
 		let mut manifest = fs::read_to_string(&manifest_path).expect("read manifest");
-		manifest.push_str("\n[dependencies]\npina = \"0.26\"\n");
+		manifest.push_str("\n[dependencies]\npina_sdk = { workspace = true }\n");
 		fs::write(&manifest_path, manifest).expect("rewrite manifest");
 		assert_eq!(
 			effective_features(&project, &opts),
 			vec![
 				"bpf-entrypoint".to_owned(),
-				"pina/outlined-spines".to_owned()
+				"pina_sdk/outlined-spines".to_owned()
 			]
 		);
 

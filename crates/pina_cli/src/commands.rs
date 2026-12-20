@@ -501,7 +501,7 @@ fn run_migrations(command: MigrationCommands) {
 			}
 			print_migration_notices(&output);
 			run_build(
-				&pina_cli::build::BuildOptions::for_project(project.clone()),
+				&pina_cli::build::BuildOptions::from_project_path(project.clone()),
 				false,
 				std::ffi::OsString::from("solana"),
 			);
@@ -2424,7 +2424,8 @@ fn run_deploy(
 			std::process::exit(1);
 		};
 		if verify {
-			let build_opts = pina_cli::build::BuildOptions::for_project(request.project.clone());
+			let build_opts =
+				pina_cli::build::BuildOptions::from_project_path(request.project.clone());
 			let _ = pina_cli::build::build_project_verified_native(
 				&build_opts,
 				&pina_cli::verify_builder::NativeVerifyBuildOptions::default(),
