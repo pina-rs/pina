@@ -31,12 +31,16 @@ use pinocchio_system::instructions::CreateAccount as SystemCreateAccount;
 use pinocchio_system::instructions::CreateAccountAllowPrefund as SystemCreateAccountAllowPrefund;
 #[cfg(feature = "create-account-allow-prefund")]
 use pinocchio_system::instructions::Funding;
-#[cfg(feature = "account-resize")]
+#[cfg(all(not(feature = "outlined-spines"), feature = "account-resize"))]
 use pinocchio_system::instructions::Transfer as SystemTransfer;
 
 use crate::AccountInfoValidation;
 use crate::CloseAccountWithRecipient;
-#[cfg(all(feature = "account-resize", feature = "compact"))]
+#[cfg(all(
+	not(feature = "outlined-spines"),
+	feature = "account-resize",
+	feature = "compact"
+))]
 use crate::CompactAccountInfoValidation;
 use crate::MAX_SEEDS;
 use crate::PinaAccount;
@@ -63,9 +67,13 @@ const MAX_CPI_SIGNERS: usize = 16;
 /// `#[pda]`-generated seed array — only one capacity survives inlining, so a
 /// two-seed PDA carries 4-slot arrays instead of 16-slot ones. Seed counts
 /// past the medium capacity fall back to `MAX_SEEDS`.
+#[cfg(not(feature = "outlined-spines"))]
 const SMALL_SEED_CAPACITY: usize = 4;
+#[cfg(any(test, not(feature = "outlined-spines")))]
 const MEDIUM_SEED_CAPACITY: usize = 8;
+#[cfg(any(test, not(feature = "outlined-spines")))]
 const MEDIUM_SEED_VERIFY_SLOTS: usize = MEDIUM_SEED_CAPACITY + 2;
+#[cfg(any(test, not(feature = "outlined-spines")))]
 const FULL_SEED_VERIFY_SLOTS: usize = MAX_SEEDS + 2;
 
 /// Maximum permitted account data length on Solana (10 MiB), matching
@@ -127,13 +135,14 @@ pub const fn minimum_balance_const(space: usize) -> Result<u64, ProgramError> {
 	)
 }
 
-#[inline(always)]
-fn canonical_pda(
-	account: &AccountView,
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+fn canonical_pda_bump_outlined(
+	account: AccountView,
 	seeds: &[&[u8]],
 	owner: &Address,
 	expected_bump: Option<u8>,
-) -> Result<(Address, u8), ProgramError> {
+) -> Result<u8, ProgramError> {
 	let Some((address, bump)) = crate::try_find_program_address(seeds, owner) else {
 		return Err(ProgramError::InvalidSeeds);
 	};
@@ -142,12 +151,112 @@ fn canonical_pda(
 		return Err(ProgramError::InvalidSeeds);
 	}
 
-	Ok((address, bump))
+	Ok(bump)
+}
+
+#[inline(always)]
+fn canonical_pda(
+	account: &AccountView,
+	seeds: &[&[u8]],
+	owner: &Address,
+	expected_bump: Option<u8>,
+) -> Result<(Address, u8), ProgramError> {
+	#[cfg(feature = "outlined-spines")]
+	{
+		let bump = canonical_pda_bump_outlined(*account, seeds, owner, expected_bump)?;
+		Ok((*account.address(), bump))
+	}
+
+	#[cfg(not(feature = "outlined-spines"))]
+	{
+		let Some((address, bump)) = crate::try_find_program_address(seeds, owner) else {
+			return Err(ProgramError::InvalidSeeds);
+		};
+
+		if account.address() != &address || expected_bump.is_some_and(|expected| expected != bump) {
+			return Err(ProgramError::InvalidSeeds);
+		}
+
+		Ok((address, bump))
+	}
+}
+
+/// Object-safe compact-account creation hooks used under `outlined-spines` to
+/// erase `<P, T>` from [`CreateCompactProgramAccount`] and
+/// [`CreateCompactProgramAccountWithBump`].
+#[cfg(all(
+	feature = "outlined-spines",
+	feature = "account-resize",
+	feature = "compact"
+))]
+trait CompactInitOps {
+	fn validate_size(&self, space: usize) -> ProgramResult;
+	fn initialize_and_verify(&mut self, data: &mut [u8], bump: u8) -> ProgramResult;
+}
+
+#[cfg(all(
+	feature = "outlined-spines",
+	feature = "account-resize",
+	feature = "compact"
+))]
+struct CompactCreateRequest<'a> {
+	account: &'a mut AccountView,
+	payer: &'a AccountView,
+	owner: &'a Address,
+	seeds: &'a [&'a [u8]],
+	expected_bump: Option<u8>,
+	space: usize,
+	rent: Option<&'a Rent>,
+}
+
+#[cfg(all(
+	feature = "outlined-spines",
+	feature = "account-resize",
+	feature = "compact"
+))]
+#[inline(never)]
+fn create_compact_program_account_outlined(
+	request: &mut CompactCreateRequest<'_>,
+	signers: &[Signer<'_, '_>],
+	ops: &mut dyn CompactInitOps,
+) -> Result<u8, ProgramError> {
+	request.account.assert_writable()?;
+	request.payer.assert_writable()?;
+	ops.validate_size(request.space)?;
+
+	let bump = canonical_pda_bump_outlined(
+		*request.account,
+		request.seeds,
+		request.owner,
+		request.expected_bump,
+	)?;
+
+	let allocate = AllocateAccountWithNonCanonicalBump {
+		account: request.account,
+		payer: request.payer,
+		space: request.space as u64,
+		owner: request.owner,
+		seeds: request.seeds,
+		bump,
+	};
+	allocate_account_outlined(&allocate, ALLOC_FLAG_REQUIRE_ZEROED, signers, request.rent)?;
+
+	let mut data = request.account.try_borrow_mut()?;
+	ops.initialize_and_verify(&mut data, bump)
+		.inspect_err(|_| {
+			data.fill(0);
+		})?;
+
+	Ok(bump)
 }
 
 /// The compact-account fields both compact creation builders carry, once
 /// their verification step has proven them.
-#[cfg(all(feature = "account-resize", feature = "compact"))]
+#[cfg(all(
+	not(feature = "outlined-spines"),
+	feature = "account-resize",
+	feature = "compact"
+))]
 struct CompactCreationTarget<'account, 'address, 'seeds, 'seed> {
 	/// PDA account to allocate and initialize.
 	account: &'account mut AccountView,
@@ -168,7 +277,11 @@ struct CompactCreationTarget<'account, 'address, 'seeds, 'seed> {
 	space: usize,
 }
 
-#[cfg(all(feature = "account-resize", feature = "compact"))]
+#[cfg(all(
+	not(feature = "outlined-spines"),
+	feature = "account-resize",
+	feature = "compact"
+))]
 impl CompactCreationTarget<'_, '_, '_, '_> {
 	/// Allocates the zeroed target and commits `patch` into it.
 	///
@@ -293,7 +406,8 @@ impl CreateAccount<'_, '_> {
 		self.invoke_signed_inner(signers, Some(rent), space)
 	}
 
-	#[inline(always)]
+	#[cfg_attr(not(feature = "outlined-spines"), inline(always))]
+	#[cfg_attr(feature = "outlined-spines", inline(never))]
 	fn invoke_signed_inner(
 		&self,
 		signers: &[Signer<'_, '_>],
@@ -976,12 +1090,66 @@ impl PdaCreationTarget<'_, '_, '_, '_> {
 	where
 		F: FnOnce(&mut T::Zc) -> Result<(), PinaPodError>,
 	{
-		self.allocate::<FRESH>(verification, size_of::<T::Zc>() as u64, signers, rent)?;
+		#[cfg(feature = "outlined-spines")]
+		{
+			let verify_pda = matches!(verification, BumpVerification::DeriveAndCheck);
+			let flags = ALLOC_FLAG_REQUIRE_ZEROED
+				| u8::from(FRESH)
+				| if verify_pda {
+					ALLOC_FLAG_VERIFY_PDA | ALLOC_FLAG_RUNTIME_VERIFIES_PDA
+				} else {
+					0
+				};
+			let mut init = Some(initialize);
+			let mut init_bytes = |bytes: &mut [u8]| -> ProgramResult {
+				init.take().map_or(Ok(()), |f| {
+					<T as PinaAccount>::__initialize_zeroed(bytes, f).map(|_| ())
+				})
+			};
+			self.allocate_and_initialize_outlined(
+				flags,
+				size_of::<T::Zc>() as u64,
+				signers,
+				rent.as_ref(),
+				&mut init_bytes,
+			)
+		}
+
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			self.allocate::<FRESH>(verification, size_of::<T::Zc>() as u64, signers, rent)?;
+
+			let mut data = self.account.try_borrow_mut()?;
+			<T as PinaAccount>::__initialize_zeroed(&mut data, initialize)?;
+
+			Ok(())
+		}
+	}
+
+	/// Type-erased PDA allocation and initialization spine used when
+	/// `outlined-spines` is enabled.
+	#[cfg(feature = "outlined-spines")]
+	#[inline(never)]
+	fn allocate_and_initialize_outlined(
+		&mut self,
+		flags: u8,
+		space: u64,
+		signers: &[Signer<'_, '_>],
+		rent: Option<&Rent>,
+		init: &mut dyn FnMut(&mut [u8]) -> ProgramResult,
+	) -> ProgramResult {
+		let allocate = AllocateAccountWithNonCanonicalBump {
+			account: self.account,
+			payer: self.payer,
+			space,
+			owner: self.owner,
+			seeds: self.seeds,
+			bump: self.bump,
+		};
+		allocate_account_outlined(&allocate, flags, signers, rent)?;
 
 		let mut data = self.account.try_borrow_mut()?;
-		<T as PinaAccount>::__initialize_zeroed(&mut data, initialize)?;
-
-		Ok(())
+		init(&mut data)
 	}
 
 	/// Rejects a target that already holds data, then runs the allocate CPI.
@@ -998,6 +1166,7 @@ impl PdaCreationTarget<'_, '_, '_, '_> {
 	/// outlining it as a real call measured +80 CU on the counter benchmark's
 	/// `initialize`, and single-instantiation programs have no duplicate to
 	/// collapse, so the call boundary only costs.
+	#[cfg(not(feature = "outlined-spines"))]
 	#[inline(always)]
 	fn allocate<const FRESH: bool>(
 		&mut self,
@@ -1131,6 +1300,7 @@ impl CreateCompactProgramAccount<'_, '_, '_, '_> {
 		self.invoke_signed_inner::<T, _>(signers, Some(rent), patch)
 	}
 
+	#[cfg_attr(feature = "outlined-spines", inline(always))]
 	fn invoke_signed_inner<T, P>(
 		&mut self,
 		signers: &[Signer<'_, '_>],
@@ -1141,24 +1311,71 @@ impl CreateCompactProgramAccount<'_, '_, '_, '_> {
 		T: PinaCompactAccount,
 		P: PinaCompactPatch<T>,
 	{
-		self.account.assert_writable()?;
-		self.payer.assert_writable()?;
-		T::validate_size(self.space)?;
+		#[cfg(feature = "outlined-spines")]
+		{
+			struct CompactCreateFactoryOps<T, F> {
+				patch_factory: Option<F>,
+				_marker: core::marker::PhantomData<fn() -> T>,
+			}
 
-		let (address, bump) = canonical_pda(self.account, self.seeds, self.owner, None)?;
-		let patch = patch(bump);
+			impl<T, P, F> CompactInitOps for CompactCreateFactoryOps<T, F>
+			where
+				T: PinaCompactAccount,
+				P: PinaCompactPatch<T>,
+				F: FnOnce(u8) -> P,
+			{
+				fn validate_size(&self, space: usize) -> ProgramResult {
+					T::validate_size(space)
+				}
 
-		CompactCreationTarget {
-			account: self.account,
-			payer: self.payer,
-			owner: self.owner,
-			seeds: self.seeds,
-			bump,
-			space: self.space,
+				fn initialize_and_verify(&mut self, data: &mut [u8], bump: u8) -> ProgramResult {
+					self.patch_factory.take().map_or(Ok(()), |factory| {
+						let patch = factory(bump);
+						let encoded_len = T::__initialize_zeroed(data, patch.as_pina_patch())?;
+						debug_assert!(encoded_len <= data.len());
+						Ok(())
+					})
+				}
+			}
+
+			let mut ops = CompactCreateFactoryOps::<T, _> {
+				patch_factory: Some(patch),
+				_marker: core::marker::PhantomData,
+			};
+			let mut request = CompactCreateRequest {
+				account: self.account,
+				payer: self.payer,
+				owner: self.owner,
+				seeds: self.seeds,
+				expected_bump: None,
+				space: self.space,
+				rent: rent.as_ref(),
+			};
+			let bump = create_compact_program_account_outlined(&mut request, signers, &mut ops)?;
+			Ok((*self.account.address(), bump))
 		}
-		.allocate_and_initialize::<T>(patch.as_pina_patch(), signers, rent, |_| Ok(()))?;
 
-		Ok((address, bump))
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			self.account.assert_writable()?;
+			self.payer.assert_writable()?;
+			T::validate_size(self.space)?;
+
+			let (address, bump) = canonical_pda(self.account, self.seeds, self.owner, None)?;
+			let patch = patch(bump);
+
+			CompactCreationTarget {
+				account: self.account,
+				payer: self.payer,
+				owner: self.owner,
+				seeds: self.seeds,
+				bump,
+				space: self.space,
+			}
+			.allocate_and_initialize::<T>(patch.as_pina_patch(), signers, rent, |_| Ok(()))?;
+
+			Ok((address, bump))
+		}
 	}
 }
 
@@ -1224,6 +1441,7 @@ impl<P> CreateCompactProgramAccountWithBump<'_, '_, '_, '_, P> {
 		self.invoke_signed_inner::<T>(signers, None)
 	}
 
+	#[cfg_attr(feature = "outlined-spines", inline(always))]
 	fn invoke_signed_inner<T>(
 		&mut self,
 		signers: &[Signer<'_, '_>],
@@ -1233,11 +1451,58 @@ impl<P> CreateCompactProgramAccountWithBump<'_, '_, '_, '_, P> {
 		T: PinaCompactStoredBump,
 		P: PinaCompactPatch<T>,
 	{
-		self.account.assert_writable()?;
-		self.payer.assert_writable()?;
-		T::validate_size(self.space)?;
-		canonical_pda(self.account, self.seeds, self.owner, Some(self.bump))?;
-		self.invoke_signed_inner_validated::<T>(signers, rent)
+		#[cfg(feature = "outlined-spines")]
+		{
+			struct CompactCreateWithBumpOps<'a, T, P> {
+				patch: &'a P,
+				_marker: core::marker::PhantomData<fn() -> T>,
+			}
+
+			impl<T, P> CompactInitOps for CompactCreateWithBumpOps<'_, T, P>
+			where
+				T: PinaCompactStoredBump,
+				P: PinaCompactPatch<T>,
+			{
+				fn validate_size(&self, space: usize) -> ProgramResult {
+					T::validate_size(space)
+				}
+
+				fn initialize_and_verify(&mut self, data: &mut [u8], bump: u8) -> ProgramResult {
+					let encoded_len = T::__initialize_zeroed(data, self.patch.as_pina_patch())?;
+					debug_assert!(encoded_len <= data.len());
+					if T::stored_bump(data) == Ok(bump) {
+						Ok(())
+					} else {
+						Err(PinaProgramError::StoredBumpMismatch.into())
+					}
+				}
+			}
+
+			let mut ops = CompactCreateWithBumpOps::<T, P> {
+				patch: &self.patch,
+				_marker: core::marker::PhantomData,
+			};
+			let mut request = CompactCreateRequest {
+				account: self.account,
+				payer: self.payer,
+				owner: self.owner,
+				seeds: self.seeds,
+				expected_bump: Some(self.bump),
+				space: self.space,
+				rent: rent.as_ref(),
+			};
+			create_compact_program_account_outlined(&mut request, signers, &mut ops)?;
+			Ok(())
+		}
+
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			self.account.assert_writable()?;
+			self.payer.assert_writable()?;
+			T::validate_size(self.space)?;
+			canonical_pda(self.account, self.seeds, self.owner, Some(self.bump))?;
+			self.invoke_signed_inner_validated::<T>(signers, rent)
+		}
 	}
 
 	/// Creates and initializes the compact account with extra payer signers and
@@ -1254,6 +1519,7 @@ impl<P> CreateCompactProgramAccountWithBump<'_, '_, '_, '_, P> {
 		self.invoke_signed_inner::<T>(signers, Some(rent))
 	}
 
+	#[cfg(not(feature = "outlined-spines"))]
 	fn invoke_signed_inner_validated<T>(
 		&mut self,
 		signers: &[Signer<'_, '_>],
@@ -1368,7 +1634,8 @@ impl AllocateAccount<'_, '_, '_, '_> {
 		self.invoke_signed_inner(signers, Some(rent))
 	}
 
-	#[inline(always)]
+	#[cfg_attr(not(feature = "outlined-spines"), inline(always))]
+	#[cfg_attr(feature = "outlined-spines", inline(never))]
 	fn invoke_signed_inner(
 		&self,
 		signers: &[Signer<'_, '_>],
@@ -1622,38 +1889,48 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 		signers: &[Signer<'_, '_>],
 		rent: Option<Rent>,
 	) -> ProgramResult {
-		if signers.len() >= MAX_CPI_SIGNERS {
-			return Err(ProgramError::InvalidArgument);
+		#[cfg(feature = "outlined-spines")]
+		{
+			let flags =
+				ALLOC_FLAG_VERIFY_PDA | u8::from(FRESH) | (u8::from(RUNTIME_VERIFIES_PDA) << 2);
+			allocate_account_outlined(self, flags, signers, rent.as_ref())
 		}
 
-		if self.seeds.len() >= MAX_SEEDS {
-			return Err(ProgramError::InvalidSeeds);
-		}
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			if signers.len() >= MAX_CPI_SIGNERS {
+				return Err(ProgramError::InvalidArgument);
+			}
 
-		if self.seeds.len() < SMALL_SEED_CAPACITY {
-			self.allocate_with_seed_capacity::<
-				FRESH,
-				true,
-				RUNTIME_VERIFIES_PDA,
-				SMALL_SEED_CAPACITY,
-				SMALL_SEED_CAPACITY,
-			>(signers, rent)
-		} else if self.seeds.len() < MEDIUM_SEED_CAPACITY {
-			self.allocate_with_seed_capacity::<
-				FRESH,
-				true,
-				RUNTIME_VERIFIES_PDA,
-				MEDIUM_SEED_CAPACITY,
-				MEDIUM_SEED_VERIFY_SLOTS,
-			>(signers, rent)
-		} else {
-			self.allocate_with_seed_capacity::<
-				FRESH,
-				true,
-				RUNTIME_VERIFIES_PDA,
-				MAX_SEEDS,
-				FULL_SEED_VERIFY_SLOTS,
-			>(signers, rent)
+			if self.seeds.len() >= MAX_SEEDS {
+				return Err(ProgramError::InvalidSeeds);
+			}
+
+			if self.seeds.len() < SMALL_SEED_CAPACITY {
+				self.allocate_with_seed_capacity::<
+					FRESH,
+					true,
+					RUNTIME_VERIFIES_PDA,
+					SMALL_SEED_CAPACITY,
+					SMALL_SEED_CAPACITY,
+				>(signers, rent)
+			} else if self.seeds.len() < MEDIUM_SEED_CAPACITY {
+				self.allocate_with_seed_capacity::<
+					FRESH,
+					true,
+					RUNTIME_VERIFIES_PDA,
+					MEDIUM_SEED_CAPACITY,
+					MEDIUM_SEED_VERIFY_SLOTS,
+				>(signers, rent)
+			} else {
+				self.allocate_with_seed_capacity::<
+					FRESH,
+					true,
+					RUNTIME_VERIFIES_PDA,
+					MAX_SEEDS,
+					FULL_SEED_VERIFY_SLOTS,
+				>(signers, rent)
+			}
 		}
 	}
 
@@ -1663,34 +1940,42 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 		signers: &[Signer<'_, '_>],
 		rent: Option<Rent>,
 	) -> ProgramResult {
-		if signers.len() >= MAX_CPI_SIGNERS {
-			return Err(ProgramError::InvalidArgument);
+		#[cfg(feature = "outlined-spines")]
+		{
+			allocate_account_outlined(self, u8::from(FRESH), signers, rent.as_ref())
 		}
 
-		if self.seeds.len() >= MAX_SEEDS {
-			return Err(ProgramError::InvalidSeeds);
-		}
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			if signers.len() >= MAX_CPI_SIGNERS {
+				return Err(ProgramError::InvalidArgument);
+			}
 
-		if self.seeds.len() < SMALL_SEED_CAPACITY {
-			self.allocate_with_seed_capacity::<
-				FRESH,
-				false,
-				false,
-				SMALL_SEED_CAPACITY,
-				SMALL_SEED_CAPACITY,
-			>(signers, rent)
-		} else if self.seeds.len() < MEDIUM_SEED_CAPACITY {
-			self.allocate_with_seed_capacity::<
-				FRESH,
-				false,
-				false,
-				MEDIUM_SEED_CAPACITY,
-				MEDIUM_SEED_CAPACITY,
-			>(signers, rent)
-		} else {
-			self.allocate_with_seed_capacity::<FRESH, false, false, MAX_SEEDS, MAX_SEEDS>(
-				signers, rent,
-			)
+			if self.seeds.len() >= MAX_SEEDS {
+				return Err(ProgramError::InvalidSeeds);
+			}
+
+			if self.seeds.len() < SMALL_SEED_CAPACITY {
+				self.allocate_with_seed_capacity::<
+					FRESH,
+					false,
+					false,
+					SMALL_SEED_CAPACITY,
+					SMALL_SEED_CAPACITY,
+				>(signers, rent)
+			} else if self.seeds.len() < MEDIUM_SEED_CAPACITY {
+				self.allocate_with_seed_capacity::<
+					FRESH,
+					false,
+					false,
+					MEDIUM_SEED_CAPACITY,
+					MEDIUM_SEED_CAPACITY,
+				>(signers, rent)
+			} else {
+				self.allocate_with_seed_capacity::<FRESH, false, false, MAX_SEEDS, MAX_SEEDS>(
+					signers, rent,
+				)
+			}
 		}
 	}
 
@@ -1704,22 +1989,39 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	/// instead of three.
 	// Only the compact creation path calls it; tests reach it under every
 	// feature set.
-	#[cfg(any(test, all(feature = "account-resize", feature = "compact")))]
+	#[cfg(any(
+		test,
+		all(
+			not(feature = "outlined-spines"),
+			feature = "account-resize",
+			feature = "compact"
+		)
+	))]
 	#[inline(always)]
 	fn invoke_signed_inner_validated_at_full_capacity<const FRESH: bool>(
 		&self,
 		signers: &[Signer<'_, '_>],
 		rent: Option<Rent>,
 	) -> ProgramResult {
-		if signers.len() >= MAX_CPI_SIGNERS {
-			return Err(ProgramError::InvalidArgument);
+		#[cfg(feature = "outlined-spines")]
+		{
+			allocate_account_outlined(self, u8::from(FRESH), signers, rent.as_ref())
 		}
 
-		if self.seeds.len() >= MAX_SEEDS {
-			return Err(ProgramError::InvalidSeeds);
-		}
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			if signers.len() >= MAX_CPI_SIGNERS {
+				return Err(ProgramError::InvalidArgument);
+			}
 
-		self.allocate_with_seed_capacity::<FRESH, false, false, MAX_SEEDS, MAX_SEEDS>(signers, rent)
+			if self.seeds.len() >= MAX_SEEDS {
+				return Err(ProgramError::InvalidSeeds);
+			}
+
+			self.allocate_with_seed_capacity::<FRESH, false, false, MAX_SEEDS, MAX_SEEDS>(
+				signers, rent,
+			)
+		}
 	}
 
 	/// Optionally verifies that `seeds` and `bump` hash to the target address
@@ -1762,23 +2064,32 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	) -> ProgramResult {
 		const {
 			assert!(SEED_SLOTS >= CAPACITY);
+			#[cfg(not(feature = "outlined-spines"))]
 			assert!(!VERIFY_PDA || CAPACITY == SMALL_SEED_CAPACITY || SEED_SLOTS >= CAPACITY + 2);
 		}
 
 		let seeds_len = self.seeds.len();
 		let bump_array = [self.bump];
+		#[cfg(not(feature = "outlined-spines"))]
 		let is_small_capacity = CAPACITY == SMALL_SEED_CAPACITY;
 
-		#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+		#[cfg(all(
+			not(feature = "outlined-spines"),
+			any(target_os = "solana", target_arch = "bpf")
+		))]
 		let runtime_verifies = crate::pda_sbf::runtime_verifies_pda(
 			VERIFY_PDA,
 			RUNTIME_VERIFIES_PDA,
 			signers,
 			self.account,
 		);
-		#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+		#[cfg(all(
+			not(feature = "outlined-spines"),
+			not(any(target_os = "solana", target_arch = "bpf"))
+		))]
 		let runtime_verifies = false;
 
+		#[cfg(not(feature = "outlined-spines"))]
 		if VERIFY_PDA && !runtime_verifies && is_small_capacity {
 			let matches = match self.seeds {
 				[] => crate::is_derived_address(self.account.address(), &[], self.bump, self.owner),
@@ -1807,7 +2118,10 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 			}
 		}
 
-		#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+		#[cfg(all(
+			not(feature = "outlined-spines"),
+			not(any(target_os = "solana", target_arch = "bpf"))
+		))]
 		if VERIFY_PDA && !is_small_capacity {
 			let mut hash_inputs: [&[u8]; SEED_SLOTS] = [&[]; SEED_SLOTS];
 			if !crate::pda::hashes_to_program_address(
@@ -1825,7 +2139,10 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 		let mut seed_index = 0;
 		while seed_index < seeds_len {
 			let seed = self.seeds[seed_index];
-			#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+			#[cfg(all(
+				not(feature = "outlined-spines"),
+				any(target_os = "solana", target_arch = "bpf")
+			))]
 			crate::pda_sbf::check_seed_len_sbf(
 				VERIFY_PDA,
 				runtime_verifies,
@@ -1837,7 +2154,10 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 		}
 		target_seeds[seeds_len].write(Seed::from(bump_array.as_slice()));
 
-		#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+		#[cfg(all(
+			not(feature = "outlined-spines"),
+			any(target_os = "solana", target_arch = "bpf")
+		))]
 		// SAFETY: slots `0..=seeds_len` were initialized above, and
 		// `seeds_len < CAPACITY <= SEED_SLOTS - 2` whenever verification runs.
 		unsafe {
@@ -1883,6 +2203,7 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 		};
 
 		let space = usize::try_from(self.space).map_err(|_| ProgramError::InvalidArgument)?;
+		#[cfg(not(feature = "outlined-spines"))]
 		if FRESH && self.account.lamports() != 0 {
 			return Err(ProgramError::AccountAlreadyInitialized);
 		}
@@ -1892,6 +2213,10 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 		} else {
 			Rent::get()?.try_minimum_balance(space)?
 		};
+		#[cfg(any(
+			not(feature = "outlined-spines"),
+			feature = "create-account-allow-prefund"
+		))]
 		if FRESH {
 			return self.create_account(all_signers, min_balance);
 		}
@@ -1951,6 +2276,10 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 	/// Creates a zero-lamport target with one `CreateAccount` call.
 	///
 	/// The `FRESH` path uses this instruction independently of Cargo features.
+	#[cfg(any(
+		not(feature = "outlined-spines"),
+		feature = "create-account-allow-prefund"
+	))]
 	#[inline(always)]
 	fn create_account(&self, all_signers: &[Signer<'_, '_>], lamports: u64) -> ProgramResult {
 		invoke_system_create_account(
@@ -1962,6 +2291,88 @@ impl AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_> {
 			all_signers,
 		)
 	}
+}
+
+#[cfg(feature = "outlined-spines")]
+const ALLOC_FLAG_FRESH: u8 = 1 << 0;
+#[cfg(feature = "outlined-spines")]
+const ALLOC_FLAG_VERIFY_PDA: u8 = 1 << 1;
+#[cfg(feature = "outlined-spines")]
+const ALLOC_FLAG_RUNTIME_VERIFIES_PDA: u8 = 1 << 2;
+#[cfg(feature = "outlined-spines")]
+const ALLOC_FLAG_REQUIRE_ZEROED: u8 = 1 << 3;
+
+/// Shared non-generic PDA allocation spine instantiated once at `MAX_SEEDS`
+/// when `outlined-spines` is enabled.
+///
+/// Packs all four mode flags into `flags` and passes `rent` by reference so
+/// all arguments fit in five SBF registers (`r1..r5`). Unchecked-bump PDA
+/// verification reuses [`crate::pda::verify_stored_bump_pda_outlined`] instead
+/// of duplicating a second SHA-256 kernel inside the allocation spine.
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+fn allocate_account_outlined(
+	target: &AllocateAccountWithNonCanonicalBump<'_, '_, '_, '_>,
+	flags: u8,
+	signers: &[Signer<'_, '_>],
+	rent: Option<&Rent>,
+) -> ProgramResult {
+	if (flags & ALLOC_FLAG_REQUIRE_ZEROED) != 0
+		&& pinocchio::hint::unlikely(!target.account.is_data_empty())
+	{
+		ensure_account_data_zeroed(*target.account)?;
+	}
+
+	if signers.len() >= MAX_CPI_SIGNERS {
+		return Err(ProgramError::InvalidArgument);
+	}
+
+	if target.seeds.len() >= MAX_SEEDS {
+		return Err(ProgramError::InvalidSeeds);
+	}
+
+	if (flags & ALLOC_FLAG_VERIFY_PDA) != 0 {
+		#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+		if !crate::pda_sbf::runtime_verifies_pda(
+			true,
+			(flags & ALLOC_FLAG_RUNTIME_VERIFIES_PDA) != 0,
+			signers,
+			target.account,
+		) {
+			crate::pda::verify_stored_bump_pda_outlined(
+				target.account.address(),
+				target.seeds,
+				target.bump,
+				target.owner,
+			)?;
+		}
+
+		#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+		crate::pda::verify_stored_bump_pda_outlined(
+			target.account.address(),
+			target.seeds,
+			target.bump,
+			target.owner,
+		)?;
+	}
+
+	let fresh = (flags & ALLOC_FLAG_FRESH) != 0;
+	if fresh && target.account.lamports() != 0 {
+		return Err(ProgramError::AccountAlreadyInitialized);
+	}
+
+	#[cfg(feature = "create-account-allow-prefund")]
+	if fresh {
+		return target.allocate_with_seed_capacity::<true, false, false, MAX_SEEDS, MAX_SEEDS>(
+			signers,
+			rent.copied(),
+		);
+	}
+
+	target.allocate_with_seed_capacity::<false, false, false, MAX_SEEDS, MAX_SEEDS>(
+		signers,
+		rent.copied(),
+	)
 }
 
 #[cfg(any(test, feature = "create-account-allow-prefund"))]
@@ -2019,6 +2430,10 @@ fn invoke_system_create_account_ok(
 	}
 }
 
+#[cfg(any(
+	not(feature = "outlined-spines"),
+	feature = "create-account-allow-prefund"
+))]
 #[inline(always)]
 fn invoke_system_create_account(
 	from: &AccountView,
@@ -2037,7 +2452,8 @@ fn invoke_system_create_account(
 	}
 }
 
-#[inline(always)]
+#[cfg_attr(not(feature = "outlined-spines"), inline(always))]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 #[allow(unsafe_code)]
 pub(crate) fn invoke_system_transfer(
 	from: &AccountView,
@@ -2599,6 +3015,7 @@ impl<P> UpdateResizableAccount<'_, '_, '_, P> {
 		self.invoke_signed_inner::<T>(signers, Some(&rent))
 	}
 
+	#[cfg_attr(feature = "outlined-spines", inline(always))]
 	fn invoke_signed_inner<T>(
 		&mut self,
 		signers: &[Signer<'_, '_>],
@@ -2608,61 +3025,234 @@ impl<P> UpdateResizableAccount<'_, '_, '_, P> {
 		T: PinaCompactAccount,
 		P: PinaCompactPatch<T>,
 	{
-		crate::impls::validate_writable(*self.account)?;
-		crate::impls::validate_owner(*self.account, self.program_id)?;
+		#[cfg(feature = "outlined-spines")]
+		{
+			if const { !T::__DERIVED_COMPACT_VALIDATE_SIZE } {
+				crate::impls::validate_writable(*self.account)?;
+				crate::impls::validate_owner(*self.account, self.program_id)?;
+				let preflight_size = {
+					let data = self.account.try_borrow()?;
+					T::updated_len(&data, self.patch.as_pina_patch())?
+				};
+				T::validate_size(preflight_size)?;
+			}
 
-		let current_size = self.account.data_len();
-		// Manual `PinaCompactAccount` implementations may override
-		// `validate_size` to reject sizes accepted by `updated_len` / `update`.
-		// Preflight `validate_size` before mutating bytes for those types so a
-		// rejected size leaves storage untouched, while derived compact
-		// accounts (whose `validate_size` matches `PinaPodCompact::validate_storage_len`,
-		// already enforced before writes in `try_update_or_len`) stay single-pass.
-		if const { !T::__DERIVED_COMPACT_VALIDATE_SIZE } {
-			let preflight_size = {
-				let data = self.account.try_borrow()?;
-				T::updated_len(&data, self.patch.as_pina_patch())?
-			};
-			T::validate_size(preflight_size)?;
-		}
-		// Single-pass preflight + in-place update: enforces the storage
-		// length, discriminator, migration envelope, and structural bounds
-		// once, committing directly when the result fits in the current
-		// allocation (same-size or shrink) and returning
-		// `Ok(Err(target_size))` without mutating `data` when the account
-		// must grow first.
-		let target_size = match {
-			let mut data = self.account.try_borrow_mut()?;
-			T::__try_update_or_len(&mut data, self.patch.as_pina_patch())?
-		} {
-			Ok(encoded_len) => {
-				T::validate_size(encoded_len)?;
-				if encoded_len < current_size {
-					realloc_shrink_validated(self.account, encoded_len, self.rent_account, rent)?;
+			struct CompactUpdateOpsAdapter<'a, T, P> {
+				patch: &'a P,
+				_marker: core::marker::PhantomData<fn() -> T>,
+			}
+
+			impl<T, P> CompactUpdateOps for CompactUpdateOpsAdapter<'_, T, P>
+			where
+				T: PinaCompactAccount,
+				P: PinaCompactPatch<T>,
+			{
+				fn validate_size(&self, size: usize) -> ProgramResult {
+					T::validate_size(size)
 				}
 
-				return Ok(encoded_len);
+				fn try_update_or_len(
+					&self,
+					data: &mut [u8],
+				) -> Result<Result<usize, usize>, ProgramError> {
+					T::__try_update_or_len(data, self.patch.as_pina_patch())
+				}
+
+				fn update(&self, data: &mut [u8]) -> Result<usize, ProgramError> {
+					T::update(data, self.patch.as_pina_patch())
+				}
 			}
-			Err(target_size) => target_size,
-		};
 
-		T::validate_size(target_size)?;
-		validate_realloc_size(current_size, target_size)?;
-		realloc_grow_validated(self.account, target_size, self.rent_account, signers, rent)?;
-
-		let encoded_len = {
-			let mut data = self.account.try_borrow_mut()?;
-			T::update(&mut data, self.patch.as_pina_patch())?
-		};
-		// The preflight and the writer must agree on the encoded size: a
-		// divergence would resize the account to the preflight's target while
-		// the writer produced a different length.
-		if pinocchio::hint::unlikely(encoded_len != target_size) {
-			return Err(ProgramError::InvalidAccountData);
+			let ops = CompactUpdateOpsAdapter::<T, P> {
+				patch: &self.patch,
+				_marker: core::marker::PhantomData,
+			};
+			let mut request = CompactUpdateRequest {
+				account: self.account,
+				rent_account: self.rent_account,
+				program_id: self.program_id,
+				rent,
+			};
+			update_resizable_account_outlined(&mut request, signers, &ops)
 		}
 
-		Ok(encoded_len)
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			crate::impls::validate_writable(*self.account)?;
+			crate::impls::validate_owner(*self.account, self.program_id)?;
+
+			let current_size = self.account.data_len();
+			// Manual `PinaCompactAccount` implementations may override
+			// `validate_size` to reject sizes accepted by `updated_len` / `update`.
+			// Preflight `validate_size` before mutating bytes for those types so a
+			// rejected size leaves storage untouched, while derived compact
+			// accounts (whose `validate_size` matches `PinaPodCompact::validate_storage_len`,
+			// already enforced before writes in `try_update_or_len`) stay single-pass.
+			if const { !T::__DERIVED_COMPACT_VALIDATE_SIZE } {
+				let preflight_size = {
+					let data = self.account.try_borrow()?;
+					T::updated_len(&data, self.patch.as_pina_patch())?
+				};
+				T::validate_size(preflight_size)?;
+			}
+			// Single-pass preflight + in-place update: enforces the storage
+			// length, discriminator, migration envelope, and structural bounds
+			// once, committing directly when the result fits in the current
+			// allocation (same-size or shrink) and returning
+			// `Ok(Err(target_size))` without mutating `data` when the account
+			// must grow first.
+			let target_size = match {
+				let mut data = self.account.try_borrow_mut()?;
+				T::__try_update_or_len(&mut data, self.patch.as_pina_patch())?
+			} {
+				Ok(encoded_len) => {
+					T::validate_size(encoded_len)?;
+					if encoded_len < current_size {
+						realloc_shrink_validated(
+							self.account,
+							encoded_len,
+							self.rent_account,
+							rent,
+						)?;
+					}
+
+					return Ok(encoded_len);
+				}
+				Err(target_size) => target_size,
+			};
+
+			T::validate_size(target_size)?;
+			validate_realloc_size(current_size, target_size)?;
+			realloc_grow_validated(self.account, target_size, self.rent_account, signers, rent)?;
+
+			let encoded_len = {
+				let mut data = self.account.try_borrow_mut()?;
+				T::update(&mut data, self.patch.as_pina_patch())?
+			};
+			// The preflight and the writer must agree on the encoded size: a
+			// divergence would resize the account to the preflight's target while
+			// the writer produced a different length.
+			if pinocchio::hint::unlikely(encoded_len != target_size) {
+				return Err(ProgramError::InvalidAccountData);
+			}
+
+			Ok(encoded_len)
+		}
 	}
+}
+
+/// Object-safe compact-account update hooks used under `outlined-spines` to
+/// erase `<P, T>` from [`UpdateResizableAccount::invoke_signed_inner`].
+#[cfg(all(
+	feature = "outlined-spines",
+	feature = "account-resize",
+	feature = "compact"
+))]
+trait CompactUpdateOps {
+	fn validate_size(&self, size: usize) -> ProgramResult;
+	fn try_update_or_len(&self, data: &mut [u8]) -> Result<Result<usize, usize>, ProgramError>;
+	fn update(&self, data: &mut [u8]) -> Result<usize, ProgramError>;
+}
+
+#[cfg(all(
+	feature = "outlined-spines",
+	feature = "account-resize",
+	feature = "compact"
+))]
+struct CompactUpdateRequest<'a> {
+	account: &'a mut AccountView,
+	rent_account: &'a mut AccountView,
+	program_id: &'a Address,
+	rent: Option<&'a Rent>,
+}
+
+#[cfg(all(
+	feature = "outlined-spines",
+	feature = "account-resize",
+	feature = "compact"
+))]
+#[inline(never)]
+fn update_resizable_account_outlined(
+	request: &mut CompactUpdateRequest<'_>,
+	signers: &[Signer<'_, '_>],
+	ops: &dyn CompactUpdateOps,
+) -> Result<usize, ProgramError> {
+	crate::impls::validate_writable(*request.account)?;
+	crate::impls::validate_owner(*request.account, request.program_id)?;
+
+	let current_size = request.account.data_len();
+	let target_size = match {
+		let mut data = request.account.try_borrow_mut()?;
+		ops.try_update_or_len(&mut data)?
+	} {
+		Ok(encoded_len) => {
+			ops.validate_size(encoded_len)?;
+			if encoded_len < current_size {
+				realloc_shrink_validated(
+					request.account,
+					encoded_len,
+					request.rent_account,
+					request.rent,
+				)?;
+			}
+
+			return Ok(encoded_len);
+		}
+		Err(target_size) => target_size,
+	};
+
+	ops.validate_size(target_size)?;
+	validate_realloc_size(current_size, target_size)?;
+	realloc_grow_validated(
+		request.account,
+		target_size,
+		request.rent_account,
+		signers,
+		request.rent,
+	)?;
+
+	let encoded_len = {
+		let mut data = request.account.try_borrow_mut()?;
+		ops.update(&mut data)?
+	};
+	if pinocchio::hint::unlikely(encoded_len != target_size) {
+		return Err(ProgramError::InvalidAccountData);
+	}
+
+	Ok(encoded_len)
+}
+
+#[cfg(all(
+	feature = "outlined-spines",
+	feature = "account-resize",
+	feature = "compact"
+))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn realloc_compact_account_outlined(
+	account: &mut AccountView,
+	rent_account: &mut AccountView,
+	target_size: usize,
+	program_id: &Address,
+	signers: &[Signer<'_, '_>],
+	rent: Option<&Rent>,
+	validate_data: fn(&[u8]) -> ProgramResult,
+	validate_size: fn(usize) -> ProgramResult,
+) -> ProgramResult {
+	crate::impls::validate_writable(*account)?;
+	crate::impls::validate_owner(*account, program_id)?;
+	{
+		let data = account.try_borrow()?;
+		validate_data(&data)?;
+	}
+	validate_size(target_size)?;
+
+	if target_size < account.data_len() {
+		let data = account.try_borrow()?;
+		validate_data(&data[..target_size])?;
+	}
+
+	realloc_validated_account_inner_with_rent(account, target_size, rent_account, signers, rent)
 }
 
 /// Reallocates a compact account to an explicit physical size.
@@ -2708,28 +3298,46 @@ impl ReallocCompactAccount<'_, '_, '_> {
 		self.invoke_signed_inner::<T>(signers, Some(&rent))
 	}
 
+	#[cfg_attr(feature = "outlined-spines", inline(always))]
 	fn invoke_signed_inner<T: PinaCompactAccount>(
 		&mut self,
 		signers: &[Signer<'_, '_>],
 		rent: Option<&Rent>,
 	) -> ProgramResult {
-		self.account
-			.assert_writable()?
-			.assert_compact_type::<T>(self.program_id)?;
-		T::validate_size(self.target_size)?;
-
-		if self.target_size < self.account.data_len() {
-			let data = self.account.try_borrow()?;
-			T::validate_account_data(&data[..self.target_size])?;
+		#[cfg(feature = "outlined-spines")]
+		{
+			realloc_compact_account_outlined(
+				self.account,
+				self.rent_account,
+				self.target_size,
+				self.program_id,
+				signers,
+				rent,
+				T::validate_account_data,
+				T::validate_size,
+			)
 		}
 
-		realloc_validated_account_inner_with_rent(
-			self.account,
-			self.target_size,
-			self.rent_account,
-			signers,
-			rent,
-		)
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			self.account
+				.assert_writable()?
+				.assert_compact_type::<T>(self.program_id)?;
+			T::validate_size(self.target_size)?;
+
+			if self.target_size < self.account.data_len() {
+				let data = self.account.try_borrow()?;
+				T::validate_account_data(&data[..self.target_size])?;
+			}
+
+			realloc_validated_account_inner_with_rent(
+				self.account,
+				self.target_size,
+				self.rent_account,
+				signers,
+				rent,
+			)
+		}
 	}
 }
 
@@ -2757,7 +3365,8 @@ fn realloc_account_inner(
 }
 
 #[cfg(feature = "account-resize")]
-#[inline(always)]
+#[cfg_attr(not(feature = "outlined-spines"), inline(always))]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 fn realloc_account_inner_with_rent(
 	account: &mut AccountView,
 	target_size: usize,
@@ -2816,6 +3425,7 @@ fn realloc_minimum_balance(target_size: usize, rent: Option<&Rent>) -> Result<u6
 }
 
 #[cfg(feature = "account-resize")]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 fn realloc_grow_validated(
 	account: &mut AccountView,
 	target_size: usize,
@@ -2827,6 +3437,10 @@ fn realloc_grow_validated(
 	let lamports = target_minimum_balance.saturating_sub(account.lamports());
 
 	if lamports > 0 {
+		#[cfg(feature = "outlined-spines")]
+		invoke_system_transfer(rent_account, account, lamports, signers)?;
+
+		#[cfg(not(feature = "outlined-spines"))]
 		SystemTransfer {
 			from: rent_account,
 			to: account,
@@ -2840,6 +3454,7 @@ fn realloc_grow_validated(
 }
 
 #[cfg(feature = "account-resize")]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 fn realloc_shrink_validated(
 	account: &mut AccountView,
 	target_size: usize,
@@ -3214,16 +3829,42 @@ where
 	#[inline(always)]
 	pub fn invoke_signed(&self, data: &[u8], signers: &[Signer<'_, '_>]) -> ProgramResult {
 		let handles = self.accounts.to_cpi_handles();
-		let instruction_accounts = handles.map(CpiHandle::instruction_account);
-		let account_views = handles.map(CpiHandle::account_view);
-		let instruction = InstructionView {
-			program_id: self.program.address(),
-			data,
-			accounts: &instruction_accounts,
-		};
+		#[cfg(feature = "outlined-spines")]
+		{
+			invoke_cpi_handles_outlined::<ACCOUNTS>(self.program.address(), &handles, data, signers)
+		}
 
-		pinocchio::cpi::invoke_signed::<ACCOUNTS, _>(&instruction, &account_views, signers)
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			let instruction_accounts = handles.map(CpiHandle::instruction_account);
+			let account_views = handles.map(CpiHandle::account_view);
+			let instruction = InstructionView {
+				program_id: self.program.address(),
+				data,
+				accounts: &instruction_accounts,
+			};
+
+			pinocchio::cpi::invoke_signed::<ACCOUNTS, _>(&instruction, &account_views, signers)
+		}
 	}
+}
+
+#[cfg(feature = "outlined-spines")]
+fn invoke_cpi_handles_outlined<const ACCOUNTS: usize>(
+	program_id: &Address,
+	handles: &[CpiHandle<'_>; ACCOUNTS],
+	data: &[u8],
+	signers: &[Signer<'_, '_>],
+) -> ProgramResult {
+	let instruction_accounts = handles.map(CpiHandle::instruction_account);
+	let account_views = handles.map(CpiHandle::account_view);
+	let instruction = InstructionView {
+		program_id,
+		data,
+		accounts: &instruction_accounts,
+	};
+
+	pinocchio::cpi::invoke_signed::<ACCOUNTS, _>(&instruction, &account_views, signers)
 }
 
 #[cfg(test)]

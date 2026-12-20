@@ -159,6 +159,22 @@ fn data_len_matches(account: AccountView, len: usize) -> bool {
 	false
 }
 
+#[cfg(feature = "outlined-spines")]
+#[cold]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn invalid_fixed_account_size_outlined(account: AccountView) -> ProgramError {
+	log_restated_failure!(
+		"account has an invalid data length for the fixed account type",
+		"address: {}",
+		account.address().as_ref()
+	);
+	log_caller();
+
+	PinaProgramError::InvalidAccountSize.into()
+}
+
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn validate_fixed_account_size_for<T: PinaAccount>(account: AccountView) -> ProgramResult {
@@ -180,6 +196,7 @@ fn validate_fixed_account_size_for<T: PinaAccount>(account: AccountView) -> Prog
 	Ok(())
 }
 
+#[cfg(not(feature = "outlined-spines"))]
 #[cold]
 #[inline(never)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -196,6 +213,110 @@ fn check_stale_resized_account<T: PinaAccount>(account: AccountView) -> ProgramR
 	log_caller();
 
 	Err(PinaProgramError::InvalidAccountSize.into())
+}
+
+#[cfg(feature = "outlined-spines")]
+#[cold]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn check_stale_resized_account_error<T: PinaAccount>(account: AccountView) -> ProgramError {
+	let data = match account.try_borrow() {
+		Ok(data) => data,
+		Err(err) => return err,
+	};
+	if T::matches_discriminator(&data)
+		&& let Err(err) = T::require_current_migration_envelope(&data)
+	{
+		return err;
+	}
+
+	invalid_fixed_account_size_outlined(account)
+}
+
+#[cfg(feature = "outlined-spines")]
+#[inline(always)]
+const fn stale_resized_check<T: PinaAccount>() -> Option<fn(AccountView) -> ProgramError> {
+	if const { T::HAS_HISTORICAL_MIGRATIONS } {
+		Some(check_stale_resized_account_error::<T>)
+	} else {
+		None
+	}
+}
+
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn validate_account_header_outlined(
+	account: AccountView,
+	program_id: &Address,
+	expected_len: usize,
+	require_writable: bool,
+	check_stale: Option<fn(AccountView) -> ProgramError>,
+) -> ProgramResult {
+	if require_writable {
+		validate_writable(account)?;
+	}
+	validate_owner(account, program_id)?;
+	if pinocchio::hint::unlikely(account.data_len() != expected_len) {
+		return Err(match check_stale {
+			Some(check) => check(account),
+			None => invalid_fixed_account_size_outlined(account),
+		});
+	}
+
+	Ok(())
+}
+
+#[cfg(feature = "outlined-spines")]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn borrow_account_bytes_outlined<'account>(
+	account: &'account AccountView,
+	program_id: &Address,
+	expected_len: usize,
+	check_stale: Option<fn(AccountView) -> ProgramError>,
+) -> Result<Ref<'account, [u8]>, ProgramError> {
+	validate_account_header_outlined(*account, program_id, expected_len, false, check_stale)?;
+	account.try_borrow()
+}
+
+#[cfg(feature = "outlined-spines")]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn borrow_account_bytes_mut_outlined<'account>(
+	account: &'account mut AccountView,
+	program_id: &Address,
+	expected_len: usize,
+	check_stale: Option<fn(AccountView) -> ProgramError>,
+) -> Result<RefMut<'account, [u8]>, ProgramError> {
+	validate_account_header_outlined(*account, program_id, expected_len, true, check_stale)?;
+	account.try_borrow_mut()
+}
+
+#[cfg(all(feature = "outlined-spines", feature = "compact"))]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn borrow_owned_bytes_outlined<'account>(
+	account: &'account AccountView,
+	program_id: &Address,
+) -> Result<Ref<'account, [u8]>, ProgramError> {
+	validate_owner(*account, program_id)?;
+	account.try_borrow()
+}
+
+#[cfg(all(feature = "outlined-spines", feature = "compact"))]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn update_compact_bytes_outlined(
+	account: &mut AccountView,
+	program_id: &Address,
+	update: &mut dyn FnMut(&mut [u8]) -> Result<usize, ProgramError>,
+) -> Result<usize, ProgramError> {
+	validate_writable(*account)?;
+	validate_owner(*account, program_id)?;
+	let mut data = account.try_borrow_mut()?;
+
+	update(&mut data)
 }
 
 #[inline(always)]
@@ -249,10 +370,21 @@ fn program_matches(account: AccountView, program_id: &Address) -> bool {
 
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 fn validate_type<T: PinaAccount>(account: AccountView, program_id: &Address) -> ProgramResult {
-	validate_owner(account, program_id)?;
-	validate_fixed_account_size_for::<T>(account)?;
+	#[cfg(feature = "outlined-spines")]
+	let data = borrow_account_bytes_outlined(
+		&account,
+		program_id,
+		size_of::<T::Zc>(),
+		stale_resized_check::<T>(),
+	)?;
 
-	let data = account.try_borrow()?;
+	#[cfg(not(feature = "outlined-spines"))]
+	let data = {
+		validate_owner(account, program_id)?;
+		validate_fixed_account_size_for::<T>(account)?;
+
+		account.try_borrow()?
+	};
 
 	if !T::matches_discriminator(&data) {
 		log_failure!(
@@ -306,9 +438,15 @@ fn validate_compact_type<T: PinaCompactAccount>(
 	account: AccountView,
 	program_id: &Address,
 ) -> ProgramResult {
-	validate_owner(account, program_id)?;
+	#[cfg(feature = "outlined-spines")]
+	let data = borrow_owned_bytes_outlined(&account, program_id)?;
 
-	let data = account.try_borrow()?;
+	#[cfg(not(feature = "outlined-spines"))]
+	let data = {
+		validate_owner(account, program_id)?;
+		account.try_borrow()?
+	};
+
 	T::validate_account_data(&data)
 }
 
@@ -794,11 +932,23 @@ impl AsAccount for AccountView {
 	where
 		T: PinaAccount,
 	{
-		self.assert_owner(program_id)?;
-		validate_fixed_account_size_for::<T>(*self)?;
+		#[cfg(feature = "outlined-spines")]
+		let data = borrow_account_bytes_outlined(
+			self,
+			program_id,
+			size_of::<T::Zc>(),
+			stale_resized_check::<T>(),
+		)?;
 
-		Ref::try_map(self.try_borrow()?, |data| T::try_from_bytes(data))
-			.map_err(|(_guard, error)| error)
+		#[cfg(not(feature = "outlined-spines"))]
+		let data = {
+			self.assert_owner(program_id)?;
+			validate_fixed_account_size_for::<T>(*self)?;
+
+			self.try_borrow()?
+		};
+
+		Ref::try_map(data, |data| T::try_from_bytes(data)).map_err(|(_guard, error)| error)
 	}
 
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -806,11 +956,23 @@ impl AsAccount for AccountView {
 	where
 		T: PinaAccount,
 	{
-		self.assert_writable()?.assert_owner(program_id)?;
-		validate_fixed_account_size_for::<T>(*self)?;
+		#[cfg(feature = "outlined-spines")]
+		let data = borrow_account_bytes_mut_outlined(
+			self,
+			program_id,
+			size_of::<T::Zc>(),
+			stale_resized_check::<T>(),
+		)?;
 
-		RefMut::try_map(self.try_borrow_mut()?, |data| T::try_from_bytes_mut(data))
-			.map_err(|(_guard, error)| error)
+		#[cfg(not(feature = "outlined-spines"))]
+		let data = {
+			self.assert_writable()?.assert_owner(program_id)?;
+			validate_fixed_account_size_for::<T>(*self)?;
+
+			self.try_borrow_mut()?
+		};
+
+		RefMut::try_map(data, |data| T::try_from_bytes_mut(data)).map_err(|(_guard, error)| error)
 	}
 }
 
@@ -824,11 +986,23 @@ pub fn __load_account_inlined<'account, T: PinaAccount>(
 	account: &'account AccountView,
 	program_id: &Address,
 ) -> Result<Ref<'account, T::Zc>, ProgramError> {
-	validate_owner(*account, program_id)?;
-	validate_fixed_account_size_for::<T>(*account)?;
+	#[cfg(feature = "outlined-spines")]
+	let data = borrow_account_bytes_outlined(
+		account,
+		program_id,
+		size_of::<T::Zc>(),
+		stale_resized_check::<T>(),
+	)?;
 
-	Ref::try_map(account.try_borrow()?, |data| T::try_from_bytes(data))
-		.map_err(|(_guard, error)| error)
+	#[cfg(not(feature = "outlined-spines"))]
+	let data = {
+		validate_owner(*account, program_id)?;
+		validate_fixed_account_size_for::<T>(*account)?;
+
+		account.try_borrow()?
+	};
+
+	Ref::try_map(data, |data| T::try_from_bytes(data)).map_err(|(_guard, error)| error)
 }
 
 /// Inlined mutable fixed-account loader used by `#[pda]`'s `load_pda_mut` so
@@ -842,14 +1016,24 @@ pub fn __load_account_mut_inlined<'account, T: PinaAccount>(
 	account: &'account mut AccountView,
 	program_id: &Address,
 ) -> Result<RefMut<'account, T::Zc>, ProgramError> {
-	validate_writable(*account)?;
-	validate_owner(*account, program_id)?;
-	validate_fixed_account_size_for::<T>(*account)?;
+	#[cfg(feature = "outlined-spines")]
+	let data = borrow_account_bytes_mut_outlined(
+		account,
+		program_id,
+		size_of::<T::Zc>(),
+		stale_resized_check::<T>(),
+	)?;
 
-	RefMut::try_map(account.try_borrow_mut()?, |data| {
-		T::try_from_bytes_mut(data)
-	})
-	.map_err(|(_guard, error)| error)
+	#[cfg(not(feature = "outlined-spines"))]
+	let data = {
+		validate_writable(*account)?;
+		validate_owner(*account, program_id)?;
+		validate_fixed_account_size_for::<T>(*account)?;
+
+		account.try_borrow_mut()?
+	};
+
+	RefMut::try_map(data, |data| T::try_from_bytes_mut(data)).map_err(|(_guard, error)| error)
 }
 
 /// Re-establishes for the optimizer that `account` is still owned by
@@ -920,6 +1104,14 @@ pub fn __load_pda_inlined<'account, T: PinaAccount, const N: usize>(
 	let account_view = *account;
 	let state = __load_account_inlined::<T>(account, program_id)?;
 	let bump = read_bump(&state);
+	#[cfg(feature = "outlined-spines")]
+	crate::pda::verify_stored_bump_pda_outlined(
+		account_view.address(),
+		seeds.as_slice(),
+		bump,
+		program_id,
+	)?;
+	#[cfg(not(feature = "outlined-spines"))]
 	if !crate::is_derived_address(account_view.address(), seeds, bump, program_id) {
 		return Err(ProgramError::InvalidSeeds);
 	}
@@ -956,6 +1148,14 @@ pub fn __load_pda_mut_inlined<'account, T: PinaAccount, const N: usize>(
 	let account_view = *account;
 	let state = __load_account_mut_inlined::<T>(account, program_id)?;
 	let bump = read_bump(&state);
+	#[cfg(feature = "outlined-spines")]
+	crate::pda::verify_stored_bump_pda_outlined(
+		account_view.address(),
+		seeds.as_slice(),
+		bump,
+		program_id,
+	)?;
+	#[cfg(not(feature = "outlined-spines"))]
 	if !crate::is_derived_address(account_view.address(), seeds, bump, program_id) {
 		return Err(ProgramError::InvalidSeeds);
 	}
@@ -982,8 +1182,15 @@ impl AsCompactAccount for AccountView {
 	where
 		T: PinaCompactAccount,
 	{
-		self.assert_owner(program_id)?;
-		let data = self.try_borrow()?;
+		#[cfg(feature = "outlined-spines")]
+		let data = borrow_owned_bytes_outlined(self, program_id)?;
+
+		#[cfg(not(feature = "outlined-spines"))]
+		let data = {
+			self.assert_owner(program_id)?;
+			self.try_borrow()?
+		};
+
 		let account = T::try_from_bytes(&data)?;
 
 		use_account(account)
@@ -998,10 +1205,18 @@ impl AsCompactAccount for AccountView {
 	where
 		T: PinaCompactAccount,
 	{
-		self.assert_writable()?.assert_owner(program_id)?;
-		let mut data = self.try_borrow_mut()?;
+		#[cfg(feature = "outlined-spines")]
+		{
+			update_compact_bytes_outlined(self, program_id, &mut |data| T::update(data, patch))
+		}
 
-		T::update(&mut data, patch)
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			self.assert_writable()?.assert_owner(program_id)?;
+			let mut data = self.try_borrow_mut()?;
+
+			T::update(&mut data, patch)
+		}
 	}
 }
 
@@ -1260,6 +1475,33 @@ fn checked_close_recipient_balance(
 	})
 }
 
+#[cfg(feature = "outlined-spines")]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn send_owned_outlined(
+	sender: &mut AccountView,
+	program_id: &Address,
+	lamports: u64,
+	recipient: &mut AccountView,
+) -> ProgramResult {
+	send_lamports_outlined(sender, Some(program_id), lamports, recipient)
+}
+
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn send_lamports_outlined(
+	sender: &mut AccountView,
+	owner: Option<&Address>,
+	lamports: u64,
+	recipient: &mut AccountView,
+) -> ProgramResult {
+	if let Some(program_id) = owner {
+		validate_owner(*sender, program_id)?;
+	}
+	send_lamports_after_owner_check_core(sender, lamports, recipient)
+}
+
 impl LamportTransfer for AccountView {
 	/// Send the specified lamports to the `recipient` account.
 	/// The sender must be writable and owned by `program_id`.
@@ -1271,8 +1513,16 @@ impl LamportTransfer for AccountView {
 		lamports: u64,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
-		validate_owner(*self, program_id)?;
-		send_lamports_after_owner_check(self, lamports, recipient)
+		#[cfg(feature = "outlined-spines")]
+		{
+			send_owned_outlined(self, program_id, lamports, recipient)
+		}
+
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			validate_owner(*self, program_id)?;
+			send_lamports_after_owner_check(self, lamports, recipient)
+		}
 	}
 
 	/// The `from` account must be mutable and a signer for this to be
@@ -1288,9 +1538,28 @@ impl LamportTransfer for AccountView {
 /// Reallocation uses this helper because it validates ownership before
 /// calculating the rent adjustment. Public callers use
 /// [`LamportTransfer::send_owned`], which performs that check itself.
+#[cfg(any(feature = "account-resize", not(feature = "outlined-spines")))]
 #[inline(always)]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 pub(crate) fn send_lamports_after_owner_check(
+	sender: &mut AccountView,
+	lamports: u64,
+	recipient: &mut AccountView,
+) -> ProgramResult {
+	#[cfg(feature = "outlined-spines")]
+	{
+		send_lamports_outlined(sender, None, lamports, recipient)
+	}
+
+	#[cfg(not(feature = "outlined-spines"))]
+	{
+		send_lamports_after_owner_check_core(sender, lamports, recipient)
+	}
+}
+
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn send_lamports_after_owner_check_core(
 	sender: &mut AccountView,
 	lamports: u64,
 	recipient: &mut AccountView,
@@ -1340,6 +1609,64 @@ pub(crate) fn send_lamports_after_owner_check(
 	Ok(())
 }
 
+#[cfg(feature = "outlined-spines")]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn close_with_recipient_outlined(
+	account: &mut AccountView,
+	program_id: &Address,
+	recipient: &mut AccountView,
+	zero_data: bool,
+) -> ProgramResult {
+	close_account_outlined(account, program_id, recipient, zero_data, None)
+}
+
+#[cfg(feature = "outlined-spines")]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn close_account_typed_outlined(
+	account: &mut AccountView,
+	program_id: &Address,
+	recipient: &mut AccountView,
+	matches_closable_data: fn(&[u8]) -> bool,
+) -> ProgramResult {
+	close_account_outlined(
+		account,
+		program_id,
+		recipient,
+		true,
+		Some(matches_closable_data),
+	)
+}
+
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+fn close_account_outlined(
+	account: &mut AccountView,
+	program_id: &Address,
+	recipient: &mut AccountView,
+	zero_data: bool,
+	matches_closable_data: Option<fn(&[u8]) -> bool>,
+) -> ProgramResult {
+	let new_balance = checked_close_recipient_balance(*account, program_id, *recipient)?;
+
+	if zero_data {
+		let mut data = account.try_borrow_mut()?;
+		if let Some(check) = matches_closable_data
+			&& pinocchio::hint::unlikely(!check(&data))
+		{
+			return Err(ProgramError::InvalidAccountData);
+		}
+		data.fill(0);
+	} else {
+		account.check_borrow_mut()?;
+	}
+
+	recipient.set_lamports(new_balance);
+	account.close()
+}
+
 impl CloseAccountWithRecipient for AccountView {
 	#[inline(always)]
 	#[cfg_attr(feature = "verbose-logs", track_caller)]
@@ -1348,15 +1675,23 @@ impl CloseAccountWithRecipient for AccountView {
 		program_id: &Address,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
-		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
-
+		#[cfg(feature = "outlined-spines")]
 		{
-			let mut data = self.try_borrow_mut()?;
-			data.fill(0);
+			close_with_recipient_outlined(self, program_id, recipient, true)
 		}
 
-		recipient.set_lamports(new_balance);
-		self.close()
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
+
+			{
+				let mut data = self.try_borrow_mut()?;
+				data.fill(0);
+			}
+
+			recipient.set_lamports(new_balance);
+			self.close()
+		}
 	}
 
 	#[inline(always)]
@@ -1376,10 +1711,18 @@ impl CloseAccountWithRecipient for AccountView {
 		program_id: &Address,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
-		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
-		self.check_borrow_mut()?;
-		recipient.set_lamports(new_balance);
-		self.close()
+		#[cfg(feature = "outlined-spines")]
+		{
+			close_with_recipient_outlined(self, program_id, recipient, false)
+		}
+
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
+			self.check_borrow_mut()?;
+			recipient.set_lamports(new_balance);
+			self.close()
+		}
 	}
 
 	#[inline(always)]
@@ -1389,18 +1732,26 @@ impl CloseAccountWithRecipient for AccountView {
 		program_id: &Address,
 		recipient: &mut AccountView,
 	) -> ProgramResult {
-		let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
-
+		#[cfg(feature = "outlined-spines")]
 		{
-			let mut data = self.try_borrow_mut()?;
-			if pinocchio::hint::unlikely(!T::matches_closable_data(&data)) {
-				return Err(ProgramError::InvalidAccountData);
-			}
-			data.fill(0);
+			close_account_typed_outlined(self, program_id, recipient, T::matches_closable_data)
 		}
 
-		recipient.set_lamports(new_balance);
-		self.close()
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			let new_balance = checked_close_recipient_balance(*self, program_id, *recipient)?;
+
+			{
+				let mut data = self.try_borrow_mut()?;
+				if pinocchio::hint::unlikely(!T::matches_closable_data(&data)) {
+					return Err(ProgramError::InvalidAccountData);
+				}
+				data.fill(0);
+			}
+
+			recipient.set_lamports(new_balance);
+			self.close()
+		}
 	}
 }
 
@@ -1689,5 +2040,80 @@ mod tests {
 		assert_eq!(recipient_raw.header.lamports, 300);
 		assert!(__is_same_account(&close_view_plain, &close_view_plain));
 		assert!(!__is_same_account(&close_view_plain, &recipient_view));
+
+		// Exercise `__load_checked_pda` and `__load_checked_pda_mut` across valid,
+		// wrong-bump, and invalid-seed inputs.
+		let mut checked_raw = make_account(pda, program_id, true, 7, bump);
+		let mut checked_view =
+			unsafe { AccountView::new_unchecked((&raw mut checked_raw).cast::<RuntimeAccount>()) };
+		let checked = crate::__load_checked_pda::<DummyState, 1>(
+			&checked_view,
+			&seeds,
+			&program_id,
+			dummy_bump,
+		)
+		.unwrap();
+		assert_eq!(checked.bump, bump);
+		drop(checked);
+
+		let mut checked_mut = crate::__load_checked_pda_mut::<DummyState, 1>(
+			&mut checked_view,
+			&seeds,
+			&program_id,
+			dummy_bump,
+		)
+		.unwrap();
+		assert_eq!(checked_mut.bump, bump);
+		checked_mut.bump = bump.wrapping_sub(1);
+		drop(checked_mut);
+
+		assert_eq!(
+			crate::__load_checked_pda::<DummyState, 1>(
+				&checked_view,
+				&seeds,
+				&program_id,
+				dummy_bump,
+			)
+			.unwrap_err(),
+			ProgramError::InvalidSeeds
+		);
+		assert_eq!(
+			crate::__load_checked_pda_mut::<DummyState, 1>(
+				&mut checked_view,
+				&seeds,
+				&program_id,
+				dummy_bump,
+			)
+			.unwrap_err(),
+			ProgramError::InvalidSeeds
+		);
+		let oversized_seed: [&[u8]; 1] = [&[0_u8; 33]];
+		assert_eq!(
+			crate::__load_checked_pda_mut::<DummyState, 1>(
+				&mut checked_view,
+				&oversized_seed,
+				&program_id,
+				dummy_bump,
+			)
+			.unwrap_err(),
+			ProgramError::InvalidSeeds
+		);
+
+		#[cfg(feature = "outlined-spines")]
+		{
+			// Active mutable borrow hits the `try_borrow()` error path inside
+			// `check_stale_resized_account_error`.
+			let mut borrowed_raw = make_account(pda, program_id, true, 7, bump);
+			borrowed_raw.header.borrow_state = NON_DUP_MARKER;
+			let mut borrowed_view = unsafe {
+				AccountView::new_unchecked((&raw mut borrowed_raw).cast::<RuntimeAccount>())
+			};
+			let borrowed_alias = borrowed_view;
+			let _mut_guard = borrowed_view.try_borrow_mut().unwrap();
+			assert_eq!(
+				check_stale_resized_account_error::<DummyState>(borrowed_alias),
+				ProgramError::AccountBorrowFailed
+			);
+		}
 	}
 }

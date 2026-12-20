@@ -69,6 +69,11 @@ quantum-xmss = ["quantum", "dep:solana-xmss"]
 quantum-falcon = ["quantum", "dep:solana-falcon512"]
 # Pure-Rust FIPS 204 ML-DSA-44 verifier adapter on top of `quantum`.
 quantum-mldsa = ["quantum", "dep:solana-ml-dsa"]
+# Opt-in type-erased, out-of-line CPI, account-loader, lamport, and PDA
+# verification spines. Trades a small per-call CU overhead for significantly
+# smaller deployed SBF binaries and lower peak stack frames on multi-instruction
+# programs. Zero binary or CU overhead when disabled.
+outlined-spines = []
 
 [dependencies]
 pina_macros = { workspace = true, optional = true }
