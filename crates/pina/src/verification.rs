@@ -603,3 +603,108 @@ fn quick_direct_mut_precheck_k5_shared_matches_pairwise_validator() {
 	let actual = crate::entry::precheck_direct_mut_64_shared(&mut table, 0b1_1111);
 	assert_eq!(actual, expected);
 }
+
+#[kani::proof]
+#[kani::unwind(34)]
+fn quick_validate_signer_mask_64_matches_reference() {
+	let program_id = Address::new_from_array([0xAA; 32]);
+	let other_id = Address::new_from_array([0x11; 32]);
+	let mut accounts = [
+		StoredAccount::new(other_id),
+		StoredAccount::new(other_id),
+		StoredAccount::new(other_id),
+		StoredAccount::new(other_id),
+	];
+	for account in &mut accounts {
+		account.header.is_signer = u8::from(kani::any::<bool>());
+		if kani::any::<bool>() {
+			account.header.address = program_id;
+		}
+	}
+	let views = [
+		accounts[0].view(),
+		accounts[1].view(),
+		accounts[2].view(),
+		accounts[3].view(),
+	];
+
+	let len: usize = kani::any();
+	kani::assume(len <= 4);
+	let slice = &views[..len];
+	let signer_mask: u64 = u64::from(kani::any::<u8>() & 0x0F);
+	let opt_mask: u64 = u64::from(kani::any::<u8>() & 0x0F);
+
+	let actual = crate::entry::validate_signer_mask_64(&program_id, slice, signer_mask, opt_mask);
+
+	let mut expected = crate::pinocchio::SUCCESS;
+	let mut i = 0;
+	while i < len {
+		let bit = 1_u64 << i;
+		if (signer_mask & bit) != 0 {
+			let omitted = (opt_mask & bit) != 0 && slice[i].address() == &program_id;
+			if !omitted && !slice[i].is_signer() {
+				expected = crate::entry::__error_to_u64(ProgramError::MissingRequiredSignature);
+				break;
+			}
+		}
+		i += 1;
+	}
+
+	assert_eq!(actual, expected);
+}
+
+#[kani::proof]
+#[kani::unwind(10)]
+fn quick_dense_route_lookup_bounds_and_exactness() {
+	fn dummy_handler<'a>(_ctx: &mut crate::TableDispatchContext<'a>) -> u64 {
+		0
+	}
+
+	let desc_a = crate::DirectRouteDesc {
+		handler: dummy_handler,
+		mut_mask: 1,
+		signer_mask: 0,
+		opt_mask: 0,
+		unique_mask: 0,
+		min_accounts: 1,
+		max_accounts: 1,
+		mode: crate::ROUTE_EXACT,
+		flags: 0,
+		rem_mut_start: crate::ROUTE_NO_REMAINING_MUT,
+	};
+	let desc_b = crate::DirectRouteDesc {
+		mut_mask: 2,
+		..desc_a
+	};
+	let routes = [desc_a, desc_b];
+
+	let len: usize = kani::any();
+	kani::assume((1..=8).contains(&len));
+	let base: u64 = kani::any();
+	kani::assume(base <= u64::MAX - (len as u64 - 1));
+
+	let mut index_table = [crate::ROUTE_INVALID; 8];
+	let mut i = 0;
+	while i < len {
+		let raw: u8 = kani::any();
+		kani::assume(raw < 2 || raw == crate::ROUTE_INVALID);
+		index_table[i] = raw;
+		i += 1;
+	}
+
+	let disc: u64 = kani::any();
+	let result = crate::__lookup_dense_route(disc, base, &index_table[..len], &routes);
+
+	if disc >= base && disc - base < len as u64 {
+		let slot = (disc - base) as usize;
+		let idx = index_table[slot];
+		if idx == crate::ROUTE_INVALID {
+			assert!(result.is_none());
+		} else {
+			let found = result.expect("in-bounds valid slot must return Some");
+			assert_eq!(found.mut_mask, routes[usize::from(idx)].mut_mask);
+		}
+	} else {
+		assert!(result.is_none());
+	}
+}

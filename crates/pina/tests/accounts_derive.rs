@@ -909,6 +909,7 @@ impl<'a> ParseAccounts<'a> for TestAccountsFourUniqueMut<'a> {
 	const ALIAS_LAYOUT: __AliasLayout = __AliasLayout {
 		static_layout: true,
 		mut_mask: [0b1111, 0, 0, 0],
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0b0001, 0, 0, 0],
 		remaining_mut_start: usize::MAX,

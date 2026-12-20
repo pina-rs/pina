@@ -74,11 +74,27 @@ mod utils;
 mod verification;
 
 #[doc(hidden)]
+pub use entry::__dispatch_direct_table;
+#[doc(hidden)]
 pub use entry::__dispatch_entrypoint;
 #[doc(hidden)]
 pub use entry::__dispatch_entrypoint_direct;
 #[doc(hidden)]
+pub use entry::__dispatch_legacy_table;
+#[doc(hidden)]
+pub use entry::__dispatch_slice_table;
+#[doc(hidden)]
 pub use entry::__error_to_u64;
+#[doc(hidden)]
+pub use entry::__error_to_u64_for;
+#[doc(hidden)]
+pub use entry::__lookup_contiguous_route;
+#[doc(hidden)]
+pub use entry::__lookup_dense_route;
+#[doc(hidden)]
+pub use entry::__lookup_sparse_sorted_route;
+#[doc(hidden)]
+pub use entry::__lookup_sparse_unsorted_route;
 #[doc(hidden)]
 pub use entry::__process_entrypoint;
 #[doc(hidden)]
@@ -86,9 +102,19 @@ pub use entry::__process_entrypoint_direct;
 #[doc(hidden)]
 pub use entry::__result_to_u64;
 #[doc(hidden)]
+pub use entry::__result_to_u64_outlined;
+#[doc(hidden)]
+pub use entry::__table_has_compact;
+#[doc(hidden)]
+pub use entry::__table_has_signer;
+#[doc(hidden)]
+pub use entry::__table_route_desc;
+#[doc(hidden)]
 pub use entry::DirectEntrypointInput;
 #[doc(hidden)]
 pub use entry::DirectMigrateInput;
+#[doc(hidden)]
+pub use entry::DirectRouteDesc;
 #[doc(hidden)]
 pub use entry::EntrypointInput;
 #[doc(hidden)]
@@ -98,11 +124,27 @@ pub use entry::ROUTE_BOUNDED;
 #[doc(hidden)]
 pub use entry::ROUTE_EXACT;
 #[doc(hidden)]
+pub use entry::ROUTE_FLAG_COMPACT_ALIAS;
+#[doc(hidden)]
+pub use entry::ROUTE_FLAG_PRECHECK_MUT;
+#[doc(hidden)]
+pub use entry::ROUTE_FLAG_PRECHECK_SIGNER;
+#[doc(hidden)]
+pub use entry::ROUTE_FLAG_REM_DISTINCT;
+#[doc(hidden)]
+pub use entry::ROUTE_INVALID;
+#[doc(hidden)]
+pub use entry::ROUTE_NO_REMAINING_MUT;
+#[doc(hidden)]
 pub use entry::ROUTE_UNBOUNDED;
 #[doc(hidden)]
 pub use entry::ResolvedDirectInput;
 #[doc(hidden)]
 pub use entry::RouteAccounts;
+#[doc(hidden)]
+pub use entry::TableDispatchContext;
+#[doc(hidden)]
+pub use entry::TableRouteHandler;
 #[doc(hidden)]
 pub use impls::__is_same_account;
 #[doc(hidden)]

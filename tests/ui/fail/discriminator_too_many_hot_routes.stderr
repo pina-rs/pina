@@ -1,0 +1,5 @@
+error: at most 4 variants may be marked `#[pina(hot)]` in table dispatch mode (found 5); remove `#[pina(hot)]` from cold routes or set `dispatch = "inline"`
+  --> tests/ui/fail/discriminator_too_many_hot_routes.rs:14:2
+   |
+14 |     Five = 4,
+   |     ^^^^

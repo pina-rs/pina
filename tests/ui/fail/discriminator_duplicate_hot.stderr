@@ -1,0 +1,5 @@
+error: duplicate `#[pina(hot)]` on variant `Run`
+ --> tests/ui/fail/discriminator_duplicate_hot.rs:6:9
+  |
+6 |     #[pina(hot)]
+  |            ^^^

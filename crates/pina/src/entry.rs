@@ -193,9 +193,18 @@ impl EntrypointInput {
 		self,
 		slots: &mut [MaybeUninit<AccountView>; MAX_ACCOUNTS],
 	) -> Result<&mut [AccountView], ProgramError> {
+		self.parse_leading_with_dups::<MAX_ACCOUNTS, SHARED>(slots)
+			.map(|(accounts, _)| accounts)
+	}
+
+	#[inline(always)]
+	#[allow(unsafe_code)]
+	fn parse_leading_with_dups<const MAX_ACCOUNTS: usize, const SHARED: bool>(
+		self,
+		slots: &mut [MaybeUninit<AccountView>; MAX_ACCOUNTS],
+	) -> Result<(&mut [AccountView], u8), ProgramError> {
 		// SAFETY: `self` holds the loader's input and has not been walked.
 		unsafe { parse_leading_accounts::<MAX_ACCOUNTS, SHARED>(self.input, slots) }
-			.map(|(accounts, _)| accounts)
 	}
 }
 
@@ -245,6 +254,30 @@ pub fn __result_to_u64<const SHARED: bool>(result: ProgramResult) -> u64 {
 #[inline(always)]
 pub fn __error_to_u64(error: ProgramError) -> u64 {
 	program_error_to_u64(error)
+}
+
+/// Converts a [`ProgramError`] into its SVM entrypoint status code, sharing one
+/// cold out-of-line converter when `SHARED == true`.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __error_to_u64_for<const SHARED: bool>(error: ProgramError) -> u64 {
+	if SHARED {
+		program_error_to_u64_outlined(error)
+	} else {
+		program_error_to_u64(error)
+	}
+}
+
+/// Out-of-line [`ProgramResult`] to SVM `u64` status converter shared by all
+/// table-dispatch route thunks so each binary carries at most one copy of the
+/// 25-variant `ProgramError -> u64` switch via [`program_error_to_u64_outlined`].
+#[doc(hidden)]
+#[inline(never)]
+pub fn __result_to_u64_outlined(result: ProgramResult) -> u64 {
+	match result {
+		Ok(()) => pinocchio::SUCCESS,
+		Err(error) => program_error_to_u64_outlined(error),
+	}
 }
 
 #[cold]
@@ -354,6 +387,59 @@ const fn builtin_program_error_to_u64(error: ProgramError) -> u64 {
 	};
 
 	builtin << 32
+}
+
+/// Losslessly converts an SVM `u64` status code produced by
+/// [`program_error_to_u64`] back into a [`ProgramResult`].
+///
+/// Round-trips `Ok(())`, `ProgramError::Custom(0)`, every non-zero
+/// `ProgramError::Custom(n)`, and all 25 built-in [`ProgramError`] variants.
+#[inline(always)]
+pub(crate) fn u64_to_program_result(status: u64) -> ProgramResult {
+	if pinocchio::hint::likely(status == pinocchio::SUCCESS) {
+		return Ok(());
+	}
+
+	Err(u64_to_program_error(status))
+}
+
+#[cold]
+#[inline(never)]
+const fn u64_to_program_error(status: u64) -> ProgramError {
+	let high = status >> 32;
+	if high == 0 {
+		return ProgramError::Custom(status as u32);
+	}
+
+	match high {
+		1 => ProgramError::Custom(0),
+		2 => ProgramError::InvalidArgument,
+		3 => ProgramError::InvalidInstructionData,
+		4 => ProgramError::InvalidAccountData,
+		5 => ProgramError::AccountDataTooSmall,
+		6 => ProgramError::InsufficientFunds,
+		7 => ProgramError::IncorrectProgramId,
+		8 => ProgramError::MissingRequiredSignature,
+		9 => ProgramError::AccountAlreadyInitialized,
+		10 => ProgramError::UninitializedAccount,
+		11 => ProgramError::NotEnoughAccountKeys,
+		12 => ProgramError::AccountBorrowFailed,
+		13 => ProgramError::MaxSeedLengthExceeded,
+		14 => ProgramError::InvalidSeeds,
+		15 => ProgramError::BorshIoError,
+		16 => ProgramError::AccountNotRentExempt,
+		17 => ProgramError::UnsupportedSysvar,
+		18 => ProgramError::IllegalOwner,
+		19 => ProgramError::MaxAccountsDataAllocationsExceeded,
+		20 => ProgramError::InvalidRealloc,
+		21 => ProgramError::MaxInstructionTraceLengthExceeded,
+		22 => ProgramError::BuiltinProgramsMustConsumeComputeUnits,
+		23 => ProgramError::InvalidAccountOwner,
+		24 => ProgramError::ArithmeticOverflow,
+		25 => ProgramError::Immutable,
+		26 => ProgramError::IncorrectAuthority,
+		_ => ProgramError::Custom(status as u32),
+	}
 }
 
 /// [`EntrypointInput::parse_route`] mode for a route whose struct reads exactly
@@ -1506,24 +1592,23 @@ pub(crate) fn direct_validate_mut_aliasing_64_status(
 /// guaranteeing pairwise distinctness. Returns `false` when any mutable slot is
 /// read-only or non-ascending so the caller can invoke the exact pairwise
 /// fallback [`direct_validate_mut_aliasing_64_status`].
-#[cfg(any(not(feature = "account-resize"), test, kani))]
 #[inline(always)]
-pub(crate) fn precheck_direct_mut_64_fast(accounts: &[AccountView], mut_mask: u64) -> bool {
+pub(crate) fn precheck_direct_mut_64_fast(mut accounts: &[AccountView], mut mut_mask: u64) -> bool {
 	let mut prev_addr = 0_usize;
-	let mut mask = mut_mask;
-	let mut index = 0_usize;
 
-	while index < accounts.len() && mask != 0 {
-		if (mask & 1) != 0 {
-			let account = accounts[index];
+	while mut_mask != 0 {
+		let Some((&account, rest)) = accounts.split_first() else {
+			break;
+		};
+		if (mut_mask & 1) != 0 {
 			let addr = account.account_ptr().addr();
 			if pinocchio::hint::unlikely(!account.is_writable() || addr <= prev_addr) {
 				return false;
 			}
 			prev_addr = addr;
 		}
-		mask >>= 1;
-		index += 1;
+		accounts = rest;
+		mut_mask >>= 1;
 	}
 
 	true
@@ -2288,6 +2373,561 @@ pub unsafe fn __dispatch_entrypoint_direct<R: DispatchReturn>(
 	};
 
 	dispatch(direct_input, program_id, data).into_status()
+}
+
+/// Sentinel value in a dense route index table indicating that a discriminator
+/// slot either has no route or is handled inline by a `#[pina(hot)]` fast
+/// path.
+#[doc(hidden)]
+pub const ROUTE_INVALID: u8 = u8::MAX;
+
+/// Sentinel value for [`DirectRouteDesc::rem_mut_start`] when a route has no
+/// trailing mutable `#[pina(remaining)]` slice.
+#[doc(hidden)]
+pub const ROUTE_NO_REMAINING_MUT: u8 = 0xFF;
+
+/// [`DirectRouteDesc::flags`] bit indicating the table dispatcher validates
+/// writability and aliasing via `mut_mask` (or compact aliasing when
+/// [`ROUTE_FLAG_COMPACT_ALIAS`] is set).
+#[doc(hidden)]
+pub const ROUTE_FLAG_PRECHECK_MUT: u8 = 1 << 0;
+
+/// [`DirectRouteDesc::flags`] bit indicating the table dispatcher validates
+/// signer capability handles via `signer_mask` + `opt_mask`.
+#[doc(hidden)]
+pub const ROUTE_FLAG_PRECHECK_SIGNER: u8 = 1 << 1;
+
+/// [`DirectRouteDesc::flags`] bit indicating the route uses compact aliasing
+/// (`Option<&mut>`, `#[pina(unique)]`, or trailing mutable `#[pina(remaining)]`).
+#[doc(hidden)]
+pub const ROUTE_FLAG_COMPACT_ALIAS: u8 = 1 << 2;
+
+/// [`DirectRouteDesc::flags`] bit indicating a trailing mutable
+/// `#[pina(remaining)]` slice rejects intra-slice duplicates.
+#[doc(hidden)]
+pub const ROUTE_FLAG_REM_DISTINCT: u8 = 1 << 3;
+
+/// Sealed single-register dispatch context passed to [`TableRouteHandler`]
+/// thunks by [`__dispatch_direct_table`], [`__dispatch_legacy_table`], and
+/// [`__dispatch_slice_table`].
+///
+/// Private fields bind the account slice to the exact [`DirectRouteDesc`] and
+/// `verified_flags` bitmask of prechecks that actually ran and succeeded, so
+/// [`crate::__parse_table_route`] can verify that every required writability,
+/// aliasing, count, and signer check actually executed before trusting
+/// prechecked cursor parsing.
+#[doc(hidden)]
+pub struct TableDispatchContext<'a> {
+	program_id: &'a Address,
+	accounts: &'a mut [AccountView],
+	data: &'a [u8],
+	desc: &'static DirectRouteDesc,
+	verified_flags: u8,
+}
+
+impl<'a> TableDispatchContext<'a> {
+	#[inline(always)]
+	pub(crate) fn new(
+		program_id: &'a Address,
+		accounts: &'a mut [AccountView],
+		data: &'a [u8],
+		desc: &'static DirectRouteDesc,
+		verified_flags: u8,
+	) -> Self {
+		Self {
+			program_id,
+			accounts,
+			data,
+			desc,
+			verified_flags,
+		}
+	}
+
+	#[inline(always)]
+	pub(crate) const fn program_id(&self) -> &'a Address {
+		self.program_id
+	}
+
+	#[inline(always)]
+	pub(crate) const fn data(&self) -> &'a [u8] {
+		self.data
+	}
+
+	#[inline(always)]
+	pub(crate) fn take_accounts(&mut self) -> &'a mut [AccountView] {
+		core::mem::take(&mut self.accounts)
+	}
+
+	/// Verify that the dispatcher actually ran and passed every precheck
+	/// required by `plan`.
+	#[inline(always)]
+	pub(crate) const fn verified_matches(&self, plan: &crate::traits::TablePrecheckPlan) -> bool {
+		self.verified_flags == plan.flags()
+			&& self.desc.mut_mask == plan.mut_mask
+			&& self.desc.signer_mask == plan.signer_mask
+			&& self.desc.opt_mask == plan.opt_mask
+			&& self.desc.unique_mask == plan.unique_mask
+			&& self.desc.min_accounts == plan.min_accounts
+			&& self.desc.max_accounts == plan.max_accounts
+			&& self.desc.mode == plan.mode
+			&& self.desc.rem_mut_start == plan.rem_mut_start
+	}
+}
+
+/// Non-generic single-register SBF thunk signature invoked via `callx` by the
+/// table-driven dispatcher.
+///
+/// Register layout on SBF:
+/// - `r1`: `ctx: &mut TableDispatchContext<'a>`
+/// - return `r0`: SVM `u64` status code (`0` for `Ok(())`).
+#[doc(hidden)]
+pub type TableRouteHandler = for<'a> fn(ctx: &mut TableDispatchContext<'a>) -> u64;
+
+/// Compact 32-byte (power-of-two) `.rodata` descriptor for one
+/// table-dispatched instruction route, shared across `dispatch_entrypoint!`,
+/// `dispatch_entrypoint_legacy!`, and `nostd_entrypoint!`.
+///
+/// Fields are crate-private so external callers can only construct descriptors
+/// through [`__table_route_desc`], and [`TableDispatchContext::verified_matches`]
+/// enforces descriptor/thunk agreement at dispatch time.
+///
+/// The power-of-two 32-byte stride lets SBF lower table indexing to a single
+/// bit-shift (`lsh64 r, 5`) instead of a 64-bit multiply.
+#[doc(hidden)]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DirectRouteDesc {
+	/// Non-generic thunk that parses accounts and runs the handler.
+	pub(crate) handler: TableRouteHandler,
+	/// Bitmask of mutable account slots (`0..32`).
+	pub(crate) mut_mask: u32,
+	/// Bitmask of signer capability-handle slots (`0..32`).
+	pub(crate) signer_mask: u32,
+	/// Bitmask of optional account slots (`0..32`).
+	pub(crate) opt_mask: u32,
+	/// Bitmask of `#[pina(unique)]` account slots (`0..32`).
+	pub(crate) unique_mask: u32,
+	/// Minimum required accounts (`ACCOUNT_MINIMUM`).
+	pub(crate) min_accounts: u8,
+	/// Maximum accepted accounts (`ACCOUNT_LIMIT`, or
+	/// `ENTRYPOINT_ACCOUNT_CAPACITY` when `mode == ROUTE_UNBOUNDED`).
+	pub(crate) max_accounts: u8,
+	/// Route count mode: [`ROUTE_EXACT`], [`ROUTE_BOUNDED`], or
+	/// [`ROUTE_UNBOUNDED`].
+	pub(crate) mode: u8,
+	/// Precheck bitflags (`ROUTE_FLAG_*`).
+	pub(crate) flags: u8,
+	/// Starting index of a trailing mutable `#[pina(remaining)]` slice, or
+	/// [`ROUTE_NO_REMAINING_MUT`] (`0xFF`) when absent.
+	pub(crate) rem_mut_start: u8,
+}
+
+const _: () = assert!(
+	size_of::<DirectRouteDesc>() == 32,
+	"DirectRouteDesc must stay 32 bytes (power-of-two stride) in .rodata"
+);
+
+/// Builds a compile-time [`DirectRouteDesc`] for accounts struct `T` and its
+/// generated [`TableRouteHandler`] thunk.
+#[doc(hidden)]
+pub const fn __table_route_desc<'a, T>(
+	handler: TableRouteHandler,
+	entrypoint_capacity: usize,
+) -> DirectRouteDesc
+where
+	T: crate::ParseAccounts<'a> + crate::TryFromAccountInfos<'a>,
+{
+	let plan = crate::traits::TablePrecheckPlan::for_accounts::<T>(entrypoint_capacity);
+
+	DirectRouteDesc {
+		handler,
+		mut_mask: plan.mut_mask,
+		signer_mask: plan.signer_mask,
+		opt_mask: plan.opt_mask,
+		unique_mask: plan.unique_mask,
+		min_accounts: plan.min_accounts,
+		max_accounts: plan.max_accounts,
+		mode: plan.mode,
+		flags: plan.flags(),
+		rem_mut_start: plan.rem_mut_start,
+	}
+}
+
+/// Panic-free `O(1)` direct route lookup for gap-free contiguous
+/// discriminators `base..base + routes.len()` using `disc.wrapping_sub(base)`.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __lookup_contiguous_route(
+	disc: u64,
+	base: u64,
+	routes: &[DirectRouteDesc],
+) -> Option<&DirectRouteDesc> {
+	let offset = disc.wrapping_sub(base);
+	let slot = offset.min(routes.len() as u64) as usize;
+	routes.get(slot)
+}
+
+/// Panic-free `O(1)` dense route lookup using `disc.wrapping_sub(base)`.
+///
+/// Returns `None` when `disc` falls outside `base..base + index_table.len()`,
+/// hits a [`ROUTE_INVALID`] gap or `#[pina(hot)]` slot, or references an
+/// out-of-range descriptor index.
+#[doc(hidden)]
+#[inline(always)]
+pub fn __lookup_dense_route<'a>(
+	disc: u64,
+	base: u64,
+	index_table: &[u8],
+	routes: &'a [DirectRouteDesc],
+) -> Option<&'a DirectRouteDesc> {
+	let offset = disc.wrapping_sub(base);
+	let slot = offset.min(index_table.len() as u64) as usize;
+	let &route_idx = index_table.get(slot)?;
+	if route_idx == ROUTE_INVALID {
+		return None;
+	}
+	routes.get(usize::from(route_idx))
+}
+
+/// Panic-free `O(log N)` binary search over sorted `u64` discriminators.
+#[doc(hidden)]
+#[inline(never)]
+pub fn __lookup_sparse_sorted_route<'a>(
+	disc: u64,
+	discs: &[u64],
+	routes: &'a [DirectRouteDesc],
+) -> Option<&'a DirectRouteDesc> {
+	let mut lo = 0_usize;
+	let mut hi = discs.len();
+	while lo < hi {
+		let mid = lo + ((hi - lo) >> 1);
+		let &key = discs.get(mid)?;
+		match key.cmp(&disc) {
+			core::cmp::Ordering::Less => lo = mid + 1,
+			core::cmp::Ordering::Greater => hi = mid,
+			core::cmp::Ordering::Equal => return routes.get(mid),
+		}
+	}
+	None
+}
+
+/// Panic-free `O(N)` linear scan for discriminators defined via non-literal
+/// `const` expressions.
+#[doc(hidden)]
+#[inline(never)]
+pub fn __lookup_sparse_unsorted_route<'a>(
+	disc: u64,
+	discs: &[u64],
+	routes: &'a [DirectRouteDesc],
+) -> Option<&'a DirectRouteDesc> {
+	let mut i = 0_usize;
+	while let Some(&key) = discs.get(i) {
+		if key == disc {
+			return routes.get(i);
+		}
+		i += 1;
+	}
+	None
+}
+
+/// Panic-free signer capability-handle validation for table-dispatched routes.
+///
+/// Checks every set bit in `signer_mask` against `accounts` in ascending slot
+/// order, skipping any slot also marked in `opt_mask` when it is absent past
+/// the end of `accounts` or holds `program_id`.
+#[inline(always)]
+pub(crate) fn validate_signer_mask_64(
+	program_id: &Address,
+	mut accounts: &[AccountView],
+	mut signer_mask: u64,
+	mut opt_mask: u64,
+) -> u64 {
+	while signer_mask != 0 {
+		let Some((&account, rest)) = accounts.split_first() else {
+			break;
+		};
+		if (signer_mask & 1) != 0 {
+			let omitted = (opt_mask & 1) != 0 && account.address() == program_id;
+			if !omitted && pinocchio::hint::unlikely(!account.is_signer()) {
+				let _ = crate::impls::validate_signer(account);
+				return builtin_program_error_to_u64(ProgramError::MissingRequiredSignature);
+			}
+		}
+		accounts = rest;
+		signer_mask >>= 1;
+		opt_mask >>= 1;
+	}
+
+	pinocchio::SUCCESS
+}
+
+/// Returns whether `routes` contains any descriptor requiring compact aliasing
+/// validation (`Option<&mut>`, `#[pina(unique)]`, or mutable `#[pina(remaining)]`).
+#[doc(hidden)]
+pub const fn __table_has_compact(routes: &[DirectRouteDesc]) -> bool {
+	let mut i = 0;
+	while i < routes.len() {
+		if (routes[i].flags & ROUTE_FLAG_COMPACT_ALIAS) != 0 {
+			return true;
+		}
+		i += 1;
+	}
+	false
+}
+
+/// Returns whether `routes` contains any descriptor with prechecked signer
+/// capability handles.
+#[doc(hidden)]
+pub const fn __table_has_signer(routes: &[DirectRouteDesc]) -> bool {
+	let mut i = 0;
+	while i < routes.len() {
+		if (routes[i].flags & ROUTE_FLAG_PRECHECK_SIGNER) != 0 && routes[i].signer_mask != 0 {
+			return true;
+		}
+		i += 1;
+	}
+	false
+}
+
+/// Single-pass `O(N)` writability check for compact-aliasing routes when the
+/// legacy loader already proved no forbidden account duplicates exist.
+#[inline]
+fn validate_compact_writable_only(
+	program_id: &Address,
+	accounts: &[AccountView],
+	mut_mask: u32,
+	opt_mask: u32,
+	rem_mut_start: u8,
+) -> u64 {
+	let rem_start = if rem_mut_start == ROUTE_NO_REMAINING_MUT {
+		usize::MAX
+	} else {
+		usize::from(rem_mut_start)
+	};
+	let mut k = 0_usize;
+	while k < accounts.len() {
+		let bit_k = 1_u32.checked_shl(k as u32).unwrap_or(0);
+		if ((mut_mask & bit_k) != 0 || k >= rem_start)
+			&& !((opt_mask & bit_k) != 0 && accounts[k].address() == program_id)
+			&& pinocchio::hint::unlikely(!accounts[k].is_writable())
+		{
+			let _ = crate::impls::validate_writable(accounts[k]);
+			return builtin_program_error_to_u64(ProgramError::InvalidAccountData);
+		}
+		k += 1;
+	}
+	pinocchio::SUCCESS
+}
+
+/// Single-pass `O(K)` writability check for simple-mutable routes when the
+/// legacy loader already proved no writable account duplicates exist.
+#[inline]
+fn validate_simple_writable_only(mut accounts: &[AccountView], mut mut_mask: u64) -> u64 {
+	while mut_mask != 0 {
+		let Some((&account, rest)) = accounts.split_first() else {
+			break;
+		};
+		if (mut_mask & 1) != 0 && pinocchio::hint::unlikely(!account.is_writable()) {
+			let _ = crate::impls::validate_writable(account);
+			return builtin_program_error_to_u64(ProgramError::InvalidAccountData);
+		}
+		accounts = rest;
+		mut_mask >>= 1;
+	}
+	pinocchio::SUCCESS
+}
+
+/// Shared non-generic count, writability/aliasing, signer, and thunk-dispatch
+/// core used by [`__dispatch_direct_table`], [`__dispatch_legacy_table`], and
+/// [`__dispatch_slice_table`].
+#[inline]
+fn dispatch_table_slice_status<
+	const HAS_COMPACT: bool,
+	const HAS_SIGNER: bool,
+	const MAY_SKIP_DUPS: bool,
+>(
+	program_id: &Address,
+	accounts: &mut [AccountView],
+	data: &[u8],
+	desc: &'static DirectRouteDesc,
+	truncate_unbounded: bool,
+	dup_flags: u8,
+) -> u64 {
+	let min = usize::from(desc.min_accounts);
+	let max = usize::from(desc.max_accounts);
+	if pinocchio::hint::unlikely(accounts.len() < min) {
+		return builtin_program_error_to_u64(ProgramError::NotEnoughAccountKeys);
+	}
+	let accounts = if pinocchio::hint::unlikely(accounts.len() > max) {
+		if desc.mode != ROUTE_UNBOUNDED {
+			return u64::from(PinaProgramError::TooManyAccountKeys as u32);
+		}
+		if truncate_unbounded {
+			accounts.split_at_mut(max).0
+		} else {
+			accounts
+		}
+	} else {
+		accounts
+	};
+
+	let mut verified_flags = 0_u8;
+	if (desc.flags & ROUTE_FLAG_PRECHECK_MUT) != 0 {
+		let mut_mask = u64::from(desc.mut_mask);
+		let status = if (desc.flags & ROUTE_FLAG_COMPACT_ALIAS) != 0 {
+			if const { !HAS_COMPACT } {
+				return builtin_program_error_to_u64(ProgramError::InvalidAccountData);
+			}
+			let required_dup_mask = if desc.unique_mask != 0 {
+				DUP_ANY_MASK
+			} else {
+				DUP_WRITABLE_MASK
+			};
+			if const { MAY_SKIP_DUPS }
+				&& pinocchio::hint::likely((dup_flags & required_dup_mask) == 0)
+			{
+				validate_compact_writable_only(
+					program_id,
+					accounts,
+					desc.mut_mask,
+					desc.opt_mask,
+					desc.rem_mut_start,
+				)
+			} else {
+				let mut_and_opt = mut_mask | (u64::from(desc.opt_mask) << 32);
+				let distinct_bit = u64::from((desc.flags & ROUTE_FLAG_REM_DISTINCT) != 0) << 40;
+				let unique_and_rem = u64::from(desc.unique_mask)
+					| (u64::from(desc.rem_mut_start) << 32)
+					| distinct_bit;
+				match crate::traits::validate_account_aliasing_compact(
+					program_id,
+					accounts,
+					mut_and_opt,
+					unique_and_rem,
+				) {
+					0 => pinocchio::SUCCESS,
+					1 => builtin_program_error_to_u64(ProgramError::InvalidAccountData),
+					_ => u64::from(PinaProgramError::DuplicateMutableAccount as u32),
+				}
+			}
+		} else if mut_mask != 0 {
+			if const { MAY_SKIP_DUPS }
+				&& pinocchio::hint::likely((dup_flags & DUP_WRITABLE_MASK) == 0)
+			{
+				validate_simple_writable_only(accounts, mut_mask)
+			} else if pinocchio::hint::likely(precheck_direct_mut_64_fast(accounts, mut_mask)) {
+				pinocchio::SUCCESS
+			} else {
+				direct_validate_mut_aliasing_64_status(accounts, mut_mask)
+			}
+		} else {
+			pinocchio::SUCCESS
+		};
+		if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
+			return status;
+		}
+		verified_flags |= ROUTE_FLAG_PRECHECK_MUT
+			| (desc.flags & (ROUTE_FLAG_COMPACT_ALIAS | ROUTE_FLAG_REM_DISTINCT));
+	}
+
+	if (desc.flags & ROUTE_FLAG_PRECHECK_SIGNER) != 0 {
+		if desc.signer_mask != 0 {
+			if const { !HAS_SIGNER } {
+				return builtin_program_error_to_u64(ProgramError::MissingRequiredSignature);
+			}
+			let status = validate_signer_mask_64(
+				program_id,
+				accounts,
+				u64::from(desc.signer_mask),
+				u64::from(desc.opt_mask),
+			);
+			if pinocchio::hint::unlikely(status != pinocchio::SUCCESS) {
+				return status;
+			}
+		}
+		verified_flags |= ROUTE_FLAG_PRECHECK_SIGNER;
+	}
+
+	let mut ctx = TableDispatchContext::new(program_id, accounts, data, desc, verified_flags);
+	(desc.handler)(&mut ctx)
+}
+
+/// Non-generic SIMD-0449 table-dispatch executor behind `dispatch_entrypoint!`.
+///
+/// Accepts `raw` (`r1 = input`, `r2 = instruction_data`) and `desc` (`r3`) in
+/// three SBF registers with zero stack spills, validates count,
+/// writability/aliasing, and signer flags, and invokes `desc.handler` via
+/// `callx`.
+#[doc(hidden)]
+#[inline(never)]
+pub fn __dispatch_direct_table<const HAS_COMPACT: bool, const HAS_SIGNER: bool>(
+	raw: DirectMigrateInput<'_>,
+	desc: &'static DirectRouteDesc,
+) -> u64 {
+	let (program_id, accounts, data) =
+		raw.into_parts::<{ pinocchio::MAX_TX_ACCOUNTS + 1 }, false>();
+	dispatch_table_slice_status::<HAS_COMPACT, HAS_SIGNER, false>(
+		program_id,
+		accounts,
+		data,
+		desc,
+		true,
+		DUP_ANY_MASK | DUP_WRITABLE_MASK,
+	)
+}
+
+/// Legacy record-walking table-dispatch executor behind
+/// `dispatch_entrypoint_legacy!`.
+///
+/// Shares the exact same `.rodata` [`DirectRouteDesc`] table and
+/// [`TableRouteHandler`] thunks as [`__dispatch_direct_table`].
+#[doc(hidden)]
+#[inline(never)]
+pub fn __dispatch_legacy_table<
+	const MAX_ACCOUNTS: usize,
+	const HAS_COMPACT: bool,
+	const HAS_SIGNER: bool,
+>(
+	input: EntrypointInput,
+	program_id: &Address,
+	data: &[u8],
+	desc: &'static DirectRouteDesc,
+) -> u64 {
+	let mut slots = [const { MaybeUninit::<AccountView>::uninit() }; MAX_ACCOUNTS];
+	let (accounts, dup_flags) =
+		match input.parse_leading_with_dups::<MAX_ACCOUNTS, true>(&mut slots) {
+			Ok(parsed) => parsed,
+			Err(err) => return program_error_to_u64_outlined(err),
+		};
+	dispatch_table_slice_status::<HAS_COMPACT, HAS_SIGNER, true>(
+		program_id, accounts, data, desc, true, dup_flags,
+	)
+}
+
+/// Slice-based table-dispatch executor behind `process_instruction` /
+/// `nostd_entrypoint!`.
+///
+/// Shares the exact same `.rodata` [`DirectRouteDesc`] table and
+/// [`TableRouteHandler`] thunks as [`__dispatch_direct_table`], round-tripping
+/// the thunk's SVM status code back to [`ProgramResult`].
+#[doc(hidden)]
+#[inline(never)]
+pub fn __dispatch_slice_table<const HAS_COMPACT: bool, const HAS_SIGNER: bool>(
+	program_id: &Address,
+	accounts: &mut [AccountView],
+	data: &[u8],
+	desc: &'static DirectRouteDesc,
+) -> ProgramResult {
+	u64_to_program_result(
+		dispatch_table_slice_status::<HAS_COMPACT, HAS_SIGNER, false>(
+			program_id,
+			accounts,
+			data,
+			desc,
+			false,
+			DUP_ANY_MASK | DUP_WRITABLE_MASK,
+		),
+	)
 }
 
 #[cfg(test)]
@@ -4595,5 +5235,890 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	#[test]
+	fn result_and_error_status_roundtrip_covers_all_variants() {
+		assert_eq!(__result_to_u64_outlined(Ok(())), pinocchio::SUCCESS);
+		assert_eq!(
+			__result_to_u64_outlined(Err(ProgramError::InvalidArgument)),
+			__error_to_u64_for::<false>(ProgramError::InvalidArgument)
+		);
+		assert_eq!(__error_to_u64_for::<true>(ProgramError::Custom(42)), 42);
+		assert_eq!(
+			__error_to_u64_for::<false>(ProgramError::Custom(0)),
+			1_u64 << 32
+		);
+
+		assert_eq!(u64_to_program_result(pinocchio::SUCCESS), Ok(()));
+		let all_errors = [
+			ProgramError::Custom(0),
+			ProgramError::Custom(1),
+			ProgramError::Custom(u32::MAX),
+			ProgramError::InvalidArgument,
+			ProgramError::InvalidInstructionData,
+			ProgramError::InvalidAccountData,
+			ProgramError::AccountDataTooSmall,
+			ProgramError::InsufficientFunds,
+			ProgramError::IncorrectProgramId,
+			ProgramError::MissingRequiredSignature,
+			ProgramError::AccountAlreadyInitialized,
+			ProgramError::UninitializedAccount,
+			ProgramError::NotEnoughAccountKeys,
+			ProgramError::AccountBorrowFailed,
+			ProgramError::MaxSeedLengthExceeded,
+			ProgramError::InvalidSeeds,
+			ProgramError::BorshIoError,
+			ProgramError::AccountNotRentExempt,
+			ProgramError::UnsupportedSysvar,
+			ProgramError::IllegalOwner,
+			ProgramError::MaxAccountsDataAllocationsExceeded,
+			ProgramError::InvalidRealloc,
+			ProgramError::MaxInstructionTraceLengthExceeded,
+			ProgramError::BuiltinProgramsMustConsumeComputeUnits,
+			ProgramError::InvalidAccountOwner,
+			ProgramError::ArithmeticOverflow,
+			ProgramError::Immutable,
+			ProgramError::IncorrectAuthority,
+		];
+		for error in all_errors {
+			let encoded = program_error_to_u64(error.clone());
+			assert_eq!(u64_to_program_result(encoded), Err(error));
+		}
+		// Unknown high tag falls back safely to Custom(low32) without panicking.
+		assert_eq!(
+			u64_to_program_result((27_u64 << 32) | 0x63),
+			Err(ProgramError::Custom(0x63))
+		);
+	}
+
+	fn ok_table_handler<'a>(ctx: &mut TableDispatchContext<'a>) -> u64 {
+		SEEN_ACCOUNTS.set(ctx.take_accounts().len());
+		pinocchio::SUCCESS
+	}
+
+	#[test]
+	fn table_lookup_helpers_cover_dense_sparse_sorted_and_sparse_unsorted() {
+		let desc_a = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 1,
+			signer_mask: 0,
+			opt_mask: 0,
+			unique_mask: 0,
+			min_accounts: 1,
+			max_accounts: 1,
+			mode: ROUTE_EXACT,
+			flags: ROUTE_FLAG_PRECHECK_MUT,
+			rem_mut_start: ROUTE_NO_REMAINING_MUT,
+		};
+		let desc_b = DirectRouteDesc {
+			mut_mask: 2,
+			signer_mask: 1,
+			flags: ROUTE_FLAG_PRECHECK_MUT
+				| ROUTE_FLAG_PRECHECK_SIGNER
+				| ROUTE_FLAG_COMPACT_ALIAS
+				| ROUTE_FLAG_REM_DISTINCT,
+			..desc_a
+		};
+		let routes = [desc_a, desc_b];
+
+		assert!(!__table_has_compact(&[desc_a]));
+		assert!(__table_has_compact(&routes));
+		assert!(!__table_has_signer(&[desc_a]));
+		assert!(__table_has_signer(&routes));
+
+		// Contiguous lookup: hit, below-base wraparound, above-len.
+		assert_eq!(
+			__lookup_contiguous_route(10, 10, &routes).unwrap().mut_mask,
+			1
+		);
+		assert_eq!(
+			__lookup_contiguous_route(11, 10, &routes).unwrap().mut_mask,
+			2
+		);
+		assert!(__lookup_contiguous_route(9, 10, &routes).is_none());
+		assert!(__lookup_contiguous_route(12, 10, &routes).is_none());
+
+		// Dense lookup: hit, ROUTE_INVALID gap, below-base wraparound, above-span, and bad index.
+		let index = [0_u8, ROUTE_INVALID, 1_u8, 99_u8];
+		assert_eq!(
+			__lookup_dense_route(10, 10, &index, &routes)
+				.unwrap()
+				.mut_mask,
+			1
+		);
+		assert!(__lookup_dense_route(11, 10, &index, &routes).is_none());
+		assert_eq!(
+			__lookup_dense_route(12, 10, &index, &routes)
+				.unwrap()
+				.mut_mask,
+			2
+		);
+		assert!(__lookup_dense_route(13, 10, &index, &routes).is_none());
+		assert!(__lookup_dense_route(9, 10, &index, &routes).is_none());
+		assert!(__lookup_dense_route(14, 10, &index, &routes).is_none());
+
+		// Sparse sorted binary search.
+		let discs_sorted = [100_u64, 500_u64];
+		assert_eq!(
+			__lookup_sparse_sorted_route(100, &discs_sorted, &routes)
+				.unwrap()
+				.mut_mask,
+			1
+		);
+		assert_eq!(
+			__lookup_sparse_sorted_route(500, &discs_sorted, &routes)
+				.unwrap()
+				.mut_mask,
+			2
+		);
+		assert!(__lookup_sparse_sorted_route(50, &discs_sorted, &routes).is_none());
+		assert!(__lookup_sparse_sorted_route(250, &discs_sorted, &routes).is_none());
+		assert!(__lookup_sparse_sorted_route(999, &discs_sorted, &routes).is_none());
+		assert!(__lookup_sparse_sorted_route(100, &[], &[]).is_none());
+
+		// Sparse unsorted linear scan.
+		let discs_unsorted = [500_u64, 100_u64];
+		assert_eq!(
+			__lookup_sparse_unsorted_route(500, &discs_unsorted, &routes)
+				.unwrap()
+				.mut_mask,
+			1
+		);
+		assert_eq!(
+			__lookup_sparse_unsorted_route(100, &discs_unsorted, &routes)
+				.unwrap()
+				.mut_mask,
+			2
+		);
+		assert!(__lookup_sparse_unsorted_route(7, &discs_unsorted, &routes).is_none());
+	}
+
+	#[test]
+	fn table_dispatch_executors_cover_direct_legacy_slice_modes_and_errors() {
+		#[repr(C)]
+		struct RawAcc {
+			header: RuntimeAccount,
+			data: [u8; 8],
+		}
+		impl RawAcc {
+			fn new(addr: Address, writable: bool, signer: bool) -> Self {
+				Self {
+					header: RuntimeAccount {
+						borrow_state: pinocchio::account::NOT_BORROWED,
+						is_signer: u8::from(signer),
+						is_writable: u8::from(writable),
+						executable: 0,
+						padding: [0; 4],
+						address: addr,
+						owner: Address::default(),
+						lamports: 0,
+						data_len: 8,
+					},
+					data: [0; 8],
+				}
+			}
+
+			fn view(&mut self) -> AccountView {
+				// SAFETY: `RawAcc` is `repr(C)` with 8 bytes of data.
+				unsafe { AccountView::new_unchecked(core::ptr::addr_of_mut!(self.header)) }
+			}
+		}
+
+		// Build descriptor via `__table_route_desc` to cover all flag builders.
+		struct CompactSignerAccounts<'a>(core::marker::PhantomData<&'a ()>);
+		impl<'a> crate::ParseAccounts<'a> for CompactSignerAccounts<'a> {
+			const ACCOUNT_BOUND: usize = 2;
+			const ACCOUNT_LIMIT: usize = Self::UNBOUNDED;
+			const ACCOUNT_MINIMUM: usize = 1;
+			const ALIAS_LAYOUT: crate::__AliasLayout = crate::__AliasLayout {
+				static_layout: true,
+				mut_mask: [0b01, 0, 0, 0],
+				signer_mask: [0b01, 0, 0, 0],
+				optional_mask: [0; 4],
+				unique_mask: [0; 4],
+				remaining_mut_start: 1,
+				remaining_mut_distinct: true,
+			};
+
+			fn parse_accounts(
+				_cursor: &mut crate::AccountsCursor<'a>,
+			) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		impl<'a> crate::TryFromAccountInfos<'a> for CompactSignerAccounts<'a> {
+			const __USES_DERIVED_ROUTE: bool = true;
+
+			fn try_from_account_infos(
+				_program_id: &Address,
+				_accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+
+		static DESC_COMPACT: DirectRouteDesc =
+			__table_route_desc::<CompactSignerAccounts<'_>>(ok_table_handler, 3);
+		let runtime_desc = __table_route_desc::<CompactSignerAccounts<'_>>(ok_table_handler, 3);
+		assert_eq!(runtime_desc.mode, ROUTE_UNBOUNDED);
+		assert_eq!(
+			runtime_desc.flags,
+			ROUTE_FLAG_PRECHECK_MUT
+				| ROUTE_FLAG_PRECHECK_SIGNER
+				| ROUTE_FLAG_COMPACT_ALIAS
+				| ROUTE_FLAG_REM_DISTINCT
+		);
+		// Exercise test struct's trait methods for full patch coverage.
+		let mut empty_check: [AccountView; 0] = [];
+		assert!(
+			<CompactSignerAccounts<'_> as crate::TryFromAccountInfos>::try_from_account_infos(
+				&PROGRAM_ID,
+				&mut empty_check,
+			)
+			.is_ok()
+		);
+		assert!(
+			<CompactSignerAccounts<'_> as crate::ParseAccounts>::parse_accounts(
+				&mut crate::AccountsCursor::new(PROGRAM_ID, &mut empty_check),
+			)
+			.is_ok()
+		);
+		struct NonStaticAcc<'a>(core::marker::PhantomData<&'a ()>);
+		impl<'a> crate::ParseAccounts<'a> for NonStaticAcc<'a> {
+			fn parse_accounts(
+				_cursor: &mut crate::AccountsCursor<'a>,
+			) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		impl<'a> crate::TryFromAccountInfos<'a> for NonStaticAcc<'a> {
+			fn try_from_account_infos(
+				_program_id: &Address,
+				_accounts: &'a mut [AccountView],
+			) -> Result<Self, ProgramError> {
+				Ok(Self(core::marker::PhantomData))
+			}
+		}
+		let non_static_desc = __table_route_desc::<NonStaticAcc<'_>>(ok_table_handler, 4);
+		assert_eq!(non_static_desc.flags, 0);
+		assert!(
+			<NonStaticAcc<'_> as crate::TryFromAccountInfos>::try_from_account_infos(
+				&PROGRAM_ID,
+				&mut empty_check,
+			)
+			.is_ok()
+		);
+		assert!(
+			<NonStaticAcc<'_> as crate::ParseAccounts>::parse_accounts(
+				&mut crate::AccountsCursor::new(PROGRAM_ID, &mut empty_check),
+			)
+			.is_ok()
+		);
+
+		static DESC_EXACT_SIMPLE: DirectRouteDesc = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 0b11,
+			signer_mask: 0b01,
+			opt_mask: 0,
+			unique_mask: 0,
+			min_accounts: 2,
+			max_accounts: 2,
+			mode: ROUTE_EXACT,
+			flags: ROUTE_FLAG_PRECHECK_MUT | ROUTE_FLAG_PRECHECK_SIGNER,
+			rem_mut_start: ROUTE_NO_REMAINING_MUT,
+		};
+		static DESC_BOUNDED_OPT: DirectRouteDesc = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 0,
+			signer_mask: 0b10,
+			opt_mask: 0b10,
+			unique_mask: 0,
+			min_accounts: 1,
+			max_accounts: 2,
+			mode: ROUTE_BOUNDED,
+			flags: ROUTE_FLAG_PRECHECK_MUT | ROUTE_FLAG_PRECHECK_SIGNER,
+			rem_mut_start: ROUTE_NO_REMAINING_MUT,
+		};
+		static DESC_NON_STATIC: DirectRouteDesc = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 0,
+			signer_mask: 0,
+			opt_mask: 0,
+			unique_mask: 0,
+			min_accounts: 0,
+			max_accounts: 2,
+			mode: ROUTE_UNBOUNDED,
+			flags: 0,
+			rem_mut_start: ROUTE_NO_REMAINING_MUT,
+		};
+
+		let mut a1 = RawAcc::new(Address::new_from_array([1; 32]), true, true);
+		let mut a2 = RawAcc::new(Address::new_from_array([2; 32]), true, false);
+		let mut a3 = RawAcc::new(Address::new_from_array([3; 32]), false, false);
+		let mut filler = RawAcc::new(PROGRAM_ID, false, false);
+
+		// Slice table: exact ok, too few, too many.
+		let mut two_ok = [a1.view(), a2.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut two_ok,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Ok(())
+		);
+		assert_eq!(SEEN_ACCOUNTS.get(), 2);
+
+		// Out-of-order descending addresses trigger exact pairwise fallback and succeed.
+		let mut two_desc = [a2.view(), a1.view()];
+		let mut a1_s = RawAcc::new(Address::new_from_array([1; 32]), true, true);
+		let mut a2_s = RawAcc::new(Address::new_from_array([2; 32]), true, true);
+		let mut desc_pair = [a2_s.view(), a1_s.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut desc_pair,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Ok(())
+		);
+		// Missing signature on slot 0 (a2 is not signer).
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut two_desc,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(ProgramError::MissingRequiredSignature)
+		);
+
+		let mut one_short = [a1.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut one_short,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(ProgramError::NotEnoughAccountKeys)
+		);
+		let mut three_long = [a1.view(), a2.view(), a3.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut three_long,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(PinaProgramError::TooManyAccountKeys.into())
+		);
+
+		// Duplicate mutable in exact route -> DuplicateMutableAccount.
+		let mut dup_mut = [a1.view(), a1.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut dup_mut,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(PinaProgramError::DuplicateMutableAccount.into())
+		);
+		// Non-writable mutable slot -> InvalidAccountData.
+		let mut ro_mut = [a1.view(), a3.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut ro_mut,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(ProgramError::InvalidAccountData)
+		);
+		// Same simple-mut cold fallback when HAS_COMPACT == true reuses compact validator.
+		assert_eq!(
+			__dispatch_slice_table::<true, true>(
+				&PROGRAM_ID,
+				&mut desc_pair,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Ok(())
+		);
+		assert_eq!(
+			__dispatch_slice_table::<true, true>(
+				&PROGRAM_ID,
+				&mut ro_mut,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			__dispatch_slice_table::<true, true>(
+				&PROGRAM_ID,
+				&mut dup_mut,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(PinaProgramError::DuplicateMutableAccount.into())
+		);
+
+		// Bounded mode: too few, too many, absent optional signer (1 acct), omitted filler signer (2 accts), missing present optional signer.
+		let mut empty: [AccountView; 0] = [];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(&PROGRAM_ID, &mut empty, &[0], &DESC_BOUNDED_OPT),
+			Err(ProgramError::NotEnoughAccountKeys)
+		);
+		let mut three_bounded = [a1.view(), a2.view(), a3.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut three_bounded,
+				&[0],
+				&DESC_BOUNDED_OPT
+			),
+			Err(PinaProgramError::TooManyAccountKeys.into())
+		);
+		let mut one_bounded = [a3.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut one_bounded,
+				&[0],
+				&DESC_BOUNDED_OPT
+			),
+			Ok(())
+		);
+		let mut two_filler = [a3.view(), filler.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut two_filler,
+				&[0],
+				&DESC_BOUNDED_OPT
+			),
+			Ok(())
+		);
+		let mut two_bad_opt_signer = [a3.view(), a2.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut two_bad_opt_signer,
+				&[0],
+				&DESC_BOUNDED_OPT
+			),
+			Err(ProgramError::MissingRequiredSignature)
+		);
+
+		// Compact + unbounded mode: too few, ok, not writable, duplicate mutable, untruncated slice.
+		assert_eq!(
+			__dispatch_slice_table::<true, true>(&PROGRAM_ID, &mut empty, &[0], &DESC_COMPACT),
+			Err(ProgramError::NotEnoughAccountKeys)
+		);
+		let mut compact_ok = [a1.view(), a2.view(), a1_s.view(), a2_s.view()];
+		assert_eq!(
+			__dispatch_slice_table::<true, true>(&PROGRAM_ID, &mut compact_ok, &[0], &DESC_COMPACT),
+			Ok(())
+		);
+		assert_eq!(SEEN_ACCOUNTS.get(), 4);
+		let mut compact_ro = [a1.view(), a3.view()];
+		assert_eq!(
+			__dispatch_slice_table::<true, true>(&PROGRAM_ID, &mut compact_ro, &[0], &DESC_COMPACT),
+			Err(ProgramError::InvalidAccountData)
+		);
+		let mut compact_dup = [a1.view(), a2.view(), a2.view()];
+		assert_eq!(
+			__dispatch_slice_table::<true, true>(
+				&PROGRAM_ID,
+				&mut compact_dup,
+				&[0],
+				&DESC_COMPACT
+			),
+			Err(PinaProgramError::DuplicateMutableAccount.into())
+		);
+
+		// Non-static descriptor skips precheck and passes slice straight through.
+		let mut non_static_slice = [a3.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, false>(
+				&PROGRAM_ID,
+				&mut non_static_slice,
+				&[0],
+				&DESC_NON_STATIC
+			),
+			Ok(())
+		);
+
+		// SIMD-0449 `__dispatch_direct_table` including unbounded truncation to `max_accounts`.
+		let (mut direct_buf, ix_offset, ..) = serialize_direct(
+			&[
+				Slot::WritableAccount {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::WritableAccount {
+					address: 2,
+					data_len: 4,
+				},
+				Slot::WritableAccount {
+					address: 3,
+					data_len: 4,
+				},
+				Slot::WritableAccount {
+					address: 4,
+					data_len: 4,
+				},
+			],
+			&[0],
+		);
+		// SAFETY: `direct_buf` is a complete SIMD-0449 buffer from `serialize_direct`.
+		let direct_status = unsafe {
+			let base = direct_buf.as_mut_ptr().cast::<u8>();
+			let ix_ptr = base.add(ix_offset);
+			__dispatch_direct_table::<false, false>(
+				DirectMigrateInput {
+					input: base,
+					instruction_data: ix_ptr,
+					_marker: PhantomData,
+				},
+				&DESC_NON_STATIC,
+			)
+		};
+		assert_eq!(direct_status, pinocchio::SUCCESS);
+		assert_eq!(SEEN_ACCOUNTS.get(), 2);
+
+		// Fail-closed guard: calling an executor with `HAS_COMPACT = false` on a compact
+		// route or `HAS_SIGNER = false` on a signer route must reject instead of skipping checks.
+		let mut fail_closed_compact = [a1.view(), a2.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, true>(
+				&PROGRAM_ID,
+				&mut fail_closed_compact,
+				&[0],
+				&DESC_COMPACT
+			),
+			Err(ProgramError::InvalidAccountData)
+		);
+		let mut fail_closed_signer = [a1.view(), a2.view()];
+		assert_eq!(
+			__dispatch_slice_table::<false, false>(
+				&PROGRAM_ID,
+				&mut fail_closed_signer,
+				&[0],
+				&DESC_EXACT_SIMPLE
+			),
+			Err(ProgramError::MissingRequiredSignature)
+		);
+
+		// Every single field of `TableDispatchContext::verified_matches` must reject mismatch.
+		let base_plan = crate::traits::TablePrecheckPlan {
+			precheck_mut: true,
+			precheck_signer: true,
+			compact_alias: false,
+			rem_distinct: false,
+			mut_mask: DESC_EXACT_SIMPLE.mut_mask,
+			signer_mask: DESC_EXACT_SIMPLE.signer_mask,
+			opt_mask: DESC_EXACT_SIMPLE.opt_mask,
+			unique_mask: DESC_EXACT_SIMPLE.unique_mask,
+			rem_mut_start: DESC_EXACT_SIMPLE.rem_mut_start,
+			min_accounts: DESC_EXACT_SIMPLE.min_accounts,
+			max_accounts: DESC_EXACT_SIMPLE.max_accounts,
+			mode: DESC_EXACT_SIMPLE.mode,
+		};
+		let mut match_accounts: [AccountView; 0] = [];
+		let ctx_full = TableDispatchContext::new(
+			&PROGRAM_ID,
+			&mut match_accounts,
+			&[],
+			&DESC_EXACT_SIMPLE,
+			base_plan.flags(),
+		);
+		assert!(ctx_full.verified_matches(&base_plan));
+		let mut bad_flags = base_plan;
+		bad_flags.compact_alias = true;
+		assert!(!ctx_full.verified_matches(&bad_flags));
+		let mut bad_mut = base_plan;
+		bad_mut.mut_mask ^= 1;
+		assert!(!ctx_full.verified_matches(&bad_mut));
+		let mut bad_signer = base_plan;
+		bad_signer.signer_mask ^= 1;
+		assert!(!ctx_full.verified_matches(&bad_signer));
+		let mut bad_opt = base_plan;
+		bad_opt.opt_mask ^= 1;
+		assert!(!ctx_full.verified_matches(&bad_opt));
+		let mut bad_unique = base_plan;
+		bad_unique.unique_mask ^= 1;
+		assert!(!ctx_full.verified_matches(&bad_unique));
+		let mut bad_min = base_plan;
+		bad_min.min_accounts += 1;
+		assert!(!ctx_full.verified_matches(&bad_min));
+		let mut bad_max = base_plan;
+		bad_max.max_accounts += 1;
+		assert!(!ctx_full.verified_matches(&bad_max));
+		let mut bad_mode = base_plan;
+		bad_mode.mode = ROUTE_BOUNDED;
+		assert!(!ctx_full.verified_matches(&bad_mode));
+		let mut bad_rem = base_plan;
+		bad_rem.rem_mut_start = 0;
+		assert!(!ctx_full.verified_matches(&bad_rem));
+
+		// Legacy `__dispatch_legacy_table`: zero-dup simple/compact fast paths,
+		// duplicate fallback paths, and forward-duplicate error path.
+		static DESC_EXACT_SIMPLE_NO_SIGNER: DirectRouteDesc = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 0b11,
+			signer_mask: 0,
+			opt_mask: 0,
+			unique_mask: 0,
+			min_accounts: 2,
+			max_accounts: 2,
+			mode: ROUTE_EXACT,
+			flags: ROUTE_FLAG_PRECHECK_MUT | ROUTE_FLAG_PRECHECK_SIGNER,
+			rem_mut_start: ROUTE_NO_REMAINING_MUT,
+		};
+		static DESC_COMPACT_NO_SIGNER: DirectRouteDesc = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 0b01,
+			signer_mask: 0,
+			opt_mask: 0,
+			unique_mask: 0,
+			min_accounts: 1,
+			max_accounts: 3,
+			mode: ROUTE_UNBOUNDED,
+			flags: ROUTE_FLAG_PRECHECK_MUT | ROUTE_FLAG_COMPACT_ALIAS | ROUTE_FLAG_REM_DISTINCT,
+			rem_mut_start: 1,
+		};
+		let mut legacy_ok = serialize(
+			&[
+				Slot::WritableAccount {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::WritableAccount {
+					address: 2,
+					data_len: 4,
+				},
+			],
+			&[0],
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, false, false>(
+				EntrypointInput::from_raw_for_test(legacy_ok.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_EXACT_SIMPLE_NO_SIGNER,
+			),
+			pinocchio::SUCCESS
+		);
+
+		let mut legacy_simple_ro = serialize(
+			&[
+				Slot::WritableAccount {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::Account {
+					address: 2,
+					data_len: 4,
+				},
+			],
+			&[0],
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, false, false>(
+				EntrypointInput::from_raw_for_test(legacy_simple_ro.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_EXACT_SIMPLE_NO_SIGNER,
+			),
+			builtin_program_error_to_u64(ProgramError::InvalidAccountData)
+		);
+
+		let mut legacy_simple_dup = serialize(
+			&[
+				Slot::WritableAccount {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::Duplicate(0),
+			],
+			&[0],
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, false, false>(
+				EntrypointInput::from_raw_for_test(legacy_simple_dup.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_EXACT_SIMPLE_NO_SIGNER,
+			),
+			u64::from(PinaProgramError::DuplicateMutableAccount as u32)
+		);
+
+		let mut legacy_compact_ok = serialize(
+			&[
+				Slot::WritableAccount {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::WritableAccount {
+					address: 2,
+					data_len: 4,
+				},
+			],
+			&[0],
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, true, false>(
+				EntrypointInput::from_raw_for_test(legacy_compact_ok.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_COMPACT_NO_SIGNER,
+			),
+			pinocchio::SUCCESS
+		);
+
+		let mut legacy_compact_ro = serialize(
+			&[
+				Slot::WritableAccount {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::Account {
+					address: 2,
+					data_len: 4,
+				},
+			],
+			&[0],
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, true, false>(
+				EntrypointInput::from_raw_for_test(legacy_compact_ro.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_COMPACT_NO_SIGNER,
+			),
+			builtin_program_error_to_u64(ProgramError::InvalidAccountData)
+		);
+
+		// Compact route with unique_mask requires DUP_ANY_MASK (even readonly dups trigger fallback).
+		static DESC_COMPACT_UNIQUE: DirectRouteDesc = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 0b010,
+			signer_mask: 0,
+			opt_mask: 0b010,
+			unique_mask: 0b001,
+			min_accounts: 2,
+			max_accounts: 3,
+			mode: ROUTE_BOUNDED,
+			flags: ROUTE_FLAG_PRECHECK_MUT | ROUTE_FLAG_COMPACT_ALIAS,
+			rem_mut_start: ROUTE_NO_REMAINING_MUT,
+		};
+		static DESC_COMPACT_UNIQUE_RO_DUP: DirectRouteDesc = DirectRouteDesc {
+			handler: ok_table_handler,
+			mut_mask: 0,
+			signer_mask: 0,
+			opt_mask: 0,
+			unique_mask: 0b001,
+			min_accounts: 2,
+			max_accounts: 2,
+			mode: ROUTE_EXACT,
+			flags: ROUTE_FLAG_PRECHECK_MUT | ROUTE_FLAG_COMPACT_ALIAS,
+			rem_mut_start: ROUTE_NO_REMAINING_MUT,
+		};
+		let mut legacy_unique_dup = serialize(
+			&[
+				Slot::Account {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::Duplicate(0),
+			],
+			&[0],
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, true, false>(
+				EntrypointInput::from_raw_for_test(legacy_unique_dup.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_COMPACT_UNIQUE,
+			),
+			builtin_program_error_to_u64(ProgramError::InvalidAccountData)
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, true, false>(
+				EntrypointInput::from_raw_for_test(legacy_unique_dup.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_COMPACT_UNIQUE_RO_DUP,
+			),
+			u64::from(PinaProgramError::DuplicateMutableAccount as u32)
+		);
+		let mut legacy_unique_ok = serialize(
+			&[
+				Slot::Account {
+					address: 1,
+					data_len: 4,
+				},
+				Slot::WritableAccount {
+					address: 2,
+					data_len: 4,
+				},
+			],
+			&[0],
+		);
+		assert_eq!(
+			__dispatch_legacy_table::<4, true, false>(
+				EntrypointInput::from_raw_for_test(legacy_unique_ok.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_COMPACT_UNIQUE,
+			),
+			pinocchio::SUCCESS
+		);
+
+		// Direct unit coverage for `validate_compact_writable_only` and `validate_simple_writable_only`.
+		let opt_views = [a3.view(), filler.view()];
+		assert_eq!(
+			validate_compact_writable_only(
+				&PROGRAM_ID,
+				&opt_views,
+				0b10,
+				0b10,
+				ROUTE_NO_REMAINING_MUT
+			),
+			pinocchio::SUCCESS
+		);
+		let ro_opt_views = [a3.view(), a3.view()];
+		assert_eq!(
+			validate_compact_writable_only(
+				&PROGRAM_ID,
+				&ro_opt_views,
+				0b10,
+				0b10,
+				ROUTE_NO_REMAINING_MUT
+			),
+			builtin_program_error_to_u64(ProgramError::InvalidAccountData)
+		);
+		let short_mut = [a1.view()];
+		assert_eq!(
+			validate_simple_writable_only(&short_mut, 0b111),
+			pinocchio::SUCCESS
+		);
+
+		let mut legacy_bad_dup = serialize(&[Slot::Duplicate(1)], &[0]);
+		assert_eq!(
+			__dispatch_legacy_table::<4, false, false>(
+				EntrypointInput::from_raw_for_test(legacy_bad_dup.as_mut_ptr().cast()),
+				&PROGRAM_ID,
+				&[0],
+				&DESC_NON_STATIC,
+			),
+			builtin_program_error_to_u64(ProgramError::InvalidAccountData)
+		);
 	}
 }

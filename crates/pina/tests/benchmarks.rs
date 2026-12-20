@@ -533,6 +533,7 @@ impl<'a> pina::ParseAccounts<'a> for BenchFourUniqueAccounts<'a> {
 	const ALIAS_LAYOUT: pina::__AliasLayout = pina::__AliasLayout {
 		static_layout: true,
 		mut_mask: [0b1110, 0, 0, 0],
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0b0010, 0, 0, 0],
 		remaining_mut_start: usize::MAX,

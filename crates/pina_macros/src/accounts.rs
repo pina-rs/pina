@@ -431,6 +431,11 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 									nested_layout.mut_mask,
 									offset,
 								);
+								signer_mask = #crate_path::__mask256_or_shifted(
+									signer_mask,
+									nested_layout.signer_mask,
+									offset,
+								);
 								optional_mask = #crate_path::__mask256_or_shifted(
 									optional_mask,
 									nested_layout.optional_mask,
@@ -469,6 +474,9 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 					let mark_mut = kind.is_mutable().then(|| {
 						quote! { mut_mask = #crate_path::__mask256_with_bit(mut_mask, offset); }
 					});
+					let mark_signer = kind.is_signer().then(|| {
+						quote! { signer_mask = #crate_path::__mask256_with_bit(signer_mask, offset); }
+					});
 					let mark_opt = kind.is_optional().then(|| {
 						quote! { optional_mask = #crate_path::__mask256_with_bit(optional_mask, offset); }
 					});
@@ -477,6 +485,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 							static_layout = false;
 						}
 						#mark_mut
+						#mark_signer
 						#mark_opt
 						#mark_unique
 						offset += 1;
@@ -503,6 +512,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 			const ALIAS_LAYOUT: #crate_path::__AliasLayout = {
 				let mut static_layout = true;
 				let mut mut_mask = [0_u64; 4];
+				let mut signer_mask = [0_u64; 4];
 				let mut optional_mask = [0_u64; 4];
 				let mut unique_mask = [0_u64; 4];
 				let mut remaining_mut_start = usize::MAX;
@@ -523,6 +533,7 @@ pub(crate) fn expand(input: proc_macro2::TokenStream) -> proc_macro2::TokenStrea
 				#crate_path::__AliasLayout {
 					static_layout,
 					mut_mask,
+					signer_mask,
 					optional_mask,
 					unique_mask,
 					remaining_mut_start,
@@ -1281,7 +1292,6 @@ impl AccountFieldKind {
 		)
 	}
 
-	#[cfg(feature = "validation")]
 	const fn is_signer(self) -> bool {
 		matches!(
 			self,
@@ -2000,5 +2010,65 @@ mod tests {
 		assert!(expanded.contains("child :: SignerAccount"));
 		assert!(expanded.contains("ParseAccounts > :: __parse_accounts_inlined"));
 		assert!(expanded.contains("cursor . next_signer ()"));
+	}
+
+	#[test]
+	fn alias_layout_emits_signer_mask_only_for_signer_handles_and_shifts_nested() {
+		let expanded = expand(quote! {
+			#[derive(Accounts)]
+			struct SignerLayout<'a> {
+				payer: WritableSignerAccount<'a>,
+				nested: NestedAuth<'a>,
+				raw_account: &'a AccountView,
+				opt_signer: Option<SignerAccount<'a>>,
+				opt_writable_signer: Option<WritableSignerAccount<'a>>,
+			}
+		})
+		.to_string()
+		.split_whitespace()
+		.collect::<String>();
+
+		// Exactly 3 direct signer handle fields set `signer_mask` bits
+		// (`payer`, `opt_signer`, `opt_writable_signer`), while `raw_account`
+		// does NOT.
+		assert_eq!(
+			expanded
+				.matches("signer_mask=::pina::__mask256_with_bit(signer_mask,offset);")
+				.count(),
+			3,
+			"expanded: {expanded}"
+		);
+		// Nested `Accounts` struct shifts its `signer_mask` into parent.
+		assert!(
+			expanded.contains(
+				"signer_mask=::pina::__mask256_or_shifted(signer_mask,nested_layout.signer_mask,offset,);"
+			),
+			"expanded: {expanded}"
+		);
+
+		#[cfg(feature = "validation")]
+		{
+			let validated_expanded = expand(quote! {
+				#[derive(Accounts)]
+				struct ValidatedSignerLayout<'a> {
+					payer: WritableSignerAccount<'a>,
+					#[pina(validate(signer))]
+					validated_only: &'a AccountView,
+				}
+			})
+			.to_string()
+			.split_whitespace()
+			.collect::<String>();
+
+			// `#[pina(validate(signer))]` must NOT set a `signer_mask` bit so
+			// custom validation error codes are preserved.
+			assert_eq!(
+				validated_expanded
+					.matches("signer_mask=::pina::__mask256_with_bit(signer_mask,offset);")
+					.count(),
+				1,
+				"expanded: {validated_expanded}"
+			);
+		}
 	}
 }

@@ -1,0 +1,5 @@
+error: `#[pina(hot)]` only configures the generated entrypoint, but this discriminator is not marked `entrypoint`; add the `entrypoint` argument or remove `#[pina(hot)]`
+ --> tests/ui/fail/discriminator_hot_without_entrypoint.rs:5:2
+  |
+5 |     #[pina(hot)]
+  |     ^^^^^^^^^^^^

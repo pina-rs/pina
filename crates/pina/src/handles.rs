@@ -501,6 +501,14 @@ impl<'a> SignerAccount<'a> {
 		Ok(Self(ReadonlyAccount(account)))
 	}
 
+	/// Internal constructor used after the table dispatcher has already verified
+	/// [`AccountView::is_signer`].
+	#[inline(always)]
+	#[must_use]
+	pub(crate) const fn __from_verified(account: &'a AccountView) -> Self {
+		Self(ReadonlyAccount(account))
+	}
+
 	/// Consume this signer handle and return the underlying [`ReadonlyAccount`].
 	#[inline(always)]
 	#[must_use]
@@ -548,6 +556,14 @@ impl<'a> WritableSignerAccount<'a> {
 		validate_signer(*account)?;
 
 		Ok(Self(WritableAccount(account)))
+	}
+
+	/// Internal constructor used after the table dispatcher has already verified
+	/// both [`AccountView::is_writable`] and [`AccountView::is_signer`].
+	#[inline(always)]
+	#[must_use]
+	pub(crate) const fn __from_verified_writable_signer(account: &'a mut AccountView) -> Self {
+		Self(WritableAccount(account))
 	}
 
 	/// Consume this handle and downgrade to a [`WritableAccount`].
@@ -872,3 +888,57 @@ impl_as_token_account_for_handle!(ReadonlyAccount<'_>);
 
 #[cfg(feature = "token")]
 impl_as_token_account_for_handle!(WritableAccount<'_>);
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod tests {
+	use super::*;
+	use crate::pinocchio::account::NOT_BORROWED;
+	use crate::pinocchio::account::RuntimeAccount;
+
+	#[repr(C)]
+	struct TestAccount {
+		header: RuntimeAccount,
+		data: [u8; 8],
+	}
+
+	impl TestAccount {
+		fn new(address: Address, writable: bool, signer: bool) -> Self {
+			Self {
+				header: RuntimeAccount {
+					borrow_state: NOT_BORROWED,
+					is_signer: u8::from(signer),
+					is_writable: u8::from(writable),
+					executable: 0,
+					padding: [0; 4],
+					address,
+					owner: Address::default(),
+					lamports: 0,
+					data_len: 8,
+				},
+				data: [0; 8],
+			}
+		}
+
+		fn view(&mut self) -> AccountView {
+			// SAFETY: `TestAccount` is `repr(C)` with 8 trailing bytes matching `data_len`.
+			unsafe { AccountView::new_unchecked(core::ptr::addr_of_mut!(self.header)) }
+		}
+	}
+
+	#[test]
+	fn table_verified_signer_constructors_preserve_underlying_view() {
+		let addr_a = Address::new_from_array([11; 32]);
+		let addr_b = Address::new_from_array([22; 32]);
+		let mut raw_a = TestAccount::new(addr_a, false, true);
+		let mut raw_b = TestAccount::new(addr_b, true, true);
+		let view_a = raw_a.view();
+		let mut view_b = raw_b.view();
+
+		let signer = SignerAccount::__from_verified(&view_a);
+		assert_eq!(signer.address(), &addr_a);
+
+		let writable_signer = WritableSignerAccount::__from_verified_writable_signer(&mut view_b);
+		assert_eq!(writable_signer.address(), &addr_b);
+	}
+}

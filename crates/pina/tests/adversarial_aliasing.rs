@@ -1234,6 +1234,7 @@ fn mask256_helpers_and_direct_cursor_remaining_mut_distinct() {
 	let layout = __AliasLayout {
 		static_layout: true,
 		mut_mask,
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -1246,6 +1247,7 @@ fn mask256_helpers_and_direct_cursor_remaining_mut_distinct() {
 	let single_mut = __AliasLayout {
 		static_layout: true,
 		mut_mask: [0b0001, 0, 0, 0],
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -1288,6 +1290,7 @@ fn mask256_helpers_and_direct_cursor_remaining_mut_distinct() {
 	let simple_with_opt_ro = __AliasLayout {
 		static_layout: true,
 		mut_mask: [0b0011, 0, 0, 0],
+		signer_mask: [0; 4],
 		optional_mask: [0b0100, 0, 0, 0],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -1371,6 +1374,7 @@ fn multi_word_256_bit_alias_layout_validates_slots_beyond_64() {
 	let layout = __AliasLayout {
 		static_layout: true,
 		mut_mask,
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -1386,6 +1390,7 @@ fn multi_word_256_bit_alias_layout_validates_slots_beyond_64() {
 	let compact_ok = __AliasLayout {
 		static_layout: true,
 		mut_mask: [0b101, 0, 0, 0],
+		signer_mask: [0; 4],
 		optional_mask: [0b010, 0, 0, 0],
 		unique_mask: [0b001, 0, 0, 0],
 		remaining_mut_start: 32,
@@ -1431,6 +1436,7 @@ fn multi_word_256_bit_alias_layout_validates_slots_beyond_64() {
 	let mut base_wide = __AliasLayout {
 		static_layout: true,
 		mut_mask: [0; 4],
+		signer_mask: [0; 4],
 		optional_mask: __mask256_or_shifted(
 			__mask256_with_bit([0; 4], 0),
 			__mask256_with_bit([0; 4], 2),
@@ -1477,6 +1483,7 @@ fn multi_word_256_bit_alias_layout_validates_slots_beyond_64() {
 	let ro_layout = __AliasLayout {
 		static_layout: true,
 		mut_mask: __mask256_with_bit([0; 4], 33),
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -1645,6 +1652,7 @@ fn validate_mut_aliasing_64_allows_trailing_readonly_duplicate_and_mask256_bound
 	let mut layout = __AliasLayout {
 		static_layout: true,
 		mut_mask: [0, 1, 1, 0],
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -1698,6 +1706,7 @@ fn writability_precedes_duplicate_for_readonly_unique_before_mutable_slot() {
 	let wide_layout = __AliasLayout {
 		static_layout: true,
 		mut_mask: __mask256_with_bit([0; 4], 33),
+		signer_mask: [0; 4],
 		optional_mask: [0; 4],
 		unique_mask: __mask256_with_bit([0; 4], 0),
 		remaining_mut_start: usize::MAX,
@@ -2077,6 +2086,7 @@ fn opt_mut_aliasing_64_handles_indices_32_to_63_and_slices_over_64() {
 	let mut boundary = __AliasLayout {
 		static_layout: true,
 		mut_mask: [0b11, 0, 0, 0],
+		signer_mask: [0; 4],
 		optional_mask: [0b10, 0, 0, 0],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -2204,6 +2214,7 @@ fn opt_mut_aliasing_64_handles_indices_32_to_63_and_slices_over_64() {
 	let bit_32_63_layout = __AliasLayout {
 		static_layout: true,
 		mut_mask: [(1_u64 << 32) | (1_u64 << 63), 0, 0, 0],
+		signer_mask: [0; 4],
 		optional_mask: [1_u64 << 63, 0, 0, 0],
 		unique_mask: [0; 4],
 		remaining_mut_start: usize::MAX,
@@ -2289,6 +2300,7 @@ fn opt_mut_aliasing_64_pins_64_slot_clamp_against_wraparound() {
 			0,
 			0,
 		],
+		signer_mask: [0; 4],
 		optional_mask: [
 			(1_u64 << 0) | (1_u64 << 1) | (1_u64 << 32) | (1_u64 << 63),
 			0,
@@ -2526,6 +2538,7 @@ fn validate_opt_mut_aliasing_64_matches_general_across_lengths_0_to_69() {
 		let layout = __AliasLayout {
 			static_layout: true,
 			mut_mask: [mut_mask, 0, 0, 0],
+			signer_mask: [0; 4],
 			optional_mask: [opt_mask, 0, 0, 0],
 			unique_mask: [0; 4],
 			remaining_mut_start: usize::MAX,
@@ -2632,6 +2645,7 @@ fn validate_opt_mut_aliasing_64_matches_general_validators_exhaustively() {
 		let layout = __AliasLayout {
 			static_layout: true,
 			mut_mask: [mut_mask, 0, 0, 0],
+			signer_mask: [0; 4],
 			optional_mask: [opt_mask, 0, 0, 0],
 			unique_mask: [0; 4],
 			remaining_mut_start: usize::MAX,
