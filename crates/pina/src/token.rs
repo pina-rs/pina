@@ -11,7 +11,8 @@ use crate::ReadonlyAccount;
 use crate::Ref;
 use crate::Signer;
 
-#[inline]
+#[cfg_attr(not(feature = "outlined-spines"), inline)]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 fn extensions_in_allowlist(
 	extensions: &[crate::token_2022::state::ExtensionType],
 	allowed: &[crate::token_2022::state::ExtensionType],

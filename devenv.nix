@@ -481,6 +481,14 @@ in
       description = "Verify the heap opt-in builds without enabling anything else.";
       binary = "bash";
     };
+    "build:pina:outlined-spines-only" = {
+      exec = ''
+        set -euo pipefail
+        cargo check -p pina --no-default-features --features outlined-spines --locked
+      '';
+      description = "Verify `pina` builds with only the `outlined-spines` feature enabled.";
+      binary = "bash";
+    };
     "build:pina:all-features" = {
       exec = ''
         set -euo pipefail
@@ -499,6 +507,7 @@ in
         build:pina:fixed-only
         build:pina:account-resize-only
         build:pina:alloc-only
+        build:pina:outlined-spines-only
         build:pina:token-only
         cargo check -p pina --no-default-features --features token,derive --locked
       '';
@@ -515,6 +524,7 @@ in
         build:pina:fixed-only
         build:pina:account-resize-only
         build:pina:alloc-only
+        build:pina:outlined-spines-only
         build:pina:token-only
         build:pina:all-features
       '';

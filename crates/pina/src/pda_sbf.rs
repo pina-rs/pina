@@ -6,7 +6,12 @@
 //! suites.
 
 use pinocchio::AccountView;
+#[cfg(any(
+	not(feature = "outlined-spines"),
+	all(feature = "token", not(feature = "verbose-logs"))
+))]
 use pinocchio::ProgramResult;
+#[cfg(not(feature = "outlined-spines"))]
 use pinocchio::cpi::Seed;
 use pinocchio::cpi::Signer;
 
@@ -22,28 +27,41 @@ struct SolBytes {
 
 #[inline(always)]
 #[allow(unsafe_code)]
-fn sha256_matches_address(inputs: &[&[u8]], address: &Address) -> bool {
-	if inputs.len() > crate::MAX_SEEDS + 2 {
+fn sha256_matches_address(inputs: &[&[u8]], tail: &[&[u8]], address: &Address) -> bool {
+	let inputs_len = inputs.len();
+	let tail_len = tail.len();
+	let count = inputs_len + tail_len;
+	if count > crate::MAX_SEEDS + 2 {
 		return false;
 	}
 	let mut descriptors =
 		[const { core::mem::MaybeUninit::<SolBytes>::uninit() }; crate::MAX_SEEDS + 2];
 	let mut i = 0;
-	while i < inputs.len() {
+	while i < inputs_len {
+		let slice = inputs[i];
 		descriptors[i].write(SolBytes {
-			addr: inputs[i].as_ptr(),
-			len: inputs[i].len() as u64,
+			addr: slice.as_ptr(),
+			len: slice.len() as u64,
 		});
 		i += 1;
 	}
+	let mut j = 0;
+	while j < tail_len {
+		let slice = tail[j];
+		descriptors[inputs_len + j].write(SolBytes {
+			addr: slice.as_ptr(),
+			len: slice.len() as u64,
+		});
+		j += 1;
+	}
 	let mut derived = core::mem::MaybeUninit::<[u8; crate::ADDRESS_BYTES]>::uninit();
-	// SAFETY: `descriptors[..inputs.len()]` contains `inputs.len()` initialized
+	// SAFETY: `descriptors[..count]` contains `count` initialized
 	// `#[repr(C)] SolBytes` entries whose backing slices outlive the syscall,
 	// and `sol_sha256` initializes all 32 bytes of `derived`.
 	unsafe {
 		solana_sha256_hasher::sol_sha256(
 			descriptors.as_ptr().cast::<u8>(),
-			inputs.len() as u64,
+			count as u64,
 			derived.as_mut_ptr().cast::<u8>(),
 		);
 		derived.assume_init_ref() == address.as_array()
@@ -61,6 +79,7 @@ fn sha256_matches_address(inputs: &[&[u8]], address: &Address) -> bool {
 ///
 /// `seeds_ptr` must point to at least `count` initialized `Seed` entries whose
 /// backing byte slices remain valid for the duration of the syscall.
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) unsafe fn sha256_seed_slices_matches_address(
@@ -96,6 +115,7 @@ pub(crate) unsafe fn sha256_seed_slices_matches_address(
 /// # Safety
 ///
 /// `prefix_ptr` must be valid for reads of `prefix_len` bytes.
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(never)]
 #[allow(unsafe_code)]
 unsafe fn sbf_verify_pda_3(
@@ -145,6 +165,7 @@ unsafe fn sbf_verify_pda_3(
 ///
 /// `(prefix_and_len >> 56)` must be `<= 7`, and `seed_addr` must be valid for
 /// reads of [`crate::ADDRESS_BYTES`] (32) bytes.
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(never)]
 #[allow(unsafe_code)]
 unsafe fn sbf_verify_pda_short_prefix_addr(
@@ -199,6 +220,7 @@ unsafe fn sbf_verify_pda_short_prefix_addr(
 /// # Safety
 ///
 /// `seed_addr` must be valid for reads of [`crate::ADDRESS_BYTES`] (32) bytes.
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(never)]
 #[allow(unsafe_code)]
 unsafe fn sbf_verify_pda_prefix8_addr(
@@ -234,6 +256,7 @@ unsafe fn sbf_verify_pda_prefix8_addr(
 ///
 /// `PREFIX_LEN` must be `<= 7`, and both `seed_addr0` and `seed_addr1` must be
 /// valid for reads of [`crate::ADDRESS_BYTES`] (32) bytes.
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(never)]
 #[allow(unsafe_code)]
 unsafe fn sbf_verify_pda_short_addr_addr<const PREFIX_LEN: usize>(
@@ -376,7 +399,8 @@ pub(crate) fn sbf_derive_pda(
 /// `max(10, 0) + max(10, 16) = 26 CU` on every bump iteration (-10 CU/bump)
 /// without seed-length loops or intermediate slice copies.
 #[cfg(feature = "token")]
-#[inline(always)]
+#[cfg_attr(not(feature = "outlined-spines"), inline(always))]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 #[allow(unsafe_code)]
 fn sbf_derive_ata_raw(
 	wallet_address: &Address,
@@ -541,6 +565,37 @@ pub(crate) fn create_program_address(
 	Ok(Address::new_from_array(unsafe { out.assume_init() }))
 }
 
+/// Shared non-generic SBF stored-bump PDA verifier used when
+/// `outlined-spines` is enabled.
+///
+/// Replaces the specialized per-shape verifiers and caller-side stack seed
+/// coalescing buffers with one out-of-line `sol_sha256` verification kernel
+/// accepting `&[&[u8]]` across all seed counts.
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+pub(crate) fn is_derived_address_outlined(
+	address: &Address,
+	seeds: &[&[u8]],
+	bump: u8,
+	program_id: &Address,
+) -> bool {
+	if pinocchio::hint::unlikely(
+		seeds.len() >= crate::MAX_SEEDS
+			|| seeds.iter().any(|seed| seed.len() > crate::MAX_SEED_LEN),
+	) {
+		return false;
+	}
+
+	let bump_slice = [bump];
+	let tail: [&[u8]; 3] = [
+		bump_slice.as_slice(),
+		program_id.as_ref(),
+		solana_address::PDA_MARKER.as_slice(),
+	];
+	sha256_matches_address(seeds, &tail, address)
+}
+
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(always)]
 #[allow(unsafe_code)]
 pub(crate) fn is_derived_address<const N: usize>(
@@ -760,7 +815,7 @@ pub(crate) fn is_derived_address<const N: usize>(
 	// so `N + 3 <= MAX_SEEDS + 2`.
 	let slice = unsafe { core::slice::from_raw_parts(inputs.as_ptr().cast::<&[u8]>(), N + 3) };
 
-	sha256_matches_address(slice, address)
+	sha256_matches_address(slice, &[], address)
 }
 
 #[inline(always)]
@@ -776,6 +831,7 @@ pub(crate) fn runtime_verifies_pda(
 		&& pinocchio::hint::likely(!account.is_signer())
 }
 
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(always)]
 pub(crate) fn check_seed_len_sbf(
 	verify_pda: bool,
@@ -793,6 +849,7 @@ pub(crate) fn check_seed_len_sbf(
 ///
 /// `target_seeds[..seeds_len + 1]` must be initialized, and `SEED_SLOTS` must
 /// satisfy `seeds_len + 3 <= SEED_SLOTS` when verification runs.
+#[cfg(not(feature = "outlined-spines"))]
 #[inline(always)]
 #[allow(unsafe_code)]
 pub(crate) unsafe fn verify_non_small_seeds_sbf<'a, const SEED_SLOTS: usize>(
@@ -822,7 +879,8 @@ pub(crate) unsafe fn verify_non_small_seeds_sbf<'a, const SEED_SLOTS: usize>(
 	Ok(())
 }
 
-#[inline(always)]
+#[cfg_attr(not(feature = "outlined-spines"), inline(always))]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 #[allow(unsafe_code)]
 pub(crate) fn seeds_with_bump_match(
@@ -854,7 +912,8 @@ pub(crate) fn seeds_with_bump_match(
 	false
 }
 
-#[inline(always)]
+#[cfg_attr(not(feature = "outlined-spines"), inline(always))]
+#[cfg_attr(feature = "outlined-spines", inline(never))]
 #[cfg_attr(feature = "verbose-logs", track_caller)]
 #[allow(unsafe_code)]
 pub(crate) fn canonical_bump_matches(

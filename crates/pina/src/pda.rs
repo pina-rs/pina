@@ -9,7 +9,10 @@
 use crate::Address;
 use crate::ProgramError;
 
-#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+#[cfg(all(
+	not(feature = "outlined-spines"),
+	not(any(target_os = "solana", target_arch = "bpf"))
+))]
 #[inline(always)]
 fn sha256_matches_address(inputs: &[&[u8]], address: &Address) -> bool {
 	solana_sha256_hasher::hashv(inputs).to_bytes() == *address.as_array()
@@ -215,14 +218,59 @@ pub fn is_derived_address<const N: usize>(
 		);
 	}
 
+	#[cfg(feature = "outlined-spines")]
+	{
+		is_derived_address_slice(address, seeds.as_slice(), bump, program_id)
+	}
+
+	#[cfg(not(feature = "outlined-spines"))]
+	{
+		#[cfg(any(target_os = "solana", target_arch = "bpf"))]
+		{
+			crate::pda_sbf::is_derived_address(address, seeds, bump, program_id)
+		}
+
+		#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+		{
+			if !seeds.iter().all(|seed| seed.len() <= crate::MAX_SEED_LEN) {
+				return false;
+			}
+			let bump_slice = [bump];
+			let mut hasher = solana_sha256_hasher::Hasher::default();
+			for seed in seeds {
+				hasher.hash(seed);
+			}
+			hasher.hashv(&[
+				bump_slice.as_slice(),
+				program_id.as_ref(),
+				solana_address::PDA_MARKER.as_slice(),
+			]);
+			hasher.result().to_bytes() == *address.as_array()
+		}
+	}
+}
+
+/// Non-generic slice-backed stored-bump PDA verifier used when
+/// `outlined-spines` is enabled.
+#[cfg(feature = "outlined-spines")]
+#[cfg_attr(any(target_os = "solana", target_arch = "bpf"), inline(always))]
+#[cfg_attr(not(any(target_os = "solana", target_arch = "bpf")), inline(never))]
+pub(crate) fn is_derived_address_slice(
+	address: &Address,
+	seeds: &[&[u8]],
+	bump: u8,
+	program_id: &Address,
+) -> bool {
 	#[cfg(any(target_os = "solana", target_arch = "bpf"))]
 	{
-		crate::pda_sbf::is_derived_address(address, seeds, bump, program_id)
+		crate::pda_sbf::is_derived_address_outlined(address, seeds, bump, program_id)
 	}
 
 	#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
 	{
-		if !seeds.iter().all(|seed| seed.len() <= crate::MAX_SEED_LEN) {
+		if seeds.len() >= crate::MAX_SEEDS
+			|| !seeds.iter().all(|seed| seed.len() <= crate::MAX_SEED_LEN)
+		{
 			return false;
 		}
 		let bump_slice = [bump];
@@ -237,6 +285,221 @@ pub fn is_derived_address<const N: usize>(
 		]);
 		hasher.result().to_bytes() == *address.as_array()
 	}
+}
+
+/// Shared out-of-line stored-bump PDA verification spine used when
+/// `outlined-spines` is enabled.
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+pub(crate) fn verify_stored_bump_pda_outlined(
+	address: &Address,
+	seeds: &[&[u8]],
+	bump: u8,
+	program_id: &Address,
+) -> crate::ProgramResult {
+	if !is_derived_address_slice(address, seeds, bump, program_id) {
+		return Err(ProgramError::InvalidSeeds);
+	}
+
+	Ok(())
+}
+
+/// Shared out-of-line canonical-bump PDA verification spine used when
+/// `outlined-spines` is enabled.
+#[cfg(feature = "outlined-spines")]
+#[inline(never)]
+pub(crate) fn verify_canonical_pda_outlined(
+	address: &Address,
+	seeds: &[&[u8]],
+	stored_bump: u8,
+	program_id: &Address,
+) -> crate::ProgramResult {
+	let Some((expected_address, canonical_bump)) = try_find_program_address(seeds, program_id)
+	else {
+		return Err(ProgramError::InvalidSeeds);
+	};
+	if address != &expected_address || stored_bump != canonical_bump {
+		return Err(ProgramError::InvalidSeeds);
+	}
+
+	Ok(())
+}
+
+/// Canonical-bump fixed PDA loader backing `#[pda]`'s `load_checked_pda`.
+///
+/// Inlines identically when `outlined-spines` is disabled and routes canonical
+/// address and bump verification through [`verify_canonical_pda_outlined`] when
+/// `outlined-spines` is enabled.
+#[doc(hidden)]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __load_checked_pda<'account, T: crate::PinaAccount, const N: usize>(
+	account: &'account crate::AccountView,
+	seeds: &[&[u8]; N],
+	program_id: &Address,
+	read_bump: impl FnOnce(&T::Zc) -> u8,
+) -> Result<crate::Ref<'account, T::Zc>, ProgramError> {
+	let account_view = *account;
+	let state = crate::AsAccount::as_account::<T>(account, program_id)?;
+
+	#[cfg(feature = "outlined-spines")]
+	{
+		verify_canonical_pda_outlined(
+			account_view.address(),
+			seeds.as_slice(),
+			read_bump(&state),
+			program_id,
+		)?;
+	}
+
+	#[cfg(not(feature = "outlined-spines"))]
+	{
+		let Some((expected_address, canonical_bump)) =
+			try_find_program_address(seeds.as_slice(), program_id)
+		else {
+			return Err(ProgramError::InvalidSeeds);
+		};
+		if account_view.address() != &expected_address || read_bump(&state) != canonical_bump {
+			return Err(ProgramError::InvalidSeeds);
+		}
+	}
+
+	Ok(state)
+}
+
+/// Mutable canonical-bump fixed PDA loader backing `#[pda]`'s
+/// `load_checked_pda_mut`.
+///
+/// Inlines identically when `outlined-spines` is disabled and routes canonical
+/// address and bump verification through [`verify_canonical_pda_outlined`] when
+/// `outlined-spines` is enabled.
+#[doc(hidden)]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __load_checked_pda_mut<'account, T: crate::PinaAccount, const N: usize>(
+	account: &'account mut crate::AccountView,
+	seeds: &[&[u8]; N],
+	program_id: &Address,
+	read_bump: impl FnOnce(&T::Zc) -> u8,
+) -> Result<crate::RefMut<'account, T::Zc>, ProgramError> {
+	let account_view = *account;
+	let state = crate::AsAccount::as_account_mut::<T>(account, program_id)?;
+
+	#[cfg(feature = "outlined-spines")]
+	{
+		verify_canonical_pda_outlined(
+			account_view.address(),
+			seeds.as_slice(),
+			read_bump(&state),
+			program_id,
+		)?;
+	}
+
+	#[cfg(not(feature = "outlined-spines"))]
+	{
+		let Some((expected_address, canonical_bump)) =
+			try_find_program_address(seeds.as_slice(), program_id)
+		else {
+			return Err(ProgramError::InvalidSeeds);
+		};
+		if account_view.address() != &expected_address || read_bump(&state) != canonical_bump {
+			return Err(ProgramError::InvalidSeeds);
+		}
+	}
+
+	Ok(state)
+}
+
+/// Stored-bump compact PDA loader backing `#[pda]`'s `with_stored_bump_pda`.
+///
+/// Inlines identically when `outlined-spines` is disabled and routes PDA
+/// verification through [`verify_stored_bump_pda_outlined`] when
+/// `outlined-spines` is enabled.
+#[cfg(feature = "compact")]
+#[doc(hidden)]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __with_stored_bump_pda<T, R, const N: usize>(
+	account: &crate::AccountView,
+	seeds: &[&[u8]; N],
+	program_id: &Address,
+	read_bump: impl FnOnce(&T::Ref<'_>) -> u8,
+	use_account: impl FnOnce(T::Ref<'_>) -> Result<R, ProgramError>,
+) -> Result<R, ProgramError>
+where
+	T: crate::PinaCompactAccount,
+{
+	let account_view = *account;
+
+	crate::AsCompactAccount::with_compact_account::<T, _>(account, program_id, |state| {
+		#[cfg(feature = "outlined-spines")]
+		{
+			verify_stored_bump_pda_outlined(
+				account_view.address(),
+				seeds.as_slice(),
+				read_bump(&state),
+				program_id,
+			)?;
+		}
+
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			if !is_derived_address(account_view.address(), seeds, read_bump(&state), program_id) {
+				return Err(ProgramError::InvalidSeeds);
+			}
+		}
+
+		use_account(state)
+	})
+}
+
+/// Canonical-bump compact PDA loader backing `#[pda]`'s `with_checked_pda`.
+///
+/// Inlines identically when `outlined-spines` is disabled and routes canonical
+/// PDA verification through [`verify_canonical_pda_outlined`] when
+/// `outlined-spines` is enabled.
+#[cfg(feature = "compact")]
+#[doc(hidden)]
+#[inline(always)]
+#[cfg_attr(feature = "verbose-logs", track_caller)]
+pub fn __with_checked_pda<T, R, const N: usize>(
+	account: &crate::AccountView,
+	seeds: &[&[u8]; N],
+	program_id: &Address,
+	read_bump: impl FnOnce(&T::Ref<'_>) -> u8,
+	use_account: impl FnOnce(T::Ref<'_>) -> Result<R, ProgramError>,
+) -> Result<R, ProgramError>
+where
+	T: crate::PinaCompactAccount,
+{
+	let account_address = *account.address();
+
+	crate::AsCompactAccount::with_compact_account::<T, _>(account, program_id, |state| {
+		#[cfg(feature = "outlined-spines")]
+		{
+			verify_canonical_pda_outlined(
+				&account_address,
+				seeds.as_slice(),
+				read_bump(&state),
+				program_id,
+			)?;
+		}
+
+		#[cfg(not(feature = "outlined-spines"))]
+		{
+			let Some((expected_address, canonical_bump)) =
+				try_find_program_address(seeds.as_slice(), program_id)
+			else {
+				return Err(ProgramError::InvalidSeeds);
+			};
+
+			if account_address != expected_address || read_bump(&state) != canonical_bump {
+				return Err(ProgramError::InvalidSeeds);
+			}
+		}
+
+		use_account(state)
+	})
 }
 
 /// Returns whether `address` is the program address `seeds` and `bump`
@@ -254,7 +517,10 @@ pub fn is_derived_address<const N: usize>(
 /// [`MAX_SEED_LEN`](crate::MAX_SEED_LEN) before hashing, so the builder
 /// returns `InvalidSeeds` for it as it did with `create_program_address`,
 /// instead of leaving the rejection to the runtime.
-#[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+#[cfg(all(
+	not(feature = "outlined-spines"),
+	not(any(target_os = "solana", target_arch = "bpf"))
+))]
 #[inline(always)]
 pub(crate) fn hashes_to_program_address<'a>(
 	address: &Address,
@@ -973,5 +1239,24 @@ mod tests {
 			host_find_program_address_with_range(&[b"x"], &crate::system::ID, 0),
 			None
 		);
+
+		#[cfg(feature = "outlined-spines")]
+		{
+			assert!(!is_derived_address_slice(
+				&crate::system::ID,
+				&too_many,
+				255,
+				&crate::system::ID,
+			));
+			assert_eq!(
+				verify_canonical_pda_outlined(
+					&crate::system::ID,
+					&[&[0_u8; 33]],
+					255,
+					&crate::system::ID,
+				),
+				Err(ProgramError::InvalidSeeds)
+			);
+		}
 	}
 }

@@ -349,20 +349,12 @@ pub(crate) fn expand(
 					#crate_path::Ref<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_view = *account;
-					let state = #crate_path::AsAccount::as_account::<Self>(account, program_id)?;
-					let seeds = Self::seeds(#(#seed_param_names,)*);
-					let Some((expected_address, canonical_bump)) = #crate_path::try_find_program_address(
-						&seeds.as_slices(),
+					#crate_path::__load_checked_pda::<Self, _>(
+						account,
+						&Self::seeds(#(#seed_param_names,)*).as_slices(),
 						program_id,
-					) else {
-						return Err(#crate_path::ProgramError::InvalidSeeds);
-					};
-					if account_view.address() != &expected_address || state.#bump_field != canonical_bump {
-						return Err(#crate_path::ProgramError::InvalidSeeds);
-					}
-
-					Ok(state)
+						|state| state.#bump_field,
+					)
 				}
 
 				#[doc = #checked_mut_doc]
@@ -375,20 +367,12 @@ pub(crate) fn expand(
 					#crate_path::RefMut<'account, <Self as #crate_path::PinaPodFixed>::Zc>,
 					#crate_path::ProgramError,
 				> {
-					let account_view = *account;
-					let state = #crate_path::AsAccount::as_account_mut::<Self>(account, program_id)?;
-					let seeds = Self::seeds(#(#seed_param_names,)*);
-					let Some((expected_address, canonical_bump)) = #crate_path::try_find_program_address(
-						&seeds.as_slices(),
+					#crate_path::__load_checked_pda_mut::<Self, _>(
+						account,
+						&Self::seeds(#(#seed_param_names,)*).as_slices(),
 						program_id,
-					) else {
-						return Err(#crate_path::ProgramError::InvalidSeeds);
-					};
-					if account_view.address() != &expected_address || state.#bump_field != canonical_bump {
-						return Err(#crate_path::ProgramError::InvalidSeeds);
-					}
-
-					Ok(state)
+						|state| state.#bump_field,
+					)
 				}
 			}
 		})
@@ -438,23 +422,12 @@ pub(crate) fn expand(
 						<Self as #crate_path::PinaCompactAccount>::Ref<'_>,
 					) -> ::core::result::Result<R, #crate_path::ProgramError>,
 				) -> ::core::result::Result<R, #crate_path::ProgramError> {
-					let account_view = *account;
-
-					#crate_path::AsCompactAccount::with_compact_account::<Self, _>(
+					#crate_path::__with_stored_bump_pda::<Self, _, _>(
 						account,
+						&Self::seeds(#(#seed_param_names,)*).as_slices(),
 						program_id,
-						|state| {
-							if !#crate_path::is_derived_address(
-								account_view.address(),
-								&Self::seeds(#(#seed_param_names,)*).as_slices(),
-								state.#bump_field,
-								program_id,
-							) {
-								return Err(#crate_path::ProgramError::InvalidSeeds);
-							}
-
-							use_account(state)
-						},
+						|state| state.#bump_field,
+						use_account,
 					)
 				}
 
@@ -468,26 +441,12 @@ pub(crate) fn expand(
 						<Self as #crate_path::PinaCompactAccount>::Ref<'_>,
 					) -> ::core::result::Result<R, #crate_path::ProgramError>,
 				) -> ::core::result::Result<R, #crate_path::ProgramError> {
-					let account_address = *account.address();
-
-					#crate_path::AsCompactAccount::with_compact_account::<Self, _>(
+					#crate_path::__with_checked_pda::<Self, _, _>(
 						account,
+						&Self::seeds(#(#seed_param_names,)*).as_slices(),
 						program_id,
-						|state| {
-							let seeds = Self::seeds(#(#seed_param_names,)*);
-							let Some((expected_address, canonical_bump)) = #crate_path::try_find_program_address(
-								&seeds.as_slices(),
-								program_id,
-							) else {
-								return Err(#crate_path::ProgramError::InvalidSeeds);
-							};
-
-							if account_address != expected_address || state.#bump_field != canonical_bump {
-								return Err(#crate_path::ProgramError::InvalidSeeds);
-							}
-
-							use_account(state)
-						},
+						|state| state.#bump_field,
+						use_account,
 					)
 				}
 			}

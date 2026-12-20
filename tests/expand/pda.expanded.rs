@@ -604,19 +604,10 @@ Use this method when an untrusted caller chooses which account the handler loads
         pina::Ref<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = pina::AsAccount::as_account::<Self>(account, program_id)?;
-        let seeds = Self::seeds(authority);
-        let Some((expected_address, canonical_bump)) = pina::try_find_program_address(
-            &seeds.as_slices(),
-            program_id,
-        ) else {
-            return Err(pina::ProgramError::InvalidSeeds);
-        };
-        if account_view.address() != &expected_address || state.bump != canonical_bump {
-            return Err(pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        pina::__load_checked_pda::<
+            Self,
+            _,
+        >(account, &Self::seeds(authority).as_slices(), program_id, |state| state.bump)
     }
     /**Mutably load and validate `CounterState`, its canonical PDA address, and its stored `bump` in one pass.
 
@@ -632,19 +623,10 @@ Use this method when an untrusted caller chooses which account the handler loads
         pina::RefMut<'account, <Self as pina::PinaPodFixed>::Zc>,
         pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
-        let seeds = Self::seeds(authority);
-        let Some((expected_address, canonical_bump)) = pina::try_find_program_address(
-            &seeds.as_slices(),
-            program_id,
-        ) else {
-            return Err(pina::ProgramError::InvalidSeeds);
-        };
-        if account_view.address() != &expected_address || state.bump != canonical_bump {
-            return Err(pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        pina::__load_checked_pda_mut::<
+            Self,
+            _,
+        >(account, &Self::seeds(authority).as_slices(), program_id, |state| state.bump)
     }
 }
 impl<'a> CounterStateSeeds<'a> {
@@ -1637,19 +1619,15 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
-        let seeds = Self::seeds(authority, amount, side, tag, width, height);
-        let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
-            &seeds.as_slices(),
+        ::pina::__load_checked_pda::<
+            Self,
+            _,
+        >(
+            account,
+            &Self::seeds(authority, amount, side, tag, width, height).as_slices(),
             program_id,
-        ) else {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        };
-        if account_view.address() != &expected_address || state.bump != canonical_bump {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+            |state| state.bump,
+        )
     }
     /**Mutably load and validate `AllSeedState`, its canonical PDA address, and its stored `bump` in one pass.
 
@@ -1670,19 +1648,15 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
-        let seeds = Self::seeds(authority, amount, side, tag, width, height);
-        let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
-            &seeds.as_slices(),
+        ::pina::__load_checked_pda_mut::<
+            Self,
+            _,
+        >(
+            account,
+            &Self::seeds(authority, amount, side, tag, width, height).as_slices(),
             program_id,
-        ) else {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        };
-        if account_view.address() != &expected_address || state.bump != canonical_bump {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+            |state| state.bump,
+        )
     }
 }
 impl<'a> AllSeedStateSeeds<'a> {
@@ -2599,19 +2573,10 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::Ref<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::AsAccount::as_account::<Self>(account, program_id)?;
-        let seeds = Self::seeds(owner);
-        let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
-            &seeds.as_slices(),
-            program_id,
-        ) else {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        };
-        if account_view.address() != &expected_address || state.bump != canonical_bump {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        ::pina::__load_checked_pda::<
+            Self,
+            _,
+        >(account, &Self::seeds(owner).as_slices(), program_id, |state| state.bump)
     }
     /**Mutably load and validate `TodoState`, its canonical PDA address, and its stored `bump` in one pass.
 
@@ -2627,19 +2592,10 @@ Use this method when an untrusted caller chooses which account the handler loads
         ::pina::RefMut<'account, <Self as ::pina::PinaPodFixed>::Zc>,
         ::pina::ProgramError,
     > {
-        let account_view = *account;
-        let state = ::pina::AsAccount::as_account_mut::<Self>(account, program_id)?;
-        let seeds = Self::seeds(owner);
-        let Some((expected_address, canonical_bump)) = ::pina::try_find_program_address(
-            &seeds.as_slices(),
-            program_id,
-        ) else {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        };
-        if account_view.address() != &expected_address || state.bump != canonical_bump {
-            return Err(::pina::ProgramError::InvalidSeeds);
-        }
-        Ok(state)
+        ::pina::__load_checked_pda_mut::<
+            Self,
+            _,
+        >(account, &Self::seeds(owner).as_slices(), program_id, |state| state.bump)
     }
 }
 impl<'a> TodoStateSeeds<'a> {
@@ -4078,24 +4034,16 @@ Parses the account to validate its owner, type, and stored bump before checking 
             <Self as pina::PinaCompactAccount>::Ref<'_>,
         ) -> ::core::result::Result<R, pina::ProgramError>,
     ) -> ::core::result::Result<R, pina::ProgramError> {
-        let account_view = *account;
-        pina::AsCompactAccount::with_compact_account::<
+        pina::__with_stored_bump_pda::<
             Self,
+            _,
             _,
         >(
             account,
+            &Self::seeds(authority).as_slices(),
             program_id,
-            |state| {
-                if !pina::is_derived_address(
-                    account_view.address(),
-                    &Self::seeds(authority).as_slices(),
-                    state.bump,
-                    program_id,
-                ) {
-                    return Err(pina::ProgramError::InvalidSeeds);
-                }
-                use_account(state)
-            },
+            |state| state.bump,
+            use_account,
         )
     }
     /// Load and validate `CompactState`, its canonical stored bump, and its PDA address for the duration of `use_account`.
@@ -4112,26 +4060,16 @@ Parses the account to validate its owner, type, and stored bump before checking 
             <Self as pina::PinaCompactAccount>::Ref<'_>,
         ) -> ::core::result::Result<R, pina::ProgramError>,
     ) -> ::core::result::Result<R, pina::ProgramError> {
-        let account_address = *account.address();
-        pina::AsCompactAccount::with_compact_account::<
+        pina::__with_checked_pda::<
             Self,
+            _,
             _,
         >(
             account,
+            &Self::seeds(authority).as_slices(),
             program_id,
-            |state| {
-                let seeds = Self::seeds(authority);
-                let Some((expected_address, canonical_bump)) = pina::try_find_program_address(
-                    &seeds.as_slices(),
-                    program_id,
-                ) else {
-                    return Err(pina::ProgramError::InvalidSeeds);
-                };
-                if account_address != expected_address || state.bump != canonical_bump {
-                    return Err(pina::ProgramError::InvalidSeeds);
-                }
-                use_account(state)
-            },
+            |state| state.bump,
+            use_account,
         )
     }
 }
