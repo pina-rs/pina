@@ -1,5 +1,48 @@
-error: custom `ZcField` mappings and nested schema types are unsupported because Pina cannot prove their alignment and bit validity; use an audited scalar, `Address`, `[T; N]` where `T` is a fixed type, `FixedI*<Frac>`, `FixedU*<Frac>`, `String<N>`, `Vec<T, N>`, or `Option<T>` where `T` is one of these fixed types
+error[E0277]: the trait bound `custom::Custom: FromZc` is not satisfied
+  --> tests/ui/fail/account_custom_zc_field.rs:19:1
+   |
+19 | #[account(discriminator = Kind)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `FromZc` is not implemented for `custom::Custom`
+  --> tests/ui/fail/account_custom_zc_field.rs:7:2
+   |
+ 7 |     pub struct Custom;
+   |     ^^^^^^^^^^^^^^^^^
+   = help: the following other types implement trait `FromZc`:
+             Address
+             CustomState
+             Option<T>
+             PodBool
+             PodI128
+             PodI16
+             PodI32
+             PodI64
+           and $N others
+   = note: this error originates in the attribute macro `account` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: add `#![feature(trivial_bounds)]` to the crate attributes to enable
+   |
+ 1 + #![feature(trivial_bounds)]
+   |
+
+error[E0277]: `custom::Custom` is not an audited Pina zero-copy field type
   --> tests/ui/fail/account_custom_zc_field.rs:21:14
    |
 21 |     pub custom: custom::Custom,
-   |                 ^^^^^^^^^^^^^^
+   |                 ^^^^^^^^^^^^^^ mark custom fixed structs and unit enums with `#[pod]` before using them in a Pina schema
+   |
+help: the trait `pina::__PinaPodType` is not implemented for `custom::Custom`
+  --> tests/ui/fail/account_custom_zc_field.rs:7:2
+   |
+ 7 |     pub struct Custom;
+   |     ^^^^^^^^^^^^^^^^^
+   = note: Pina rejects raw `#[derive(PinaPod)]` types and manual `ZcField` implementations at account, instruction, and event boundaries; annotate the struct or unit enum with `#[pod]` instead
+note: required by a bound in `assert_pod_type`
+  --> tests/ui/fail/account_custom_zc_field.rs:19:1
+   |
+19 | #[account(discriminator = Kind)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `assert_pod_type`
+20 | pub struct CustomState {
+21 |     pub custom: custom::Custom,
+   |                 -------------- required by a bound in this function
+   = note: this error originates in the attribute macro `account` (in Nightly builds, run with -Z macro-backtrace for more info)
