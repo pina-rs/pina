@@ -39,14 +39,7 @@ pina test --record-compute-units  # records compute-units.json for generated cli
 Use `--filter <NAME>` with `pina test` or `pina test --unit` for focused runs. Never describe `pina test --unit` as an SBF or RPC test, and never treat a skipped SBF test as a pass when the `.so` artifact is missing.
 
 - **Unit vs. integration test layout (`cdylib`-only scaffolds):** `pina init` places unit tests directly in `#[cfg(test)] mod tests` inside `src/lib.rs` (`cargo test --lib`) and keeps `tests/integration.rs` for integration and deploy-artifact tests (`cargo test --test integration`); `pina test --unit` runs both. When placing unit or Mollusk tests in a separate `tests/*.rs` file for a `cdylib`-only crate, include the program source with `#[path = "../src/lib.rs"] mod program;` rather than adding `lib` to `crate-type`.
-- **Host `cargo clippy` and `clippy::large_stack_frames`:** `pina init` sets `large_stack_frames = "deny"` with `stack-size-threshold = 768` in `clippy.toml`. Because host `cargo clippy` runs unoptimized, macro-generated sibling `impl`s on `#[discriminator(entrypoint)]` and `#[account]` (with migrations enabled) and CPI-heavy handlers can exceed `768 B` in debug MIR even when the SBF release frame is small. Keep `large_stack_arrays = "deny"` active and SBF builds checked while factoring heavy handler helpers and scoping a host-only crate attribute:
-
-```rust
-#![cfg_attr(
-	not(any(target_os = "solana", target_arch = "bpf")),
-	allow(clippy::large_stack_frames)
-)]
-```
+- **Host `cargo clippy` and `clippy::large_stack_frames`:** `pina init` sets `large_stack_frames = "deny"` with `stack-size-threshold = 768` in `clippy.toml`. Pina's proc macros already scope `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` on their generated sibling `impl`s so SBF builds and user handlers stay strictly checked. If a CPI-heavy user handler (or a multi-field/compact `pinapod` schema prior to `pinapod 0.4.13`) exceeds `768 B` in unoptimized host debug MIR, factor helper functions first or scope `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` narrowly on that item while keeping `large_stack_arrays = "deny"` and SBF checks active.
 
 For standalone Cargo checks (or multi-crate workspaces):
 

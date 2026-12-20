@@ -61,14 +61,7 @@ The scaffold includes:
 - a dedicated host-only test package with `pina` and `pina_test` dependencies for the isolated Surfpool test;
 - project-local discovery and client-generation settings in `pina.toml`.
 
-> **Host `cargo clippy` and `clippy::large_stack_frames`:** `pina init` enables `large_stack_frames = "deny"` with `stack-size-threshold = 768` in `clippy.toml`. Because host `cargo clippy` runs unoptimized, macro-generated sibling `impl`s on `#[discriminator(entrypoint)]` and `#[account]` (with migrations enabled) as well as CPI-heavy handlers can exceed `768 B` in debug MIR even when the optimized SBF release frame is small. Keep `large_stack_arrays = "deny"` active and SBF builds checked by factoring heavy handler helpers and adding a host-only crate attribute to `src/lib.rs`:
->
-> ```rust
-> #![cfg_attr(
-> 	not(any(target_os = "solana", target_arch = "bpf")),
-> 	allow(clippy::large_stack_frames)
-> )]
-> ```
+> **Host `cargo clippy` and `clippy::large_stack_frames`:** `pina init` enables `large_stack_frames = "deny"` with `stack-size-threshold = 768` in `clippy.toml`. Pina's proc macros already attach `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` to their generated sibling `impl`s so SBF builds and user handlers stay strictly checked. If a CPI-heavy user handler (or a multi-field/compact `pinapod` schema prior to `pinapod 0.4.13`) still exceeds `768 B` in unoptimized host debug MIR, factor helper functions first or scope `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` narrowly on that item while keeping `large_stack_arrays = "deny"` and SBF checks active.
 
 Every scaffold starts with the same non-system placeholder address, which nobody holds the keypair for, so it can be neither deployed nor safely snapshotted; `pina doctor` warns while it is in place. Run `pina keys new` to give the program its own identity, then `pina migrations create --auto true` to track every contract and record the version-0 baseline. Until that run, nothing is tracked: the program builds and its clients generate without a version envelope, so record the baseline before you generate clients you intend to keep.
 

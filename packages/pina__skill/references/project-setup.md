@@ -25,14 +25,7 @@ What `pina init` scaffolds for defense-in-depth on stable Rust:
 - `[profile.release]` with `overflow-checks = true`, `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, and `strip = true`.
 - `pina` features `["account-resize", "logs", "derive"]`, plus `verbose-logs = ["pina/verbose-logs"]` and `bpf-entrypoint = []`.
 
-**Host `cargo clippy` and `large_stack_frames`:** because host `cargo clippy` runs unoptimized, macro-generated sibling `impl`s on `#[discriminator(entrypoint)]` and `#[account]` (when migrations are enabled) as well as CPI-heavy handlers can exceed `stack-size-threshold = 768` in debug MIR even when the optimized SBF release frame is small. Keep `large_stack_arrays = "deny"` active and SBF builds checked by factoring heavy handler helpers and scoping a host-only allowance in `src/lib.rs`:
-
-```rust
-#![cfg_attr(
-	not(any(target_os = "solana", target_arch = "bpf")),
-	allow(clippy::large_stack_frames)
-)]
-```
+**Host `cargo clippy` and `large_stack_frames`:** Pina's proc macros already attach `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` to their generated sibling `impl`s while keeping SBF builds and user handlers strictly checked. If a CPI-heavy user handler (or a multi-field/compact `pinapod` schema prior to `pinapod 0.4.13`) exceeds `768 B` in unoptimized host debug MIR, factor heavy helper functions first or scope a host-only `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` narrowly on that item rather than disabling the lint crate-wide.
 
 The initialization order matters:
 
