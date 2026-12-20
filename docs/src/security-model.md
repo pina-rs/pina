@@ -150,9 +150,9 @@ Pina's zero-copy account model is built on PinaPod. Its generated storage view m
 
 The `#[account]` macro uses the native struct only as a schema and derives `PinaPod`. For `Account`, PinaPod generates `AccountZc`; loaders return that companion, not a reference to the native schema. `PinaAccount::validate_account_data` checks the discriminator, exact size, and every fixed field. Compact loaders also check every tail offset and active length.
 
-### Unit enums
+### Reusable `#[pod]` structs and unit enums
 
-Unit enums with explicit discriminants can derive `PinaPod`. PinaPod generates an `EnumZc` companion that stores raw bytes and validates the discriminant before converting it to the native enum. Pina's audited `#[account]` grammar does not accept arbitrary custom enums, so this form applies to direct PinaPod schemas and advanced manual `PinaAccount` implementations.
+Reusable fixed structs and unit enums annotated with `#[pod]` belong to Pina's audited closed grammar. `#[pod]` validates every field against the fixed grammar, derives `PinaPod` to generate an alignment-one `*Zc` companion whose validator checks every nested field and enum discriminant before returning safe access, and marks the type for enclosing `#[account]`, `#[instruction]`, and `#[event]` schemas without requiring `unsafe` code. Arbitrary custom types and hand-written `ZcField` implementations that do not go through `#[pod]` are still rejected at compile time.
 
 ### Inactive capacity
 

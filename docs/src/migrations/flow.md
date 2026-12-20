@@ -153,6 +153,13 @@ An envelope is part of the wire format, so it can change only before publication
 
 Transaction logs are immutable, so an event is never converted. An event with `migrations`, or covered by `auto`, carries the envelope `[discriminator][version][payload]`. The program emits only the current version. Changing a published event's schema appends a version with its own schema and writes no transition file; there is no `migrations/transitions/event_*` directory. Generated clients decode each version with that version's schema, as described in [Generated client helpers](#generated-client-helpers).
 
+### Reusable `#[pod]` types
+
+Any `#[pod]` struct or unit enum referenced (directly or transitively) by a tracked account, instruction, or event is recorded in `manifest.definedTypes` and included in that contract version's `schemaSha256`. Unreferenced `#[pod]` helper types are omitted.
+
+- **Adding a `#[pod]` field to an account**: when every nested field of the new `#[pod]` type allows all-zero bytes (including 0-based unit enums), `pina migrations create` synthesizes an automatic zero-fill transition. If a nested `#[pod]` unit enum has no `0` variant, `create` refuses unsafe zero-fill and scaffolds a manual transition instead.
+- **Evolving a published `#[pod]` type**: once any contract version referencing a `#[pod]` type is published, that `#[pod]` definition is **immutable**. Editing a published `#[pod]` struct or enum in place fails closed during `pina migrations create` (because mutating it would alter historical versions that share its name). Keep `<Name>` unchanged and introduce a new `#[pod]` type (such as `<Name>V2`), then switch the contract field to `<Name>V2`. Pina retains `<Name>` in `manifest.definedTypes` for historical versions and scaffolds a manual transition from `<Name>` to `<Name>V2`.
+
 ### Persisted answers
 
 Disambiguation answers do not have to travel as flags every run. A `[migrations.answers]` table in `pina.toml` persists them for the whole checkout:

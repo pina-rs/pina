@@ -148,7 +148,7 @@ anchor_verify = ["pmp", "otter-verify"]
 
 | Feature                        | Default | Description                                                                                    |
 | ------------------------------ | ------- | ---------------------------------------------------------------------------------------------- |
-| `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)               |
+| `derive`                       | Yes     | Enables proc macros (`#[pod]`, `#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)     |
 | `logs`                         | Yes     | Enables static, allocation-free on-chain logging via `solana-program-log`                      |
 | `verbose-logs`                 | No      | Adds formatted diagnostics and `file:line:column` caller locations (implies `logs`)            |
 | `alloc`                        | No      | Enables the heap allocator and `nostd_entrypoint_alloc!`                                       |

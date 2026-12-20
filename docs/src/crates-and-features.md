@@ -47,7 +47,7 @@ Feature flags:
 
 | Feature                        | Default | Description                                                                                    |
 | ------------------------------ | ------- | ---------------------------------------------------------------------------------------------- |
-| `derive`                       | Yes     | Enables proc macros (`#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)               |
+| `derive`                       | Yes     | Enables proc macros (`#[pod]`, `#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, etc.)     |
 | `logs`                         | Yes     | Enables static, allocation-free on-chain logging via `solana-program-log`                      |
 | `verbose-logs`                 | No      | Adds formatted diagnostics and `file:line:column` caller locations (implies `logs`)            |
 | `alloc`                        | No      | Enables the heap allocator and `nostd_entrypoint_alloc!`                                       |
@@ -99,7 +99,7 @@ See [ADR 0004](./adrs/0004-no-std-and-no-allocator-boundary.md) and [ADR 0005](.
 
 <!-- {=cratePinaMacrosOverview} -->
 
-`pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and auto-derived reserved `Migrate` dispatch), `#[account]` (fixed and compact schemas, `migrations`, `non_closable`, and module-scoped discriminator uniqueness guards), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (capability handles plus alias-checked positional, optional, nested, and `remaining` account parsers with documented `distinct = false` opt-outs and optional `#[pina(validate(...))]` rules).
+`pina_macros` provides the procedural macros re-exported by `pina`: `#[discriminator]` (including `entrypoint` routing and auto-derived reserved `Migrate` dispatch), `#[pod]` (reusable fixed structs and unit enums within Pina's closed zero-copy grammar), `#[account]` (fixed and compact schemas, `migrations`, `non_closable`, and module-scoped discriminator uniqueness guards), `#[instruction]` (fixed and compact payloads, `migrations`), `#[event]` (`emit` helpers and versioned logs), `#[pda]` (seed builders and checked PDA loaders), `#[error]` (compile-time reserved-range enforcement), and `#[derive(Accounts)]` (capability handles plus alias-checked positional, optional, nested, and `remaining` account parsers with documented `distinct = false` opt-outs and optional `#[pina(validate(...))]` rules).
 
 <!-- {/cratePinaMacrosOverview} -->
 

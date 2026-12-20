@@ -111,7 +111,7 @@ Use `pina lint --explain <LINT>` to read the complete reference and remediation 
 | `cli-dart`   | `args`-based Dart CLI app (implies `dart`)                                            | Yes (`npx`)    |
 
 - Modes: `auto` (default: initialize empty target, update renderer-owned dirs afterwards), `create`, `update`, and CLI-only `--mode overwrite` (bounded by `.pina-generated.json` tracked-file manifests). Pass `--no-scaffold` for renderer-owned source files only.
-- Generated Rust, TypeScript, and Dart clients and CLIs default to **SIMD-0385 Transaction v1** (4,096-byte wire budget with inline compute budget; `--tx-version v0|legacy` / `--legacy` available). Generated CLIs accept `@<path>`, `base64:<val>`, `hex:<val>` / `0x<val>`, and base58 for byte arrays and `Vec<u8, N>` arguments.
+- Generated Rust, TypeScript, and Dart clients and CLIs default to **SIMD-0385 Transaction v1** (4,096-byte wire budget with inline compute budget; `--tx-version v0|legacy` / `--legacy` available). Generated CLIs accept `@<path>`, `base64:<val>`, `hex:<val>` / `0x<val>`, and base58 for byte arrays and `Vec<u8, N>` arguments, accept variant names (`snake_case`, `kebab-case`, `PascalCase`) or numeric discriminants for `#[pod]` unit enums, and accept strict JSON objects, JSON arrays, or `null` for `#[pod]` structs, `Option<T>`, `[T; N]`, and `Vec<T, N>` arguments.
 - To generate a standalone CPI crate from any external Codama or Anchor IDL:
   ```sh
   pina cpi --idl ./idl.json --output ./clients/program-cpi
@@ -158,6 +158,8 @@ pina idl diff --env devnet --file ./idl.json   # 0 equal, 2 diff, 1 error
 pina idl publish --env devnet --file ./idl.json --yes
 pina idl publish --env mainnet --file ./idl.json --export <MULTISIG> --output ./idl-plan.txt
 ```
+
+`pina idl` also extracts reusable `#[pod]` structs and 0-based contiguous `#[pod]` unit enums into Codama `definedTypes`, computing exact fixed and compact header offsets across Rust, CPI, TypeScript, Dart, and CLI renderers (as well as `pina spec` and `pina rehearse`). Note that CPI crates (`--client cpi`) encode nested `#[pod]` structs and `Option<T>` fields in instructions, while CPI account parsers currently emit decoders only for accounts whose nested structs avoid `Option<T>`.
 
 `idl fetch`, `idl diff`, and `idl publish` run natively in Rust over JSON-RPC against Solana's Program Metadata Program (`idl` seed, zlib-compressed UTF-8 JSON, chunked staging PDA for large IDLs) with zero Node.js/`npx` dependency and full support for authenticated HTTPS RPC URLs (origin-redacted in logs). Mainnet submissions require `--allow-mainnet`. Preserve complete `[Transaction #N]` export blocks for multisig signing.
 
