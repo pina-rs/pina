@@ -153,6 +153,13 @@ An envelope is part of the wire format, so it can change only before publication
 
 Transaction logs are immutable, so an event is never converted. An event with `migrations`, or covered by `auto`, carries the envelope `[discriminator][version][payload]`. The program emits only the current version. Changing a published event's schema appends a version with its own schema and writes no transition file; there is no `migrations/transitions/event_*` directory. Generated clients decode each version with that version's schema, as described in [Generated client helpers](#generated-client-helpers).
 
+### Reusable `#[pod]` types
+
+Any `#[pod]` struct or unit enum referenced (directly or transitively) by a tracked account, instruction, or event is recorded in `manifest.definedTypes` and included in that contract version's `schemaSha256`. Unreferenced `#[pod]` helper types are omitted.
+
+- **Adding a `#[pod]` field to an account**: for an eligible fixed-layout transition, `pina migrations create` synthesizes an automatic zero-fill transition when the added field's complete storage representation allows all-zero bytes (for example, 0-based unit enums and `Option<NonZeroEnum>` zero-fill safely, whereas direct non-zero `#[pod]` unit enums or non-empty arrays of them require a manual transition). Compact accounts always receive a manual transition.
+- **Evolving a published `#[pod]` type**: once any contract version referencing a `#[pod]` type is published, that `#[pod]` definition is **immutable**. Editing a published `#[pod]` struct or enum in place fails closed during `pina migrations create` (because mutating it would alter historical versions that share its name). Keep `<Name>` unchanged and introduce a new `#[pod]` type (such as `<Name>V2`): for migratable accounts and migratable (`migrations`) instructions, switch the contract field to `<Name>V2` and Pina retains `<Name>` in `manifest.definedTypes` for historical versions while scaffolding a manual transition; for published events, switching the field appends a new version without a transition file; for published snapshot instructions (which carry no version envelope), changing the payload fails with `PublishedPayloadChanged` and requires a new discriminator.
+
 ### Persisted answers
 
 Disambiguation answers do not have to travel as flags every run. A `[migrations.answers]` table in `pina.toml` persists them for the whole checkout:

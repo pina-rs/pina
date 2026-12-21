@@ -242,6 +242,7 @@ Avoid these errors before running `cargo check`:
 Use Pina's macros for their exact wire and validation contracts:
 
 - `#[discriminator]` — defines explicit discriminator values (`primitive = u8` default; `u16`, `u32`, `u64` supported). Add `entrypoint` to generate `process_instruction`, `MAX_INSTRUCTION_ACCOUNTS`, and automatic reserved `Migrate` routing (`migrations_max_lamports`, `program_id`, `skip_program_id_check`, `maximum_accounts`, `inline`, plus per-variant `#[dispatch(accounts = ...)]`).
+- `#[pod]` — defines reusable fixed alignment-1 structs (named-field, non-empty, non-generic) and unit-only enums (default `#[repr(u8)]`; `u8|u16|u32|u64` supported) within Pina's closed zero-copy grammar. Generates `*Zc` companions, `Clone`/`Copy`/`Debug`/`PartialEq`/`PinaPod` derives, and `From<T> for TZc` for structs with zero `unsafe`.
 - `#[account(discriminator = Enum::Variant)]` — defines discriminator-first, PinaPod-validated zero-copy storage (`*Zc` view). Supports `compact` (with `compact` feature), `non_closable` (emits `NonClosableAccount` instead of `ClosableAccount`), `migrations` / `migrations = false`, and `validate(with = fn)` (with `validation` feature). Same-module duplicate account discriminators fail at compile time; call `assert_unique_account_discriminators!(AccountA, AccountB);` at program root to enforce prefix-free uniqueness across modules and discriminator enums.
 - `#[instruction(discriminator = Enum::Variant)]` — defines typed instruction payloads (`*Zc` view). Supports `compact` (`#[instruction(..., compact)]`), `migrations`, and `validate(with = fn)`.
 - `#[event(discriminator = Enum)]` — defines typed event records and generates `emit(|event| ...)` writing `[discriminator][optional version][payload]` to the `Program data:` transaction log (requires `logs` feature). Supports `migrations` and `validate(with = fn)`.
@@ -253,7 +254,7 @@ Always assign explicit discriminator values so reordering enum variants never al
 
 ## Pod numeric, float, fixed-point, and collection types
 
-Fixed schemas accept native integers (`u8`–`u128`, `i8`–`i128`), `bool`, `Address`, `[T; N]` arrays (literal or `const` item lengths), `String<N>` (`PodString<N, 1>`), `Vec<T, N>` (`PodVec<T, N, 2>`), `PodString<N, PFX>` / `PodVec<T, N, PFX>` (`PFX` in `1`, `2`, `4`, `8`), and `Option<T>` for fixed `T`. PinaPod maps multi-byte primitives to alignment-one little-endian wrappers (`PodU16`–`PodU128`, `PodI16`–`PodI128`, `PodBool`).
+Fixed schemas accept native integers (`u8`–`u128`, `i8`–`i128`), `bool`, `Address`, reusable `#[pod]` structs and unit enums, `[T; N]` arrays (literal or `const` item lengths), `String<N>` (`PodString<N, 1>`), `Vec<T, N>` (`PodVec<T, N, 2>`), `PodString<N, PFX>` / `PodVec<T, N, PFX>` (`PFX` in `1`, `2`, `4`, `8`), and `Option<T>` for fixed `T`. PinaPod maps multi-byte primitives to alignment-one little-endian wrappers (`PodU16`–`PodU128`, `PodI16`–`PodI128`, `PodBool`).
 
 <!-- {=podArithmeticDescription} -->
 
@@ -267,6 +268,61 @@ Each Pod integer type provides `ZERO`, `MIN`, and `MAX` constants and `From` con
 
 <!-- {/podArithmeticDescription} -->
 
+### Reusable `#[pod]` structs and unit enums
+
+Use `#[pod]` to share fixed-layout helper structs and unit enums across `#[account]`, `#[instruction]`, `#[event]`, and other `#[pod]` structs (including inside `[T; N]`, `Option<T>`, `Vec<T, N>`, and compact headers/tails):
+
+```rust
+#[pod]
+pub enum FeeTier {
+	Standard = 0,
+	Discount = 1,
+}
+
+#[pod]
+pub struct FeeConfig {
+	pub bps: u16,
+	pub tier: FeeTier,
+	pub active: bool,
+}
+
+#[account(discriminator = AccountType)]
+pub struct Vault {
+	pub bump: u8,
+	pub fee: FeeConfig,
+	pub tiers: [FeeConfig; 2],
+	pub fallback: Option<FeeConfig>,
+	pub list: Vec<FeeConfig, 4>,
+}
+```
+
+- **Imports & reprs**: import `use pina::*;` so `#[pod]`, `#[account]`, `IntoDiscriminator`, `PodOption`, `Address`, `String`, and `Vec` are all in scope. Never add `#[repr(u8)]` on `#[discriminator]` (it sets its own repr); explicit `#[repr(u8|u16|u32|u64)]` is only for `#[pod]` unit enums.
+- **Do not repeat derives**: `#[pod]` already adds `Clone`, `Copy`, `Debug`, `PartialEq`, and `PinaPod`, emits `*Zc` (e.g. `FeeConfigZc`, `FeeTierZc`), and implements `From<T> for TZc` for structs.
+- **Enum rules**: unit variants only; every variant needs an explicit non-negative integer literal discriminant; default width is `#[repr(u8)]` (optional `#[repr(u8|u16|u32|u64)]`). For `pina idl`, `pina generate`, and `pina migrations` (Codama JS compatibility), discriminants must be **contiguous starting at `0`** (`0, 1, 2, ...`).
+- **Fixed view reads & writes**:
+  - Write inside `initialize` / `as_account_mut` (on `&mut VaultZc`): assign whole structs/enums via `.into()` (`vault.fee = cfg.into();`, `vault.fee.tier = FeeTier::Discount.into();`, `vault.tiers = [cfg.into(), cfg.into()];`, `vault.list.try_push(cfg)?;`), set `Option<T>` fields explicitly with `PodOption::some(cfg.into())` / `PodOption::none()` (never `Option::into()` directly on a `PodOption` field), or mutate individual pod fields (`vault.fee.bps.set(25);`, `vault.fee.active.set(true);`).
+  - Read on `&VaultZc`: method getters already decode primitive scalars (`vault.fee().bps()` returns `u16`, `vault.fee().active()` returns `bool` — do **not** call `.get()` on method getters). Enum getters return `&EnumZc` (compare with `*vault.fee().tier() == FeeTier::Discount`, `.is(FeeTier::Discount)`, or convert to native enum with `.try_to_enum()?`). Struct views also provide `.to_native()?` returning the native struct, and `Option` getters return `Option<&TZc>`.
+- **Validation placement**: `#[pod]` rejects `#[pina(...)]` attributes. Place `#[pina(validate(...))]` and `validate(with = ...)` on the enclosing `#[account]`, `#[instruction]`, or `#[event]`.
+- **Non-zero enum discriminants**: if a Rust-only `#[pod]` enum omits `0`, an all-zero buffer is invalid — initialize via `invoke_with` / `initialize` instead of `invoke`, and expect manual migration transitions when adding fields of that type.
+- **No compact tagged-union enums**: compact enums with variant payloads are intentionally excluded from Pina's grammar. Model top-level sum types as separate `#[discriminator]` variants, or model in-account states using a `#[pod]` unit enum tag plus `#[pod]` structs / `Option<PodStruct>` fields.
+
+```rust
+let mut buf = [0u8; Vault::SIZE];
+Vault::initialize(&mut buf, |vault| {
+	vault.bump = 255;
+	vault.fee = cfg.into();
+	vault.fee.bps.set(25);
+	vault.tiers = [cfg.into(), cfg.into()];
+	vault.fallback = PodOption::some(cfg.into());
+	Ok(())
+})?;
+let view = Vault::try_from_bytes(&buf)?;
+assert_eq!(view.fee().bps(), 25);
+assert_eq!(*view.fee().tier(), FeeTier::Standard);
+let tier: FeeTier = view.fee().tier().try_to_enum()?;
+let native: FeeConfig = view.fee().to_native()?;
+```
+
 ### Floats and fixed-point fields
 
 - **`floats` feature**: enables `f32` and `f64` fields backed by `PodF32`/`PodF64` (stored as little-endian IEEE-754 bit patterns; bitwise `PartialEq`/`Eq`/`Hash`, no `Ord` or arithmetic operators). Best for opaque sensor readings or interoperability; avoid consensus-sensitive on-chain float math because SBF has no FPU.
@@ -276,7 +332,8 @@ Each Pod integer type provides `ZERO`, `MIN`, and `MAX` constants and `From` con
 
 Enable `compact` (plus `account-resize` for resizing/patching) when variable-length fields should occupy only their active bytes on-chain:
 
-- **Compact accounts (`#[account(discriminator = Enum::Variant, compact)]`)**: place fixed header fields first and one or more dynamic tails last (`String<N>`, `Vec<T, N>`, `Option<String<N>>`, `Option<Vec<T, N>>`, `Vec<String<M>, N>`; fixed `Option<T>` stays in the header). Capacities accept integer literals or module-scoped `const` items.
+- **Compact accounts (`#[account(discriminator = Enum::Variant, compact)]`)**: place fixed header fields first (including `#[pod]` structs, `#[pod]` unit enums, `Option<T>`, and `[T; N]`) and one or more dynamic tails last (`String<N>`, `Vec<T, N>`, `Option<String<N>>`, `Option<Vec<T, N>>`, `Vec<String<M>, N>`, where `T` may be any fixed scalar, `Address`, or `#[pod]` type). Capacities accept integer literals or module-scoped `const` items.
+- **Compact views, patches, and unit tests with `#[pod]` types**: on a generated `*Patch`, inline header setters take native values (`.fee(cfg)`, `.tier(FeeTier::Discount)`, `.fallback(Some(cfg))`, `.fixed_tiers([a, b])`), while dynamic `Vec<T, N>` tail setters take `&[TZc]` slices (`let slice = [FeeConfigZc::from(a), FeeConfigZc::from(b)]; patch.replace_tiers(&slice)`). On a compact `*Ref` view, inline header fields are accessed directly (`view.fee.bps()`, `view.fee.to_native()?`, `view.tier == FeeTier::Discount`, `view.fallback.get_ref()`) and dynamic tails via methods (`view.tiers()` returning `&[FeeConfigZc]`). In unit tests, prefer `Account::initialize(&mut buf, &patch)` (writes discriminator + patch into a `MAX_SIZE` buffer and returns `written`), decode with `Account::try_from_bytes(&buf[..written])`, and compute/apply updates in place on the existing buffer with `let next_len = Account::updated_len(&buf[..written], &patch)?; Account::update(&mut buf[..written.max(next_len)], &patch)?;` (resizing the slice to `next_len` after shrinking).
 - Apply compact mutations atomically through the generated `*Patch` and `UpdateResizableAccount`; never manually coordinate views, `commit`, and raw reallocation at the call site:
 
 ```rust
@@ -292,7 +349,7 @@ UpdateResizableAccount {
 .invoke::<Journal>()?;
 ```
 
-- **Compact instructions (`#[instruction(discriminator = Enum::Variant, compact)]`)**: uses the same fixed-header + dynamic-tail wire format for instruction payloads so variable-length memos or post-quantum signatures transmit only active bytes with exact wire-length validation (`try_from_bytes`) and zero trailing padding.
+- **Compact instructions (`#[instruction(discriminator = Enum::Variant, compact)]`)**: uses the same fixed-header + dynamic-tail wire format for instruction payloads so variable-length memos, `Vec<PodStruct, N>` batches, or post-quantum signatures transmit only active bytes with exact wire-length validation (`try_from_bytes`) and zero trailing padding.
 - **Byte buffers**: `Vec<u8, N>` and `PodVec<u8, N, PFX>` lower to native byte buffers (`Uint8Array` in TypeScript, `Uint8List` in Dart, `Vec<u8>` in Rust) and accept `@<file>`, `base64:`, `hex:`/`0x`, and base58 in generated CLIs.
 - **Patch setter naming & compact create / load / unit-test recipe**: on the generated `*Patch`, fixed header fields and `String<N>` / `Option<String<N>>` tails use `.<field>(...)`, whereas `Vec<T, N>` / `PodVec<T, N, PFX>` tails use `.replace_<field>(&[PodT])`. `CreateCompactProgramAccount` requires `space` (use `Profile::MIN_SIZE` / `Profile::HEADER_SIZE` for empty tails, or the encoded length for non-empty tails):
 

@@ -77,7 +77,7 @@ pina abi layout [--json]  # print byte offsets, field ranges, and schema hashes
 ```
 
 - `create` writes `migrations/manifest.json`, `migrations/publications.json`, and `migrations/transitions/<contract>/vN_to_vM.rs` **only for manual transitions**. Automatic transitions (including field additions, removals, renames, swaps, and reorderings) are synthesized inline at compile time by `pina_macros` with zero generated `.rs` files. Pina's macros also emit `ABI_VERSION`, `SCHEMA_SHA256`, and compile-time layout size checks directly on every tracked struct.
-- `check` verifies source schemas (including referenced `#[derive(PinaPod)]` enums in `definedTypes`), manual transition hashes, unresolved `TODO(pina-manual-migration)` stubs, and published immutability in `publications.json`'s deduplicated `frozen` table. Drift compares wire representations via `pina_abi::WireType`, so equivalent spellings (`PodU64` vs `u64`, `Address` vs `Pubkey`, `PodString<N>` vs `String<N>`, `PodVec<T, N>` vs `Vec<T, N>`) do not trigger spurious versions, while `Address` remains distinct from `[u8; 32]`.
+- `check` verifies source schemas (including transitively referenced `#[pod]` structs and unit enums in `definedTypes`), manual transition hashes, unresolved `TODO(pina-manual-migration)` stubs, and published immutability in `publications.json`'s deduplicated `frozen` table. Drift compares wire representations via `pina_abi::WireType`, so equivalent spellings (`PodU64` vs `u64`, `Address` vs `Pubkey`, `PodString<N>` vs `String<N>`, `PodVec<T, N>` vs `Vec<T, N>`) do not trigger spurious versions, while `Address` remains distinct from `[u8; 32]`.
 - `status` runs all `check` gates, prints `versionsRemaining`, and appends a static cost preview (day-one growth, worst-case inline ladder rent and static CU estimates, and `max_lamports` / `MAX_INLINE_STEPS` guidance).
 - `inspect` reads an on-chain account over JSON-RPC, compares its stored version with the manifest, prints pending adjacent hops and approximate rent delta, and exits `0` when current/unknown, `1` when stale or from the future, and `2` on error.
 - `reconcile --abandon` converts an ambiguous pending deployment (when a deploy process started and failed before completion) into an abandoned receipt whose pinned versions stay frozen.
@@ -112,9 +112,19 @@ Only pass `--envelope-ack` when the wire-format envelope addition is deliberate.
 - Before any publication, `pina migrations create` rebinds the manifest to a new `declare_id!`. After publication, changing `declare_id!` fails with `ProgramIdentityChanged`.
 - Removing a contract from source fails with `ContractRemoved`. Before any deployment, deleting `migrations/` and re-running `create` with the same `--auto` and `--version-type` re-baselines cleanly; after publication, retire contracts with a successor discriminator instead.
 
+### Evolving `#[pod]` defined types
+
+- `manifest.definedTypes` stores every `#[pod]` struct and unit enum transitively referenced by tracked versions; unreferenced `#[pod]` helpers are omitted.
+- **Unpublished drafts**: editing a `#[pod]` type updates the draft cleanly on the next `pina migrations create`.
+- **Published history is immutable**: once any contract version referencing `<Name>` is published (frozen in `publications.json`), editing `<Name>` in place fails closed in `pina migrations create`. Instead, keep `<Name>` unchanged and introduce a new `#[pod]` type (e.g. `<Name>V2`):
+  - For **migratable accounts** and **migratable (`migrations`) instructions**, update the contract field to `<Name>V2`; `create` retains `<Name>` in `manifest.definedTypes` for historical versions and scaffolds a manual transition.
+  - For **published events**, update the field to `<Name>V2`; `create` appends a new event version with no transition file.
+  - For **published snapshot instructions** (no version envelope), switching a field to `<Name>V2` fails with `PublishedPayloadChanged`; declare a new discriminator instead.
+- **Automatic zero-fill safety (fixed layouts only)**: adding a `#[pod]` struct/enum field to an eligible fixed-layout account synthesizes an automatic zero-fill transition only when the added field's complete storage representation allows all-zero bytes (for example, 0-based unit enums and `Option<NonZeroEnum>` zero-fill safely, whereas direct non-zero enums or non-empty arrays of them require a manual transition). Compact accounts always generate a manual transition.
+
 ## Synthesized vs. manual transitions
 
-`pina_macros` synthesizes automatic fixed-layout transitions inline directly from `migrations/manifest.json` — covering field copies, shifts, zero-filled account additions, swaps, and field reorderings via a dependency-graph move planner, and collapsing consecutive automatic hops into a single step. Added instruction arguments, type changes, compact layouts, oversized swap cycles, and `--manual` answers generate a manual stub containing `TODO(pina-manual-migration)`.
+`pina_macros` synthesizes automatic fixed-layout transitions inline directly from `migrations/manifest.json` — covering field copies, shifts, zero-filled account additions, swaps, and field reorderings via a dependency-graph move planner, and collapsing consecutive automatic hops into a single step. Added instruction arguments, type changes (including switching `<Name>` to `<Name>V2`), added fields whose storage representation is not zero-safe (such as direct non-zero `#[pod]` enums or non-empty arrays of them), compact layouts, oversized swap cycles, and `--manual` answers generate a manual stub containing `TODO(pina-manual-migration)`.
 
 If a draft's destination layout changes after you finish a manual body, `create` moves the previous body to `vN_to_vM.rs.stale` and writes a fresh stub for the new offsets. Port your logic carefully to the new layout and delete the `.stale` file — never copy the stale file back verbatim.
 
@@ -140,6 +150,7 @@ pub(crate) fn migrate(from: &From<'_>, to: &mut Writer<'_>) {
 ```
 
 - Manual account `migrate` returns `()` and must initialize every active destination field. Manual instruction `migrate(from: &From, to: &mut To) -> bool` returns `false` to reject in scratch space before dispatch.
+- Transition files expand inside a nested macro module where `From` and `To` are injected in scope; reference nested `#[pod]` types with `crate::<Name>` / `crate::<Name>Zc` (and helpers like `pina::PodOption::some(...)` / `pina::PodOption::none()`). Use `pina abi layout --json` to inspect computed `schemaSha256` digests.
 - The framework preserves discriminator and version envelope bytes automatically.
 - Accounts whose maximum source size exceeds `MAX_MIGRATION_WORKSPACE` (1,024 bytes) fall back to raw in-place `migrate(data: &mut [u8])` (and `target_size(data: &[u8])` / `working_size(data: &[u8], target_size: usize)` for compact layouts) to stay within the SBF stack budget.
 - After filling a manual transition, re-run `pina migrations create` so the manifest records the implementation's SHA-256 hash.
