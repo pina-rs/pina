@@ -1041,105 +1041,43 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 
 		let mut entries = String::default();
 		for field in &account.fields {
-			let vec_accessor = |receiver: &str| {
-				match field.kind {
-					FieldKind::Vec {
-						plain_element: true,
-					} => format!("{receiver}.to_vec()"),
-					_ => format!("{receiver}.iter().map(|value| value.get()).collect::<Vec<_>>()"),
-				}
-			};
 			let accessor = if account.compact {
 				match &field.kind {
 					FieldKind::String | FieldKind::OptionString => {
 						format!("account.{}()", field.snake)
 					}
 					FieldKind::Vec { .. } => {
-						vec_accessor(format!("account.{}()", field.snake).as_str())
+						field_json_expr(&field.kind, &format!("account.{}()", field.snake), false)
 					}
-					FieldKind::Number { plain: true } => format!("account.{}", field.snake),
-					FieldKind::Number { plain: false } | FieldKind::Bool => {
-						format!("account.{}.get()", field.snake)
-					}
-					FieldKind::Option => {
-						format!("account.{}.get().map(|value| value.get())", field.snake)
-					}
-					FieldKind::Pubkey | FieldKind::FixedBytes | FieldKind::Enum => {
-						format!("account.{}.to_string()", field.snake)
-					}
-					FieldKind::Struct { snake } => {
-						format!(
-							"crate::types::defined_{snake}_json(&account.{})",
-							field.snake
-						)
-					}
+					FieldKind::FixedBytes => format!("account.{}.to_string()", field.snake),
 					FieldKind::OptionItem {
 						item: inner,
-						dynamic,
+						dynamic: true,
 					} => {
-						let mapper = field_json_map_arg(inner);
-						if *dynamic {
-							format!("account.{}().map({mapper})", field.snake)
-						} else {
-							format!("account.{}.get_ref().map({mapper})", field.snake)
-						}
+						format!(
+							"account.{}().map({})",
+							field.snake,
+							field_json_map_arg(inner)
+						)
 					}
-					FieldKind::ItemList { item, dynamic } => {
-						let receiver = if *dynamic {
-							format!("account.{}()", field.snake)
-						} else {
-							format!("account.{}", field.snake)
-						};
-						let mapper = field_json_map_arg(item);
-						format!("{receiver}.iter().map({mapper}).collect::<Vec<_>>()")
+					FieldKind::ItemList {
+						item,
+						dynamic: true,
+					} => {
+						format!(
+							"account.{}().iter().map({}).collect::<Vec<_>>()",
+							field.snake,
+							field_json_map_arg(item)
+						)
 					}
+					_ => field_json_expr(&field.kind, &format!("account.{}", field.snake), false),
 				}
+			} else if matches!(field.kind, FieldKind::OptionString) {
+				format!("account.{}.get().map(|value| value.as_str())", field.snake)
 			} else {
-				match &field.kind {
-					FieldKind::Number { plain: true } => format!("account.{}", field.snake),
-					FieldKind::Number { plain: false } | FieldKind::Bool => {
-						format!("account.{}.get()", field.snake)
-					}
-					FieldKind::Pubkey | FieldKind::Enum => {
-						format!("account.{}.to_string()", field.snake)
-					}
-					FieldKind::String => format!("account.{}.as_str()", field.snake),
-					FieldKind::FixedBytes => {
-						format!(
-							"account.{0}.iter().map(|byte| \
-							 format!(\"{{byte:02x}}\")).collect::<String>()",
-							field.snake
-						)
-					}
-					FieldKind::Option => {
-						format!("account.{}.get().map(|value| value.get())", field.snake)
-					}
-					FieldKind::OptionString => {
-						format!("account.{}.get().map(|value| value.as_str())", field.snake)
-					}
-					FieldKind::Vec { .. } => {
-						vec_accessor(format!("account.{}", field.snake).as_str())
-					}
-					FieldKind::Struct { snake } => {
-						format!(
-							"crate::types::defined_{snake}_json(&account.{})",
-							field.snake
-						)
-					}
-					FieldKind::OptionItem { item: inner, .. } => {
-						let mapper = field_json_map_arg(inner);
-						format!("account.{}.get_ref().map({mapper})", field.snake)
-					}
-					FieldKind::ItemList { item, .. } => {
-						let mapper = field_json_map_arg(item);
-						format!(
-							"account.{}.iter().map({mapper}).collect::<Vec<_>>()",
-							field.snake
-						)
-					}
-				}
+				field_json_expr(&field.kind, &format!("account.{}", field.snake), false)
 			};
-			let _ = writeln!(entries, "\t\t\"{}\": {},", field.snake, accessor);
+			let _ = writeln!(entries, "\t\t\"{}\": {accessor},", field.snake);
 		}
 
 		let view = if account.compact {
@@ -1202,13 +1140,7 @@ fn field_json_expr(kind: &FieldKind, expr: &str, by_ref: bool) -> String {
 		} => format!("{expr}.iter().map(|value| value.get()).collect::<Vec<_>>()"),
 		FieldKind::Option => format!("{expr}.get().map(|value| value.get())"),
 		FieldKind::OptionString => format!("{expr}.get_ref().map(|value| value.as_str())"),
-		FieldKind::Struct { snake } => {
-			if by_ref {
-				format!("crate::types::defined_{snake}_json({expr})")
-			} else {
-				format!("crate::types::defined_{snake}_json(&{expr})")
-			}
-		}
+		FieldKind::Struct { snake } => format!("crate::types::defined_{snake}_json(&{expr})"),
 		FieldKind::OptionItem { item: inner, .. } => {
 			format!("{expr}.get_ref().map({})", field_json_map_arg(inner))
 		}
@@ -1221,6 +1153,7 @@ fn field_json_expr(kind: &FieldKind, expr: &str, by_ref: bool) -> String {
 	}
 }
 
+#[inline(never)]
 fn rust_owned_type(kind: &ArgKind, client_crate: &str) -> String {
 	match kind {
 		ArgKind::Number { rust_ty } => (*rust_ty).to_string(),
@@ -1273,20 +1206,15 @@ fn arg_json_expr(
 	pod_mode: bool,
 	client_crate: &str,
 ) -> String {
+	let into = |enabled: bool| if enabled { ".into()" } else { "" };
 	match kind {
 		ArgKind::Number { rust_ty } => {
-			if pod_mode && !matches!(*rust_ty, "u8" | "i8") {
-				format!("crate::types::json_{rust_ty}({flag_expr}, {val_expr})?.into()")
-			} else {
-				format!("crate::types::json_{rust_ty}({flag_expr}, {val_expr})?")
-			}
+			let suffix = into(pod_mode && !matches!(*rust_ty, "u8" | "i8"));
+			format!("crate::types::json_{rust_ty}({flag_expr}, {val_expr})?{suffix}")
 		}
 		ArgKind::Bool => {
-			if pod_mode {
-				format!("crate::types::json_bool({flag_expr}, {val_expr})?.into()")
-			} else {
-				format!("crate::types::json_bool({flag_expr}, {val_expr})?")
-			}
+			let suffix = into(pod_mode);
+			format!("crate::types::json_bool({flag_expr}, {val_expr})?{suffix}")
 		}
 		ArgKind::Pubkey => format!("crate::types::json_pubkey({flag_expr}, {val_expr})?"),
 		ArgKind::FixedBytes { size } => {
@@ -1319,11 +1247,8 @@ fn arg_json_expr(
 			)
 		}
 		ArgKind::Enum { snake, .. } | ArgKind::Struct { snake, .. } => {
-			if pod_mode {
-				format!("crate::types::parse_defined_json_{snake}({flag_expr}, {val_expr})?.into()")
-			} else {
-				format!("crate::types::parse_defined_json_{snake}({flag_expr}, {val_expr})?")
-			}
+			let suffix = into(pod_mode);
+			format!("crate::types::parse_defined_json_{snake}({flag_expr}, {val_expr})?{suffix}")
 		}
 		ArgKind::Option { item, prefix_bytes } => {
 			let use_pod = pod_mode || *prefix_bytes != 1;

@@ -21,7 +21,7 @@ A focused end-to-end reference for reusable `#[pod]` structs and unit enums acro
 
 ```sh
 cd examples/pod_types_program
-pina test --unit
+cargo test -p pod-types-program-surfpool-tests --lib
 pina test
 pina migrations check
 pina generate

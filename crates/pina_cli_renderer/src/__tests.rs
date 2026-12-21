@@ -830,6 +830,16 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 						242,
 					),
 				),
+				InstructionArgumentNode::new(
+					"payload",
+					FixedSizeTypeNode::<TypeNode>::new(
+						SizePrefixTypeNode::<TypeNode>::new(
+							BytesTypeNode::new(),
+							NumberTypeNode::le(NumberFormat::U8),
+						),
+						9,
+					),
+				),
 			],
 			..InstructionNode::default()
 		},
@@ -1207,6 +1217,8 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 		"parsed.push(crate::types::parse_defined_json_fee_tier(item_flag, Some(item))?.into());"
 	));
 	assert!(fixed_ix.contains("data.history.try_set_from_slice(&parsed_arg_history)"));
+	assert!(fixed_ix.contains("data.payload.try_set_from_slice(&payload)"));
+	assert!(fixed_ix.contains("--payload: {error}"));
 
 	let compact_ix = files
 		.get("src/commands/configure_compact.rs")

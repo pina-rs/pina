@@ -13,6 +13,8 @@
 //! `LEN`/`MAX_LEN` constant and the discriminator check the program itself
 //! performs.
 
+use std::fmt::Write;
+
 use codama_nodes::AccountNode;
 use codama_nodes::DiscriminatorNode;
 use codama_nodes::HasKind;
@@ -30,19 +32,20 @@ use crate::error::Result;
 
 /// Renders the `accounts` module index for the rendered accounts.
 pub(crate) fn render_accounts_mod(names: &[String]) -> String {
-	let mut lines = Vec::new();
+	let mut out = String::new();
 
 	for name in names {
-		lines.push(format!("pub(crate) mod r#{};", snake(name)));
+		let _ = writeln!(out, "pub(crate) mod r#{};", snake(name));
 	}
 
-	lines.push(String::new());
+	out.push('\n');
 
 	for name in names {
-		lines.push(format!("pub use self::r#{}::*;", snake(name)));
+		let _ = writeln!(out, "pub use self::r#{}::*;", snake(name));
 	}
 
-	lines.join("\n")
+	out.pop();
+	out
 }
 
 /// Imports shared by every generated account page.
@@ -50,22 +53,14 @@ pub(crate) fn render_accounts_mod(names: &[String]) -> String {
 /// `Address` is only imported when a field actually uses it, because an
 /// account without an address field would otherwise fail a `-D warnings`
 /// build with an unused import.
-fn account_prelude(uses_address: bool) -> Vec<String> {
-	let mut lines = vec![
-		"#![allow(rustdoc::broken_intra_doc_links)]".to_string(),
-		String::new(),
-	];
+fn account_prelude(uses_address: bool) -> &'static str {
 	if uses_address {
-		lines.push("use pina::Address;".to_string());
-		lines.push(String::new());
+		"#![allow(rustdoc::broken_intra_doc_links)]\n\nuse \
+		 pina::Address;\n\n#[allow(unused_imports)]\nuse crate::generated_types::*;\n\n"
+	} else {
+		"#![allow(rustdoc::broken_intra_doc_links)]\n\n#[allow(unused_imports)]\nuse \
+		 crate::generated_types::*;\n\n"
 	}
-	lines.extend([
-		"#[allow(unused_imports)]".to_string(),
-		"use crate::generated_types::*;".to_string(),
-		String::new(),
-	]);
-
-	lines
 }
 
 /// Exposed for tests: whether a rendered type names `Address` itself.
@@ -422,34 +417,39 @@ pub(crate) fn render_planned_account(account: &PlannedAccount) -> String {
 		.fields
 		.iter()
 		.any(|(_, encoded)| mentions_address(&encoded.rust_type));
-	let mut lines = account_prelude(uses_address);
-	lines.extend(render_docs(&account.docs, 0));
+	let mut out = String::from(account_prelude(uses_address));
+	for line in render_docs(&account.docs, 0) {
+		out.push_str(&line);
+		out.push('\n');
+	}
 	// An account struct owns its decoded values, so a borrowed field type is
 	// read as a slice that outlives the call rather than as a builder borrow.
 	let borrows = account.fields.iter().any(|(_, encoded)| encoded.borrows);
 	let generics = if borrows { "<'data>" } else { "" };
 	let impl_generics = generics;
 
-	lines.push("#[derive(Clone, Copy, Debug, PartialEq, Eq)]".to_string());
-	lines.push(format!("pub struct {name}{generics} {{"));
+	let _ = writeln!(
+		out,
+		"#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct {name}{generics} {{"
+	);
 	for (field, encoded) in &account.fields {
-		lines.push(format!(
+		let _ = writeln!(
+			out,
 			"\tpub {field}: {},",
 			encoded.rust_type.replace("'argument", "'data")
-		));
+		);
 	}
-	lines.push("}".to_string());
-	lines.push(String::new());
+	out.push_str("}\n\n");
 
 	if let Some(discriminator) = &account.discriminator {
-		lines.push("/// Account discriminator declared by the program's IDL.".to_string());
-		lines.push(format!(
-			"pub const {}: [u8; {}] = {:?};",
+		let _ = writeln!(
+			out,
+			"/// Account discriminator declared by the program's IDL.\npub const {}: [u8; {}] = \
+			 {:?};\n",
 			discriminator.name,
 			discriminator.bytes.len(),
 			discriminator.bytes
-		));
-		lines.push(String::new());
+		);
 	}
 
 	// Every field has to be locatable before any of the `impl` is emitted,
@@ -479,34 +479,35 @@ pub(crate) fn render_planned_account(account: &PlannedAccount) -> String {
 		}
 	}
 
-	lines.push(format!("impl{impl_generics} {name}{impl_generics} {{"));
+	let _ = writeln!(out, "impl{impl_generics} {name}{impl_generics} {{");
 	if let Some(size) = account.fixed_size {
-		lines.push("\t/// Encoded size of this account's data.".to_string());
-		lines.push(format!("\tpub const LEN: usize = {size};"));
+		let _ = writeln!(
+			out,
+			"\t/// Encoded size of this account's data.\n\tpub const LEN: usize = {size};"
+		);
 	} else {
-		lines.push("\t/// Largest encoded size of this account's data.".to_string());
-		lines.push(format!(
-			"\tpub const MAX_LEN: usize = {};",
+		let _ = writeln!(
+			out,
+			"\t/// Largest encoded size of this account's data.\n\tpub const MAX_LEN: usize = {};",
 			account.max_size
-		));
+		);
 	}
-	lines.push(String::new());
-	lines.push("\t/// Whether `data` carries this account's discriminator.".to_string());
-	lines.push("\t#[inline(always)]".to_string());
-	lines.push("\tpub fn matches(data: &[u8]) -> bool {".to_string());
+	out.push_str(
+		"\n\t/// Whether `data` carries this account's discriminator.\n\t#[inline(always)]\n\tpub \
+		 fn matches(data: &[u8]) -> bool {\n",
+	);
 	match &account.discriminator {
 		Some(discriminator) => {
 			let constants = discriminator.bytes.len();
-			lines.push(format!("\t\tdata.len() >= {constants}"));
-			lines.push(format!(
-				"\t\t\t&& data[..{constants}] == {}",
+			let _ = writeln!(
+				out,
+				"\t\tdata.len() >= {constants}\n\t\t\t&& data[..{constants}] == {}",
 				discriminator.name
-			));
+			);
 		}
-		None => lines.push("\t\t!data.is_empty()".to_string()),
+		None => out.push_str("\t\t!data.is_empty()\n"),
 	}
-	lines.push("\t}".to_string());
-	lines.push(String::new());
+	out.push_str("\t}\n\n");
 
 	// When a field cannot be located, the layout and discriminator still ship —
 	// they are what a caller needs to inspect the account — but no parser, since
@@ -514,50 +515,38 @@ pub(crate) fn render_planned_account(account: &PlannedAccount) -> String {
 	if let Some(error) = decode_error {
 		// A doc comment must attach to an item, so the explanation is carried on
 		// a constant rather than left dangling inside the `impl` block.
-		lines.push("\t/// Why this account has no generated parser.".to_string());
-		lines.push(format!(
-			"\tpub const PARSER_UNSUPPORTED: &'static str = {error:?};"
-		));
-		lines.push("}".to_string());
+		let _ = write!(
+			out,
+			"\t/// Why this account has no generated parser.\n\tpub const PARSER_UNSUPPORTED: \
+			 &'static str = {error:?};\n}}"
+		);
 
-		return lines.join("\n");
+		return out;
 	}
 
 	// A read-only parser copies the fields a caller can act on. It cannot hand
 	// back a borrow of the whole account because the buffer only guarantees the
 	// fields' byte ranges, not the alignment a reference would require.
-	lines.push("\t/// Reads this account's fields from the account's data.".to_string());
-	lines.push("\t///".to_string());
-	lines.push(
-		"\t/// Returns `None` when the data is too short, the discriminator does not match, or a \
-		 field is truncated."
-			.to_string(),
-	);
-	lines.push("\t#[inline(always)]".to_string());
 	let data_param = if borrows { "&'data [u8]" } else { "&[u8]" };
-	lines.push(format!(
-		"\tpub fn parse(data: {data_param}) -> Option<{name}{impl_generics}> {{"
-	));
-	lines.push("\t\tif !Self::matches(data) {".to_string());
-	lines.push("\t\t\treturn None;".to_string());
-	lines.push("\t\t}".to_string());
-	lines.push(String::new());
-	lines.push("\t\tlet mut cursor = 0usize;".to_string());
+	let _ = writeln!(
+		out,
+		"\t/// Reads this account's fields from the account's data.\n\t///\n\t/// Returns `None` \
+		 when the data is too short, the discriminator does not match, or a field is \
+		 truncated.\n\t#[inline(always)]\n\tpub fn parse(data: {data_param}) -> \
+		 Option<{name}{impl_generics}> {{\n\t\tif !Self::matches(data) {{\n\t\t\treturn \
+		 None;\n\t\t}}\n\n\t\tlet mut cursor = 0usize;"
+	);
 	if let Some(discriminator) = &account.discriminator {
-		lines.push(format!("\t\tcursor += {};", discriminator.bytes.len()));
-		lines.push(String::new());
+		let _ = writeln!(out, "\t\tcursor += {};\n", discriminator.bytes.len());
 	}
 	for read in &decodes {
-		lines.push(format!("\t\t{read}"));
+		let _ = writeln!(out, "\t\t{read}");
 	}
-	lines.push(String::new());
-	lines.push(format!("\t\tSome({name} {{"));
+	let _ = writeln!(out, "\n\t\tSome({name} {{");
 	for (field, _) in &account.fields {
-		lines.push(format!("\t\t\t{field},"));
+		let _ = writeln!(out, "\t\t\t{field},");
 	}
-	lines.push("\t\t})".to_string());
-	lines.push("\t}".to_string());
-	lines.push("}".to_string());
+	out.push_str("\t\t})\n\t}\n}");
 
-	lines.join("\n")
+	out
 }

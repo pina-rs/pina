@@ -1,5 +1,7 @@
 //! Per-instruction CPI builder pages.
 
+use std::fmt::Write;
+
 use codama_nodes::InstructionAccountNode;
 use codama_nodes::InstructionArgumentNode;
 use codama_nodes::InstructionNode;
@@ -18,32 +20,41 @@ use super::wire::TypeIndex;
 use crate::error::RenderError;
 use crate::error::Result;
 
+fn push_lines(out: &mut String, lines: impl IntoIterator<Item = impl AsRef<str>>) {
+	for line in lines {
+		out.push_str(line.as_ref());
+		out.push('\n');
+	}
+}
+
 pub(crate) fn render_instructions_mod(rendered: &[String], skipped: &[(String, String)]) -> String {
-	let mut lines = Vec::new();
+	let mut out = String::new();
 
 	// A skipped instruction is absent from the client, so the reason is
 	// recorded here where a reviewer of the generated crate sees it first.
 	for (name, reason) in skipped {
-		lines.push(format!(
+		let _ = writeln!(
+			out,
 			"// Skipped `{name}`: {}",
 			reason.replace('\n', "\n// ")
-		));
+		);
 	}
 	if !skipped.is_empty() {
-		lines.push(String::new());
+		out.push('\n');
 	}
 
 	for name in rendered {
-		lines.push(format!("pub(crate) mod r#{name};"));
+		let _ = writeln!(out, "pub(crate) mod r#{name};");
 	}
 
-	lines.push(String::new());
+	out.push('\n');
 
 	for name in rendered {
-		lines.push(format!("pub use self::r#{name}::*;"));
+		let _ = writeln!(out, "pub use self::r#{name}::*;");
 	}
 
-	lines.join("\n")
+	out.pop();
+	out
 }
 
 /// Renders one instruction page.
@@ -94,240 +105,173 @@ pub(crate) fn render_instruction_page(
 	let has_borrowed_arguments = arguments.iter().any(|argument| argument.borrows);
 	let ix_generics = lifetime_generics(false, has_borrowed_arguments);
 	let struct_generics = lifetime_generics(has_accounts, has_borrowed_arguments);
-	let ix_type = format!("{ix_name}{ix_generics}");
 
-	let mut lines = vec![
-		"#![allow(rustdoc::broken_intra_doc_links)]".to_string(),
-		String::new(),
-	];
+	let mut out = String::from("#![allow(rustdoc::broken_intra_doc_links)]\n\n");
 	if has_accounts {
-		lines.push("use pina::AccountView;".to_string());
+		out.push_str("use pina::AccountView;\n");
 	}
 	if has_addresses {
-		lines.push("use pina::Address;".to_string());
+		out.push_str("use pina::Address;\n");
 	}
-	lines.extend([
-		"use pina::CpiContext;".to_string(),
-		"use pina::CpiHandle;".to_string(),
-		"use pina::ProgramResult;".to_string(),
-		"use pina::ProgramError;".to_string(),
-		"use pina::Signer;".to_string(),
-		String::new(),
-		"use crate::ProgramAccount;".to_string(),
-		String::new(),
-	]);
+	out.push_str(
+		"use pina::CpiContext;\nuse pina::CpiHandle;\nuse pina::ProgramResult;\nuse \
+		 pina::ProgramError;\nuse pina::Signer;\n\nuse crate::ProgramAccount;\n\n",
+	);
 	if planned {
 		// Generated argument types live in a sibling module, which only
 		// carries content once an argument references the IDL's `definedTypes`.
-		lines.push("#[allow(unused_imports)]".to_string());
-		lines.push("use crate::generated_types::*;".to_string());
-		lines.push(String::new());
+		out.push_str("#[allow(unused_imports)]\nuse crate::generated_types::*;\n\n");
 	}
 
-	lines.extend(render_docs(&instruction.docs, 0));
-	lines.push(format!("/// CPI call for the `{snake_name}` instruction."));
-	lines.push("#[derive(Clone, Copy, Debug)]".to_string());
-	lines.push(
-		"#[must_use = \"the CPI has no effect until invoke or invoke_signed is called\"]"
-			.to_string(),
+	push_lines(&mut out, render_docs(&instruction.docs, 0));
+	let _ = writeln!(
+		out,
+		"/// CPI call for the `{snake_name}` instruction.\n#[derive(Clone, Copy, \
+		 Debug)]\n#[must_use = \"the CPI has no effect until invoke or invoke_signed is \
+		 called\"]\npub struct {struct_name}{struct_generics} {{"
 	);
-	lines.push(format!("pub struct {struct_name}{struct_generics} {{"));
 	for (index, account) in accounts.iter().enumerate() {
 		if index > 0 {
-			lines.push(String::new());
+			out.push('\n');
 		}
-		lines.extend(account.docs.iter().cloned());
-		lines.push(format!("\tpub {}: {},", account.field, account.rust_type()));
+		push_lines(&mut out, &account.docs);
+		let _ = writeln!(out, "\tpub {}: {},", account.field, account.rust_type());
 	}
 	if has_accounts {
-		lines.push(String::new());
+		out.push('\n');
 	}
-	lines.push(format!(
-		"\t/// Instruction arguments encoded and sent as CPI data for `{snake_name}`."
-	));
-	lines.push(format!("\tpub ix: {ix_type},"));
-	lines.push("}".to_string());
-	lines.push(String::new());
-
-	lines.push(format!(
-		"/// Instruction arguments for the `{snake_name}` CPI call."
-	));
 	let instruction_derives = if arguments.is_empty() {
 		"#[derive(Clone, Copy, Debug, Default)]"
 	} else {
 		"#[derive(Clone, Copy, Debug)]"
 	};
-	lines.push(instruction_derives.to_string());
+	let _ = writeln!(
+		out,
+		"\t/// Instruction arguments encoded and sent as CPI data for `{snake_name}`.\n\tpub ix: \
+		 {ix_name}{ix_generics},\n}}\n\n/// Instruction arguments for the `{snake_name}` CPI \
+		 call.\n{instruction_derives}"
+	);
 	if arguments.is_empty() {
-		lines.push(format!("pub struct {ix_name};"));
+		let _ = writeln!(out, "pub struct {ix_name};\n");
 	} else {
-		lines.push(format!("pub struct {ix_name}{ix_generics} {{"));
+		let _ = writeln!(out, "pub struct {ix_name}{ix_generics} {{");
 		for (index, argument) in arguments.iter().enumerate() {
 			if index > 0 {
-				lines.push(String::new());
+				out.push('\n');
 			}
-			lines.extend(argument.docs.iter().cloned());
-			lines.push(format!("\tpub {}: {},", argument.field, argument.rust_type));
+			push_lines(&mut out, &argument.docs);
+			let _ = writeln!(out, "\tpub {}: {},", argument.field, argument.rust_type);
 		}
-		lines.push("}".to_string());
+		out.push_str("}\n\n");
 	}
-	lines.push(String::new());
 
 	let ix_impl = impl_header(&ix_name, false, has_borrowed_arguments);
-	lines.push(format!("{ix_impl} {{"));
-	lines.push(
-		"\t/// Number of bytes in the encoded instruction, including its discriminator."
-			.to_string(),
+	let _ = writeln!(
+		out,
+		"{ix_impl} {{\n\t/// Number of bytes in the encoded instruction, including its \
+		 discriminator."
 	);
 	if variable {
-		lines.push(
-			"\t/// Largest encoded instruction length, including its discriminator.".to_string(),
-		);
-		lines.push(format!("\tpub const MAX_DATA_LEN: usize = {wire_size};"));
-		lines.push(String::new());
-		lines.push(
-			"\t/// Encodes the discriminator and arguments into `buffer`, returning the bytes \
-			 written."
-				.to_string(),
-		);
-		lines.push("\t///".to_string());
-		lines.push(
-			"\t/// The caller owns the buffer because these arguments carry caller-supplied \
-			 lengths."
-				.to_string(),
-		);
-		lines.push("\t#[inline(always)]".to_string());
-		lines.push("\t#[allow(clippy::needless_borrow)]".to_string());
-		lines.push(
-			"\tpub fn encode_into(&self, buffer: &mut [u8]) -> Result<usize, ProgramError> {"
-				.to_string(),
-		);
-		lines.push("\t\tlet data = buffer;".to_string());
-		lines.push("\t\tlet mut offset = 0usize;".to_string());
-		lines.push(format!(
-			"\t\tif offset + {} > data.len() {{\n\t\t\treturn \
-			 Err(ProgramError::InvalidInstructionData);\n\t\t}}",
-			discriminator.bytes.len()
-		));
-		lines.push(format!(
-			"\t\tdata[offset..offset + {}].copy_from_slice(&{});",
-			discriminator.bytes.len(),
+		let _ = writeln!(
+			out,
+			"\t/// Largest encoded instruction length, including its discriminator.\n\tpub const \
+			 MAX_DATA_LEN: usize = {wire_size};\n\n\t/// Encodes the discriminator and arguments \
+			 into `buffer`, returning the bytes written.\n\t///\n\t/// The caller owns the buffer \
+			 because these arguments carry caller-supplied \
+			 lengths.\n\t#[inline(always)]\n\t#[allow(clippy::needless_borrow)]\n\tpub fn \
+			 encode_into(&self, buffer: &mut [u8]) -> Result<usize, ProgramError> {{\n\t\tlet \
+			 data = buffer;\n\t\tlet mut offset = 0usize;\n\t\tif offset + {disc_len} > \
+			 data.len() {{\n\t\t\treturn \
+			 Err(ProgramError::InvalidInstructionData);\n\t\t}}\n\t\tdata[offset..offset + \
+			 {disc_len}].copy_from_slice(&{});\n\t\toffset += {disc_len};",
 			discriminator.name
-		));
-		lines.push(format!("\t\toffset += {};", discriminator.bytes.len()));
+		);
 		for argument in &arguments {
-			lines.push(render_argument_write(argument));
+			let _ = writeln!(out, "{}", render_argument_write(argument));
 		}
-		lines.push(String::new());
-		lines.push("\t\tOk(offset)".to_string());
-		lines.push("\t}".to_string());
+		out.push_str("\n\t\tOk(offset)\n\t}\n}\n\n");
 	} else {
-		lines.push(format!("\tpub const LEN: usize = {wire_size};"));
-		lines.push(String::new());
-		lines
-			.push("\t/// Encodes the discriminator and instruction arguments for CPI.".to_string());
-		lines.push("\t#[inline(always)]".to_string());
-		lines.push(format!(
-			"\tpub fn to_bytes(&self) -> Result<[u8; {wire_size}], ProgramError> {{"
-		));
-		lines.push(format!("\t\tlet mut data = [0u8; {wire_size}];"));
-		lines.push(format!(
-			"\t\tdata[..{}].copy_from_slice(&{});",
-			discriminator.bytes.len(),
+		let _ = writeln!(
+			out,
+			"\tpub const LEN: usize = {wire_size};\n\n\t/// Encodes the discriminator and \
+			 instruction arguments for CPI.\n\t#[inline(always)]\n\tpub fn to_bytes(&self) -> \
+			 Result<[u8; {wire_size}], ProgramError> {{\n\t\tlet mut data = [0u8; \
+			 {wire_size}];\n\t\tdata[..{disc_len}].copy_from_slice(&{});",
 			discriminator.name
-		));
+		);
 		if planned {
 			// A planned argument writes through a cursor, so every argument
 			// shares it and advances it by its own width.
-			lines.push(format!(
-				"\t\t#[allow(unused_mut, unused_variables)]\n\t\tlet mut offset = {}usize;",
-				discriminator.bytes.len()
-			));
+			let _ = writeln!(
+				out,
+				"\t\t#[allow(unused_mut, unused_variables)]\n\t\tlet mut offset = \
+				 {disc_len}usize;"
+			);
 			for argument in &arguments {
-				lines.push(render_argument_write(argument));
+				let _ = writeln!(out, "{}", render_argument_write(argument));
 			}
 		} else {
-			let mut offset = discriminator.bytes.len();
+			let mut offset = disc_len;
 			for argument in &arguments {
-				lines.push(render_argument_write_at(argument, offset));
+				let _ = writeln!(out, "{}", render_argument_write_at(argument, offset));
 				offset += argument.wire_size;
 			}
 		}
-		lines.push(String::new());
-		lines.push("\t\tOk(data)".to_string());
-		lines.push("\t}".to_string());
+		out.push_str("\n\t\tOk(data)\n\t}\n}\n\n");
 	}
-	lines.push("}".to_string());
-	lines.push(String::new());
 
 	let builder_impl = impl_header(&struct_name, has_accounts, has_borrowed_arguments);
-	lines.push(format!("{builder_impl} {{"));
-	lines.push("\t/// Invokes the instruction with no PDA seeds.".to_string());
+	let _ = writeln!(
+		out,
+		"{builder_impl} {{\n\t/// Invokes the instruction with no PDA seeds."
+	);
 	if variable {
-		lines.push("\t///".to_string());
-		lines.push(
-			"\t/// `buffer` receives the encoded instruction data and must be at least \
-			 [`Self::MAX_DATA_LEN`] bytes."
-				.to_string(),
+		out.push_str(
+			"\t///\n\t/// `buffer` receives the encoded instruction data and must be at least \
+			 [`Self::MAX_DATA_LEN`] bytes.\n\t#[inline(always)]\n\tpub fn invoke(\n\t\t&self,\n\t\t\
+			 program: &ProgramAccount<'_>,\n\t\tbuffer: &mut [u8],\n\t) -> ProgramResult \
+			 {\n\t\tself.invoke_signed(program, &[], buffer)\n\t}\n\n\t/// Invokes the \
+			 instruction, signing with the provided PDA seeds.\n\t#[inline(always)]\n\tpub fn \
+			 invoke_signed(\n\t\t&self,\n\t\tprogram: &ProgramAccount<'_>,\n\t\tsigners: \
+			 &[Signer<'_, '_>],\n\t\tbuffer: &mut [u8],\n\t) -> ProgramResult {\n",
 		);
-	}
-	lines.push("\t#[inline(always)]".to_string());
-	if variable {
-		lines.push(
-			"\tpub fn invoke(\n\t\t&self,\n\t\tprogram: &ProgramAccount<'_>,\n\t\tbuffer: &mut \
-			 [u8],\n\t) -> ProgramResult {"
-				.to_string(),
-		);
-		lines.push("\t\tself.invoke_signed(program, &[], buffer)".to_string());
 	} else {
-		lines.push(
-			"\tpub fn invoke(&self, program: &ProgramAccount<'_>) -> ProgramResult {".to_string(),
+		out.push_str(
+			"\t#[inline(always)]\n\tpub fn invoke(&self, program: &ProgramAccount<'_>) -> \
+			 ProgramResult {\n\t\tself.invoke_signed(program, &[])\n\t}\n\n\t/// Invokes the \
+			 instruction, signing with the provided PDA seeds.\n\t#[inline(always)]\n\tpub fn \
+			 invoke_signed(\n\t\t&self,\n\t\tprogram: &ProgramAccount<'_>,\n\t\tsigners: \
+			 &[Signer<'_, '_>],\n\t) -> ProgramResult {\n",
 		);
-		lines.push("\t\tself.invoke_signed(program, &[])".to_string());
 	}
-	lines.push("\t}".to_string());
-	lines.push(String::new());
-	lines.push("\t/// Invokes the instruction, signing with the provided PDA seeds.".to_string());
-	lines.push("\t#[inline(always)]".to_string());
-	lines.push("\tpub fn invoke_signed(".to_string());
-	lines.push("\t\t&self,".to_string());
-	lines.push("\t\tprogram: &ProgramAccount<'_>,".to_string());
-	lines.push("\t\tsigners: &[Signer<'_, '_>],".to_string());
+	write_account_handles(&mut out, &accounts);
 	if variable {
-		lines.push("\t\tbuffer: &mut [u8],".to_string());
-	}
-	lines.push("\t) -> ProgramResult {".to_string());
-	lines.extend(render_account_handles(&accounts));
-	if variable {
-		lines.push("\t\tlet len = self.ix.encode_into(buffer)?;".to_string());
-		lines.push("\t\tlet context = CpiContext::new(*program, accounts);".to_string());
-		lines.push(String::new());
-		lines.push("\t\tcontext.invoke_signed(&buffer[..len], signers)".to_string());
+		out.push_str(
+			"\t\tlet len = self.ix.encode_into(buffer)?;\n\t\tlet context = \
+			 CpiContext::new(*program, accounts);\n\n\t\tcontext.invoke_signed(&buffer[..len], \
+			 signers)\n\t}\n}\n\n",
+		);
 	} else {
-		lines.push("\t\tlet data = self.ix.to_bytes()?;".to_string());
-		lines.push("\t\tlet context = CpiContext::new(*program, accounts);".to_string());
-		lines.push(String::new());
-		lines.push("\t\tcontext.invoke_signed(&data, signers)".to_string());
+		out.push_str(
+			"\t\tlet data = self.ix.to_bytes()?;\n\t\tlet context = CpiContext::new(*program, \
+			 accounts);\n\n\t\tcontext.invoke_signed(&data, signers)\n\t}\n}\n\n",
+		);
 	}
-	lines.push("\t}".to_string());
-	lines.push("}".to_string());
-	lines.push(String::new());
-	lines.push(format!(
-		"const {}: [u8; {}] = {:?};",
-		discriminator.name,
-		discriminator.bytes.len(),
-		discriminator.bytes
-	));
+	let _ = write!(
+		out,
+		"const {}: [u8; {disc_len}] = {:?};",
+		discriminator.name, discriminator.bytes
+	);
 
-	Ok(lines.join("\n"))
+	Ok(out)
 }
 
-fn lifetime_generics(has_accounts: bool, has_arguments: bool) -> String {
+fn lifetime_generics(has_accounts: bool, has_arguments: bool) -> &'static str {
 	match (has_accounts, has_arguments) {
-		(false, false) => String::new(),
-		(true, false) => "<'account>".to_string(),
-		(false, true) => "<'argument>".to_string(),
-		(true, true) => "<'account, 'argument>".to_string(),
+		(false, false) => "",
+		(true, false) => "<'account>",
+		(false, true) => "<'argument>",
+		(true, true) => "<'account, 'argument>",
 	}
 }
 
@@ -340,17 +284,16 @@ fn impl_header(name: &str, has_accounts: bool, has_arguments: bool) -> String {
 	}
 }
 
-fn render_account_handles(accounts: &[RenderedAccount]) -> Vec<String> {
-	let mut lines = vec![format!(
+fn write_account_handles(out: &mut String, accounts: &[RenderedAccount]) {
+	let _ = writeln!(
+		out,
 		"\t\tlet accounts: [CpiHandle<'_>; {}] = [",
 		accounts.len()
-	)];
+	);
 	for account in accounts {
-		lines.extend(account.handle_lines());
+		account.write_handle(out);
 	}
-	lines.push("\t\t];".to_string());
-
-	lines
+	out.push_str("\t\t];\n");
 }
 
 struct RenderedAccount {
@@ -362,68 +305,51 @@ struct RenderedAccount {
 }
 
 impl RenderedAccount {
-	fn rust_type(&self) -> String {
-		let base = if self.is_signer == IsSigner::Either {
-			"(&'account AccountView, bool)"
-		} else {
-			"&'account AccountView"
-		};
-
-		if self.is_optional {
-			format!("Option<{base}>")
-		} else {
-			base.to_string()
+	fn rust_type(&self) -> &'static str {
+		match (self.is_optional, self.is_signer == IsSigner::Either) {
+			(true, true) => "Option<(&'account AccountView, bool)>",
+			(true, false) => "Option<&'account AccountView>",
+			(false, true) => "(&'account AccountView, bool)",
+			(false, false) => "&'account AccountView",
 		}
 	}
 
-	fn handle_lines(&self) -> Vec<String> {
+	fn write_handle(&self, out: &mut String) {
 		let field = &self.field;
 		match (self.is_optional, self.is_signer) {
 			(true, IsSigner::Either) => {
-				vec![
-					format!("\t\t\tmatch self.{field} {{"),
-					format!(
-						"\t\t\t\tSome((account, true)) => {},",
-						self.constructor("account", true)
-					),
-					format!(
-						"\t\t\t\tSome((account, false)) => {},",
-						self.constructor("account", false)
-					),
-					"\t\t\t\tNone => CpiHandle::readonly(program.account()),".to_string(),
-					"\t\t\t},".to_string(),
-				]
+				let _ = writeln!(
+					out,
+					"\t\t\tmatch self.{field} {{\n\t\t\t\tSome((account, true)) => \
+					 {},\n\t\t\t\tSome((account, false)) => {},\n\t\t\t\tNone => \
+					 CpiHandle::readonly(program.account()),\n\t\t\t}},",
+					self.constructor("account", true),
+					self.constructor("account", false)
+				);
 			}
 			(true, signer) => {
-				vec![
-					format!("\t\t\tmatch self.{field} {{"),
-					format!(
-						"\t\t\t\tSome(account) => {},",
-						self.constructor("account", signer == IsSigner::True)
-					),
-					"\t\t\t\tNone => CpiHandle::readonly(program.account()),".to_string(),
-					"\t\t\t},".to_string(),
-				]
+				let _ = writeln!(
+					out,
+					"\t\t\tmatch self.{field} {{\n\t\t\t\tSome(account) => {},\n\t\t\t\tNone => \
+					 CpiHandle::readonly(program.account()),\n\t\t\t}},",
+					self.constructor("account", signer == IsSigner::True)
+				);
 			}
 			(false, IsSigner::Either) => {
-				vec![
-					format!("\t\t\tmatch self.{field} {{"),
-					format!(
-						"\t\t\t\t(account, true) => {},",
-						self.constructor("account", true)
-					),
-					format!(
-						"\t\t\t\t(account, false) => {},",
-						self.constructor("account", false)
-					),
-					"\t\t\t},".to_string(),
-				]
+				let _ = writeln!(
+					out,
+					"\t\t\tmatch self.{field} {{\n\t\t\t\t(account, true) => {},\n\t\t\t\t\
+					 (account, false) => {},\n\t\t\t}},",
+					self.constructor("account", true),
+					self.constructor("account", false)
+				);
 			}
 			(false, signer) => {
-				vec![format!(
+				let _ = writeln!(
+					out,
 					"\t\t\t{},",
 					self.constructor(&format!("self.{field}"), signer == IsSigner::True)
-				)]
+				);
 			}
 		}
 	}
