@@ -1016,6 +1016,10 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			StructTypeNode::new(vec![
 				StructFieldTypeNode::new("tier", fee_tier_link),
 				StructFieldTypeNode::new("policy", policy_link),
+				StructFieldTypeNode::new(
+					"digest",
+					FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), 4),
+				),
 				StructFieldTypeNode::new("optFee", opt_fee),
 				StructFieldTypeNode::new(
 					"optNonFixedFee",
@@ -1287,6 +1291,7 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 
 	let fetch_rs = files.get("src/fetch.rs").ok_or("missing fetch.rs")?;
 	assert!(fetch_rs.contains("crate::types::defined_market_policy_json(&account.policy)"));
+	assert!(fetch_rs.contains("\"digest\": account.digest.to_string(),"));
 	assert!(fetch_rs.contains("\"opt_pre_note\": account.opt_pre_note(),"));
 	assert!(fetch_rs.contains(
 		"\"opt_fee\": account.opt_fee.get_ref().map(crate::types::defined_fee_config_json),"
