@@ -5,11 +5,17 @@
 //! PDA-derived, payer, or required), fetch commands per state account, and the
 //! program error table.
 
+use std::collections::BTreeMap;
+
 use codama_nodes::AccountNode;
 use codama_nodes::ConstantPdaSeedNode;
 use codama_nodes::CountNode;
 use codama_nodes::DefaultValueStrategy;
+use codama_nodes::DefinedTypeLinkNode;
+use codama_nodes::DefinedTypeNode;
 use codama_nodes::Endianness;
+use codama_nodes::EnumTypeNode;
+use codama_nodes::EnumVariantTypeNode;
 use codama_nodes::ErrorNode;
 use codama_nodes::HasKind;
 use codama_nodes::InstructionAccountNode;
@@ -35,6 +41,7 @@ use codama_nodes::SizePrefixTypeNode;
 use codama_nodes::StringTypeNode;
 use codama_nodes::StringValueNode;
 use codama_nodes::StructFieldTypeNode;
+use codama_nodes::StructTypeNode;
 use codama_nodes::TypeNode;
 use codama_nodes::VariablePdaSeedNode;
 use heck::ToKebabCase;
@@ -51,6 +58,10 @@ use crate::error::Result;
 /// client exports, which `pina_codama_renderer` validated and copied from the
 /// same plugin.
 const COMPUTE_UNITS_PLUGIN: &str = "pinaComputeUnits";
+
+/// Maximum nesting depth when resolving `definedTypeLinkNode` graphs, matching
+/// `pina_abi::MAX_DEFINED_TYPE_DEPTH`.
+const MAX_DEFINED_TYPE_DEPTH: usize = 8;
 
 /// A rendered CLI application model for one program.
 #[derive(Debug, Clone)]
@@ -74,6 +85,53 @@ pub struct CliModel {
 	pub instructions: Vec<InstructionModel>,
 	pub accounts: Vec<AccountModel>,
 	pub errors: Vec<ErrorModel>,
+	/// Referenced `definedTypes` (unit enums and fixed structs) used by
+	/// instructions or accounts.
+	pub defined_types: Vec<DefinedTypeModel>,
+}
+
+/// A defined `#[pod]` enum or struct referenced by the program's instructions
+/// or accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefinedTypeModel {
+	Enum(DefinedEnumModel),
+	Struct(DefinedStructModel),
+}
+
+/// One defined unit enum referenced by the CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefinedEnumModel {
+	pub snake: String,
+	pub pascal: String,
+	pub variants: Vec<DefinedEnumVariantModel>,
+}
+
+/// One variant of a defined unit enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefinedEnumVariantModel {
+	pub pascal: String,
+	pub snake: String,
+	pub kebab: String,
+	pub value: u64,
+}
+
+/// One defined fixed struct referenced by the CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefinedStructModel {
+	pub snake: String,
+	pub pascal: String,
+	/// Populated when this struct is parsed from instruction flags.
+	pub arg_fields: Option<Vec<DefinedStructArgField>>,
+	/// Populated when this struct is formatted by `fetch`.
+	pub fetch_fields: Option<Vec<FieldModel>>,
+}
+
+/// One field of a defined struct when parsed from JSON instruction input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefinedStructArgField {
+	pub snake: String,
+	pub camel: String,
+	pub kind: ArgKind,
 }
 
 /// One instruction subcommand.
@@ -132,11 +190,98 @@ pub enum ArgKind {
 	/// A capacity-bound byte vector rendered from a base58 flag.
 	ByteVec {
 		capacity: usize,
+		prefix_bytes: usize,
 	},
 	/// A capacity-bound string (`pina::String<capacity>`).
 	FixedString {
 		capacity: usize,
+		prefix_bytes: usize,
 	},
+	/// A defined unit enum parsed from variant name or integer discriminant.
+	Enum {
+		snake: String,
+		pascal: String,
+	},
+	/// A defined fixed struct parsed from a JSON object flag.
+	Struct {
+		snake: String,
+		pascal: String,
+	},
+	/// A fixed-size optional value (`Option<T>`) parsed from JSON (`null` or value).
+	Option {
+		item: Box<Self>,
+		prefix_bytes: usize,
+	},
+	/// A fixed-size array (`[T; N]`) of non-`u8` items parsed from a JSON array.
+	FixedArray {
+		item: Box<Self>,
+		size: usize,
+	},
+	/// A length-prefixed vector (`Vec<T, N>`) of non-`u8` items parsed from a JSON array.
+	Vec {
+		item: Box<Self>,
+		capacity: usize,
+		prefix_bytes: usize,
+	},
+}
+
+impl ArgKind {
+	/// Whether parsing this argument requires the generated `types` helper module.
+	#[must_use]
+	pub fn uses_types_module(&self) -> bool {
+		matches!(
+			self,
+			Self::Enum { .. }
+				| Self::Struct { .. }
+				| Self::Option { .. }
+				| Self::FixedArray { .. }
+				| Self::Vec { .. }
+		)
+	}
+
+	fn needs_pina_reexport(&self) -> bool {
+		match self {
+			Self::ByteVec { .. }
+			| Self::FixedString { .. }
+			| Self::Vec { .. }
+			| Self::Option { .. } => true,
+			Self::FixedArray { item, .. } => item.needs_pina_reexport(),
+			Self::Number { .. }
+			| Self::Bool
+			| Self::Pubkey
+			| Self::FixedBytes { .. }
+			| Self::Enum { .. }
+			| Self::Struct { .. } => false,
+		}
+	}
+
+	fn top_level_needs_pina_reexport(&self, compact: bool) -> bool {
+		match self {
+			Self::Option { item, prefix_bytes } => {
+				if compact {
+					match item.as_ref() {
+						Self::FixedString { capacity: 0, .. }
+						| Self::ByteVec { capacity: 0, .. } => false,
+						Self::Vec {
+							item: elem,
+							capacity: 0,
+							..
+						} => elem.needs_pina_reexport(),
+						Self::FixedArray { .. } => true,
+						_ => *prefix_bytes != 1 || item.needs_pina_reexport(),
+					}
+				} else {
+					item.needs_pina_reexport()
+				}
+			}
+			Self::FixedArray { item, .. } => {
+				(compact && matches!(item.as_ref(), Self::FixedArray { .. }))
+					|| item.needs_pina_reexport()
+			}
+			Self::Vec { item, .. } => item.needs_pina_reexport(),
+			_ => false,
+		}
+	}
 }
 
 /// How a CLI resolves one instruction account.
@@ -206,7 +351,7 @@ pub struct FetchSeedModel {
 }
 
 /// One account data field.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldModel {
 	/// Field name in `snake_case`.
 	pub snake: String,
@@ -214,7 +359,7 @@ pub struct FieldModel {
 }
 
 /// Accessor shape of one account data field.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldKind {
 	/// Plain in the zero-copy view (`u8`/`i8`) or pod-wrapped.
 	Number {
@@ -234,6 +379,23 @@ pub enum FieldKind {
 	Option,
 	/// Optional capacity-bound string.
 	OptionString,
+	/// Defined unit enum, rendered through `Display` (`to_string()`).
+	Enum,
+	/// Defined fixed struct, rendered through `crate::types::<snake>_json`.
+	Struct {
+		snake: String,
+	},
+	/// Fixed array or `Vec` of non-numeric items (structs, enums, pubkeys, bools).
+	ItemList {
+		item: Box<Self>,
+		dynamic: bool,
+	},
+	/// Optional non-numeric/non-string item (structs, enums, pubkeys, bools, or
+	/// dynamic compact tails).
+	OptionItem {
+		item: Box<Self>,
+		dynamic: bool,
+	},
 }
 
 /// One program error entry.
@@ -258,19 +420,44 @@ impl CliModel {
 		let program_snake = program_camel.to_snake_case();
 		validate_identifier("program", &program_snake, &program_camel)?;
 
+		let mut resolver = TypeResolver::new(program);
+
 		let instructions = program
 			.instructions
 			.iter()
-			.map(|instruction| instruction_model(instruction, program))
+			.map(|instruction| instruction_model(instruction, program, &mut resolver))
 			.collect::<Result<Vec<_>>>()?;
 
 		let accounts = program
 			.accounts
 			.iter()
-			.map(|account| account_model(account, program))
+			.map(|account| account_model(account, program, &mut resolver))
 			.collect::<Result<Vec<_>>>()?;
 
 		let errors = program.errors.iter().map(error_model).collect::<Vec<_>>();
+		let defined_types = resolver.into_defined_types();
+		let client_emits_types_mod = program.defined_types.iter().any(|defined| {
+			!defined
+				.name
+				.as_ref()
+				.starts_with("pinaPodV1CompactCapacity")
+		});
+		if !client_emits_types_mod {
+			for instruction in &instructions {
+				for arg in &instruction.args {
+					if arg.kind.top_level_needs_pina_reexport(instruction.compact) {
+						return Err(RenderError::UnsupportedIdl {
+							context: format!("instruction `{}`", instruction.pascal),
+							reason: format!(
+								"argument `{}` requires `types::__pina` from a program with \
+								 defined types",
+								arg.snake
+							),
+						});
+					}
+				}
+			}
+		}
 
 		Ok(Self {
 			about: about_for(program),
@@ -284,7 +471,21 @@ impl CliModel {
 			instructions,
 			accounts,
 			errors,
+			defined_types,
 		})
+	}
+
+	/// Whether the generated CLI needs `src/types.rs` for defined types or JSON
+	/// argument parsing.
+	#[must_use]
+	pub fn needs_types_module(&self) -> bool {
+		!self.defined_types.is_empty()
+			|| self.instructions.iter().any(|instruction| {
+				instruction
+					.args
+					.iter()
+					.any(|arg| arg.kind.uses_types_module())
+			})
 	}
 
 	/// Whether the program declares at least one command surface.
@@ -308,6 +509,7 @@ fn about_for(program: &ProgramNode) -> String {
 fn instruction_model(
 	instruction: &InstructionNode,
 	program: &ProgramNode,
+	resolver: &mut TypeResolver<'_>,
 ) -> Result<InstructionModel> {
 	let pascal = instruction.name.as_ref().to_upper_camel_case();
 	let snake = pascal.to_snake_case();
@@ -325,7 +527,7 @@ fn instruction_model(
 			argument.default_value_strategy != Some(DefaultValueStrategy::Omitted)
 				|| argument.default_value.is_none()
 		})
-		.map(|argument| argument_model(argument, &context))
+		.map(|argument| argument_model(argument, &context, resolver))
 		.collect::<Result<Vec<_>>>()?;
 
 	let mut accounts = Vec::new();
@@ -370,11 +572,18 @@ fn is_compact_tail_type(type_node: &TypeNode) -> bool {
 			)
 		}
 		TypeNode::Array(array) => matches!(array.count.as_ref(), CountNode::Prefixed(_)),
+		TypeNode::Option(option) if option.fixed != Some(true) => {
+			is_compact_tail_type(&option.item)
+		}
 		_ => false,
 	}
 }
 
-fn argument_model(argument: &InstructionArgumentNode, context: &str) -> Result<ArgModel> {
+fn argument_model(
+	argument: &InstructionArgumentNode,
+	context: &str,
+	resolver: &mut TypeResolver<'_>,
+) -> Result<ArgModel> {
 	let pascal = argument.name.as_ref().to_upper_camel_case();
 	let snake = pascal.to_snake_case();
 	validate_identifier(
@@ -383,68 +592,56 @@ fn argument_model(argument: &InstructionArgumentNode, context: &str) -> Result<A
 		&pascal,
 	)?;
 
+	let mut visiting = Vec::new();
+	let (kind, _) = resolver.arg_kind(&argument.r#type, context, &mut visiting)?;
 	Ok(ArgModel {
-		kind: arg_kind(&argument.r#type, context)?,
+		kind,
 		docs: argument.docs.iter().cloned().collect(),
 		snake,
 	})
 }
 
-fn arg_kind(type_node: &TypeNode, context: &str) -> Result<ArgKind> {
-	match type_node {
-		TypeNode::PreOffset(offset) => arg_kind(&offset.r#type, context),
-		TypeNode::PostOffset(offset) => arg_kind(&offset.r#type, context),
-		TypeNode::Number(number) => {
-			little_endian(number, context).and_then(|()| {
-				number_kind(number.format)
-					.map(|rust_ty| ArgKind::Number { rust_ty })
-					.ok_or_else(|| unsupported_number(number.format, context))
-			})
-		}
-		TypeNode::Boolean(_) => Ok(ArgKind::Bool),
-		TypeNode::PublicKey(_) => Ok(ArgKind::Pubkey),
-		TypeNode::SizePrefix(prefix) => size_prefix_arg_kind(prefix, 0, context),
-		TypeNode::Array(array) => array_arg_kind(array, 0, type_node, context),
-		TypeNode::FixedSize(fixed_size) => {
-			match fixed_size.r#type.as_ref() {
-				TypeNode::Bytes(_) => {
-					Ok(ArgKind::FixedBytes {
-						size: fixed_size.size,
-					})
-				}
-				TypeNode::SizePrefix(prefix) => {
-					size_prefix_arg_kind(prefix, fixed_size.size, context)
-				}
-				TypeNode::Array(array) => {
-					array_arg_kind(array, fixed_size.size, type_node, context)
-				}
-				other => {
-					Err(unsupported(
-						other,
-						context,
-						"bytes, size-prefixed strings or bytes, or fixed u8 arrays",
-					))
-				}
-			}
-		}
-		other => {
-			Err(unsupported(
-				other,
-				context,
-				"numbers, booleans, pubkeys, fixed bytes, or fixed strings",
-			))
-		}
+fn prefix_size(number: &NumberTypeNode, context: &str, allow_u64: bool) -> Result<usize> {
+	little_endian(number, context)?;
+	match number.format {
+		NumberFormat::U8 => Ok(1),
+		NumberFormat::U16 => Ok(2),
+		NumberFormat::U32 => Ok(4),
+		NumberFormat::U64 if allow_u64 => Ok(8),
+		other => Err(unsupported_number(other, context)),
 	}
 }
 
 fn size_prefix_arg_kind(
 	prefix: &SizePrefixTypeNode<TypeNode>,
-	capacity: usize,
+	fixed_size: Option<usize>,
 	context: &str,
 ) -> Result<ArgKind> {
+	let prefix_bytes = prefix_size(prefix.prefix.get_nested_type_node(), context, true)?;
+	let capacity = match fixed_size {
+		Some(total) => {
+			total.checked_sub(prefix_bytes).ok_or_else(|| {
+				RenderError::UnsupportedIdl {
+					context: context.to_string(),
+					reason: "fixed collection size is smaller than its length prefix".to_string(),
+				}
+			})?
+		}
+		None => 0,
+	};
 	match prefix.r#type.as_ref() {
-		TypeNode::String(StringTypeNode { .. }) => Ok(ArgKind::FixedString { capacity }),
-		TypeNode::Bytes(_) => Ok(ArgKind::ByteVec { capacity }),
+		TypeNode::String(StringTypeNode { .. }) => {
+			Ok(ArgKind::FixedString {
+				capacity,
+				prefix_bytes,
+			})
+		}
+		TypeNode::Bytes(_) => {
+			Ok(ArgKind::ByteVec {
+				capacity,
+				prefix_bytes,
+			})
+		}
 		other => {
 			Err(unsupported(
 				other,
@@ -455,31 +652,40 @@ fn size_prefix_arg_kind(
 	}
 }
 
-fn array_arg_kind(
-	array: &codama_nodes::ArrayTypeNode,
-	capacity: usize,
-	type_node: &TypeNode,
-	context: &str,
-) -> Result<ArgKind> {
-	let TypeNode::Number(NumberTypeNode { format, endian, .. }) = array.item.as_ref() else {
-		return Err(unsupported(
-			array.item.as_ref(),
-			context,
-			"only number items",
-		));
-	};
-	if !matches!(format, NumberFormat::U8) {
-		return Err(unsupported(array.item.as_ref(), context, "only u8 items"));
-	}
-	little_endian_endian(*endian, context)?;
-	match array.count.as_ref() {
-		CountNode::Fixed(count) => {
-			#[allow(clippy::cast_possible_truncation)]
-			let size = count.value as usize;
-			Ok(ArgKind::FixedBytes { size })
+fn fixed_type_node_size(node: &TypeNode) -> Option<usize> {
+	match node {
+		TypeNode::PreOffset(offset) => fixed_type_node_size(&offset.r#type),
+		TypeNode::PostOffset(offset) => fixed_type_node_size(&offset.r#type),
+		TypeNode::Number(number) => {
+			match number.format {
+				NumberFormat::U8 | NumberFormat::I8 => Some(1),
+				NumberFormat::U16 | NumberFormat::I16 => Some(2),
+				NumberFormat::U32 | NumberFormat::I32 => Some(4),
+				_ => Some(8),
+			}
 		}
-		CountNode::Prefixed(_) => Ok(ArgKind::ByteVec { capacity }),
-		CountNode::Remainder(_) => Err(unsupported(type_node, context, "a bounded item count")),
+		TypeNode::Boolean(_) => Some(1),
+		TypeNode::PublicKey(_) => Some(32),
+		TypeNode::FixedSize(fixed) => Some(fixed.size),
+		TypeNode::Option(option) if option.fixed == Some(true) => {
+			let prefix = match option.prefix.get_nested_type_node().format {
+				NumberFormat::U8 => 1usize,
+				NumberFormat::U16 => 2,
+				_ => 4,
+			};
+			fixed_type_node_size(&option.item).and_then(|size| prefix.checked_add(size))
+		}
+		TypeNode::Array(array) => {
+			match array.count.as_ref() {
+				CountNode::Fixed(count) => {
+					#[allow(clippy::cast_possible_truncation)]
+					let len = count.value as usize;
+					fixed_type_node_size(&array.item).and_then(|size| size.checked_mul(len))
+				}
+				CountNode::Prefixed(_) | CountNode::Remainder(_) => None,
+			}
+		}
+		_ => None,
 	}
 }
 
@@ -745,7 +951,11 @@ fn seed_model(
 	}
 }
 
-fn account_model(account: &AccountNode, program: &ProgramNode) -> Result<AccountModel> {
+fn account_model(
+	account: &AccountNode,
+	program: &ProgramNode,
+	resolver: &mut TypeResolver<'_>,
+) -> Result<AccountModel> {
 	let pascal = account.name.as_ref().to_upper_camel_case();
 	let snake = pascal.to_snake_case();
 	validate_identifier(&format!("account `{pascal}`"), &snake, &pascal)?;
@@ -764,13 +974,13 @@ fn account_model(account: &AccountNode, program: &ProgramNode) -> Result<Account
 						reason: format!("links to missing PDA `{}`", name.as_ref()),
 					}
 				})
-				.and_then(|pda| fetch_seeds(pda, &pascal))
+				.and_then(|pda| fetch_seeds(pda, &pascal, resolver))
 		})
 		.transpose()?;
 
 	Ok(AccountModel {
 		kebab: snake.to_kebab_case(),
-		fields: data_fields(account, &pascal)?,
+		fields: data_fields(account, &pascal, resolver)?,
 		compact: account
 			.data
 			.get_nested_type_node()
@@ -784,7 +994,11 @@ fn account_model(account: &AccountNode, program: &ProgramNode) -> Result<Account
 	})
 }
 
-fn fetch_seeds(pda: &PdaNode, context: &str) -> Result<Vec<FetchSeedModel>> {
+fn fetch_seeds(
+	pda: &PdaNode,
+	context: &str,
+	resolver: &mut TypeResolver<'_>,
+) -> Result<Vec<FetchSeedModel>> {
 	let mut seeds = Vec::new();
 	for seed in &pda.seeds {
 		match seed {
@@ -796,9 +1010,20 @@ fn fetch_seeds(pda: &PdaNode, context: &str) -> Result<Vec<FetchSeedModel>> {
 				});
 			}
 			PdaSeedNode::Variable(VariablePdaSeedNode { name, r#type, .. }) => {
+				let mut visiting = Vec::new();
+				let (kind, _) = resolver.arg_kind(r#type, context, &mut visiting)?;
+				if !matches!(kind, ArgKind::Pubkey | ArgKind::Number { .. }) {
+					return Err(RenderError::UnsupportedIdl {
+						context: context.to_string(),
+						reason: format!(
+							"PDA seed `{}` must be a pubkey or number value",
+							name.as_ref()
+						),
+					});
+				}
 				seeds.push(FetchSeedModel {
 					snake: name.as_ref().to_snake_case(),
-					kind: arg_kind(r#type, context)?,
+					kind,
 					constant: None,
 				});
 			}
@@ -844,168 +1069,689 @@ fn is_compact_tail(type_node: &TypeNode) -> bool {
 	}
 }
 
-fn data_fields(account: &AccountNode, pascal: &str) -> Result<Vec<FieldModel>> {
+fn data_fields(
+	account: &AccountNode,
+	pascal: &str,
+	resolver: &mut TypeResolver<'_>,
+) -> Result<Vec<FieldModel>> {
 	let context = format!("account `{pascal}`");
 	let data_type = account.data.get_nested_type_node();
+	let mut visiting = Vec::new();
 
 	data_type
 		.fields
 		.iter()
 		.filter(|field| field.default_value_strategy != Some(DefaultValueStrategy::Omitted))
 		.map(|StructFieldTypeNode { name, r#type, .. }| {
+			let (kind, _) = resolver.field_kind(r#type, &context, &mut visiting)?;
 			Ok(FieldModel {
 				snake: name.as_ref().to_snake_case(),
-				kind: field_kind(r#type, &context)?,
+				kind,
 			})
 		})
 		.collect()
 }
 
-fn field_kind(type_node: &TypeNode, context: &str) -> Result<FieldKind> {
-	match type_node {
-		TypeNode::PreOffset(offset) => field_kind(&offset.r#type, context),
-		TypeNode::PostOffset(offset) => field_kind(&offset.r#type, context),
-		TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. })
-			if matches!(r#type.as_ref(), TypeNode::String(StringTypeNode { .. })) =>
-		{
-			Ok(FieldKind::String)
+struct TypeResolver<'a> {
+	program: &'a ProgramNode,
+	defined: BTreeMap<String, DefinedTypeModel>,
+	arg_depths: BTreeMap<String, usize>,
+	field_depths: BTreeMap<String, usize>,
+}
+
+impl<'a> TypeResolver<'a> {
+	fn new(program: &'a ProgramNode) -> Self {
+		Self {
+			program,
+			defined: BTreeMap::new(),
+			arg_depths: BTreeMap::new(),
+			field_depths: BTreeMap::new(),
 		}
-		TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. })
-			if matches!(r#type.as_ref(), TypeNode::Bytes(_)) =>
-		{
-			Ok(FieldKind::Vec {
-				plain_element: true,
+	}
+
+	fn into_defined_types(self) -> Vec<DefinedTypeModel> {
+		self.defined.into_values().collect()
+	}
+
+	fn lookup_defined(
+		&self,
+		link: &DefinedTypeLinkNode,
+		context: &str,
+		visiting: &[String],
+	) -> Result<&'a DefinedTypeNode> {
+		let name = link.name.as_ref();
+		if visiting.iter().any(|entry| entry == name) {
+			return Err(RenderError::UnsupportedIdl {
+				context: context.to_string(),
+				reason: format!("defined type `{name}` contains a cyclic reference"),
+			});
+		}
+		if visiting.len() >= MAX_DEFINED_TYPE_DEPTH {
+			return Err(RenderError::UnsupportedIdl {
+				context: context.to_string(),
+				reason: format!(
+					"defined type `{name}` exceeds the maximum nesting depth of \
+					 {MAX_DEFINED_TYPE_DEPTH}"
+				),
+			});
+		}
+		self.program
+			.defined_types
+			.iter()
+			.find(|candidate| candidate.name == link.name)
+			.ok_or_else(|| {
+				RenderError::UnsupportedIdl {
+					context: context.to_string(),
+					reason: format!("links to missing defined type `{name}`"),
+				}
 			})
+	}
+
+	fn register_enum(
+		&mut self,
+		defined: &DefinedTypeNode,
+		enum_type: &EnumTypeNode,
+		context: &str,
+	) -> Result<(String, String)> {
+		let pascal = defined.name.as_ref().to_upper_camel_case();
+		let snake = pascal.to_snake_case();
+		validate_identifier(
+			&format!("defined type `{}`", defined.name.as_ref()),
+			&snake,
+			&pascal,
+		)?;
+
+		let number = enum_type.size.get_nested_type_node();
+		little_endian(number, context)?;
+		if !matches!(
+			number.format,
+			NumberFormat::U8 | NumberFormat::U16 | NumberFormat::U32 | NumberFormat::U64
+		) {
+			return Err(unsupported_number(number.format, context));
 		}
-		TypeNode::Number(number) => {
-			little_endian(number, context).and_then(|()| {
-				number_kind(number.format)
-					.map(|rust_ty| {
-						FieldKind::Number {
-							plain: matches!(rust_ty, "u8" | "i8"),
-						}
-					})
-					.ok_or_else(|| unsupported_number(number.format, context))
-			})
+
+		if enum_type.variants.is_empty() {
+			return Err(RenderError::UnsupportedIdl {
+				context: context.to_string(),
+				reason: format!("defined enum `{pascal}` must declare at least one unit variant"),
+			});
 		}
-		TypeNode::Boolean(_) => Ok(FieldKind::Bool),
-		TypeNode::PublicKey(_) => Ok(FieldKind::Pubkey),
-		TypeNode::FixedSize(fixed_size) => {
-			match fixed_size.r#type.as_ref() {
-				TypeNode::Bytes(_) => Ok(FieldKind::FixedBytes),
-				TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. }) => {
-					match r#type.as_ref() {
-						TypeNode::String(StringTypeNode { .. }) => Ok(FieldKind::String),
-						TypeNode::Bytes(_) => {
-							Ok(FieldKind::Vec {
-								plain_element: true,
-							})
-						}
-						other => {
-							Err(unsupported(
-								other,
-								context,
-								"only UTF-8 size-prefixed strings or bytes",
-							))
-						}
-					}
-				}
-				TypeNode::Array(array) => {
-					let TypeNode::Number(NumberTypeNode { format, endian, .. }) =
-						array.item.as_ref()
-					else {
-						return Err(unsupported(
-							array.item.as_ref(),
-							context,
-							"only number elements",
-						));
-					};
-					little_endian_endian(*endian, context)?;
-					number_kind(*format).ok_or_else(|| unsupported_number(*format, context))?;
-					let rust_ty =
-						number_kind(*format).ok_or_else(|| unsupported_number(*format, context))?;
-					match array.count.as_ref() {
-						CountNode::Fixed(_) | CountNode::Prefixed(_) => {
-							Ok(FieldKind::Vec {
-								plain_element: matches!(rust_ty, "u8" | "i8"),
-							})
-						}
-						CountNode::Remainder(_) => {
-							Err(unsupported(type_node, context, "a bounded item count"))
-						}
-					}
-				}
-				other => {
-					Err(unsupported(
-						other,
-						context,
-						"only strings, bytes, or vectors",
-					))
-				}
-			}
-		}
-		TypeNode::Option(option) => {
-			match option.item.as_ref() {
-				TypeNode::Number(NumberTypeNode { format, endian, .. }) => {
-					little_endian_endian(*endian, context)?;
-					number_kind(*format)
-						.map(|_| FieldKind::Option)
-						.ok_or_else(|| unsupported_number(*format, context))
-				}
-				TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. })
-					if matches!(r#type.as_ref(), TypeNode::String(StringTypeNode { .. })) =>
-				{
-					Ok(FieldKind::OptionString)
-				}
-				TypeNode::PreOffset(offset)
-					if matches!(
-						offset.r#type.as_ref(),
-						TypeNode::SizePrefix(SizePrefixTypeNode {
-							r#type: prefix_type,
-							..
-						}) if matches!(prefix_type.as_ref(), TypeNode::String(StringTypeNode { .. }))
-					) =>
-				{
-					Ok(FieldKind::OptionString)
-				}
-				other => {
-					Err(unsupported(
-						other,
-						context,
-						"only optional numbers and strings are supported",
-					))
-				}
-			}
-		}
-		TypeNode::Array(array) => {
-			let TypeNode::Number(NumberTypeNode { format, endian, .. }) = array.item.as_ref()
-			else {
-				return Err(unsupported(
-					array.item.as_ref(),
-					context,
-					"only number elements",
-				));
+
+		let mut variants = Vec::with_capacity(enum_type.variants.len());
+		for (index, variant) in enum_type.variants.iter().enumerate() {
+			let EnumVariantTypeNode::Empty(empty) = variant else {
+				return Err(RenderError::UnsupportedIdl {
+					context: context.to_string(),
+					reason: format!("defined enum `{pascal}` only supports unit variants"),
+				});
 			};
+			let var_pascal = empty.name.as_ref().to_upper_camel_case();
+			let var_snake = var_pascal.to_snake_case();
+			validate_identifier(
+				&format!("defined enum `{pascal}` variant `{}`", empty.name.as_ref()),
+				&var_snake,
+				&var_pascal,
+			)?;
+			variants.push(DefinedEnumVariantModel {
+				kebab: var_snake.to_kebab_case(),
+				pascal: var_pascal,
+				snake: var_snake,
+				value: empty.discriminator.map_or(index as u64, u64::from),
+			});
+		}
+
+		self.defined.entry(snake.clone()).or_insert_with(|| {
+			DefinedTypeModel::Enum(DefinedEnumModel {
+				snake: snake.clone(),
+				pascal: pascal.clone(),
+				variants,
+			})
+		});
+
+		Ok((snake, pascal))
+	}
+
+	fn resolve_struct_for_arg(
+		&mut self,
+		defined: &DefinedTypeNode,
+		struct_type: &StructTypeNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(String, String, usize)> {
+		let pascal = defined.name.as_ref().to_upper_camel_case();
+		let snake = pascal.to_snake_case();
+		validate_identifier(
+			&format!("defined type `{}`", defined.name.as_ref()),
+			&snake,
+			&pascal,
+		)?;
+
+		if let Some(&sub_depth) = self.arg_depths.get(&snake) {
+			if visiting.len() + sub_depth > MAX_DEFINED_TYPE_DEPTH {
+				return Err(RenderError::UnsupportedIdl {
+					context: context.to_string(),
+					reason: format!(
+						"defined type `{}` exceeds the maximum nesting depth of \
+						 {MAX_DEFINED_TYPE_DEPTH}",
+						defined.name.as_ref(),
+					),
+				});
+			}
+			return Ok((snake, pascal, sub_depth));
+		}
+
+		let mut fields = Vec::with_capacity(struct_type.fields.len());
+		let mut max_depth = 0usize;
+		for field in &struct_type.fields {
+			let field_pascal = field.name.as_ref().to_upper_camel_case();
+			let field_snake = field_pascal.to_snake_case();
+			let field_camel = field.name.as_ref().to_lower_camel_case();
+			validate_identifier(
+				&format!("defined struct `{pascal}` field `{}`", field.name.as_ref()),
+				&field_snake,
+				&field_pascal,
+			)?;
+			let field_context = format!("defined struct `{pascal}` field `{field_snake}`");
+			let (kind, field_depth) = self.arg_kind(&field.r#type, &field_context, visiting)?;
+			max_depth = max_depth.max(field_depth);
+			fields.push(DefinedStructArgField {
+				snake: field_snake,
+				camel: field_camel,
+				kind,
+			});
+		}
+
+		self.defined.insert(
+			snake.clone(),
+			DefinedTypeModel::Struct(DefinedStructModel {
+				snake: snake.clone(),
+				pascal: pascal.clone(),
+				arg_fields: Some(fields),
+				fetch_fields: None,
+			}),
+		);
+		self.arg_depths.insert(snake.clone(), max_depth);
+
+		Ok((snake, pascal, max_depth))
+	}
+
+	fn resolve_struct_for_field(
+		&mut self,
+		defined: &DefinedTypeNode,
+		struct_type: &StructTypeNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(String, usize)> {
+		let pascal = defined.name.as_ref().to_upper_camel_case();
+		let snake = pascal.to_snake_case();
+		validate_identifier(
+			&format!("defined type `{}`", defined.name.as_ref()),
+			&snake,
+			&pascal,
+		)?;
+
+		if let Some(&sub_depth) = self.field_depths.get(&snake) {
+			if visiting.len() + sub_depth > MAX_DEFINED_TYPE_DEPTH {
+				return Err(RenderError::UnsupportedIdl {
+					context: context.to_string(),
+					reason: format!(
+						"defined type `{}` exceeds the maximum nesting depth of \
+						 {MAX_DEFINED_TYPE_DEPTH}",
+						defined.name.as_ref(),
+					),
+				});
+			}
+			return Ok((snake, sub_depth));
+		}
+
+		let mut fields = Vec::with_capacity(struct_type.fields.len());
+		let mut max_depth = 0usize;
+		for field in &struct_type.fields {
+			let field_pascal = field.name.as_ref().to_upper_camel_case();
+			let field_snake = field_pascal.to_snake_case();
+			validate_identifier(
+				&format!("defined struct `{pascal}` field `{}`", field.name.as_ref()),
+				&field_snake,
+				&field_pascal,
+			)?;
+			let field_context = format!("defined struct `{pascal}` field `{field_snake}`");
+			let (kind, field_depth) = self.field_kind(&field.r#type, &field_context, visiting)?;
+			max_depth = max_depth.max(field_depth);
+			fields.push(FieldModel {
+				snake: field_snake,
+				kind,
+			});
+		}
+
+		match self.defined.get_mut(&snake) {
+			Some(DefinedTypeModel::Struct(model)) => {
+				model.fetch_fields = Some(fields);
+			}
+			_ => {
+				self.defined.insert(
+					snake.clone(),
+					DefinedTypeModel::Struct(DefinedStructModel {
+						snake: snake.clone(),
+						pascal: pascal.clone(),
+						arg_fields: None,
+						fetch_fields: Some(fields),
+					}),
+				);
+			}
+		}
+		self.field_depths.insert(snake.clone(), max_depth);
+
+		Ok((snake, max_depth))
+	}
+
+	fn arg_kind(
+		&mut self,
+		type_node: &TypeNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(ArgKind, usize)> {
+		match type_node {
+			TypeNode::PreOffset(offset) => self.arg_kind(&offset.r#type, context, visiting),
+			TypeNode::PostOffset(offset) => self.arg_kind(&offset.r#type, context, visiting),
+			TypeNode::Number(number) => {
+				little_endian(number, context).and_then(|()| {
+					number_kind(number.format)
+						.map(|rust_ty| (ArgKind::Number { rust_ty }, 0))
+						.ok_or_else(|| unsupported_number(number.format, context))
+				})
+			}
+			TypeNode::Boolean(_) => Ok((ArgKind::Bool, 0)),
+			TypeNode::PublicKey(_) => Ok((ArgKind::Pubkey, 0)),
+			TypeNode::SizePrefix(prefix) => {
+				size_prefix_arg_kind(prefix, None, context).map(|kind| (kind, 0))
+			}
+			TypeNode::Array(array) => {
+				self.array_arg_kind(array, None, type_node, context, visiting)
+			}
+			TypeNode::Option(option) => {
+				let prefix_bytes =
+					prefix_size(option.prefix.get_nested_type_node(), context, false)?;
+				let (inner, depth) = self.arg_kind(&option.item, context, visiting)?;
+				Ok((
+					ArgKind::Option {
+						item: Box::new(inner),
+						prefix_bytes,
+					},
+					depth,
+				))
+			}
+			TypeNode::Link(link) => self.link_arg_kind(link, context, visiting),
+			TypeNode::FixedSize(fixed_size) => {
+				match fixed_size.r#type.as_ref() {
+					TypeNode::Bytes(_) => {
+						Ok((
+							ArgKind::FixedBytes {
+								size: fixed_size.size,
+							},
+							0,
+						))
+					}
+					TypeNode::SizePrefix(prefix) => {
+						size_prefix_arg_kind(prefix, Some(fixed_size.size), context)
+							.map(|kind| (kind, 0))
+					}
+					TypeNode::Array(array) => {
+						self.array_arg_kind(
+							array,
+							Some(fixed_size.size),
+							type_node,
+							context,
+							visiting,
+						)
+					}
+					TypeNode::Link(link) => self.link_arg_kind(link, context, visiting),
+					other => {
+						Err(unsupported(
+							other,
+							context,
+							"bytes, size-prefixed strings or bytes, arrays, or defined types",
+						))
+					}
+				}
+			}
+			other => {
+				Err(unsupported(
+					other,
+					context,
+					"numbers, booleans, pubkeys, fixed bytes, fixed strings, options, arrays, or \
+					 defined types",
+				))
+			}
+		}
+	}
+
+	fn link_arg_kind(
+		&mut self,
+		link: &DefinedTypeLinkNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(ArgKind, usize)> {
+		let defined = self.lookup_defined(link, context, visiting)?;
+		visiting.push(defined.name.as_ref().to_string());
+		let result = match defined.r#type.as_ref() {
+			TypeNode::Enum(enum_type) => {
+				let (snake, pascal) = self.register_enum(defined, enum_type, context)?;
+				Ok((ArgKind::Enum { snake, pascal }, 1))
+			}
+			TypeNode::Struct(struct_type) => {
+				let (snake, pascal, sub_depth) =
+					self.resolve_struct_for_arg(defined, struct_type, context, visiting)?;
+				Ok((ArgKind::Struct { snake, pascal }, 1 + sub_depth))
+			}
+			other => {
+				let (kind, sub_depth) = self.arg_kind(other, context, visiting)?;
+				Ok((kind, 1 + sub_depth))
+			}
+		};
+		visiting.pop();
+		result
+	}
+
+	fn array_arg_kind(
+		&mut self,
+		array: &codama_nodes::ArrayTypeNode,
+		fixed_size: Option<usize>,
+		type_node: &TypeNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(ArgKind, usize)> {
+		if let TypeNode::Number(NumberTypeNode {
+			format: NumberFormat::U8,
+			endian,
+			..
+		}) = array.item.as_ref()
+		{
+			little_endian_endian(*endian, context)?;
+			return match array.count.as_ref() {
+				CountNode::Fixed(count) => {
+					#[allow(clippy::cast_possible_truncation)]
+					let size = count.value as usize;
+					Ok((ArgKind::FixedBytes { size }, 0))
+				}
+				CountNode::Prefixed(count) => {
+					let prefix_bytes =
+						prefix_size(count.prefix.get_nested_type_node(), context, true)?;
+					let capacity = match fixed_size {
+						Some(total) => {
+							total.checked_sub(prefix_bytes).ok_or_else(|| {
+								RenderError::UnsupportedIdl {
+									context: context.to_string(),
+									reason: "fixed collection size is smaller than its length \
+										         prefix"
+										.to_string(),
+								}
+							})?
+						}
+						None => 0,
+					};
+					Ok((
+						ArgKind::ByteVec {
+							capacity,
+							prefix_bytes,
+						},
+						0,
+					))
+				}
+				CountNode::Remainder(_) => {
+					Err(unsupported(type_node, context, "a bounded item count"))
+				}
+			};
+		}
+
+		let (item, depth) = self.arg_kind(&array.item, context, visiting)?;
+		match array.count.as_ref() {
+			CountNode::Fixed(count) => {
+				#[allow(clippy::cast_possible_truncation)]
+				let size = count.value as usize;
+				Ok((
+					ArgKind::FixedArray {
+						item: Box::new(item),
+						size,
+					},
+					depth,
+				))
+			}
+			CountNode::Prefixed(count) => {
+				let prefix_bytes = prefix_size(count.prefix.get_nested_type_node(), context, true)?;
+				let capacity = match fixed_size {
+					Some(total) => {
+						let payload = total.checked_sub(prefix_bytes).ok_or_else(|| {
+							RenderError::UnsupportedIdl {
+								context: context.to_string(),
+								reason: "fixed collection size is smaller than its length prefix"
+									.to_string(),
+							}
+						})?;
+						let item_size = fixed_type_node_size(&array.item).ok_or_else(|| {
+							RenderError::UnsupportedIdl {
+								context: context.to_string(),
+								reason: "cannot determine fixed element byte size for PodVec"
+									.to_string(),
+							}
+						})?;
+						if item_size == 0 || payload % item_size != 0 {
+							return Err(RenderError::UnsupportedIdl {
+								context: context.to_string(),
+								reason: "fixed PodVec size is not an exact number of elements"
+									.to_string(),
+							});
+						}
+						payload / item_size
+					}
+					None => 0,
+				};
+				Ok((
+					ArgKind::Vec {
+						item: Box::new(item),
+						capacity,
+						prefix_bytes,
+					},
+					depth,
+				))
+			}
+			CountNode::Remainder(_) => Err(unsupported(type_node, context, "a bounded item count")),
+		}
+	}
+
+	fn field_kind(
+		&mut self,
+		type_node: &TypeNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(FieldKind, usize)> {
+		match type_node {
+			TypeNode::PreOffset(offset) => self.field_kind(&offset.r#type, context, visiting),
+			TypeNode::PostOffset(offset) => self.field_kind(&offset.r#type, context, visiting),
+			TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. }) => {
+				match r#type.as_ref() {
+					TypeNode::String(StringTypeNode { .. }) => Ok((FieldKind::String, 0)),
+					TypeNode::Bytes(_) => {
+						Ok((
+							FieldKind::Vec {
+								plain_element: true,
+							},
+							0,
+						))
+					}
+					other => {
+						Err(unsupported(
+							other,
+							context,
+							"only UTF-8 size-prefixed strings or bytes",
+						))
+					}
+				}
+			}
+			TypeNode::Number(number) => {
+				little_endian(number, context).and_then(|()| {
+					number_kind(number.format)
+						.map(|rust_ty| {
+							(
+								FieldKind::Number {
+									plain: matches!(rust_ty, "u8" | "i8"),
+								},
+								0,
+							)
+						})
+						.ok_or_else(|| unsupported_number(number.format, context))
+				})
+			}
+			TypeNode::Boolean(_) => Ok((FieldKind::Bool, 0)),
+			TypeNode::PublicKey(_) => Ok((FieldKind::Pubkey, 0)),
+			TypeNode::Link(link) => self.link_field_kind(link, context, visiting),
+			TypeNode::FixedSize(fixed_size) => {
+				match fixed_size.r#type.as_ref() {
+					TypeNode::Bytes(_) => Ok((FieldKind::FixedBytes, 0)),
+					TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. }) => {
+						match r#type.as_ref() {
+							TypeNode::String(StringTypeNode { .. }) => Ok((FieldKind::String, 0)),
+							TypeNode::Bytes(_) => {
+								Ok((
+									FieldKind::Vec {
+										plain_element: true,
+									},
+									0,
+								))
+							}
+							other => {
+								Err(unsupported(
+									other,
+									context,
+									"only UTF-8 size-prefixed strings or bytes",
+								))
+							}
+						}
+					}
+					TypeNode::Array(array) => {
+						self.array_field_kind(array, type_node, context, visiting)
+					}
+					TypeNode::Link(link) => self.link_field_kind(link, context, visiting),
+					other => {
+						Err(unsupported(
+							other,
+							context,
+							"only strings, bytes, vectors, or defined types",
+						))
+					}
+				}
+			}
+			TypeNode::Option(option) => {
+				let dynamic = option.fixed != Some(true) && is_compact_tail(&option.item);
+				let item_inner = match option.item.as_ref() {
+					TypeNode::PreOffset(offset) => offset.r#type.as_ref(),
+					other => other,
+				};
+				match item_inner {
+					TypeNode::Number(NumberTypeNode { format, endian, .. }) => {
+						little_endian_endian(*endian, context)?;
+						let rust_ty = number_kind(*format)
+							.ok_or_else(|| unsupported_number(*format, context))?;
+						if matches!(rust_ty, "u8" | "i8") {
+							Ok((
+								FieldKind::OptionItem {
+									item: Box::new(FieldKind::Number { plain: true }),
+									dynamic: false,
+								},
+								0,
+							))
+						} else {
+							Ok((FieldKind::Option, 0))
+						}
+					}
+					TypeNode::SizePrefix(SizePrefixTypeNode { r#type, .. })
+						if matches!(r#type.as_ref(), TypeNode::String(StringTypeNode { .. })) =>
+					{
+						Ok((FieldKind::OptionString, 0))
+					}
+					other => {
+						let (inner, depth) = self.field_kind(other, context, visiting)?;
+						Ok((
+							FieldKind::OptionItem {
+								item: Box::new(inner),
+								dynamic,
+							},
+							depth,
+						))
+					}
+				}
+			}
+			TypeNode::Array(array) => self.array_field_kind(array, type_node, context, visiting),
+			other => {
+				Err(unsupported(
+					other,
+					context,
+					"numbers, booleans, pubkeys, strings, options, vectors, or defined types",
+				))
+			}
+		}
+	}
+
+	fn link_field_kind(
+		&mut self,
+		link: &DefinedTypeLinkNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(FieldKind, usize)> {
+		let defined = self.lookup_defined(link, context, visiting)?;
+		visiting.push(defined.name.as_ref().to_string());
+		let result = match defined.r#type.as_ref() {
+			TypeNode::Enum(enum_type) => {
+				let _ = self.register_enum(defined, enum_type, context)?;
+				Ok((FieldKind::Enum, 1))
+			}
+			TypeNode::Struct(struct_type) => {
+				let (snake, sub_depth) =
+					self.resolve_struct_for_field(defined, struct_type, context, visiting)?;
+				Ok((FieldKind::Struct { snake }, 1 + sub_depth))
+			}
+			other => {
+				let (kind, sub_depth) = self.field_kind(other, context, visiting)?;
+				Ok((kind, 1 + sub_depth))
+			}
+		};
+		visiting.pop();
+		result
+	}
+
+	fn array_field_kind(
+		&mut self,
+		array: &codama_nodes::ArrayTypeNode,
+		type_node: &TypeNode,
+		context: &str,
+		visiting: &mut Vec<String>,
+	) -> Result<(FieldKind, usize)> {
+		if !matches!(
+			array.count.as_ref(),
+			CountNode::Fixed(_) | CountNode::Prefixed(_)
+		) {
+			return Err(unsupported(type_node, context, "a bounded item count"));
+		}
+		if let TypeNode::Number(NumberTypeNode { format, endian, .. }) = array.item.as_ref() {
 			little_endian_endian(*endian, context)?;
 			let rust_ty =
 				number_kind(*format).ok_or_else(|| unsupported_number(*format, context))?;
-			if !matches!(
-				array.count.as_ref(),
-				CountNode::Fixed(_) | CountNode::Prefixed(_)
-			) {
-				return Err(unsupported(type_node, context, "a bounded item count"));
-			}
-			Ok(FieldKind::Vec {
-				plain_element: matches!(rust_ty, "u8" | "i8"),
-			})
+			return Ok((
+				FieldKind::Vec {
+					plain_element: matches!(rust_ty, "u8" | "i8"),
+				},
+				0,
+			));
 		}
-		other => {
-			Err(unsupported(
-				other,
-				context,
-				"numbers, booleans, pubkeys, strings, options, or vectors",
-			))
-		}
+		let (item, depth) = self.field_kind(&array.item, context, visiting)?;
+		let dynamic = matches!(array.count.as_ref(), CountNode::Prefixed(_))
+			&& !matches!(type_node, TypeNode::FixedSize(_));
+		Ok((
+			FieldKind::ItemList {
+				item: Box::new(item),
+				dynamic,
+			},
+			depth,
+		))
 	}
 }
 

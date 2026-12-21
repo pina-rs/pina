@@ -1082,23 +1082,156 @@ fn renders_defined_type_aliases_with_pod_wrappers() {
 
 #[test]
 fn renders_defined_structs_with_the_pinapod_crate_path() {
-	let defined = DefinedTypeNode {
-		name: "settings".into(),
-		docs: vec!["Shared settings.".to_string()].into(),
+	let weights_alias = DefinedTypeNode {
+		name: "weights".into(),
+		docs: Docs::default(),
+		r#type: Box::new(ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2).into()),
+	};
+	let inner_struct = DefinedTypeNode {
+		name: "inner".into(),
+		docs: Docs::default(),
 		r#type: Box::new(
 			StructTypeNode::new(vec![StructFieldTypeNode::new(
-				"counter",
-				NumberTypeNode::le(NumberFormat::U64),
+				"flag",
+				NumberTypeNode::le(U8),
 			)])
 			.into(),
 		),
 	};
+	let cycle_a = DefinedTypeNode {
+		name: "cycleA".into(),
+		docs: Docs::default(),
+		r#type: Box::new(DefinedTypeLinkNode::new("cycleB").into()),
+	};
+	let cycle_b = DefinedTypeNode {
+		name: "cycleB".into(),
+		docs: Docs::default(),
+		r#type: Box::new(DefinedTypeLinkNode::new("cycleA").into()),
+	};
+	let rec_arr = DefinedTypeNode {
+		name: "recArr".into(),
+		docs: Docs::default(),
+		r#type: Box::new(ArrayTypeNode::fixed(DefinedTypeLinkNode::new("recArr"), 1).into()),
+	};
+	let rec_opt = DefinedTypeNode {
+		name: "recOpt".into(),
+		docs: Docs::default(),
+		r#type: Box::new(
+			OptionTypeNode {
+				fixed: Some(true),
+				item: Box::new(DefinedTypeLinkNode::new("recOpt").into()),
+				prefix: NumberTypeNode::le(U8).into(),
+			}
+			.into(),
+		),
+	};
+	let all_defined = vec![
+		weights_alias,
+		inner_struct,
+		cycle_a,
+		cycle_b,
+		rec_arr,
+		rec_opt,
+	];
 
-	let content = render_defined_type_page(&defined)
+	let defined = DefinedTypeNode {
+		name: "settings".into(),
+		docs: vec!["Shared settings.".to_string()].into(),
+		r#type: Box::new(
+			StructTypeNode::new(vec![
+				StructFieldTypeNode::new("counter", NumberTypeNode::le(NumberFormat::U64)),
+				StructFieldTypeNode::new(
+					"limit",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(
+							FixedSizeTypeNode::<TypeNode>::new(
+								DefinedTypeLinkNode::new("weights"),
+								4,
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(U8).into(),
+					},
+				),
+				StructFieldTypeNode::new(
+					"wideLimit",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+						prefix: NumberTypeNode::le(NumberFormat::U16).into(),
+					},
+				),
+				StructFieldTypeNode::new("weights", DefinedTypeLinkNode::new("weights")),
+				StructFieldTypeNode::new(
+					"recent",
+					FixedSizeTypeNode::<TypeNode>::new(
+						ArrayTypeNode::prefixed(
+							NumberTypeNode::le(NumberFormat::U16),
+							NumberTypeNode::le(NumberFormat::U16),
+						),
+						6,
+					),
+				),
+				StructFieldTypeNode::new("nested", DefinedTypeLinkNode::new("inner")),
+				StructFieldTypeNode::new("external", DefinedTypeLinkNode::new("unknownType")),
+			])
+			.into(),
+		),
+	};
+
+	let content = render_defined_type_page(&defined, &all_defined)
 		.unwrap_or_else(|error| panic!("defined struct render failed: {error}"));
 	assert!(content.contains("#[derive(Clone, Copy, Debug, PartialEq, pina::PinaPod)]"));
 	assert!(content.contains("#[pinapod(crate = pina::pinapod, no_inherent)]"));
 	assert!(content.contains("pub counter: u64,"));
+	assert!(content.contains("impl ::core::convert::From<Settings> for SettingsZc {"));
+	assert!(content.contains("fn from(value: Settings) -> Self {"));
+	assert!(content.contains("counter: ::core::convert::Into::into(value.counter),"));
+	assert!(content.contains(
+		"limit: match value.limit { Some(item) => pina::PodOption::some(item.map(|item| \
+		 ::core::convert::Into::into(item))), None => pina::PodOption::none() },"
+	));
+	assert!(content.contains("wide_limit: ::core::convert::Into::into(value.wide_limit),"));
+	assert!(
+		content.contains("weights: value.weights.map(|item| ::core::convert::Into::into(item)),")
+	);
+	assert!(content.contains("recent: ::core::convert::Into::into(value.recent),"));
+	assert!(content.contains("nested: ::core::convert::Into::into(value.nested),"));
+	assert!(content.contains("external: ::core::convert::Into::into(value.external),"));
+
+	for cyclic_target in ["cycleA", "recArr", "recOpt"] {
+		let cyclic_struct = DefinedTypeNode {
+			name: "badStruct".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				StructTypeNode::new(vec![StructFieldTypeNode::new(
+					"bad",
+					DefinedTypeLinkNode::new(cyclic_target),
+				)])
+				.into(),
+			),
+		};
+		let err = render_defined_type_page(&cyclic_struct, &all_defined)
+			.expect_err("cyclic alias must error")
+			.to_string();
+		assert!(
+			err.contains(&format!("cyclic defined type alias `{cyclic_target}`")),
+			"{err}"
+		);
+	}
+
+	let empty = DefinedTypeNode {
+		name: "marker".into(),
+		docs: Docs::default(),
+		r#type: Box::new(StructTypeNode::new(vec![]).into()),
+	};
+	let empty_content = render_defined_type_page(&empty, &[])
+		.unwrap_or_else(|error| panic!("empty struct render failed: {error}"));
+	assert!(empty_content.contains("fn from(_value: Marker) -> Self {"));
+
+	let mod_rs = render_defined_types_mod(&all_defined);
+	assert!(mod_rs.contains("#[doc(hidden)]\npub use ::pina as __pina;"));
 }
 
 #[test]

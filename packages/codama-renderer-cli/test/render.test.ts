@@ -360,5 +360,359 @@ describe("renderDart", () => {
 		const main = files.get("lib/src/counter_program/main.dart")!;
 		expect(main).toContain("'tx-version'");
 		expect(main).toContain("defaultsTo: 'v1'");
+		expect(files.has("lib/src/counter_program/types.dart")).toBe(false);
+	});
+
+	it("renders defined enums, nested structs, options, and typed arrays in TypeScript and Dart CLIs", () => {
+		const root = {
+			program: {
+				name: "pod_types_program",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				definedTypes: [
+					{
+						name: "feeTier",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [
+								{ kind: "enumEmptyVariantTypeNode", name: "standard" },
+								{
+									kind: "enumEmptyVariantTypeNode",
+									name: "vipTier",
+									discriminator: 1,
+								},
+							],
+						},
+					},
+					{
+						name: "feeConfig",
+						type: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "bps",
+									type: { kind: "numberTypeNode", format: "u16", endian: "le" },
+								},
+								{
+									name: "cap",
+									type: { kind: "numberTypeNode", format: "u64", endian: "le" },
+								},
+								{
+									name: "authority",
+									type: { kind: "publicKeyTypeNode" },
+								},
+								{
+									name: "tier",
+									type: { kind: "definedTypeLinkNode", name: "feeTier" },
+								},
+							],
+						},
+					},
+				],
+				instructions: [
+					{
+						name: "configure",
+						arguments: [
+							{
+								name: "tier",
+								type: { kind: "definedTypeLinkNode", name: "feeTier" },
+							},
+							{
+								name: "fee",
+								type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+							},
+							{
+								name: "fallback",
+								type: {
+									kind: "optionTypeNode",
+									fixed: true,
+									prefix: {
+										kind: "numberTypeNode",
+										format: "u8",
+										endian: "le",
+									},
+									item: {
+										kind: "fixedSizeTypeNode",
+										size: 43,
+										type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+									},
+								},
+							},
+							{
+								name: "pair",
+								type: {
+									kind: "arrayTypeNode",
+									item: { kind: "definedTypeLinkNode", name: "feeConfig" },
+									count: { kind: "fixedCountNode", value: 2 },
+								},
+							},
+						],
+					},
+				],
+				accounts: [
+					{
+						name: "policyAccount",
+						data: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "tier",
+									type: { kind: "definedTypeLinkNode", name: "feeTier" },
+								},
+								{
+									name: "fee",
+									type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+								},
+								{
+									name: "fallback",
+									type: {
+										kind: "optionTypeNode",
+										fixed: true,
+										prefix: {
+											kind: "numberTypeNode",
+											format: "u8",
+											endian: "le",
+										},
+										item: {
+											kind: "fixedSizeTypeNode",
+											size: 43,
+											type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+										},
+									},
+								},
+							],
+						},
+					},
+				],
+			},
+		};
+
+		const model = extractCliModel(root);
+		const tsFiles = renderTypeScript(model, {
+			clientImportPath: "../../../js/pod_types_program/src/generated/index",
+		});
+		const tsTypes = tsFiles.get("src/types.ts")!;
+		expect(tsTypes).toContain('import * as clientTypes from "./client";');
+		expect(tsTypes).toContain("export function parseDefinedStrFeeTier(");
+		expect(tsTypes).toContain("export function parseDefinedJsonFeeTier(");
+		expect(tsTypes).toContain('case "vip-tier":');
+		expect(tsTypes).toContain("return clientTypes.FeeTier.VipTier;");
+		expect(tsTypes).toContain("export function parseDefinedStrFeeConfig(");
+		expect(tsTypes).toContain("export function parseDefinedJsonFeeConfig(");
+		expect(tsTypes).toContain("Object.hasOwn(record, snake)");
+		expect(tsTypes).toContain("Object.hasOwn(record, camel)");
+		expect(tsTypes).toContain("export function parseJsonOption<T>(");
+		expect(tsTypes).toContain("export function formatJsonValue(");
+		expect(tsTypes).toContain("u128:");
+		expect(tsFiles.get("src/commands/configure.ts")!).toContain(
+			'import * as types from "../types";',
+		);
+		expect(tsFiles.get("src/fetch.ts")!).toContain(
+			'import { formatJsonValue } from "./types";',
+		);
+
+		const dartFiles = renderDart(model, {
+			packageName: "pina_cli_apps",
+			clientBarrel: "package:pina_codama_clients/pod_types_program.dart",
+		});
+		const dartTypes = dartFiles.get("lib/src/pod_types_program/types.dart")!;
+		expect(dartTypes).toContain(
+			"import 'package:pina_codama_clients/pod_types_program.dart' as client_types;",
+		);
+		expect(dartTypes).toContain(
+			"client_types.FeeTier parseDefinedStrFeeTier(",
+		);
+		expect(dartTypes).toContain(
+			"client_types.FeeTier parseDefinedJsonFeeTier(",
+		);
+		expect(dartTypes).toContain("return client_types.FeeTier.vipTier;");
+		expect(dartTypes).toContain(
+			"client_types.FeeConfig parseDefinedStrFeeConfig(",
+		);
+		expect(dartTypes).toContain(
+			"client_types.FeeConfig parseDefinedJsonFeeConfig(",
+		);
+		expect(dartTypes).toContain(
+			"encodeDefinedFeeConfigJson(client_types.FeeConfig value)",
+		);
+		expect(dartTypes).toContain("Object? encodeJsonOption<T>(");
+		expect(dartTypes).toContain("'u128':");
+		expect(dartTypes).toContain(
+			"import 'package:solana_kit_address/solana_kit_address.dart';",
+		);
+		expect(
+			dartFiles.get("lib/src/pod_types_program/commands/configure.dart")!,
+		).toContain("import '../types.dart';");
+		expect(
+			dartFiles.get("lib/src/pod_types_program/commands/fetch.dart")!,
+		).toContain("encodeDefinedFeeConfigJson(account.data.fee)");
+		expect(
+			dartFiles.get("lib/src/pod_types_program/commands/fetch.dart")!,
+		).toContain("encodeJsonOption(account.data.fallback");
+
+		// Defined types named `json`, `address`, `number`, `foo`, and `fooValue` never collide
+		// with runtime imports, globals, or each other; boolean alias args and account-only
+		// `[bool; 2]` also render cleanly.
+		const edgeModel = extractCliModel({
+			program: {
+				name: "edge_program",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				definedTypes: [
+					{
+						name: "json",
+						type: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "code",
+									type: { kind: "numberTypeNode", format: "u8", endian: "le" },
+								},
+							],
+						},
+					},
+					{
+						name: "address",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "primary" }],
+						},
+					},
+					{
+						name: "number",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "zero" }],
+						},
+					},
+					{
+						name: "foo",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "a" }],
+						},
+					},
+					{
+						name: "fooValue",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "b" }],
+						},
+					},
+					{
+						name: "flagAlias",
+						type: { kind: "booleanTypeNode" },
+					},
+				],
+				instructions: [
+					{
+						name: "setFlags",
+						arguments: [
+							{
+								name: "payload",
+								type: { kind: "definedTypeLinkNode", name: "json" },
+							},
+							{
+								name: "addrKind",
+								type: { kind: "definedTypeLinkNode", name: "address" },
+							},
+							{
+								name: "numKind",
+								type: { kind: "definedTypeLinkNode", name: "number" },
+							},
+							{
+								name: "foo",
+								type: { kind: "definedTypeLinkNode", name: "foo" },
+							},
+							{
+								name: "fooValue",
+								type: { kind: "definedTypeLinkNode", name: "fooValue" },
+							},
+							{
+								name: "enabled",
+								type: { kind: "definedTypeLinkNode", name: "flagAlias" },
+							},
+						],
+					},
+				],
+			},
+		});
+		const edgeTs = renderTypeScript(edgeModel, {
+			clientImportPath: "../../../js/edge_program/src/generated/index",
+		});
+		const edgeTsTypes = edgeTs.get("src/types.ts")!;
+		expect(edgeTsTypes).toContain('import * as clientTypes from "./client";');
+		expect(edgeTsTypes).not.toContain("import { Address");
+		expect(edgeTsTypes).toContain("export function parseDefinedStrJson(");
+		expect(edgeTsTypes).toContain("export function parseDefinedJsonJson(");
+		expect(edgeTsTypes).toContain("export function parseDefinedStrFoo(");
+		expect(edgeTsTypes).toContain("export function parseDefinedJsonFoo(");
+		expect(edgeTsTypes).toContain("export function parseDefinedStrFooValue(");
+		expect(edgeTsTypes).toContain("export function parseDefinedJsonFooValue(");
+		expect(edgeTsTypes).toContain("export function parseJson(");
+		const setFlagsTs = edgeTs.get("src/commands/set_flags.ts")!;
+		expect(setFlagsTs).toContain("CliError");
+		expect(setFlagsTs).toContain('normalized === "false"');
+		expect(setFlagsTs).toContain("types.parseDefinedStrJson(");
+		expect(setFlagsTs).toContain("types.parseDefinedStrFoo(");
+		expect(setFlagsTs).toContain("types.parseDefinedStrFooValue(");
+
+		const edgeDart = renderDart(edgeModel, {
+			packageName: "pina_cli_apps",
+			clientBarrel: "package:pina_codama_clients/edge_program.dart",
+		});
+		const edgeDartTypes = edgeDart.get("lib/src/edge_program/types.dart")!;
+		expect(edgeDartTypes).toContain(
+			"client_types.Json parseDefinedStrJson(",
+		);
+		expect(edgeDartTypes).toContain(
+			"client_types.Foo parseDefinedStrFoo(",
+		);
+		expect(edgeDartTypes).toContain(
+			"client_types.Foo parseDefinedJsonFoo(",
+		);
+		expect(edgeDartTypes).toContain(
+			"client_types.FooValue parseDefinedStrFooValue(",
+		);
+		expect(edgeDartTypes).toContain(
+			"client_types.FooValue parseDefinedJsonFooValue(",
+		);
+		expect(edgeDartTypes).toContain("Object? parseJson(");
+
+		const boolListModel = extractCliModel({
+			program: {
+				name: "bool_list_program",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				accounts: [
+					{
+						name: "flags",
+						data: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "bits",
+									type: {
+										kind: "arrayTypeNode",
+										item: { kind: "booleanTypeNode" },
+										count: { kind: "fixedCountNode", value: 2 },
+									},
+								},
+							],
+						},
+					},
+				],
+			},
+		});
+		const boolListDart = renderDart(boolListModel, {
+			packageName: "pina_cli_apps",
+			clientBarrel: "package:pina_codama_clients/bool_list_program.dart",
+		});
+		expect(boolListDart.has("lib/src/bool_list_program/types.dart")).toBe(true);
 	});
 });
