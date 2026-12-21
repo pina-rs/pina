@@ -11,6 +11,7 @@ import {
 	bigInteger,
 	bytesArg,
 	CliContext,
+	CliError,
 	pubkey,
 	registerGlobals,
 	smallInteger,
@@ -35,9 +36,19 @@ export const configUpdateCommand = registerGlobals(new Command("config_update"))
 	.action(async (options) => {
 		const context = await CliContext.create(options);
 		const input = {
-			setTreasury: options.setTreasury,
+			setTreasury: ((flag: string, raw: string): boolean => {
+				const normalized = raw.trim().toLowerCase();
+				if (normalized === "true" || normalized === "1") return true;
+				if (normalized === "false" || normalized === "0") return false;
+				throw new CliError(`${flag}: expected true or false`);
+			})("--set-treasury", options.setTreasury),
 			treasury: pubkey("--treasury", options.treasury),
-			setCreationFee: options.setCreationFee,
+			setCreationFee: ((flag: string, raw: string): boolean => {
+				const normalized = raw.trim().toLowerCase();
+				if (normalized === "true" || normalized === "1") return true;
+				if (normalized === "false" || normalized === "0") return false;
+				throw new CliError(`${flag}: expected true or false`);
+			})("--set-creation-fee", options.setCreationFee),
 			creationFee: bigInteger("--creation-fee", options.creationFee),
 			authority: context.payer,
 			programConfig: options.programConfig === undefined

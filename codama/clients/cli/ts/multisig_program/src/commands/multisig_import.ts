@@ -8,6 +8,7 @@ import {
 	bigInteger,
 	bytesArg,
 	CliContext,
+	CliError,
 	pubkey,
 	registerGlobals,
 	smallInteger,
@@ -58,9 +59,19 @@ export const multisigImportCommand = registerGlobals(
 				"--legacy-discriminator",
 				options.legacyDiscriminator,
 			),
-			setConfigAuthority: options.setConfigAuthority,
+			setConfigAuthority: ((flag: string, raw: string): boolean => {
+				const normalized = raw.trim().toLowerCase();
+				if (normalized === "true" || normalized === "1") return true;
+				if (normalized === "false" || normalized === "0") return false;
+				throw new CliError(`${flag}: expected true or false`);
+			})("--set-config-authority", options.setConfigAuthority),
 			configAuthority: pubkey("--config-authority", options.configAuthority),
-			setRentCollector: options.setRentCollector,
+			setRentCollector: ((flag: string, raw: string): boolean => {
+				const normalized = raw.trim().toLowerCase();
+				if (normalized === "true" || normalized === "1") return true;
+				if (normalized === "false" || normalized === "0") return false;
+				throw new CliError(`${flag}: expected true or false`);
+			})("--set-rent-collector", options.setRentCollector),
 			rentCollector: pubkey("--rent-collector", options.rentCollector),
 			legacyMultisig: pubkey("--legacy-multisig", options.legacyMultisig),
 			legacyCreateKey: context.payer,

@@ -916,6 +916,25 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			)],
 			..InstructionNode::default()
 		},
+		InstructionNode {
+			name: "setFixedOptStr".into(),
+			accounts: vec![],
+			arguments: vec![InstructionArgumentNode::new(
+				"memo",
+				OptionTypeNode {
+					fixed: Some(true),
+					item: Box::new(
+						SizePrefixTypeNode::<TypeNode>::new(
+							StringTypeNode::utf8(),
+							NumberTypeNode::le(NumberFormat::U8),
+						)
+						.into(),
+					),
+					prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+				},
+			)],
+			..InstructionNode::default()
+		},
 	];
 
 	root.program.accounts = vec![
@@ -940,6 +959,14 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 				StructFieldTypeNode::new("tier", fee_tier_link),
 				StructFieldTypeNode::new("policy", policy_link),
 				StructFieldTypeNode::new("optFee", opt_fee),
+				StructFieldTypeNode::new(
+					"optNonFixedFee",
+					OptionTypeNode {
+						fixed: None,
+						item: Box::new(fixed_fee_config.clone()),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
 				StructFieldTypeNode::new(
 					"optPreNote",
 					OptionTypeNode {
@@ -1006,6 +1033,13 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			.iter()
 			.find(|ix| ix.snake == "set_optional_memo")
 			.is_some_and(|ix| ix.compact)
+	);
+	assert!(
+		model
+			.instructions
+			.iter()
+			.find(|ix| ix.snake == "set_fixed_opt_str")
+			.is_some_and(|ix| !ix.compact)
 	);
 	let files = render_files(&model, "fixture-client")?;
 
@@ -1123,10 +1157,13 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 		"let mut field: fixture_client::types::__pina::PodOption<<u16 as fixture_client::types::__pina::ZcField>::Pod, 2> = Default::default();"
 	));
 	assert!(compact_ix.contains(".wide_opt(wide_opt)"));
+	assert!(compact_ix.contains(
+		"item => Some(crate::types::json_string(\"--opt-memo\", Some(&item))?.to_string()),"
+	));
 	assert!(
-		compact_ix.contains("crate::types::json_string(\"--opt-memo\", Some(&item))?.to_string()")
+		compact_ix
+			.contains("item => Some(crate::types::json_byte_vec(\"--opt-blob\", Some(&item))?),")
 	);
-	assert!(compact_ix.contains("crate::types::json_byte_vec(\"--opt-blob\", Some(&item))?"));
 	assert!(compact_ix.contains(
 		"let item_flag = format!(\"--opt-entries[{index}]\"); out.push(crate::types::parse_defined_fee_config_value(&item_flag, Some(elem))?.into());"
 	));
@@ -1150,6 +1187,9 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(fetch_rs.contains("\"opt_pre_note\": account.opt_pre_note(),"));
 	assert!(fetch_rs.contains(
 		"\"opt_fee\": account.opt_fee.get_ref().map(|value| crate::types::defined_fee_config_json(value)),"
+	));
+	assert!(fetch_rs.contains(
+		"\"opt_non_fixed_fee\": account.opt_non_fixed_fee.get_ref().map(|value| crate::types::defined_fee_config_json(value)),"
 	));
 	assert!(fetch_rs.contains("\"opt_bytes\": account.opt_bytes().map(|value| value.to_vec()),"));
 	assert!(fetch_rs.contains("account.fixed_slots.iter().map("));
@@ -1624,14 +1664,14 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	for for_account in [false, true] {
 		let mut alias_chain = make_chain(8, true, for_account);
 		alias_chain.program.defined_types.push(DefinedTypeNode::new(
-			"node0Alias",
-			DefinedTypeLinkNode::new("node1"),
+			"node1Alias",
+			DefinedTypeLinkNode::new("node2"),
 		));
-		alias_chain.program.defined_types[0] = DefinedTypeNode::new(
-			"node0",
+		alias_chain.program.defined_types[1] = DefinedTypeNode::new(
+			"node1",
 			StructTypeNode::new(vec![StructFieldTypeNode::new(
 				"inner",
-				DefinedTypeLinkNode::new("node0Alias"),
+				DefinedTypeLinkNode::new("node1Alias"),
 			)]),
 		);
 		let err = super::model::CliModel::from_root(&alias_chain)
