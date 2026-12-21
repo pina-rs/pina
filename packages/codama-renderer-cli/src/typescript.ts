@@ -8,11 +8,14 @@
  * and on every subcommand so they work at any position.
  */
 
-import type {
-	AccountModel,
-	ArgKind,
-	CliModel,
-	InstructionModel,
+import {
+	type AccountModel,
+	type ArgKind,
+	argUsesTypesModule,
+	type CliModel,
+	type DefinedEnumModel,
+	type DefinedStructModel,
+	type InstructionModel,
 } from "./model.ts";
 
 export interface TypeScriptOptions {
@@ -607,12 +610,70 @@ function docLines(docs: string[]): string[] {
 	return docs.flatMap((doc) => doc.split("\n"));
 }
 
+function isBigIntFormat(format: string): boolean {
+	return format === "u64" || format === "i64" || format === "u128" ||
+		format === "i128";
+}
+
+function tsJsonValueExpr(
+	kind: ArgKind,
+	flagExpr: string,
+	valueExpr: string,
+	prefix = "types.",
+): string {
+	switch (kind.kind) {
+		case "number":
+			return isBigIntFormat(kind.format)
+				? `${prefix}jsonBigInt(${flagExpr}, ${valueExpr}, ${
+					JSON.stringify(kind.format)
+				})`
+				: `${prefix}jsonInt(${flagExpr}, ${valueExpr}, ${
+					JSON.stringify(kind.format)
+				})`;
+		case "bool":
+			return `${prefix}jsonBool(${flagExpr}, ${valueExpr})`;
+		case "pubkey":
+			return `${prefix}jsonPubkey(${flagExpr}, ${valueExpr})`;
+		case "fixedBytes":
+			return `${prefix}jsonFixedBytes(${flagExpr}, ${valueExpr}, ${kind.size})`;
+		case "byteVec":
+			return `${prefix}jsonByteVec(${flagExpr}, ${valueExpr})`;
+		case "fixedString":
+			return `${prefix}jsonString(${flagExpr}, ${valueExpr})`;
+		case "enum":
+			return `${prefix}parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+		case "struct":
+			return `${prefix}parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+		case "option":
+			return `${prefix}parseJsonOption(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
+				tsJsonValueExpr(kind.item, "itemFlag", "item", prefix)
+			})`;
+		case "fixedArray":
+			return `${prefix}jsonArray(${flagExpr}, ${valueExpr}, ${kind.size}).map((item, index) => ${
+				tsJsonValueExpr(
+					kind.item,
+					`\`\${${flagExpr}}[\${index}]\``,
+					"item",
+					prefix,
+				)
+			})`;
+		case "vec":
+			return `${prefix}jsonArray(${flagExpr}, ${valueExpr}).map((item, index) => ${
+				tsJsonValueExpr(
+					kind.item,
+					`\`\${${flagExpr}}[\${index}]\``,
+					"item",
+					prefix,
+				)
+			})`;
+	}
+}
+
 function argValueExpression(arg: InstructionModel["args"][number]): string {
 	const flag = JSON.stringify(optionFlag(arg.snake));
 	switch (arg.type.kind) {
 		case "number":
-			return arg.type.format.startsWith("u64") ||
-					arg.type.format.startsWith("i64")
+			return isBigIntFormat(arg.type.format)
 				? `bigInteger(${flag}, options.${arg.camel})`
 				: `smallInteger(${flag}, options.${arg.camel})`;
 		case "pubkey":
@@ -620,6 +681,16 @@ function argValueExpression(arg: InstructionModel["args"][number]): string {
 		case "fixedBytes":
 		case "byteVec":
 			return `bytesArg(${flag}, options.${arg.camel})`;
+		case "enum":
+			return `types.parse${arg.type.pascal}(${flag}, options.${arg.camel})`;
+		case "struct":
+			return `types.parse${arg.type.pascal}(${flag}, options.${arg.camel})`;
+		case "option":
+		case "fixedArray":
+		case "vec":
+			return `((raw) => ${
+				tsJsonValueExpr(arg.type, flag, "raw")
+			})(types.parseJson(${flag}, options.${arg.camel}))`;
 		default:
 			return `options.${arg.camel}`;
 	}
@@ -715,11 +786,15 @@ function renderCommand(instruction: InstructionModel): string {
 		}`,
 		...(computeUnitLimit === null ? [] : [computeUnitLimit]),
 	].join(", ");
+	const usesTypes = instruction.args.some((arg) =>
+		argUsesTypesModule(arg.type)
+	);
+	const typesImport = usesTypes ? `\nimport * as types from "../types";` : "";
 
 	return `${HEADER}
 import { Command } from "commander";
 import { ${clientImports} } from "../client";
-import { CliContext, bigInteger, bytesArg, pubkey, registerGlobals, smallInteger } from "../context";
+import { CliContext, bigInteger, bytesArg, pubkey, registerGlobals, smallInteger } from "../context";${typesImport}
 
 export const ${instruction.camel}Command = registerGlobals(new Command("${instruction.snake}"))
 	.description(${commandDescription(instruction.docs, instruction.camel)})
@@ -740,6 +815,271 @@ ${inputObject}
 	});
 	});
 `;
+}
+
+function renderTsEnumHelpers(enumModel: DefinedEnumModel): string {
+	const strCases: string[] = [];
+	const numCases: string[] = [];
+	const expected = enumModel.variants.map((variant) => variant.kebab).join(
+		", ",
+	);
+	for (const variant of enumModel.variants) {
+		const aliases = Array.from(
+			new Set([
+				variant.snake,
+				variant.kebab,
+				variant.pascal.toLowerCase(),
+				String(variant.value),
+			]),
+		);
+		for (const alias of aliases) {
+			strCases.push(`\t\tcase ${JSON.stringify(alias)}:`);
+		}
+		strCases.push(`\t\t\treturn ${enumModel.pascal}.${variant.pascal};`);
+		numCases.push(
+			`\t\tcase ${variant.value}:\n\t\t\treturn ${enumModel.pascal}.${variant.pascal};`,
+		);
+	}
+
+	return `export function parse${enumModel.pascal}(flag: string, raw: string): ${enumModel.pascal} {
+	switch (raw.trim().toLowerCase()) {
+${strCases.join("\n")}
+		default:
+			throw new CliError(\`\${flag}: invalid ${enumModel.pascal} "\${raw}"; expected one of: ${expected}\`);
+	}
+}
+
+export function parse${enumModel.pascal}Value(flag: string, value: unknown): ${enumModel.pascal} {
+	if (typeof value === "string") {
+		return parse${enumModel.pascal}(flag, value);
+	}
+	if (typeof value === "number" && Number.isInteger(value)) {
+		switch (value) {
+${numCases.join("\n")}
+			default:
+				throw new CliError(\`\${flag}: invalid ${enumModel.pascal} discriminant "\${value}"; expected one of: ${expected}\`);
+		}
+	}
+	throw new CliError(\`\${flag}: expected a ${enumModel.pascal} name or discriminant\`);
+}
+`;
+}
+
+function renderTsStructHelpers(structModel: DefinedStructModel): string {
+	if (structModel.argFields === null) {
+		return "";
+	}
+	const allowed = new Set<string>();
+	const fieldAssignments: string[] = [];
+	for (const field of structModel.argFields) {
+		allowed.add(field.snake);
+		allowed.add(field.camel);
+		const expr = tsJsonValueExpr(
+			field.type,
+			`\`\${flag}.${field.snake}\``,
+			`jsonField(record, ${JSON.stringify(field.snake)}, ${
+				JSON.stringify(field.camel)
+			})`,
+			"",
+		);
+		fieldAssignments.push(`\t\t${field.camel}: ${expr},`);
+	}
+	const allowedList = [...allowed].map((key) => JSON.stringify(key)).join(", ");
+
+	return `export function parse${structModel.pascal}(flag: string, raw: string): ${structModel.pascal}Args {
+	return parse${structModel.pascal}Value(flag, parseJson(flag, raw));
+}
+
+export function parse${structModel.pascal}Value(flag: string, value: unknown): ${structModel.pascal}Args {
+	const record = jsonObject(flag, value);
+	rejectUnknownKeys(flag, record, [${allowedList}]);
+	return {
+${fieldAssignments.join("\n")}
+	};
+}
+`;
+}
+
+function renderTsTypes(model: CliModel): string {
+	const clientImports: string[] = [];
+	const helpers: string[] = [];
+	for (const defined of model.definedTypes) {
+		if (defined.kind === "enum") {
+			clientImports.push(defined.pascal);
+			helpers.push(renderTsEnumHelpers(defined));
+		} else if (defined.argFields !== null) {
+			clientImports.push(`type ${defined.pascal}Args`);
+			helpers.push(renderTsStructHelpers(defined));
+		}
+	}
+	const clientImportLine = clientImports.length > 0
+		? `import { ${clientImports.join(", ")} } from "./client";\n`
+		: "";
+
+	return `${HEADER}
+import type { Address } from "@solana/kit";
+${clientImportLine}import { CliError, bigInteger, bytesArg, pubkey, smallInteger } from "./context";
+
+const INT_BOUNDS: Record<string, [number, number]> = {
+	u8: [0, 255],
+	i8: [-128, 127],
+	u16: [0, 65535],
+	i16: [-32768, 32767],
+	u32: [0, 4294967295],
+	i32: [-2147483648, 2147483647],
+};
+
+const BIGINT_BOUNDS: Record<string, [bigint, bigint]> = {
+	u64: [0n, 18446744073709551615n],
+	i64: [-9223372036854775808n, 9223372036854775807n],
+	u128: [0n, 340282366920938463463374607431768211455n],
+	i128: [
+		-170141183460469231731687303715884105728n,
+		170141183460469231731687303715884105727n,
+	],
+};
+
+export function parseJson(flag: string, raw: string): unknown {
+	try {
+		return JSON.parse(raw) as unknown;
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		throw new CliError(\`\${flag}: expected valid JSON: \${message}\`);
+	}
+}
+
+export function parseJsonOption<T>(
+	flag: string,
+	value: unknown,
+	parseItem: (flag: string, value: unknown) => T,
+): T | null {
+	if (value === undefined || value === null) {
+		return null;
+	}
+	return parseItem(flag, value);
+}
+
+export function jsonObject(flag: string, value: unknown): Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new CliError(\`\${flag}: expected a JSON object\`);
+	}
+	return value as Record<string, unknown>;
+}
+
+export function jsonArray(flag: string, value: unknown, expectedLength?: number): unknown[] {
+	if (!Array.isArray(value)) {
+		throw new CliError(\`\${flag}: expected a JSON array\`);
+	}
+	if (expectedLength !== undefined && value.length !== expectedLength) {
+		throw new CliError(\`\${flag}: expected \${expectedLength} items, found \${value.length}\`);
+	}
+	return value;
+}
+
+export function jsonField(
+	record: Record<string, unknown>,
+	snake: string,
+	camel: string,
+): unknown {
+	return snake in record ? record[snake] : record[camel];
+}
+
+export function rejectUnknownKeys(
+	flag: string,
+	record: Record<string, unknown>,
+	allowed: readonly string[],
+): void {
+	for (const key of Object.keys(record)) {
+		if (!allowed.includes(key)) {
+			throw new CliError(\`\${flag}: unknown field "\${key}"\`);
+		}
+	}
+}
+
+export function jsonInt(flag: string, value: unknown, format: string): number {
+	const parsed = typeof value === "number"
+		? value
+		: typeof value === "string"
+		? smallInteger(flag, value)
+		: Number.NaN;
+	const bounds = INT_BOUNDS[format];
+	if (!Number.isSafeInteger(parsed) || (bounds && (parsed < bounds[0] || parsed > bounds[1]))) {
+		throw new CliError(\`\${flag}: expected a \${format} integer\`);
+	}
+	return parsed;
+}
+
+export function jsonBigInt(flag: string, value: unknown, format: string): bigint {
+	const parsed = typeof value === "number" && Number.isSafeInteger(value)
+		? BigInt(value)
+		: typeof value === "string"
+		? bigInteger(flag, value)
+		: null;
+	const bounds = BIGINT_BOUNDS[format];
+	if (parsed === null || (bounds && (parsed < bounds[0] || parsed > bounds[1]))) {
+		throw new CliError(\`\${flag}: expected a \${format} integer\`);
+	}
+	return parsed;
+}
+
+export function jsonBool(flag: string, value: unknown): boolean {
+	if (typeof value !== "boolean") {
+		throw new CliError(\`\${flag}: expected a boolean\`);
+	}
+	return value;
+}
+
+export function jsonString(flag: string, value: unknown): string {
+	if (typeof value !== "string") {
+		throw new CliError(\`\${flag}: expected a string\`);
+	}
+	return value;
+}
+
+export function jsonPubkey(flag: string, value: unknown): Address {
+	return pubkey(flag, jsonString(flag, value));
+}
+
+export function jsonByteVec(flag: string, value: unknown): Uint8Array {
+	return bytesArg(flag, jsonString(flag, value));
+}
+
+export function jsonFixedBytes(flag: string, value: unknown, size: number): Uint8Array {
+	const decoded = bytesArg(flag, jsonString(flag, value));
+	if (decoded.length !== size) {
+		throw new CliError(\`\${flag}: must hold exactly \${size} bytes, found \${decoded.length}\`);
+	}
+	return decoded;
+}
+
+export function formatJsonValue(value: unknown): unknown {
+	if (typeof value === "bigint") {
+		return value.toString();
+	}
+	if (value instanceof Uint8Array) {
+		return Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join("");
+	}
+	if (Array.isArray(value)) {
+		return value.map(formatJsonValue);
+	}
+	if (typeof value === "object" && value !== null) {
+		const record = value as Record<string, unknown>;
+		if (record.__option === "None") {
+			return null;
+		}
+		if (record.__option === "Some") {
+			return formatJsonValue(record.value);
+		}
+		const out: Record<string, unknown> = {};
+		for (const [key, entry] of Object.entries(record)) {
+			out[key] = formatJsonValue(entry);
+		}
+		return out;
+	}
+	return value;
+}
+
+${helpers.join("\n")}`;
 }
 
 function renderFetch(model: CliModel): string {
@@ -823,21 +1163,23 @@ ${derivation}
 	const fetchImports = model.accounts
 		.map((account) => `\tfetch${account.pascal},`)
 		.join("\n");
-
-	return `${HEADER}
-import { Command } from "commander";
-import {
-${findImports}
-${fetchImports}
-} from "./client";
-import { CliContext, CliError, bigInteger, pubkey, registerGlobals } from "./context";
-
-export const fetchCommand = registerGlobals(new Command("fetch"))
-	.description("Fetch and decode program accounts.")
-${subcommands}
-	;
-
-function printAccount(json: boolean, name: string, address: string, data: unknown): void {
+	const formatImport = model.needsTypesModule
+		? `\nimport { formatJsonValue } from "./types";`
+		: "";
+	const printAccountBody = model.needsTypesModule
+		? `function printAccount(json: boolean, name: string, address: string, data: unknown): void {
+	const formatted = formatJsonValue(data) as Record<string, unknown>;
+	if (json) {
+		console.log(JSON.stringify({ address, ...formatted }, null, "\\t"));
+		return;
+	}
+	console.log(\`\${name} \${address}\`);
+	for (const [key, value] of Object.entries(formatted)) {
+		const rendered = typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
+		console.log(\`  \${key}: \${rendered}\`);
+	}
+}`
+		: `function printAccount(json: boolean, name: string, address: string, data: unknown): void {
 	if (json) {
 		console.log(JSON.stringify({ address, ...(data as object) }, null, "\\t"));
 		return;
@@ -847,7 +1189,22 @@ function printAccount(json: boolean, name: string, address: string, data: unknow
 	for (const [key, value] of Object.entries(fields)) {
 		console.log(\`  \${key}: \${value}\`);
 	}
-}
+}`;
+
+	return `${HEADER}
+import { Command } from "commander";
+import {
+${findImports}
+${fetchImports}
+} from "./client";
+import { CliContext, CliError, bigInteger, pubkey, registerGlobals } from "./context";${formatImport}
+
+export const fetchCommand = registerGlobals(new Command("fetch"))
+	.description("Fetch and decode program accounts.")
+${subcommands}
+	;
+
+${printAccountBody}
 `;
 }
 
@@ -904,6 +1261,9 @@ export function renderTypeScript(
 			() => JSON.stringify(model.programAddress),
 		),
 	);
+	if (model.needsTypesModule) {
+		files.set("src/types.ts", renderTsTypes(model));
+	}
 	files.set("src/main.ts", renderMain(model));
 
 	for (const instruction of model.instructions) {

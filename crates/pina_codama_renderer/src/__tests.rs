@@ -1086,10 +1086,21 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 		name: "settings".into(),
 		docs: vec!["Shared settings.".to_string()].into(),
 		r#type: Box::new(
-			StructTypeNode::new(vec![StructFieldTypeNode::new(
-				"counter",
-				NumberTypeNode::le(NumberFormat::U64),
-			)])
+			StructTypeNode::new(vec![
+				StructFieldTypeNode::new("counter", NumberTypeNode::le(NumberFormat::U64)),
+				StructFieldTypeNode::new(
+					"limit",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				StructFieldTypeNode::new(
+					"weights",
+					ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+				),
+			])
 			.into(),
 		),
 	};
@@ -1099,6 +1110,26 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 	assert!(content.contains("#[derive(Clone, Copy, Debug, PartialEq, pina::PinaPod)]"));
 	assert!(content.contains("#[pinapod(crate = pina::pinapod, no_inherent)]"));
 	assert!(content.contains("pub counter: u64,"));
+	assert!(content.contains("impl ::core::convert::From<Settings> for SettingsZc {"));
+	assert!(content.contains("fn from(value: Settings) -> Self {"));
+	assert!(content.contains("counter: ::core::convert::Into::into(value.counter),"));
+	assert!(content.contains(
+		"limit: match value.limit { Some(item) => \
+		 pina::PodOption::some(::core::convert::Into::into(item)), None => pina::PodOption::none() \
+		 },"
+	));
+	assert!(
+		content.contains("weights: value.weights.map(|item| ::core::convert::Into::into(item)),")
+	);
+
+	let empty = DefinedTypeNode {
+		name: "marker".into(),
+		docs: Docs::default(),
+		r#type: Box::new(StructTypeNode::new(vec![]).into()),
+	};
+	let empty_content = render_defined_type_page(&empty)
+		.unwrap_or_else(|error| panic!("empty struct render failed: {error}"));
+	assert!(empty_content.contains("fn from(_value: Marker) -> Self {"));
 }
 
 #[test]

@@ -529,6 +529,7 @@ fn render_defined_struct(name: &str, struct_type: &StructTypeNode, docs: &Docs) 
 	lines.push("#[derive(Clone, Copy, Debug, PartialEq, pina::PinaPod)]".to_string());
 	lines.push("#[pinapod(crate = pina::pinapod, no_inherent)]".to_string());
 	lines.push(format!("pub struct {name} {{"));
+	let mut conversions = Vec::with_capacity(struct_type.fields.len());
 	for field in &struct_type.fields {
 		let field_name = snake(field.name.as_ref());
 		let field_context = format!("{name}.{field_name}");
@@ -537,9 +538,49 @@ fn render_defined_struct(name: &str, struct_type: &StructTypeNode, docs: &Docs) 
 			lines.push(doc_line);
 		}
 		lines.push(format!("\tpub {field_name}: {field_type},"));
+		let converted = render_zc_field_conversion(&field.r#type, &format!("value.{field_name}"));
+		conversions.push(format!("\t\t\t{field_name}: {converted},"));
 	}
 	lines.push("}".to_string());
+	lines.push(String::new());
+	let param = if struct_type.fields.is_empty() {
+		"_value"
+	} else {
+		"value"
+	};
+	lines.push(format!(
+		"impl ::core::convert::From<{name}> for {name}Zc {{"
+	));
+	lines.push(format!("\tfn from({param}: {name}) -> Self {{"));
+	lines.push("\t\tSelf {".to_string());
+	lines.extend(conversions);
+	lines.push("\t\t}".to_string());
+	lines.push("\t}".to_string());
+	lines.push("}".to_string());
 	Ok(lines.join("\n"))
+}
+
+fn render_zc_field_conversion(r#type: &TypeNode, expr: &str) -> String {
+	match r#type {
+		TypeNode::Option(option)
+			if option.fixed == Some(true)
+				&& matches!(
+					option.prefix.get_nested_type_node().format,
+					NumberFormat::U8
+				) =>
+		{
+			let inner = render_zc_field_conversion(&option.item, "item");
+			format!(
+				"match {expr} {{ Some(item) => pina::PodOption::some({inner}), None => \
+				 pina::PodOption::none() }}"
+			)
+		}
+		TypeNode::Array(array) if matches!(array.count.as_ref(), CountNode::Fixed(_)) => {
+			let inner = render_zc_field_conversion(&array.item, "item");
+			format!("{expr}.map(|item| {inner})")
+		}
+		_ => format!("::core::convert::Into::into({expr})"),
+	}
 }
 
 pub(crate) fn render_defined_types_mod(defined_types: &[DefinedTypeNode]) -> String {

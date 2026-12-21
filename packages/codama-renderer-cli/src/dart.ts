@@ -12,7 +12,15 @@
  * `pubspec.yaml` is scaffolded by the caller.
  */
 
-import type { ArgKind, CliModel, InstructionModel } from "./model.ts";
+import {
+	type ArgKind,
+	argUsesTypesModule,
+	type CliModel,
+	type DefinedEnumModel,
+	type DefinedStructModel,
+	type FieldKind,
+	type InstructionModel,
+} from "./model.ts";
 
 /**
  * Quote `value` as a Dart string literal.
@@ -1008,10 +1016,83 @@ void printFields(
 
 const kebab = (value: string): string => value.replace(/_/g, "-");
 
+function isDartBigIntFormat(format: string): boolean {
+	return format === "u64" || format === "i64" || format === "u128" ||
+		format === "i128";
+}
+
+function dartJsonValueExpr(
+	kind: ArgKind,
+	flagExpr: string,
+	valueExpr: string,
+): string {
+	switch (kind.kind) {
+		case "number":
+			return isDartBigIntFormat(kind.format)
+				? `jsonBigInt(${flagExpr}, ${valueExpr}, ${dartString(kind.format)})`
+				: `jsonInt(${flagExpr}, ${valueExpr}, ${dartString(kind.format)})`;
+		case "bool":
+			return `jsonBool(${flagExpr}, ${valueExpr})`;
+		case "pubkey":
+			return `jsonPubkey(${flagExpr}, ${valueExpr})`;
+		case "fixedBytes":
+			return `jsonFixedBytes(${flagExpr}, ${valueExpr}, ${kind.size})`;
+		case "byteVec":
+			return `jsonByteVec(${flagExpr}, ${valueExpr})`;
+		case "fixedString":
+			return `jsonString(${flagExpr}, ${valueExpr})`;
+		case "enum":
+			return `parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+		case "struct":
+			return `parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+		case "option":
+			return `parseJsonOption(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
+				dartJsonValueExpr(kind.item, "itemFlag", "item")
+			})`;
+		case "fixedArray":
+			return `parseJsonList(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
+				dartJsonValueExpr(kind.item, "itemFlag", "item")
+			}, expectedLength: ${kind.size})`;
+		case "vec":
+			return `parseJsonList(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
+				dartJsonValueExpr(kind.item, "itemFlag", "item")
+			})`;
+	}
+}
+
+function dartFieldJsonExpr(kind: FieldKind, expr: string): string {
+	switch (kind.kind) {
+		case "enum":
+			return `${expr}.name`;
+		case "struct":
+			return `encode${kind.pascal}Json(${expr})`;
+		case "optionItem":
+			return `encodeJsonOption(${expr}, (item) => ${
+				dartFieldJsonExpr(kind.item, "item")
+			})`;
+		case "itemList":
+			return `${expr}.map((item) => ${
+				dartFieldJsonExpr(kind.item, "item")
+			}).toList()`;
+		default:
+			return `encodeJsonValue(${expr})`;
+	}
+}
+
+function fieldUsesTypesModule(kind: FieldKind): boolean {
+	return (
+		kind.kind === "enum" ||
+		kind.kind === "struct" ||
+		kind.kind === "itemList" ||
+		kind.kind === "optionItem"
+	);
+}
+
 function argExpression(arg: { snake: string; type: ArgKind }): string {
+	const flag = dartString(`--${kebab(arg.snake)}`);
 	switch (arg.type.kind) {
 		case "number":
-			return arg.type.format === "u64" || arg.type.format === "i64"
+			return isDartBigIntFormat(arg.type.format)
 				? `bigInteger('--${
 					kebab(arg.snake)
 				}', results['${arg.snake}']! as String)`
@@ -1029,6 +1110,18 @@ function argExpression(arg: { snake: string; type: ArgKind }): string {
 			}', results['${arg.snake}']! as String)`;
 		case "bool":
 			return `results['${arg.snake}'] as bool? ?? false`;
+		case "enum":
+			return `parse${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
+		case "struct":
+			return `parse${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
+		case "option":
+		case "fixedArray":
+		case "vec":
+			return dartJsonValueExpr(
+				arg.type,
+				flag,
+				`parseJson(${flag}, results['${arg.snake}']! as String)`,
+			);
 		default:
 			return `results['${arg.snake}']! as String`;
 	}
@@ -1166,8 +1259,12 @@ function renderInstructionCommand(
 	instruction: InstructionModel,
 	clientBarrel: string,
 ): string {
+	const usesTypes = instruction.args.some((arg) =>
+		argUsesTypesModule(arg.type)
+	);
+	const typesImport = usesTypes ? "import '../types.dart';\n" : "";
 	const body = `import '../context.dart';
-import '${clientBarrel}';
+${typesImport}import '${clientBarrel}';
 
 final class ${instruction.pascal}Command extends Command<void> {
   ${instruction.pascal}Command() {
@@ -1221,7 +1318,346 @@ ${addressImport}
 ${body}`;
 }
 
+function renderDartEnumHelpers(enumModel: DefinedEnumModel): string {
+	const strCases: string[] = [];
+	const numCases: string[] = [];
+	const expected = enumModel.variants.map((variant) => variant.kebab).join(
+		", ",
+	);
+	for (const variant of enumModel.variants) {
+		const aliases = Array.from(
+			new Set([
+				variant.snake,
+				variant.kebab,
+				variant.pascal.toLowerCase(),
+				String(variant.value),
+			]),
+		);
+		for (const alias of aliases) {
+			strCases.push(`    case ${dartString(alias)}:`);
+		}
+		strCases.push(`      return ${enumModel.pascal}.${variant.camel};`);
+		numCases.push(
+			`      case ${variant.value}:\n        return ${enumModel.pascal}.${variant.camel};`,
+		);
+	}
+
+	return `${enumModel.pascal} parse${enumModel.pascal}(String flag, String raw) {
+  switch (raw.trim().toLowerCase()) {
+${strCases.join("\n")}
+    default:
+      throw CliError(
+        '\$flag: invalid ${enumModel.pascal} "\$raw"; expected one of: ${expected}',
+      );
+  }
+}
+
+${enumModel.pascal} parse${enumModel.pascal}Value(String flag, Object? value) {
+  if (value is String) {
+    return parse${enumModel.pascal}(flag, value);
+  }
+  if (value is int) {
+    switch (value) {
+${numCases.join("\n")}
+      default:
+        throw CliError(
+          '\$flag: invalid ${enumModel.pascal} discriminant "\$value"; expected one of: ${expected}',
+        );
+    }
+  }
+  throw CliError('\$flag: expected a ${enumModel.pascal} name or discriminant');
+}
+`;
+}
+
+function renderDartStructHelpers(structModel: DefinedStructModel): string {
+	const parts: string[] = [];
+	if (structModel.argFields !== null) {
+		const allowed = new Set<string>();
+		const args: string[] = [];
+		for (const field of structModel.argFields) {
+			allowed.add(field.snake);
+			allowed.add(field.camel);
+			const expr = dartJsonValueExpr(
+				field.type,
+				`'\$flag.${field.snake}'`,
+				`jsonField(map, ${dartString(field.snake)}, ${
+					dartString(field.camel)
+				})`,
+			);
+			args.push(`    ${field.camel}: ${expr},`);
+		}
+		const allowedList = [...allowed].map(dartString).join(", ");
+		parts.push(
+			`${structModel.pascal} parse${structModel.pascal}(String flag, String raw) {
+  return parse${structModel.pascal}Value(flag, parseJson(flag, raw));
+}
+
+${structModel.pascal} parse${structModel.pascal}Value(String flag, Object? value) {
+  final map = jsonObject(flag, value);
+  rejectUnknownKeys(flag, map, const <String>{${allowedList}});
+  return ${structModel.pascal}(
+${args.join("\n")}
+  );
+}
+`,
+		);
+	}
+
+	if (structModel.fetchFields !== null) {
+		const entries = structModel.fetchFields
+			.map((field) =>
+				`    ${dartString(field.snake)}: ${
+					dartFieldJsonExpr(field.type, `value.${field.camel}`)
+				},`
+			)
+			.join("\n");
+		parts.push(
+			`Map<String, Object?> encode${structModel.pascal}Json(${structModel.pascal} value) {
+  return <String, Object?>{
+${entries}
+  };
+}
+`,
+		);
+	}
+
+	return parts.join("\n");
+}
+
+function renderDartTypes(model: CliModel, clientBarrel: string): string {
+	const helpers: string[] = [];
+	for (const defined of model.definedTypes) {
+		if (defined.kind === "enum") {
+			helpers.push(renderDartEnumHelpers(defined));
+		} else {
+			helpers.push(renderDartStructHelpers(defined));
+		}
+	}
+	const clientImport = model.definedTypes.length > 0
+		? `import '${clientBarrel}';\n`
+		: "";
+	const needsAddress = model.definedTypes.some(
+		(defined) =>
+			defined.kind === "struct" &&
+			(defined.argFields ?? []).some((field) => fieldUsesPubkey(field.type)),
+	) || model.instructions.some((instruction) =>
+		instruction.args.some(
+			(arg) => argUsesTypesModule(arg.type) && fieldUsesPubkey(arg.type),
+		)
+	);
+	const addressImport = needsAddress
+		? "import 'package:solana_kit_address/solana_kit_address.dart';\n"
+		: "";
+	const pubkeyHelper = needsAddress
+		? `
+Address jsonPubkey(String flag, Object? value) {
+  return pubkey(flag, jsonString(flag, value));
+}
+`
+		: "";
+
+	return `${HEADER}
+import 'dart:convert';
+import 'dart:typed_data';
+
+${addressImport}${clientImport}import 'context.dart';
+
+const _intBounds = <String, (int, int)>{
+  'u8': (0, 255),
+  'i8': (-128, 127),
+  'u16': (0, 65535),
+  'i16': (-32768, 32767),
+  'u32': (0, 4294967295),
+  'i32': (-2147483648, 2147483647),
+};
+
+final _bigIntBounds = <String, (BigInt, BigInt)>{
+  'u64': (BigInt.zero, BigInt.parse('18446744073709551615')),
+  'i64': (
+    BigInt.parse('-9223372036854775808'),
+    BigInt.parse('9223372036854775807'),
+  ),
+  'u128': (
+    BigInt.zero,
+    BigInt.parse('340282366920938463463374607431768211455'),
+  ),
+  'i128': (
+    BigInt.parse('-170141183460469231731687303715884105728'),
+    BigInt.parse('170141183460469231731687303715884105727'),
+  ),
+};
+
+Object? parseJson(String flag, String raw) {
+  try {
+    return jsonDecode(raw);
+  } on FormatException catch (error) {
+    throw CliError('\$flag: expected valid JSON: \${error.message}');
+  }
+}
+
+Map<String, Object?> jsonObject(String flag, Object? value) {
+  if (value is! Map<Object?, Object?>) {
+    throw CliError('\$flag: expected a JSON object');
+  }
+  final out = <String, Object?>{};
+  for (final entry in value.entries) {
+    final key = entry.key;
+    if (key is! String) {
+      throw CliError('\$flag: expected string object keys');
+    }
+    out[key] = entry.value;
+  }
+  return out;
+}
+
+Object? jsonField(Map<String, Object?> map, String snake, String camel) {
+  return map.containsKey(snake) ? map[snake] : map[camel];
+}
+
+void rejectUnknownKeys(
+  String flag,
+  Map<String, Object?> map,
+  Set<String> allowed,
+) {
+  for (final key in map.keys) {
+    if (!allowed.contains(key)) {
+      throw CliError('\$flag: unknown field "\$key"');
+    }
+  }
+}
+
+int jsonInt(String flag, Object? value, String format) {
+  final parsed = switch (value) {
+    final int n => n,
+    final String s => integer(flag, s),
+    _ => throw CliError('\$flag: expected a \$format integer'),
+  };
+  final bounds = _intBounds[format];
+  if (bounds != null && (parsed < bounds.\$1 || parsed > bounds.\$2)) {
+    throw CliError('\$flag: value \$parsed is out of range for \$format');
+  }
+  return parsed;
+}
+
+BigInt jsonBigInt(String flag, Object? value, String format) {
+  final parsed = switch (value) {
+    final int n => BigInt.from(n),
+    final String s => bigInteger(flag, s),
+    _ => throw CliError('\$flag: expected a \$format integer'),
+  };
+  final bounds = _bigIntBounds[format];
+  if (bounds != null && (parsed < bounds.\$1 || parsed > bounds.\$2)) {
+    throw CliError('\$flag: value \$parsed is out of range for \$format');
+  }
+  return parsed;
+}
+
+bool jsonBool(String flag, Object? value) {
+  if (value is! bool) {
+    throw CliError('\$flag: expected a boolean');
+  }
+  return value;
+}
+
+String jsonString(String flag, Object? value) {
+  if (value is! String) {
+    throw CliError('\$flag: expected a string');
+  }
+  return value;
+}
+${pubkeyHelper}
+Uint8List jsonByteVec(String flag, Object? value) {
+  return bytesArg(flag, jsonString(flag, value));
+}
+
+Uint8List jsonFixedBytes(String flag, Object? value, int size) {
+  final decoded = bytesArg(flag, jsonString(flag, value));
+  if (decoded.length != size) {
+    throw CliError(
+      '\$flag: must hold exactly \$size bytes, found \${decoded.length}',
+    );
+  }
+  return decoded;
+}
+
+T? parseJsonOption<T>(
+  String flag,
+  Object? value,
+  T Function(String, Object?) parseItem,
+) {
+  if (value == null) {
+    return null;
+  }
+  return parseItem(flag, value);
+}
+
+Object? encodeJsonOption<T>(T? value, Object? Function(T) encode) {
+  return value == null ? null : encode(value);
+}
+
+List<T> parseJsonList<T>(
+  String flag,
+  Object? value,
+  T Function(String, Object?) parseItem, {
+  int? expectedLength,
+}) {
+  if (value is! List<Object?>) {
+    throw CliError('\$flag: expected a JSON array');
+  }
+  if (expectedLength != null && value.length != expectedLength) {
+    throw CliError(
+      '\$flag: expected \$expectedLength items, found \${value.length}',
+    );
+  }
+  return <T>[
+    for (var index = 0; index < value.length; index++)
+      parseItem('\$flag[\$index]', value[index]),
+  ];
+}
+
+Object? encodeJsonValue(Object? value) {
+  if (value == null || value is bool || value is int || value is String) {
+    return value;
+  }
+  if (value is BigInt) {
+    return value.toString();
+  }
+  if (value is Uint8List) {
+    return value.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+  }
+  if (value is Enum) {
+    return value.name;
+  }
+  if (value is List<Object?>) {
+    return value.map(encodeJsonValue).toList();
+  }
+  if (value is Map<String, Object?>) {
+    return value.map((key, entry) => MapEntry(key, encodeJsonValue(entry)));
+  }
+  return value.toString();
+}
+
+${helpers.join("\n")}`;
+}
+
+function fieldUsesPubkey(kind: ArgKind): boolean {
+	switch (kind.kind) {
+		case "pubkey":
+			return true;
+		case "option":
+		case "fixedArray":
+		case "vec":
+			return fieldUsesPubkey(kind.item);
+		default:
+			return false;
+	}
+}
+
 function renderFetchCommand(model: CliModel, clientBarrel: string): string {
+	const fetchUsesTypes = model.accounts.some((account) =>
+		account.fields.some((field) => fieldUsesTypesModule(field.type))
+	);
 	const commands = model.accounts
 		.map((account) => {
 			const variableSeeds = (account.seeds ?? []).filter((seed) =>
@@ -1278,9 +1714,12 @@ ${
 				: `    final address = pubkey('--address', results['address']! as String);`;
 
 			const fieldEntries = account.fields
-				.map((field) =>
-					`        '${field.snake}': account.data.${field.camel},`
-				)
+				.map((field) => {
+					const valueExpr = fieldUsesTypesModule(field.type)
+						? dartFieldJsonExpr(field.type, `account.data.${field.camel}`)
+						: `account.data.${field.camel}`;
+					return `        '${field.snake}': ${valueExpr},`;
+				})
 				.join("\n");
 
 			return `final class Fetch${account.pascal}Command extends Command<void> {
@@ -1326,6 +1765,8 @@ ${fieldEntries}
 		})
 		.join("\n");
 
+	const typesImport = fetchUsesTypes ? "import '../types.dart';\n" : "";
+
 	return `${HEADER}
 import 'dart:typed_data';
 
@@ -1334,7 +1775,7 @@ import 'package:solana_kit_accounts/solana_kit_accounts.dart';
 import 'package:solana_kit_rpc_types/solana_kit_rpc_types.dart' hide TransactionVersion;
 
 import '../context.dart';
-import '${clientBarrel}';
+${typesImport}import '${clientBarrel}';
 
 ${commands}
 final class FetchCommand extends Command<void> {
@@ -1443,6 +1884,12 @@ export function renderDart(
 		`lib/src/${stem}/context.dart`,
 		CONTEXT.replace("PROGRAM_ADDRESS", () => dartString(model.programAddress)),
 	);
+	if (model.needsTypesModule) {
+		files.set(
+			`lib/src/${stem}/types.dart`,
+			renderDartTypes(model, clientBarrel),
+		);
+	}
 
 	for (const instruction of model.instructions) {
 		files.set(

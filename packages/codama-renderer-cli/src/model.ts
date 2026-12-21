@@ -6,13 +6,64 @@
  * commands) stay identical across languages.
  */
 
+/** Maximum nesting depth when resolving definedTypeLinkNode graphs. */
+const MAX_DEFINED_TYPE_DEPTH = 8;
+
 export type ArgKind =
 	| { kind: "number"; format: string }
 	| { kind: "bool" }
 	| { kind: "pubkey" }
 	| { kind: "fixedBytes"; size: number }
 	| { kind: "byteVec"; capacity: number }
-	| { kind: "fixedString"; capacity: number };
+	| { kind: "fixedString"; capacity: number }
+	| { kind: "enum"; snake: string; camel: string; pascal: string }
+	| { kind: "struct"; snake: string; camel: string; pascal: string }
+	| { kind: "option"; item: ArgKind }
+	| { kind: "fixedArray"; item: ArgKind; size: number }
+	| { kind: "vec"; item: ArgKind; capacity: number };
+
+export function argUsesTypesModule(kind: ArgKind): boolean {
+	return (
+		kind.kind === "enum" ||
+		kind.kind === "struct" ||
+		kind.kind === "option" ||
+		kind.kind === "fixedArray" ||
+		kind.kind === "vec"
+	);
+}
+
+export interface DefinedEnumVariantModel {
+	snake: string;
+	camel: string;
+	pascal: string;
+	kebab: string;
+	value: number;
+}
+
+export interface DefinedEnumModel {
+	kind: "enum";
+	snake: string;
+	camel: string;
+	pascal: string;
+	variants: DefinedEnumVariantModel[];
+}
+
+export interface DefinedStructArgField {
+	snake: string;
+	camel: string;
+	type: ArgKind;
+}
+
+export interface DefinedStructModel {
+	kind: "struct";
+	snake: string;
+	camel: string;
+	pascal: string;
+	argFields: DefinedStructArgField[] | null;
+	fetchFields: FieldModel[] | null;
+}
+
+export type DefinedTypeModel = DefinedEnumModel | DefinedStructModel;
 
 export interface ArgModel {
 	snake: string;
@@ -69,7 +120,11 @@ export type FieldKind =
 	| { kind: "string" }
 	| { kind: "bytes" }
 	| { kind: "vec" }
-	| { kind: "option" };
+	| { kind: "option" }
+	| { kind: "enum" }
+	| { kind: "struct"; snake: string; pascal: string }
+	| { kind: "itemList"; item: FieldKind }
+	| { kind: "optionItem"; item: FieldKind };
 
 export interface FieldModel {
 	snake: string;
@@ -113,6 +168,8 @@ export interface CliModel {
 	instructions: InstructionModel[];
 	accounts: AccountModel[];
 	errors: ErrorModel[];
+	definedTypes: DefinedTypeModel[];
+	needsTypesModule: boolean;
 }
 
 // These names become bare identifiers in Dart and path components in both
@@ -173,107 +230,542 @@ const numberFormats = new Set([
 	"i64",
 ]);
 
-function argKind(type: unknown, context: string): ArgKind {
-	const unwrap = (value: unknown): unknown => {
-		const wrapped = value as { kind?: string; type?: unknown };
-		if (
-			wrapped?.kind === "preOffsetTypeNode" ||
-			wrapped?.kind === "postOffsetTypeNode"
-		) {
-			return unwrap(wrapped.type);
-		}
-		return value;
-	};
-	const node = unwrap(type) as {
-		kind?: string;
-		format?: string;
-		size?: number;
-		type?: unknown;
-		item?: { kind?: string; format?: string };
-		count?: { kind?: string; value?: number };
-	};
-	switch (node?.kind) {
-		case "numberTypeNode": {
-			if (!numberFormats.has(String(node.format))) {
-				throw new Error(
-					`${context}: number format \`${node.format}\` is not supported by CLI generation`,
-				);
-			}
-			return { kind: "number", format: String(node.format) };
-		}
-		case "booleanTypeNode":
-			return { kind: "bool" };
-		case "publicKeyTypeNode":
-			return { kind: "pubkey" };
-		case "sizePrefixTypeNode": {
-			const prefixed = node.type as { kind?: string };
-			if (prefixed?.kind === "stringTypeNode") {
-				return { kind: "fixedString", capacity: 0 };
-			}
-			if (prefixed?.kind === "bytesTypeNode") {
-				return { kind: "byteVec", capacity: 0 };
-			}
+const enumReprFormats = new Set(["u8", "u16", "u32", "u64"]);
+
+interface RawDefinedTypeNode {
+	name: string;
+	type: unknown;
+}
+
+const unwrapOffsets = (value: unknown): unknown => {
+	const wrapped = value as { kind?: string; type?: unknown };
+	if (
+		wrapped?.kind === "preOffsetTypeNode" ||
+		wrapped?.kind === "postOffsetTypeNode"
+	) {
+		return unwrapOffsets(wrapped.type);
+	}
+	return value;
+};
+
+class TypeResolver {
+	private readonly source: RawDefinedTypeNode[];
+	private readonly defined = new Map<string, DefinedTypeModel>();
+
+	constructor(definedTypes: unknown[] = []) {
+		this.source = definedTypes as RawDefinedTypeNode[];
+	}
+
+	toDefinedTypes(): DefinedTypeModel[] {
+		return [...this.defined.entries()]
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+			.map(([, model]) => model);
+	}
+
+	private lookupDefined(
+		name: string,
+		context: string,
+		visiting: string[],
+	): RawDefinedTypeNode {
+		if (visiting.includes(name)) {
 			throw new Error(
-				`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
+				`${context}: defined type \`${name}\` contains a cyclic reference`,
 			);
 		}
-		case "arrayTypeNode": {
-			if (node.item?.kind !== "numberTypeNode" || node.item.format !== "u8") {
-				throw new Error(`${context}: only u8 array items are supported`);
-			}
-			if (node.count?.kind === "fixedCountNode") {
-				return { kind: "fixedBytes", size: Number(node.count.value) };
-			}
-			if (node.count?.kind === "prefixedCountNode") {
-				return { kind: "byteVec", capacity: 0 };
-			}
+		if (visiting.length >= MAX_DEFINED_TYPE_DEPTH) {
 			throw new Error(
-				`${context}: only fixed or prefixed u8 arrays are supported`,
+				`${context}: defined type \`${name}\` exceeds the maximum nesting depth of ${MAX_DEFINED_TYPE_DEPTH}`,
 			);
 		}
-		case "fixedSizeTypeNode": {
-			const inner = node.type as {
+		const found = this.source.find((candidate) => candidate.name === name);
+		if (!found) {
+			throw new Error(`${context}: links to missing defined type \`${name}\``);
+		}
+		return found;
+	}
+
+	private registerEnum(
+		defined: RawDefinedTypeNode,
+		enumNode: {
+			size?: {
 				kind?: string;
+				format?: string;
+				endian?: string;
 				type?: unknown;
-				count?: unknown;
 			};
-			if (inner?.kind === "bytesTypeNode") {
-				return { kind: "fixedBytes", size: Number(node.size) };
+			variants?: { kind?: string; name?: string; discriminator?: number }[];
+		},
+		context: string,
+	): { snake: string; camel: string; pascal: string } {
+		const snake = toSnake(defined.name);
+		const camel = toCamel(defined.name);
+		const pascal = toPascal(defined.name);
+
+		const sizeNode = unwrapOffsets(enumNode.size) as {
+			format?: string;
+			endian?: string;
+		} | undefined;
+		const format = String(sizeNode?.format ?? "u8");
+		if (sizeNode?.endian && sizeNode.endian !== "le") {
+			throw new Error(
+				`${context}: only little-endian enum sizes are supported`,
+			);
+		}
+		if (!enumReprFormats.has(format)) {
+			throw new Error(
+				`${context}: enum size format \`${format}\` is not supported by CLI generation`,
+			);
+		}
+
+		const rawVariants = enumNode.variants ?? [];
+		if (rawVariants.length === 0) {
+			throw new Error(
+				`${context}: defined enum \`${pascal}\` must declare at least one unit variant`,
+			);
+		}
+
+		const variants: DefinedEnumVariantModel[] = rawVariants.map(
+			(variant, index) => {
+				if (variant.kind !== "enumEmptyVariantTypeNode") {
+					throw new Error(
+						`${context}: defined enum \`${pascal}\` only supports unit variants`,
+					);
+				}
+				const varName = String(variant.name);
+				const varSnake = toSnake(varName);
+				return {
+					snake: varSnake,
+					camel: toCamel(varName),
+					pascal: toPascal(varName),
+					kebab: varSnake.replace(/_/g, "-"),
+					value: variant.discriminator ?? index,
+				};
+			},
+		);
+
+		if (!this.defined.has(snake)) {
+			this.defined.set(snake, {
+				kind: "enum",
+				snake,
+				camel,
+				pascal,
+				variants,
+			});
+		}
+		return { snake, camel, pascal };
+	}
+
+	private resolveStructForArg(
+		defined: RawDefinedTypeNode,
+		structNode: { fields?: { name: string; type: unknown }[] },
+		visiting: string[],
+	): { snake: string; camel: string; pascal: string } {
+		const snake = toSnake(defined.name);
+		const camel = toCamel(defined.name);
+		const pascal = toPascal(defined.name);
+		const existing = this.defined.get(snake);
+		if (existing?.kind === "struct" && existing.argFields !== null) {
+			return { snake, camel, pascal };
+		}
+
+		const argFields: DefinedStructArgField[] = (structNode.fields ?? []).map(
+			(field) => {
+				const fieldSnake = toSnake(field.name);
+				return {
+					snake: fieldSnake,
+					camel: toCamel(field.name),
+					type: this.argKind(
+						field.type,
+						`defined struct \`${pascal}\` field \`${fieldSnake}\``,
+						visiting,
+					),
+				};
+			},
+		);
+
+		if (existing?.kind === "struct") {
+			existing.argFields = argFields;
+		} else {
+			this.defined.set(snake, {
+				kind: "struct",
+				snake,
+				camel,
+				pascal,
+				argFields,
+				fetchFields: null,
+			});
+		}
+		return { snake, camel, pascal };
+	}
+
+	private resolveStructForField(
+		defined: RawDefinedTypeNode,
+		structNode: { fields?: { name: string; type: unknown }[] },
+		visiting: string[],
+	): { snake: string; pascal: string } {
+		const snake = toSnake(defined.name);
+		const camel = toCamel(defined.name);
+		const pascal = toPascal(defined.name);
+		const existing = this.defined.get(snake);
+		if (existing?.kind === "struct" && existing.fetchFields !== null) {
+			return { snake, pascal };
+		}
+
+		const fetchFields: FieldModel[] = (structNode.fields ?? []).map((field) => {
+			const fieldSnake = toSnake(field.name);
+			return {
+				snake: fieldSnake,
+				camel: toCamel(field.name),
+				type: this.fieldKind(
+					field.type,
+					`defined struct \`${pascal}\` field \`${fieldSnake}\``,
+					visiting,
+				),
+			};
+		});
+
+		if (existing?.kind === "struct") {
+			existing.fetchFields = fetchFields;
+		} else {
+			this.defined.set(snake, {
+				kind: "struct",
+				snake,
+				camel,
+				pascal,
+				argFields: null,
+				fetchFields,
+			});
+		}
+		return { snake, pascal };
+	}
+
+	private linkArgKind(
+		name: string,
+		context: string,
+		visiting: string[],
+	): ArgKind {
+		const defined = this.lookupDefined(name, context, visiting);
+		visiting.push(defined.name);
+		try {
+			const inner = unwrapOffsets(defined.type) as {
+				kind?: string;
+				size?: {
+					kind?: string;
+					format?: string;
+					endian?: string;
+					type?: unknown;
+				};
+				variants?: { kind?: string; name?: string; discriminator?: number }[];
+				fields?: { name: string; type: unknown }[];
+			};
+			if (inner?.kind === "enumTypeNode") {
+				const names = this.registerEnum(defined, inner, context);
+				return { kind: "enum", ...names };
 			}
-			if (inner?.kind === "sizePrefixTypeNode") {
-				const prefixed = inner.type as { kind?: string };
+			if (inner?.kind === "structTypeNode") {
+				const names = this.resolveStructForArg(defined, inner, visiting);
+				return { kind: "struct", ...names };
+			}
+			return this.argKind(defined.type, context, visiting);
+		} finally {
+			visiting.pop();
+		}
+	}
+
+	private arrayArgKind(
+		array: {
+			item?: unknown;
+			count?: { kind?: string; value?: number };
+		},
+		capacity: number,
+		context: string,
+		visiting: string[],
+	): ArgKind {
+		const item = unwrapOffsets(array.item) as {
+			kind?: string;
+			format?: string;
+			endian?: string;
+		};
+		if (item?.kind === "numberTypeNode" && item.format === "u8") {
+			if (item.endian && item.endian !== "le") {
+				throw new Error(`${context}: only little-endian numbers are supported`);
+			}
+			if (array.count?.kind === "fixedCountNode") {
+				return { kind: "fixedBytes", size: Number(array.count.value) };
+			}
+			if (array.count?.kind === "prefixedCountNode") {
+				return { kind: "byteVec", capacity };
+			}
+			throw new Error(
+				`${context}: only fixed or prefixed arrays are supported`,
+			);
+		}
+
+		const itemKind = this.argKind(array.item, context, visiting);
+		if (array.count?.kind === "fixedCountNode") {
+			return {
+				kind: "fixedArray",
+				item: itemKind,
+				size: Number(array.count.value),
+			};
+		}
+		if (array.count?.kind === "prefixedCountNode") {
+			return { kind: "vec", item: itemKind, capacity };
+		}
+		throw new Error(`${context}: only fixed or prefixed arrays are supported`);
+	}
+
+	argKind(type: unknown, context: string, visiting: string[] = []): ArgKind {
+		const node = unwrapOffsets(type) as {
+			kind?: string;
+			name?: string;
+			format?: string;
+			endian?: string;
+			size?: number;
+			type?: unknown;
+			item?: unknown;
+			count?: { kind?: string; value?: number };
+		};
+		switch (node?.kind) {
+			case "numberTypeNode": {
+				if (node.endian && node.endian !== "le") {
+					throw new Error(
+						`${context}: only little-endian numbers are supported`,
+					);
+				}
+				if (!numberFormats.has(String(node.format))) {
+					throw new Error(
+						`${context}: number format \`${node.format}\` is not supported by CLI generation`,
+					);
+				}
+				return { kind: "number", format: String(node.format) };
+			}
+			case "booleanTypeNode":
+				return { kind: "bool" };
+			case "publicKeyTypeNode":
+				return { kind: "pubkey" };
+			case "sizePrefixTypeNode": {
+				const prefixed = node.type as { kind?: string };
 				if (prefixed?.kind === "stringTypeNode") {
-					return { kind: "fixedString", capacity: Number(node.size) };
+					return { kind: "fixedString", capacity: 0 };
 				}
 				if (prefixed?.kind === "bytesTypeNode") {
-					return { kind: "byteVec", capacity: Number(node.size) };
+					return { kind: "byteVec", capacity: 0 };
 				}
 				throw new Error(
 					`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
 				);
 			}
-			if (inner?.kind === "arrayTypeNode") {
-				const item =
-					(inner as { item?: { kind?: string; format?: string } }).item;
-				const count = inner.count as { kind?: string; value?: number };
-				if (item?.kind !== "numberTypeNode" || item.format !== "u8") {
-					throw new Error(`${context}: only u8 array items are supported`);
+			case "arrayTypeNode":
+				return this.arrayArgKind(node, 0, context, visiting);
+			case "optionTypeNode":
+				return {
+					kind: "option",
+					item: this.argKind(node.item, context, visiting),
+				};
+			case "definedTypeLinkNode":
+				return this.linkArgKind(String(node.name), context, visiting);
+			case "fixedSizeTypeNode": {
+				const inner = unwrapOffsets(node.type) as {
+					kind?: string;
+					name?: string;
+					type?: unknown;
+					item?: unknown;
+					count?: { kind?: string; value?: number };
+				};
+				if (inner?.kind === "bytesTypeNode") {
+					return { kind: "fixedBytes", size: Number(node.size) };
 				}
-				if (count?.kind === "fixedCountNode") {
-					return { kind: "fixedBytes", size: Number(count.value) };
+				if (inner?.kind === "sizePrefixTypeNode") {
+					const prefixed = inner.type as { kind?: string };
+					if (prefixed?.kind === "stringTypeNode") {
+						return { kind: "fixedString", capacity: Number(node.size) };
+					}
+					if (prefixed?.kind === "bytesTypeNode") {
+						return { kind: "byteVec", capacity: Number(node.size) };
+					}
+					throw new Error(
+						`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
+					);
 				}
-				return { kind: "byteVec", capacity: Number(node.size) };
+				if (inner?.kind === "arrayTypeNode") {
+					return this.arrayArgKind(inner, Number(node.size), context, visiting);
+				}
+				if (inner?.kind === "definedTypeLinkNode") {
+					return this.linkArgKind(String(inner.name), context, visiting);
+				}
+				throw new Error(
+					`${context}: fixed-size bytes, strings, arrays, or defined types are supported`,
+				);
 			}
+			default:
+				throw new Error(
+					`${context}: type \`${
+						node?.kind ?? "unknown"
+					}\` is not supported by CLI generation`,
+				);
+		}
+	}
+
+	private linkFieldKind(
+		name: string,
+		context: string,
+		visiting: string[],
+	): FieldKind {
+		const defined = this.lookupDefined(name, context, visiting);
+		visiting.push(defined.name);
+		try {
+			const inner = unwrapOffsets(defined.type) as {
+				kind?: string;
+				size?: {
+					kind?: string;
+					format?: string;
+					endian?: string;
+					type?: unknown;
+				};
+				variants?: { kind?: string; name?: string; discriminator?: number }[];
+				fields?: { name: string; type: unknown }[];
+			};
+			if (inner?.kind === "enumTypeNode") {
+				this.registerEnum(defined, inner, context);
+				return { kind: "enum" };
+			}
+			if (inner?.kind === "structTypeNode") {
+				const names = this.resolveStructForField(defined, inner, visiting);
+				return { kind: "struct", ...names };
+			}
+			return this.fieldKind(defined.type, context, visiting);
+		} finally {
+			visiting.pop();
+		}
+	}
+
+	private arrayFieldKind(
+		array: { item?: unknown; count?: { kind?: string } },
+		context: string,
+		visiting: string[],
+	): FieldKind {
+		if (
+			array.count?.kind &&
+			array.count.kind !== "fixedCountNode" &&
+			array.count.kind !== "prefixedCountNode"
+		) {
 			throw new Error(
-				`${context}: fixed-size bytes, strings, or u8 arrays are supported`,
+				`${context}: only fixed or prefixed arrays are supported`,
 			);
 		}
-		default:
-			throw new Error(
-				`${context}: type \`${
-					node?.kind ?? "unknown"
-				}\` is not supported by CLI generation`,
-			);
+		const item = unwrapOffsets(array.item) as {
+			kind?: string;
+			format?: string;
+			endian?: string;
+		};
+		if (item?.kind === "numberTypeNode") {
+			this.argKind(item, context, visiting);
+			return { kind: "vec" };
+		}
+		return {
+			kind: "itemList",
+			item: this.fieldKind(array.item, context, visiting),
+		};
+	}
+
+	fieldKind(
+		type: unknown,
+		context: string,
+		visiting: string[] = [],
+	): FieldKind {
+		const node = unwrapOffsets(type) as {
+			kind?: string;
+			name?: string;
+			type?: unknown;
+			item?: unknown;
+			count?: { kind?: string };
+			fixed?: boolean;
+		};
+		switch (node?.kind) {
+			case "numberTypeNode":
+				this.argKind(node, context, visiting);
+				return { kind: "number" };
+			case "booleanTypeNode":
+				return { kind: "bool" };
+			case "publicKeyTypeNode":
+				return { kind: "pubkey" };
+			case "bytesTypeNode":
+				return { kind: "bytes" };
+			case "definedTypeLinkNode":
+				return this.linkFieldKind(String(node.name), context, visiting);
+			case "fixedSizeTypeNode": {
+				const inner = unwrapOffsets(node.type) as {
+					kind?: string;
+					name?: string;
+					type?: unknown;
+					item?: unknown;
+					count?: { kind?: string };
+				};
+				if (inner?.kind === "bytesTypeNode") {
+					return { kind: "bytes" };
+				}
+				if (inner?.kind === "sizePrefixTypeNode") {
+					const prefixed = inner.type as { kind?: string };
+					if (prefixed?.kind === "stringTypeNode") {
+						return { kind: "string" };
+					}
+					if (prefixed?.kind === "bytesTypeNode") {
+						return { kind: "bytes" };
+					}
+					throw new Error(
+						`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
+					);
+				}
+				if (inner?.kind === "arrayTypeNode") {
+					return this.arrayFieldKind(inner, context, visiting);
+				}
+				if (inner?.kind === "definedTypeLinkNode") {
+					return this.linkFieldKind(String(inner.name), context, visiting);
+				}
+				throw new Error(`${context}: unsupported fixed-size field`);
+			}
+			case "sizePrefixTypeNode": {
+				const prefixed = node.type as { kind?: string };
+				if (prefixed?.kind === "stringTypeNode") {
+					return { kind: "string" };
+				}
+				if (prefixed?.kind === "bytesTypeNode") {
+					return { kind: "bytes" };
+				}
+				throw new Error(
+					`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
+				);
+			}
+			case "optionTypeNode": {
+				const item = unwrapOffsets(node.item) as {
+					kind?: string;
+					type?: unknown;
+				};
+				if (item?.kind === "numberTypeNode") {
+					this.argKind(item, context, visiting);
+					return { kind: "option" };
+				}
+				if (item?.kind === "sizePrefixTypeNode") {
+					const prefixed = item.type as { kind?: string };
+					if (prefixed?.kind === "stringTypeNode") {
+						return { kind: "string" };
+					}
+				}
+				return {
+					kind: "optionItem",
+					item: this.fieldKind(node.item, context, visiting),
+				};
+			}
+			case "arrayTypeNode":
+				return this.arrayFieldKind(node, context, visiting);
+			default:
+				throw new Error(
+					`${context}: type \`${
+						node?.kind ?? "unknown"
+					}\` is not supported by CLI generation`,
+				);
+		}
 	}
 }
 
@@ -338,116 +830,10 @@ function seedModel(
 	}
 }
 
-function fieldKind(type: unknown, context: string): FieldKind {
-	const unwrap = (node: unknown): unknown => {
-		const inner = node as { kind?: string; type?: unknown };
-		if (
-			inner?.kind === "preOffsetTypeNode" ||
-			inner?.kind === "postOffsetTypeNode"
-		) {
-			return unwrap(inner.type);
-		}
-		return node;
-	};
-	const arg = (node: unknown): ArgKind => argKind(node, context);
-
-	const node = unwrap(type) as {
-		kind?: string;
-		type?: unknown;
-		item?: unknown;
-		count?: unknown;
-		fixed?: boolean;
-	};
-	switch (node?.kind) {
-		case "numberTypeNode":
-			arg(node);
-			return { kind: "number" };
-		case "booleanTypeNode":
-			return { kind: "bool" };
-		case "publicKeyTypeNode":
-			return { kind: "pubkey" };
-		case "bytesTypeNode":
-			return { kind: "bytes" };
-		case "fixedSizeTypeNode": {
-			const inner = unwrap(node.type) as { kind?: string; type?: unknown };
-			if (inner?.kind === "bytesTypeNode") {
-				return { kind: "bytes" };
-			}
-			if (inner?.kind === "sizePrefixTypeNode") {
-				const prefixed = inner.type as { kind?: string };
-				if (prefixed?.kind === "stringTypeNode") {
-					return { kind: "string" };
-				}
-				if (prefixed?.kind === "bytesTypeNode") {
-					return { kind: "bytes" };
-				}
-				throw new Error(
-					`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
-				);
-			}
-			if (inner?.kind === "arrayTypeNode") {
-				const item =
-					(inner as { item?: { kind?: string; format?: string } }).item;
-				if (
-					item?.kind !== "numberTypeNode" ||
-					!numberFormats.has(String(item.format))
-				) {
-					throw new Error(`${context}: only number array items are supported`);
-				}
-				return { kind: "vec" };
-			}
-			throw new Error(`${context}: unsupported fixed-size field`);
-		}
-		case "sizePrefixTypeNode": {
-			const prefixed = node.type as { kind?: string };
-			if (prefixed?.kind === "stringTypeNode") {
-				return { kind: "string" };
-			}
-			if (prefixed?.kind === "bytesTypeNode") {
-				return { kind: "bytes" };
-			}
-			throw new Error(
-				`${context}: only UTF-8 size-prefixed strings or bytes are supported`,
-			);
-		}
-		case "optionTypeNode": {
-			const item = unwrap(node.item) as { kind?: string; type?: unknown };
-			if (item?.kind === "numberTypeNode") {
-				arg(item);
-				return { kind: "option" };
-			}
-			if (item?.kind === "sizePrefixTypeNode") {
-				const prefixed = item.type as { kind?: string };
-				if (prefixed?.kind === "stringTypeNode") {
-					return { kind: "string" };
-				}
-			}
-			throw new Error(
-				`${context}: only optional numbers and strings are supported`,
-			);
-		}
-		case "arrayTypeNode": {
-			const item = node.item as { kind?: string; format?: string };
-			if (
-				item?.kind !== "numberTypeNode" ||
-				!numberFormats.has(String(item.format))
-			) {
-				throw new Error(`${context}: only number array items are supported`);
-			}
-			return { kind: "vec" };
-		}
-		default:
-			throw new Error(
-				`${context}: type \`${
-					node?.kind ?? "unknown"
-				}\` is not supported by CLI generation`,
-			);
-	}
-}
-
 function fetchSeeds(
 	pda: { seeds?: unknown[] },
 	context: string,
+	resolver: TypeResolver,
 ): FetchSeedModel[] {
 	return (pda.seeds ?? []).flatMap((seed): FetchSeedModel[] => {
 		const node = seed as {
@@ -493,7 +879,7 @@ function fetchSeeds(
 			return [{
 				snake: toSnake(String(node.name)),
 				camel: toCamel(String(node.name)),
-				type: argKind(node.type, context),
+				type: resolver.argKind(node.type, context),
 				constant: null,
 			}];
 		}
@@ -512,12 +898,14 @@ export function extractCliModel(root: {
 		accounts?: unknown[];
 		pdas?: { name: string; seeds?: unknown[] }[];
 		errors?: unknown[];
+		definedTypes?: unknown[];
 	};
 }): CliModel {
 	const program = root.program;
 	const programSnake = toSnake(program.name);
 	const programCamel = toCamel(program.name);
 	const firstDoc = (program.docs ?? []).find((line) => line.trim().length > 0);
+	const resolver = new TypeResolver(program.definedTypes);
 
 	const instructions: InstructionModel[] = (program.instructions ?? []).map(
 		(raw) => {
@@ -551,7 +939,7 @@ export function extractCliModel(root: {
 					snake: toSnake(argument.name),
 					camel: toCamel(argument.name),
 					docs: argument.docs ?? [],
-					type: argKind(
+					type: resolver.argKind(
 						argument.type,
 						`${context} argument \`${argument.name}\``,
 					),
@@ -647,14 +1035,17 @@ export function extractCliModel(root: {
 			camel: toCamel(node.name),
 			pascal,
 			docs: node.docs ?? [],
-			seeds: pda ? fetchSeeds(pda, context) : null,
+			seeds: pda ? fetchSeeds(pda, context, resolver) : null,
 			pdaPascal: pdaName ? toPascal(pdaName) : null,
 			fields: (node.data?.fields ?? [])
 				.filter((field) => !isOmitted(field))
 				.map((field) => ({
 					snake: toSnake(field.name),
 					camel: toCamel(field.name),
-					type: fieldKind(field.type, `${context} field \`${field.name}\``),
+					type: resolver.fieldKind(
+						field.type,
+						`${context} field \`${field.name}\``,
+					),
 				})),
 		};
 	});
@@ -668,6 +1059,12 @@ export function extractCliModel(root: {
 		};
 	});
 
+	const definedTypes = resolver.toDefinedTypes();
+	const needsTypesModule = definedTypes.length > 0 ||
+		instructions.some((instruction) =>
+			instruction.args.some((arg) => argUsesTypesModule(arg.type))
+		);
+
 	return {
 		programCamel,
 		programSnake,
@@ -680,5 +1077,7 @@ export function extractCliModel(root: {
 		instructions,
 		accounts,
 		errors,
+		definedTypes,
+		needsTypesModule,
 	};
 }

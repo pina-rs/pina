@@ -360,5 +360,174 @@ describe("renderDart", () => {
 		const main = files.get("lib/src/counter_program/main.dart")!;
 		expect(main).toContain("'tx-version'");
 		expect(main).toContain("defaultsTo: 'v1'");
+		expect(files.has("lib/src/counter_program/types.dart")).toBe(false);
+	});
+
+	it("renders defined enums, nested structs, options, and typed arrays in TypeScript and Dart CLIs", () => {
+		const root = {
+			program: {
+				name: "pod_types_program",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				definedTypes: [
+					{
+						name: "feeTier",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [
+								{ kind: "enumEmptyVariantTypeNode", name: "standard" },
+								{
+									kind: "enumEmptyVariantTypeNode",
+									name: "vipTier",
+									discriminator: 1,
+								},
+							],
+						},
+					},
+					{
+						name: "feeConfig",
+						type: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "bps",
+									type: { kind: "numberTypeNode", format: "u16", endian: "le" },
+								},
+								{
+									name: "cap",
+									type: { kind: "numberTypeNode", format: "u64", endian: "le" },
+								},
+								{
+									name: "authority",
+									type: { kind: "publicKeyTypeNode" },
+								},
+								{
+									name: "tier",
+									type: { kind: "definedTypeLinkNode", name: "feeTier" },
+								},
+							],
+						},
+					},
+				],
+				instructions: [
+					{
+						name: "configure",
+						arguments: [
+							{
+								name: "tier",
+								type: { kind: "definedTypeLinkNode", name: "feeTier" },
+							},
+							{
+								name: "fee",
+								type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+							},
+							{
+								name: "fallback",
+								type: {
+									kind: "optionTypeNode",
+									fixed: true,
+									prefix: {
+										kind: "numberTypeNode",
+										format: "u8",
+										endian: "le",
+									},
+									item: {
+										kind: "fixedSizeTypeNode",
+										size: 43,
+										type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+									},
+								},
+							},
+							{
+								name: "pair",
+								type: {
+									kind: "arrayTypeNode",
+									item: { kind: "definedTypeLinkNode", name: "feeConfig" },
+									count: { kind: "fixedCountNode", value: 2 },
+								},
+							},
+						],
+					},
+				],
+				accounts: [
+					{
+						name: "policyAccount",
+						data: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "tier",
+									type: { kind: "definedTypeLinkNode", name: "feeTier" },
+								},
+								{
+									name: "fee",
+									type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+								},
+								{
+									name: "fallback",
+									type: {
+										kind: "optionTypeNode",
+										fixed: true,
+										prefix: {
+											kind: "numberTypeNode",
+											format: "u8",
+											endian: "le",
+										},
+										item: {
+											kind: "fixedSizeTypeNode",
+											size: 43,
+											type: { kind: "definedTypeLinkNode", name: "feeConfig" },
+										},
+									},
+								},
+							],
+						},
+					},
+				],
+			},
+		};
+
+		const model = extractCliModel(root);
+		const tsFiles = renderTypeScript(model, {
+			clientImportPath: "../../../js/pod_types_program/src/generated/index",
+		});
+		const tsTypes = tsFiles.get("src/types.ts")!;
+		expect(tsTypes).toContain("export function parseFeeTier(");
+		expect(tsTypes).toContain('case "vip-tier":');
+		expect(tsTypes).toContain("export function parseFeeConfig(");
+		expect(tsTypes).toContain("export function parseJsonOption<T>(");
+		expect(tsTypes).toContain("export function formatJsonValue(");
+		expect(tsTypes).toContain("u128:");
+		expect(tsFiles.get("src/commands/configure.ts")!).toContain(
+			'import * as types from "../types";',
+		);
+		expect(tsFiles.get("src/fetch.ts")!).toContain(
+			'import { formatJsonValue } from "./types";',
+		);
+
+		const dartFiles = renderDart(model, {
+			packageName: "pina_cli_apps",
+			clientBarrel: "package:pina_codama_clients/pod_types_program.dart",
+		});
+		const dartTypes = dartFiles.get("lib/src/pod_types_program/types.dart")!;
+		expect(dartTypes).toContain("FeeTier parseFeeTier(");
+		expect(dartTypes).toContain("return FeeTier.vipTier;");
+		expect(dartTypes).toContain("FeeConfig parseFeeConfig(");
+		expect(dartTypes).toContain("encodeFeeConfigJson(FeeConfig value)");
+		expect(dartTypes).toContain("Object? encodeJsonOption<T>(");
+		expect(dartTypes).toContain("'u128':");
+		expect(dartTypes).toContain(
+			"import 'package:solana_kit_address/solana_kit_address.dart';",
+		);
+		expect(
+			dartFiles.get("lib/src/pod_types_program/commands/configure.dart")!,
+		).toContain("import '../types.dart';");
+		expect(
+			dartFiles.get("lib/src/pod_types_program/commands/fetch.dart")!,
+		).toContain("encodeFeeConfigJson(account.data.fee)");
+		expect(
+			dartFiles.get("lib/src/pod_types_program/commands/fetch.dart")!,
+		).toContain("encodeJsonOption(account.data.fallback");
 	});
 });

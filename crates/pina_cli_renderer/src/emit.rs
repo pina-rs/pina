@@ -9,6 +9,9 @@ use crate::error::RenderError;
 use crate::error::Result;
 use crate::model::ArgKind;
 use crate::model::CliModel;
+use crate::model::DefinedEnumModel;
+use crate::model::DefinedStructModel;
+use crate::model::DefinedTypeModel;
 use crate::model::FieldKind;
 use crate::model::InstructionModel;
 use crate::model::Resolution;
@@ -58,6 +61,10 @@ pub(crate) fn render_files(
 	files.insert("src/context.rs".to_string(), emit_context(model));
 	files.insert("src/commands/mod.rs".to_string(), emit_commands_mod(model));
 
+	if model.needs_types_module() {
+		files.insert("src/types.rs".to_string(), emit_types(model, &client_crate));
+	}
+
 	for instruction in &model.instructions {
 		files.insert(
 			format!("src/commands/{}.rs", instruction.snake),
@@ -92,7 +99,7 @@ const MAIN_TEMPLATE: &str = r#"@@HEADER@@
 
 mod commands;
 mod context;
-@@FETCH_MOD@@use clap::Parser;
+@@FETCH_MOD@@@@TYPES_MOD@@use clap::Parser;
 use clap::Subcommand;
 use context::CliContext;
 use solana_sdk::pubkey::Pubkey;
@@ -224,6 +231,14 @@ fn emit_main(model: &CliModel) -> String {
 					String::default()
 				},
 			),
+			(
+				"@@TYPES_MOD@@",
+				if model.needs_types_module() {
+					"mod types;\n".to_string()
+				} else {
+					String::default()
+				},
+			),
 			("@@COMMANDS@@", commands),
 			(
 				"@@FETCH_VARIANT@@",
@@ -318,7 +333,12 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 			ArgKind::Pubkey
 			| ArgKind::FixedBytes { .. }
 			| ArgKind::ByteVec { .. }
-			| ArgKind::FixedString { .. } => "String".to_string(),
+			| ArgKind::FixedString { .. }
+			| ArgKind::Enum { .. }
+			| ArgKind::Struct { .. }
+			| ArgKind::Option(_)
+			| ArgKind::FixedArray { .. }
+			| ArgKind::Vec { .. } => "String".to_string(),
 		};
 		let docs = doc_lines(&arg.docs, 1);
 		if !docs.is_empty() {
@@ -362,7 +382,8 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 
 	let mut locals = String::default();
 	for arg in &instruction.args {
-		match arg.kind {
+		let kebab = arg.snake.replace('_', "-");
+		match &arg.kind {
 			ArgKind::Pubkey => {
 				locals.push_str(&format!(
 					"\tlet {name} = CliContext::pubkey(\"--{name}\", &args.{name})?;\n",
@@ -381,7 +402,72 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 					name = arg.snake
 				));
 			}
-			_ => {}
+			ArgKind::Enum { snake, .. } | ArgKind::Struct { snake, .. } => {
+				locals.push_str(&format!(
+					"\tlet {name} = crate::types::parse_{snake}(\"--{kebab}\", &args.{name})?;\n",
+					name = arg.snake,
+				));
+			}
+			ArgKind::Option(inner) => {
+				let flag_lit = format!("\"--{kebab}\"");
+				let inner_expr = if instruction.compact {
+					match inner.as_ref() {
+						ArgKind::FixedString { .. } => {
+							format!(
+								"crate::types::json_string({flag_lit}, Some(&item))?.to_string()"
+							)
+						}
+						ArgKind::ByteVec { .. } => {
+							format!("crate::types::json_byte_vec({flag_lit}, Some(&item))?")
+						}
+						ArgKind::Vec { item, .. } => {
+							let elem_expr = arg_json_expr(item, "&item_flag", "Some(elem)", true);
+							format!(
+								"{{ let items = crate::types::json_array({flag_lit}, Some(&item))?; \
+								 let mut out = Vec::with_capacity(items.len()); for (index, elem) \
+								 in items.iter().enumerate() {{ let item_flag = \
+								 format!(\"--{kebab}[{{index}}]\"); out.push({elem_expr}); }} out }}"
+							)
+						}
+						_ => arg_json_expr(inner, &flag_lit, "Some(&item)", false),
+					}
+				} else {
+					arg_json_expr(inner, &flag_lit, "Some(&item)", true)
+				};
+				locals.push_str(&format!(
+					"\tlet {name} = {{\n\t\tlet parsed = crate::types::parse_json(\"--{kebab}\", \
+					 &args.{name})?;\n\t\tmatch parsed {{\n\t\t\tserde_json::Value::Null => \
+					 None,\n\t\t\titem => Some({inner_expr}),\n\t\t}}\n\t}};\n",
+					name = arg.snake,
+				));
+			}
+			ArgKind::FixedArray { .. } => {
+				let array_expr = arg_json_expr(
+					&arg.kind,
+					&format!("\"--{kebab}\""),
+					"Some(&parsed)",
+					!instruction.compact,
+				);
+				locals.push_str(&format!(
+					"\tlet {name} = {{\n\t\tlet parsed = crate::types::parse_json(\"--{kebab}\", \
+					 &args.{name})?;\n\t\t{array_expr}\n\t}};\n",
+					name = arg.snake,
+				));
+			}
+			ArgKind::Vec { item, .. } => {
+				let elem_expr = arg_json_expr(item, "&item_flag", "Some(item)", true);
+				locals.push_str(&format!(
+					"\tlet {name} = {{\n\t\tlet parsed = crate::types::parse_json(\"--{kebab}\", \
+					 &args.{name})?;\n\t\tlet items = crate::types::json_array(\"--{kebab}\", \
+					 Some(&parsed))?;\n\t\tlet mut out = \
+					 Vec::with_capacity(items.len());\n\t\tfor (index, item) in \
+					 items.iter().enumerate() {{\n\t\t\tlet item_flag = \
+					 format!(\"--{kebab}[{{index}}]\");\n\t\t\tout.push({elem_expr});\n\t\t}}\n\t\t\
+					 out\n\t}};\n",
+					name = arg.snake,
+				));
+			}
+			ArgKind::Number { .. } | ArgKind::Bool | ArgKind::FixedString { .. } => {}
 		}
 	}
 
@@ -474,17 +560,40 @@ fn data_setup_for(instruction: &InstructionModel) -> String {
 	if instruction.compact {
 		let mut builders = String::default();
 		for arg in &instruction.args {
-			match arg.kind {
+			match &arg.kind {
 				ArgKind::Number { .. } | ArgKind::Bool => {
 					builders.push_str(&format!("\n\t\t.{name}(args.{name})", name = arg.snake));
 				}
-				ArgKind::Pubkey | ArgKind::FixedBytes { .. } => {
+				ArgKind::Pubkey
+				| ArgKind::FixedBytes { .. }
+				| ArgKind::Enum { .. }
+				| ArgKind::Struct { .. }
+				| ArgKind::FixedArray { .. } => {
 					builders.push_str(&format!("\n\t\t.{name}({name})", name = arg.snake));
+				}
+				ArgKind::Option(inner) => {
+					match inner.as_ref() {
+						ArgKind::FixedString { .. } => {
+							builders.push_str(&format!(
+								"\n\t\t.{name}({name}.as_deref())",
+								name = arg.snake
+							));
+						}
+						ArgKind::ByteVec { .. } | ArgKind::Vec { .. } => {
+							builders.push_str(&format!(
+								"\n\t\t.replace_{name}({name}.as_deref())",
+								name = arg.snake
+							));
+						}
+						_ => {
+							builders.push_str(&format!("\n\t\t.{name}({name})", name = arg.snake));
+						}
+					}
 				}
 				ArgKind::FixedString { .. } => {
 					builders.push_str(&format!("\n\t\t.{name}(&args.{name})", name = arg.snake));
 				}
-				ArgKind::ByteVec { .. } => {
+				ArgKind::ByteVec { .. } | ArgKind::Vec { .. } => {
 					builders.push_str(&format!("\n\t\t.replace_{name}(&{name})", name = arg.snake));
 				}
 			}
@@ -511,7 +620,7 @@ fn data_setup_for(instruction: &InstructionModel) -> String {
 	let mut assignments = String::default();
 	let mut fallible = false;
 	for arg in &instruction.args {
-		match arg.kind {
+		match &arg.kind {
 			ArgKind::Number {
 				rust_ty: "u8" | "i8",
 			} => {
@@ -523,8 +632,14 @@ fn data_setup_for(instruction: &InstructionModel) -> String {
 					arg.snake, arg.snake
 				));
 			}
-			ArgKind::Pubkey | ArgKind::FixedBytes { .. } => {
+			ArgKind::Pubkey | ArgKind::FixedBytes { .. } | ArgKind::FixedArray { .. } => {
 				assignments.push_str(&format!("\t\tdata.{} = {};\n", arg.snake, arg.snake));
+			}
+			ArgKind::Enum { .. } | ArgKind::Struct { .. } => {
+				assignments.push_str(&format!("\t\tdata.{} = {}.into();\n", arg.snake, arg.snake));
+			}
+			ArgKind::Option(_) => {
+				assignments.push_str(&format!("\t\tdata.{}.set({});\n", arg.snake, arg.snake));
 			}
 			ArgKind::FixedString { .. } => {
 				fallible = true;
@@ -534,7 +649,7 @@ fn data_setup_for(instruction: &InstructionModel) -> String {
 					name = arg.snake
 				));
 			}
-			ArgKind::ByteVec { .. } => {
+			ArgKind::ByteVec { .. } | ArgKind::Vec { .. } => {
 				fallible = true;
 				assignments.push_str(&format!(
 					"\t\tif let Err(error) = data.{name}.try_set_from_slice(&{name}) \
@@ -826,7 +941,7 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 				}
 			};
 			let accessor = if account.compact {
-				match field.kind {
+				match &field.kind {
 					FieldKind::String | FieldKind::OptionString => {
 						format!("account.{}()", field.snake)
 					}
@@ -840,17 +955,40 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 					FieldKind::Option => {
 						format!("account.{}.get().map(|value| value.get())", field.snake)
 					}
-					FieldKind::Pubkey | FieldKind::FixedBytes => {
+					FieldKind::Pubkey | FieldKind::FixedBytes | FieldKind::Enum => {
 						format!("account.{}.to_string()", field.snake)
+					}
+					FieldKind::Struct { snake } => {
+						format!("crate::types::{snake}_json(&account.{})", field.snake)
+					}
+					FieldKind::OptionItem(inner) => {
+						format!(
+							"account.{}.get_ref().map(|value| {})",
+							field.snake,
+							field_json_expr(inner, "value", true)
+						)
+					}
+					FieldKind::ItemList { item, dynamic } => {
+						let receiver = if *dynamic {
+							format!("account.{}()", field.snake)
+						} else {
+							format!("account.{}", field.snake)
+						};
+						format!(
+							"{receiver}.iter().map(|value| {}).collect::<Vec<_>>()",
+							field_json_expr(item, "value", true)
+						)
 					}
 				}
 			} else {
-				match field.kind {
+				match &field.kind {
 					FieldKind::Number { plain: true } => format!("account.{}", field.snake),
 					FieldKind::Number { plain: false } | FieldKind::Bool => {
 						format!("account.{}.get()", field.snake)
 					}
-					FieldKind::Pubkey => format!("account.{}.to_string()", field.snake),
+					FieldKind::Pubkey | FieldKind::Enum => {
+						format!("account.{}.to_string()", field.snake)
+					}
 					FieldKind::String => format!("account.{}.as_str()", field.snake),
 					FieldKind::FixedBytes => {
 						format!(
@@ -867,6 +1005,23 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 					}
 					FieldKind::Vec { .. } => {
 						vec_accessor(format!("account.{}", field.snake).as_str())
+					}
+					FieldKind::Struct { snake } => {
+						format!("crate::types::{snake}_json(&account.{})", field.snake)
+					}
+					FieldKind::OptionItem(inner) => {
+						format!(
+							"account.{}.get_ref().map(|value| {})",
+							field.snake,
+							field_json_expr(inner, "value", true)
+						)
+					}
+					FieldKind::ItemList { item, .. } => {
+						format!(
+							"account.{}.iter().map(|value| {}).collect::<Vec<_>>()",
+							field.snake,
+							field_json_expr(item, "value", true)
+						)
 					}
 				}
 			};
@@ -898,6 +1053,446 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 			("@@JSON_FNS@@", json_fns),
 		],
 	)
+}
+
+fn field_json_expr(kind: &FieldKind, expr: &str, by_ref: bool) -> String {
+	match kind {
+		FieldKind::Number { plain: true } => {
+			if by_ref {
+				format!("*{expr}")
+			} else {
+				expr.to_string()
+			}
+		}
+		FieldKind::Number { plain: false } | FieldKind::Bool => format!("{expr}.get()"),
+		FieldKind::Pubkey | FieldKind::Enum => format!("{expr}.to_string()"),
+		FieldKind::String => format!("{expr}.as_str()"),
+		FieldKind::FixedBytes => {
+			format!("{expr}.iter().map(|byte| format!(\"{{byte:02x}}\")).collect::<String>()")
+		}
+		FieldKind::Vec {
+			plain_element: true,
+		} => format!("{expr}.to_vec()"),
+		FieldKind::Vec {
+			plain_element: false,
+		} => format!("{expr}.iter().map(|value| value.get()).collect::<Vec<_>>()"),
+		FieldKind::Option => format!("{expr}.get().map(|value| value.get())"),
+		FieldKind::OptionString => format!("{expr}.get_ref().map(|value| value.as_str())"),
+		FieldKind::Struct { snake } => {
+			if by_ref {
+				format!("crate::types::{snake}_json({expr})")
+			} else {
+				format!("crate::types::{snake}_json(&{expr})")
+			}
+		}
+		FieldKind::OptionItem(inner) => {
+			format!(
+				"{expr}.get_ref().map(|value| {})",
+				field_json_expr(inner, "value", true)
+			)
+		}
+		FieldKind::ItemList { item, .. } => {
+			format!(
+				"{expr}.iter().map(|value| {}).collect::<Vec<_>>()",
+				field_json_expr(item, "value", true)
+			)
+		}
+	}
+}
+
+fn arg_json_expr(kind: &ArgKind, flag_expr: &str, val_expr: &str, pod_mode: bool) -> String {
+	match kind {
+		ArgKind::Number { rust_ty } => {
+			if pod_mode && !matches!(*rust_ty, "u8" | "i8") {
+				format!("crate::types::json_{rust_ty}({flag_expr}, {val_expr})?.into()")
+			} else {
+				format!("crate::types::json_{rust_ty}({flag_expr}, {val_expr})?")
+			}
+		}
+		ArgKind::Bool => {
+			if pod_mode {
+				format!("crate::types::json_bool({flag_expr}, {val_expr})?.into()")
+			} else {
+				format!("crate::types::json_bool({flag_expr}, {val_expr})?")
+			}
+		}
+		ArgKind::Pubkey => format!("crate::types::json_pubkey({flag_expr}, {val_expr})?"),
+		ArgKind::FixedBytes { size } => {
+			format!("crate::types::json_fixed_bytes::<{size}>({flag_expr}, {val_expr})?")
+		}
+		ArgKind::ByteVec { .. } => {
+			format!(
+				"{{ let raw = crate::types::json_byte_vec({flag_expr}, {val_expr})?; let mut \
+				 field = Default::default(); field.try_set_from_slice(&raw).map_err(|error| \
+				 CliError::InvalidData {{ message: format!(\"{{}}: {{error}}\", {flag_expr}) \
+				 }})?; field }}"
+			)
+		}
+		ArgKind::FixedString { .. } => {
+			format!(
+				"{{ let raw = crate::types::json_string({flag_expr}, {val_expr})?; let mut field \
+				 = Default::default(); field.try_set(raw).map_err(|error| CliError::InvalidData \
+				 {{ message: format!(\"{{}}: {{error}}\", {flag_expr}) }})?; field }}"
+			)
+		}
+		ArgKind::Enum { snake, .. } | ArgKind::Struct { snake, .. } => {
+			if pod_mode {
+				format!("crate::types::parse_{snake}_value({flag_expr}, {val_expr})?.into()")
+			} else {
+				format!("crate::types::parse_{snake}_value({flag_expr}, {val_expr})?")
+			}
+		}
+		ArgKind::Option(inner) => {
+			let inner_expr = arg_json_expr(inner, flag_expr, "Some(item)", pod_mode);
+			if pod_mode {
+				format!(
+					"{{ let mut field = Default::default(); let opt = match {val_expr} {{ None | \
+					 Some(serde_json::Value::Null) => None, Some(item) => Some({inner_expr}), }}; \
+					 field.set(opt); field }}"
+				)
+			} else {
+				format!(
+					"match {val_expr} {{ None | Some(serde_json::Value::Null) => None, Some(item) \
+					 => Some({inner_expr}), }}"
+				)
+			}
+		}
+		ArgKind::FixedArray { item, size } => {
+			let item_expr = arg_json_expr(item, "&item_flag", "Some(item)", pod_mode);
+			format!(
+				"{{ let items = crate::types::json_array({flag_expr}, {val_expr})?; if \
+				 items.len() != {size} {{ return Err(CliError::InvalidData {{ message: \
+				 format!(\"{{}}: expected {size} items, found {{}}\", {flag_expr}, items.len()) \
+				 }}); }} let mut parsed = Vec::with_capacity({size}); for (index, item) in \
+				 items.iter().enumerate() {{ let item_flag = format!(\"{{}}[{{index}}]\", \
+				 {flag_expr}); parsed.push({item_expr}); }} parsed.try_into().map_err(|_| \
+				 CliError::InvalidData {{ message: format!(\"{{}}: expected {size} items\", \
+				 {flag_expr}) }})? }}"
+			)
+		}
+		ArgKind::Vec { item, .. } => {
+			let item_expr = arg_json_expr(item, "&item_flag", "Some(item)", true);
+			format!(
+				"{{ let items = crate::types::json_array({flag_expr}, {val_expr})?; let mut \
+				 parsed = Vec::with_capacity(items.len()); for (index, item) in \
+				 items.iter().enumerate() {{ let item_flag = format!(\"{{}}[{{index}}]\", \
+				 {flag_expr}); parsed.push({item_expr}); }} let mut field = Default::default(); \
+				 field.try_set_from_slice(&parsed).map_err(|error| CliError::InvalidData {{ \
+				 message: format!(\"{{}}: {{error}}\", {flag_expr}) }})?; field }}"
+			)
+		}
+	}
+}
+
+const TYPES_TEMPLATE: &str = r#"@@HEADER@@
+//! Parsers and JSON serializers for defined `#[pod]` types and structured CLI
+//! arguments.
+#![allow(dead_code)]
+
+use serde_json::Map;
+use serde_json::Value;
+use solana_sdk::pubkey::Pubkey;
+
+use crate::context::CliContext;
+use crate::context::CliError;
+
+pub(crate) fn parse_json(flag: &str, raw: &str) -> Result<Value, CliError> {
+	serde_json::from_str(raw).map_err(|error| CliError::InvalidData {
+		message: format!("{flag}: expected valid JSON: {error}"),
+	})
+}
+
+pub(crate) fn json_object<'a>(
+	flag: &str,
+	value: Option<&'a Value>,
+) -> Result<&'a Map<String, Value>, CliError> {
+	value
+		.and_then(Value::as_object)
+		.ok_or_else(|| CliError::InvalidData {
+			message: format!("{flag}: expected a JSON object"),
+		})
+}
+
+pub(crate) fn json_array<'a>(
+	flag: &str,
+	value: Option<&'a Value>,
+) -> Result<&'a [Value], CliError> {
+	value
+		.and_then(Value::as_array)
+		.map(Vec::as_slice)
+		.ok_or_else(|| CliError::InvalidData {
+			message: format!("{flag}: expected a JSON array"),
+		})
+}
+
+pub(crate) fn json_field<'a>(
+	map: &'a Map<String, Value>,
+	snake: &str,
+	camel: &str,
+) -> Option<&'a Value> {
+	map.get(snake).or_else(|| map.get(camel))
+}
+
+pub(crate) fn reject_unknown_keys(
+	flag: &str,
+	map: &Map<String, Value>,
+	allowed: &[&str],
+) -> Result<(), CliError> {
+	for key in map.keys() {
+		if !allowed.contains(&key.as_str()) {
+			return Err(CliError::InvalidData {
+				message: format!("{flag}: unknown field `{key}`"),
+			});
+		}
+	}
+	Ok(())
+}
+
+fn parse_unsigned(flag: &str, value: Option<&Value>, label: &str) -> Result<u64, CliError> {
+	match value {
+		Some(Value::Number(number)) => number.as_u64(),
+		Some(Value::String(text)) => text.trim().parse::<u64>().ok(),
+		_ => None,
+	}
+	.ok_or_else(|| CliError::InvalidData {
+		message: format!("{flag}: expected {label}"),
+	})
+}
+
+fn parse_signed(flag: &str, value: Option<&Value>, label: &str) -> Result<i64, CliError> {
+	match value {
+		Some(Value::Number(number)) => number.as_i64(),
+		Some(Value::String(text)) => text.trim().parse::<i64>().ok(),
+		_ => None,
+	}
+	.ok_or_else(|| CliError::InvalidData {
+		message: format!("{flag}: expected {label}"),
+	})
+}
+
+pub(crate) fn json_u8(flag: &str, value: Option<&Value>) -> Result<u8, CliError> {
+	let parsed = parse_unsigned(flag, value, "a u8 integer")?;
+	u8::try_from(parsed).map_err(|_| CliError::InvalidData {
+		message: format!("{flag}: value {parsed} is out of range for u8"),
+	})
+}
+
+pub(crate) fn json_u16(flag: &str, value: Option<&Value>) -> Result<u16, CliError> {
+	let parsed = parse_unsigned(flag, value, "a u16 integer")?;
+	u16::try_from(parsed).map_err(|_| CliError::InvalidData {
+		message: format!("{flag}: value {parsed} is out of range for u16"),
+	})
+}
+
+pub(crate) fn json_u32(flag: &str, value: Option<&Value>) -> Result<u32, CliError> {
+	let parsed = parse_unsigned(flag, value, "a u32 integer")?;
+	u32::try_from(parsed).map_err(|_| CliError::InvalidData {
+		message: format!("{flag}: value {parsed} is out of range for u32"),
+	})
+}
+
+pub(crate) fn json_u64(flag: &str, value: Option<&Value>) -> Result<u64, CliError> {
+	parse_unsigned(flag, value, "a u64 integer")
+}
+
+pub(crate) fn json_u128(flag: &str, value: Option<&Value>) -> Result<u128, CliError> {
+	match value {
+		Some(Value::Number(number)) => number.as_u64().map(u128::from),
+		Some(Value::String(text)) => text.trim().parse::<u128>().ok(),
+		_ => None,
+	}
+	.ok_or_else(|| CliError::InvalidData {
+		message: format!("{flag}: expected a u128 integer"),
+	})
+}
+
+pub(crate) fn json_i8(flag: &str, value: Option<&Value>) -> Result<i8, CliError> {
+	let parsed = parse_signed(flag, value, "an i8 integer")?;
+	i8::try_from(parsed).map_err(|_| CliError::InvalidData {
+		message: format!("{flag}: value {parsed} is out of range for i8"),
+	})
+}
+
+pub(crate) fn json_i16(flag: &str, value: Option<&Value>) -> Result<i16, CliError> {
+	let parsed = parse_signed(flag, value, "an i16 integer")?;
+	i16::try_from(parsed).map_err(|_| CliError::InvalidData {
+		message: format!("{flag}: value {parsed} is out of range for i16"),
+	})
+}
+
+pub(crate) fn json_i32(flag: &str, value: Option<&Value>) -> Result<i32, CliError> {
+	let parsed = parse_signed(flag, value, "an i32 integer")?;
+	i32::try_from(parsed).map_err(|_| CliError::InvalidData {
+		message: format!("{flag}: value {parsed} is out of range for i32"),
+	})
+}
+
+pub(crate) fn json_i64(flag: &str, value: Option<&Value>) -> Result<i64, CliError> {
+	parse_signed(flag, value, "an i64 integer")
+}
+
+pub(crate) fn json_i128(flag: &str, value: Option<&Value>) -> Result<i128, CliError> {
+	match value {
+		Some(Value::Number(number)) => number.as_i64().map(i128::from),
+		Some(Value::String(text)) => text.trim().parse::<i128>().ok(),
+		_ => None,
+	}
+	.ok_or_else(|| CliError::InvalidData {
+		message: format!("{flag}: expected an i128 integer"),
+	})
+}
+
+pub(crate) fn json_bool(flag: &str, value: Option<&Value>) -> Result<bool, CliError> {
+	value
+		.and_then(Value::as_bool)
+		.ok_or_else(|| CliError::InvalidData {
+			message: format!("{flag}: expected a boolean"),
+		})
+}
+
+pub(crate) fn json_string<'a>(flag: &str, value: Option<&'a Value>) -> Result<&'a str, CliError> {
+	value
+		.and_then(Value::as_str)
+		.ok_or_else(|| CliError::InvalidData {
+			message: format!("{flag}: expected a string"),
+		})
+}
+
+pub(crate) fn json_pubkey(flag: &str, value: Option<&Value>) -> Result<Pubkey, CliError> {
+	CliContext::pubkey(flag, json_string(flag, value)?)
+}
+
+pub(crate) fn json_fixed_bytes<const N: usize>(
+	flag: &str,
+	value: Option<&Value>,
+) -> Result<[u8; N], CliError> {
+	CliContext::bytes::<N>(flag, json_string(flag, value)?)
+}
+
+pub(crate) fn json_byte_vec(flag: &str, value: Option<&Value>) -> Result<Vec<u8>, CliError> {
+	CliContext::byte_vec(flag, json_string(flag, value)?)
+}
+
+@@TYPE_HELPERS@@"#;
+
+fn emit_types(model: &CliModel, client_crate: &str) -> String {
+	let mut helpers = String::default();
+	for defined in &model.defined_types {
+		match defined {
+			DefinedTypeModel::Enum(enum_model) => {
+				helpers.push_str(&emit_enum_helpers(enum_model, client_crate));
+			}
+			DefinedTypeModel::Struct(struct_model) => {
+				helpers.push_str(&emit_struct_helpers(struct_model, client_crate));
+			}
+		}
+	}
+
+	tpl(
+		TYPES_TEMPLATE,
+		&[
+			("@@HEADER@@", GENERATED_HEADER.to_string()),
+			("@@TYPE_HELPERS@@", helpers),
+		],
+	)
+}
+
+fn emit_enum_helpers(enum_model: &DefinedEnumModel, client_crate: &str) -> String {
+	let mut str_arms = String::default();
+	let mut num_arms = String::default();
+	let mut names = Vec::with_capacity(enum_model.variants.len());
+	for variant in &enum_model.variants {
+		let mut aliases = vec![variant.snake.clone()];
+		if !aliases.contains(&variant.kebab) {
+			aliases.push(variant.kebab.clone());
+		}
+		let lower_pascal = variant.pascal.to_ascii_lowercase();
+		if !aliases.contains(&lower_pascal) {
+			aliases.push(lower_pascal);
+		}
+		aliases.push(variant.value.to_string());
+		let pattern = aliases
+			.iter()
+			.map(|alias| format!("{alias:?}"))
+			.collect::<Vec<_>>()
+			.join(" | ");
+		str_arms.push_str(&format!(
+			"\t\t{pattern} => Ok({client_crate}::types::{}::{}),\n",
+			enum_model.pascal, variant.pascal
+		));
+		num_arms.push_str(&format!(
+			"\t\t{} => Ok({client_crate}::types::{}::{}),\n",
+			variant.value, enum_model.pascal, variant.pascal
+		));
+		names.push(variant.kebab.as_str());
+	}
+	let expected = names.join(", ");
+
+	format!(
+		"pub(crate) fn parse_{snake}(flag: &str, raw: &str) -> \
+		 Result<{client_crate}::types::{pascal}, CliError> {{\n\tmatch \
+		 raw.trim().to_ascii_lowercase().as_str() {{\n{str_arms}\t\t_ => Err(CliError::InvalidData \
+		 {{\n\t\t\tmessage: format!(\"{{flag}}: invalid {pascal} `{{raw}}`; expected one of: \
+		 {expected}\"),\n\t\t}}),\n\t}}\n}}\n\npub(crate) fn parse_{snake}_value(flag: &str, \
+		 value: Option<&Value>) -> Result<{client_crate}::types::{pascal}, CliError> {{\n\tmatch \
+		 value {{\n\t\tSome(Value::String(raw)) => parse_{snake}(flag, \
+		 raw),\n\t\tSome(Value::Number(number)) => match number.as_u64() {{\n\t\t\tSome(raw) => \
+		 match raw {{\n{num_arms}\t\t\t\t_ => Err(CliError::InvalidData {{\n\t\t\t\t\tmessage: \
+		 format!(\"{{flag}}: invalid {pascal} discriminant `{{raw}}`; expected one of: \
+		 {expected}\"),\n\t\t\t\t}}),\n\t\t\t}},\n\t\t\tNone => Err(CliError::InvalidData \
+		 {{\n\t\t\t\tmessage: format!(\"{{flag}}: expected a {pascal} name or \
+		 discriminant\"),\n\t\t\t}}),\n\t\t}},\n\t\t_ => Err(CliError::InvalidData \
+		 {{\n\t\t\tmessage: format!(\"{{flag}}: expected a {pascal} name or \
+		 discriminant\"),\n\t\t}}),\n\t}}\n}}\n\n",
+		snake = enum_model.snake,
+		pascal = enum_model.pascal,
+	)
+}
+
+fn emit_struct_helpers(struct_model: &DefinedStructModel, client_crate: &str) -> String {
+	let mut out = String::default();
+	if let Some(arg_fields) = &struct_model.arg_fields {
+		let mut allowed = Vec::new();
+		let mut inits = String::default();
+		for field in arg_fields {
+			allowed.push(format!("{:?}", field.snake));
+			if field.camel != field.snake {
+				allowed.push(format!("{:?}", field.camel));
+			}
+			let field_flag = format!("&format!(\"{{flag}}.{}\")", field.snake);
+			let field_val = format!("json_field(map, {:?}, {:?})", field.snake, field.camel);
+			let parsed = arg_json_expr(&field.kind, &field_flag, &field_val, false);
+			inits.push_str(&format!("\t\t{}: {parsed},\n", field.snake));
+		}
+		let allowed_list = allowed.join(", ");
+		out.push_str(&format!(
+			"pub(crate) fn parse_{snake}(flag: &str, raw: &str) -> \
+			 Result<{client_crate}::types::{pascal}, CliError> {{\n\tlet value = \
+			 parse_json(flag, raw)?;\n\tparse_{snake}_value(flag, Some(&value))\n}}\n\npub(crate) \
+			 fn parse_{snake}_value(flag: &str, value: Option<&Value>) -> \
+			 Result<{client_crate}::types::{pascal}, CliError> {{\n\tlet map = \
+			 json_object(flag, value)?;\n\treject_unknown_keys(flag, map, \
+			 &[{allowed_list}])?;\n\tOk({client_crate}::types::{pascal} {{\n{inits}\t}})\n}}\n\n",
+			snake = struct_model.snake,
+			pascal = struct_model.pascal,
+		));
+	}
+
+	if let Some(fetch_fields) = &struct_model.fetch_fields {
+		let mut entries = String::default();
+		for field in fetch_fields {
+			let expr = field_json_expr(&field.kind, &format!("value.{}", field.snake), false);
+			entries.push_str(&format!("\t\t\"{}\": {expr},\n", field.snake));
+		}
+		out.push_str(&format!(
+			"pub(crate) fn {snake}_json(value: &{client_crate}::types::{pascal}Zc) -> Value \
+			 {{\n\tserde_json::json!({{\n{entries}\t}})\n}}\n\n",
+			snake = struct_model.snake,
+			pascal = struct_model.pascal,
+		));
+	}
+
+	out
 }
 
 const CONTEXT_TEMPLATE: &str = r#"@@HEADER@@
