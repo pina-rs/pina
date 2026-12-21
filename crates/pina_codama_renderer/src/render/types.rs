@@ -706,7 +706,7 @@ mod tests {
 			),
 		};
 
-		let rendered = render_defined_type_page(&defined).expect("render defined struct");
+		let rendered = render_defined_type_page(&defined, &[]).expect("render defined struct");
 		assert!(rendered.contains("/// Market fee policy."));
 		assert!(rendered.contains("#[derive(Clone, Copy, Debug, PartialEq, pina::PinaPod)]"));
 		assert!(rendered.contains("#[pinapod(crate = pina::pinapod, no_inherent)]"));
