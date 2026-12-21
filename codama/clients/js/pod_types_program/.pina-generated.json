@@ -1,0 +1,33 @@
+{
+	"paths": [
+		"package.json",
+		"src/generated/accounts/index.ts",
+		"src/generated/accounts/policyAccount.ts",
+		"src/generated/accounts/tierBook.ts",
+		"src/generated/errors/index.ts",
+		"src/generated/errors/podTypesProgram.ts",
+		"src/generated/events/index.ts",
+		"src/generated/events/logs.ts",
+		"src/generated/events/policyUpdated.ts",
+		"src/generated/index.ts",
+		"src/generated/instructions/index.ts",
+		"src/generated/instructions/initializePolicy.ts",
+		"src/generated/instructions/initializeTierBook.ts",
+		"src/generated/instructions/migrate.ts",
+		"src/generated/instructions/updatePolicy.ts",
+		"src/generated/instructions/updateTierBook.ts",
+		"src/generated/pdas/index.ts",
+		"src/generated/pdas/policyAccount.ts",
+		"src/generated/pdas/tierBook.ts",
+		"src/generated/pinaPodCodecs.ts",
+		"src/generated/programs/index.ts",
+		"src/generated/programs/podTypesProgram.ts",
+		"src/generated/types/feeConfig.ts",
+		"src/generated/types/feeTier.ts",
+		"src/generated/types/index.ts",
+		"src/generated/types/marketPolicy.ts",
+		"src/generated/types/pinaPodV1CompactCapacityA8TierBookF5Label.ts",
+		"src/generated/types/pinaPodV1CompactCapacityA8TierBookF7Entries.ts",
+		"src/generated/types/pinaPodV1CompactCapacityI14UpdateTierBookF7Entries.ts"
+	]
+}

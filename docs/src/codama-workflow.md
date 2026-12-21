@@ -41,7 +41,7 @@ Supporting scripts:
 - `scripts/generate-pina-clients.sh`: regenerates `codama/idls/*.json` fixtures and every client family for all examples by driving `pina generate` once per project. Each example's `pina.toml` owns its IDL and client output paths.
 - `scripts/verify-pina-clients.sh`: regenerates IDLs/clients, verifies fixtures and generated clients with Rust, JS, and Dart tests, and enforces deterministic no-diff output (including untracked files).
 
-The generated Dart package lives in `codama/clients/dart`. It exposes one package-root library per example, pins dependency resolution in `pubspec.lock`, and checks all 31 example IDLs as a single inventory. CI runs `dart format`, `dart analyze --fatal-infos`, and `dart test` over the checked-in output.
+The generated Dart package lives in `codama/clients/dart`. It exposes one package-root library per example, pins dependency resolution in `pubspec.lock`, and checks all 32 example IDLs as a single inventory. CI runs `dart format`, `dart analyze --fatal-infos`, and `dart test` over the checked-in output.
 
 Generation is driven entirely by the Pina CLI. `pina generate` discovers a project through its `pina.toml`, refreshes its IDL, and renders only the configured client ecosystems, which keeps the repository dogfooding the same command that users run. Generating a whole repository means running the command once per project.
 

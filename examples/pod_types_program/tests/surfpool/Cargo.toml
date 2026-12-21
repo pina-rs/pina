@@ -1,0 +1,15 @@
+[package]
+name = "pod-types-program-surfpool-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+bpf-entrypoint = []
+
+[dependencies]
+pina = { workspace = true, features = ["account-resize", "compact", "logs", "validation"] }
+pina_test = { workspace = true }
+
+[lints]
+workspace = true

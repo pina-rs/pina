@@ -1,0 +1,334 @@
+{
+	"abiVersion": "0.22",
+	"programId": "DgdMeQUEg3L1rHcuBtwQSg5EAEUof2W8z8yT86FVY2JP",
+	"versionType": "u8",
+	"auto": [
+		"accounts",
+		"instructions",
+		"events"
+	],
+	"definedTypes": {
+		"FeeConfig": {
+			"kind": "struct",
+			"fields": [
+				{
+					"name": "bps",
+					"rustType": "u16"
+				},
+				{
+					"name": "tier",
+					"rustType": "FeeTier"
+				},
+				{
+					"name": "active",
+					"rustType": "bool"
+				}
+			]
+		},
+		"FeeTier": {
+			"kind": "enum",
+			"repr": "u8",
+			"variants": [
+				{
+					"name": "Standard",
+					"value": 0
+				},
+				{
+					"name": "Discount",
+					"value": 1
+				},
+				{
+					"name": "Vip",
+					"value": 2
+				}
+			]
+		},
+		"MarketPolicy": {
+			"kind": "struct",
+			"fields": [
+				{
+					"name": "primary",
+					"rustType": "FeeConfig"
+				},
+				{
+					"name": "fallback",
+					"rustType": "Option<FeeConfig>"
+				},
+				{
+					"name": "limits",
+					"rustType": "[u16; 2]"
+				}
+			]
+		}
+	},
+	"contracts": {
+		"account:1:01": {
+			"rustName": "PolicyAccount",
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "revision",
+								"rustType": "u32"
+							},
+							{
+								"name": "policy",
+								"rustType": "MarketPolicy"
+							},
+							{
+								"name": "override_fee",
+								"rustType": "Option<FeeConfig>"
+							},
+							{
+								"name": "tiers",
+								"rustType": "[FeeConfig; 2]"
+							}
+						]
+					}
+				}
+			]
+		},
+		"account:1:02": {
+			"rustName": "TierBook",
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "default_tier",
+								"rustType": "FeeTier"
+							},
+							{
+								"name": "default_fee",
+								"rustType": "FeeConfig"
+							},
+							{
+								"name": "label",
+								"rustType": "String<24>"
+							},
+							{
+								"name": "entries",
+								"rustType": "Vec<FeeConfig, 4>"
+							}
+						]
+					}
+				}
+			]
+		},
+		"event:1:01": {
+			"rustName": "PolicyUpdated",
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "authority",
+								"rustType": "Address"
+							},
+							{
+								"name": "revision",
+								"rustType": "u32"
+							},
+							{
+								"name": "primary",
+								"rustType": "FeeConfig"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:00": {
+			"rustName": "InitializePolicyInstruction",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "policy",
+								"rustType": "MarketPolicy"
+							},
+							{
+								"name": "override_fee",
+								"rustType": "Option<FeeConfig>"
+							},
+							{
+								"name": "tiers",
+								"rustType": "[FeeConfig; 2]"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "policy_account",
+								"writable": true,
+								"pda": "policy_account"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:01": {
+			"rustName": "UpdatePolicyInstruction",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "policy",
+								"rustType": "MarketPolicy"
+							},
+							{
+								"name": "override_fee",
+								"rustType": "Option<FeeConfig>"
+							},
+							{
+								"name": "default_tier",
+								"rustType": "FeeTier"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "policy_account",
+								"writable": true,
+								"pda": "policy_account"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:02": {
+			"rustName": "InitializeTierBookInstruction",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "fixed",
+						"fields": [
+							{
+								"name": "bump",
+								"rustType": "u8"
+							},
+							{
+								"name": "default_tier",
+								"rustType": "FeeTier"
+							},
+							{
+								"name": "default_fee",
+								"rustType": "FeeConfig"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "tier_book",
+								"writable": true,
+								"pda": "tier_book"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		},
+		"instruction:1:03": {
+			"rustName": "UpdateTierBookInstruction",
+			"envelope": false,
+			"versions": [
+				{
+					"schema": {
+						"layout": "compact",
+						"fields": [
+							{
+								"name": "default_tier",
+								"rustType": "FeeTier"
+							},
+							{
+								"name": "default_fee",
+								"rustType": "FeeConfig"
+							},
+							{
+								"name": "entries",
+								"rustType": "Vec<FeeConfig, 4>"
+							}
+						]
+					},
+					"process": {
+						"accounts": [
+							{
+								"name": "authority",
+								"writable": true,
+								"signer": true
+							},
+							{
+								"name": "tier_book",
+								"writable": true,
+								"pda": "tier_book"
+							},
+							{
+								"name": "system_program",
+								"defaultValue": "publicKey:11111111111111111111111111111111"
+							}
+						]
+					}
+				}
+			]
+		}
+	}
+}

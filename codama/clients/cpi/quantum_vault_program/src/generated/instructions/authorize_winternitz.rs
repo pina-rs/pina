@@ -76,7 +76,7 @@ impl<'argument> AuthorizeWinternitzIx<'argument> {
 		}
 		data[offset..offset + 41].copy_from_slice(&self.public_key);
 		offset += 41;
-		let bytes: &[u8] = &(&self.signature)[..];
+		let bytes: &[u8] = self.signature;
 		if bytes.len() > 849 {
 			return Err(ProgramError::InvalidInstructionData);
 		}

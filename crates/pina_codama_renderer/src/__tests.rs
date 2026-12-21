@@ -1164,6 +1164,17 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 				),
 				StructFieldTypeNode::new("weights", DefinedTypeLinkNode::new("weights")),
 				StructFieldTypeNode::new(
+					"optionalSlots",
+					ArrayTypeNode::fixed(
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(U8).into(),
+						},
+						2,
+					),
+				),
+				StructFieldTypeNode::new(
 					"recent",
 					FixedSizeTypeNode::<TypeNode>::new(
 						ArrayTypeNode::prefixed(
@@ -1189,13 +1200,17 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 	assert!(content.contains("fn from(value: Settings) -> Self {"));
 	assert!(content.contains("counter: ::core::convert::Into::into(value.counter),"));
 	assert!(content.contains(
-		"limit: match value.limit { Some(item) => pina::PodOption::some(item.map(|item| \
-		 ::core::convert::Into::into(item))), None => pina::PodOption::none() },"
+		"limit: match value.limit { Some(item) => \
+		 pina::PodOption::some(item.map(::core::convert::Into::into)), None => \
+		 pina::PodOption::none() },"
 	));
 	assert!(content.contains("wide_limit: ::core::convert::Into::into(value.wide_limit),"));
-	assert!(
-		content.contains("weights: value.weights.map(|item| ::core::convert::Into::into(item)),")
-	);
+	assert!(content.contains("weights: value.weights.map(::core::convert::Into::into),"));
+	assert!(content.contains(
+		"optional_slots: value.optional_slots.map(|item| match item { Some(item) => \
+		 pina::PodOption::some(::core::convert::Into::into(item)), None => \
+		 pina::PodOption::none() }),"
+	));
 	assert!(content.contains("recent: ::core::convert::Into::into(value.recent),"));
 	assert!(content.contains("nested: ::core::convert::Into::into(value.nested),"));
 	assert!(content.contains("external: ::core::convert::Into::into(value.external),"));

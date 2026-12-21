@@ -1,0 +1,19 @@
+[package]
+name = "pod_types_program_cli"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Generated CLI for podTypesProgram"
+
+[[bin]]
+name = "pod-types-program-cli"
+path = "src/main.rs"
+
+[dependencies]
+bs58 = { workspace = true, default-features = true }
+clap = { workspace = true, default-features = true, features = ["derive", "std", "env"] }
+pod-types-program-client = { path = "../../../rust/pod_types_program" }
+serde_json = { workspace = true, default-features = true }
+solana-rpc-client = { workspace = true, default-features = true }
+solana-sdk = { workspace = true, default-features = true }
+thiserror = { workspace = true, default-features = true }

@@ -77,7 +77,7 @@ impl<'argument> PostMemoIx<'argument> {
 		}
 		data[offset..offset + 8].copy_from_slice(&self.expected_revision.to_le_bytes());
 		offset += 8;
-		let bytes = (&self.memo).as_bytes();
+		let bytes = self.memo.as_bytes();
 		if bytes.len() > 128 {
 			return Err(ProgramError::InvalidInstructionData);
 		}

@@ -99,16 +99,16 @@ Use `pina lint --explain <LINT>` to read the complete reference and remediation 
 
 `pina generate` renders all targets configured in `pina.toml` (`[clients].languages`), or overrides them per run with repeatable `--client`:
 
-| Target       | Output                                                                                | Requires Node? |
+| Target       | Default Output (`clients/<target>/<program_name>`)                                    | Requires Node? |
 | ------------ | ------------------------------------------------------------------------------------- | -------------- |
-| `cpi`        | Standalone `no_std` Pina CPI crate (`clients/cpi`)                                    | No             |
-| `rust`       | PinaPod / Agave-instruction Rust client (`clients/rust`)                              | No             |
+| `cpi`        | Standalone `no_std` Pina CPI crate (`clients/cpi/<program>`)                          | No             |
+| `rust`       | PinaPod / Agave-instruction Rust client (`clients/rust/<program>`)                    | No             |
 | `rust-kit`   | Opt-in Solana Kit Rust client (`codama-renderers-rust-solana-kit`, `solana_kit_core`) | Yes (`npx`)    |
-| `typescript` | `@solana/kit` TypeScript client (`clients/typescript`)                                | Yes (`npx`)    |
+| `typescript` | `@solana/kit` TypeScript client (`clients/typescript/<program>`)                      | Yes (`npx`)    |
 | `dart`       | Dart / Flutter Solana Kit client (`clients/dart`)                                     | Yes (`npx`)    |
-| `cli-rust`   | Clap-based Rust CLI app (implies `rust`)                                              | No             |
-| `cli-ts`     | Commander-based TypeScript CLI app (implies `typescript`)                             | Yes (`npx`)    |
-| `cli-dart`   | `args`-based Dart CLI app (implies `dart`)                                            | Yes (`npx`)    |
+| `cli-rust`   | Clap-based Rust CLI app (`clients/cli-rust/<program>`, implies `rust`)                | No             |
+| `cli-ts`     | Commander-based TypeScript CLI app (`clients/cli-ts/<program>`, implies `typescript`) | Yes (`npx`)    |
+| `cli-dart`   | `args`-based Dart CLI app (`clients/cli-dart`, implies `dart`)                        | Yes (`npx`)    |
 
 - Modes: `auto` (default: initialize empty target, update renderer-owned dirs afterwards), `create`, `update`, and CLI-only `--mode overwrite` (bounded by `.pina-generated.json` tracked-file manifests). Pass `--no-scaffold` for renderer-owned source files only.
 - Generated Rust, TypeScript, and Dart clients and CLIs default to **SIMD-0385 Transaction v1** (4,096-byte wire budget with inline compute budget; `--tx-version v0|legacy` / `--legacy` available). Generated CLIs accept `@<path>`, `base64:<val>`, `hex:<val>` / `0x<val>`, and base58 for `[u8; N]` byte arrays and `Vec<u8, N>` arguments, accept variant names (`snake_case`, `kebab-case`, `PascalCase`) or numeric discriminants for `#[pod]` unit enums, and accept strict JSON objects, JSON arrays, or `null` for `#[pod]` structs, `Option<T>`, and non-byte `[T; N]` / `Vec<T, N>` arguments.

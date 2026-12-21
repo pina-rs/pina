@@ -77,7 +77,7 @@ impl<'argument> PostPayloadIx<'argument> {
 		}
 		data[offset..offset + 8].copy_from_slice(&self.expected_revision.to_le_bytes());
 		offset += 8;
-		let bytes: &[u8] = &(&self.payload)[..];
+		let bytes: &[u8] = self.payload;
 		if bytes.len() > 1024 {
 			return Err(ProgramError::InvalidInstructionData);
 		}

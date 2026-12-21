@@ -21,6 +21,7 @@ const EXAMPLES: &[&str] = &[
 	"hello_solana_program",
 	"optional_accounts_program",
 	"pina_bpf_program",
+	"pod_types_program",
 	"profile_program",
 	"prop_amm_program",
 	"role_registry_program",
@@ -193,6 +194,29 @@ fn compact_accounts_idl_preserves_multiple_dynamic_tails() {
 }
 
 #[test]
+fn pod_types_program_idl_emits_defined_types() {
+	let idl = serde_json::to_value(example_program_idl("pod_types_program"))
+		.unwrap_or_else(|error| panic!("serialize pod_types_program IDL: {error}"));
+	let defined_types = idl
+		.pointer("/program/definedTypes")
+		.and_then(Value::as_array)
+		.expect("pod_types_program definedTypes");
+	let names: Vec<&str> = defined_types
+		.iter()
+		.filter_map(|entry| entry.pointer("/name").and_then(Value::as_str))
+		.collect();
+	assert!(names.contains(&"feeTier"), "missing feeTier in {names:?}");
+	assert!(
+		names.contains(&"feeConfig"),
+		"missing feeConfig in {names:?}"
+	);
+	assert!(
+		names.contains(&"marketPolicy"),
+		"missing marketPolicy in {names:?}"
+	);
+}
+
+#[test]
 fn committed_example_idls_match_generated_output() {
 	for example in [
 		"compact_accounts_program",
@@ -200,6 +224,7 @@ fn committed_example_idls_match_generated_output() {
 		"escrow_program",
 		"heap_alloc_program",
 		"hello_solana_program",
+		"pod_types_program",
 		"todo_program",
 		"transfer_sol_program",
 	] {

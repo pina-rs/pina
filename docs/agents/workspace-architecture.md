@@ -4,7 +4,7 @@
 
 - `crates/pina` — core framework: traits, capability handles, account loaders, CPI helpers, Pod types, `declare_id!`, `dispatch_entrypoint!` / `nostd_entrypoint!`
 - `crates/pina_abi` — versioned ABI manifest, schema, and migration contract types (`group.abi`)
-- `crates/pina_macros` — proc macros: `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, `#[pda]`, `#[derive(Accounts)]`
+- `crates/pina_macros` — proc macros: `#[pod]`, `#[account]`, `#[instruction]`, `#[event]`, `#[error]`, `#[discriminator]`, `#[pda]`, `#[derive(Accounts)]`
 - `crates/pina_sdk_ids` — typed Solana program and sysvar IDs
 - `crates/pina_cli` — CLI for building, testing, linting, profiling, rehearsing, migrating, verifying, releasing, and generating Pina program artifacts
 - `crates/pina_codama_renderer` — Codama Rust client renderer (classic SDK and Solana Kit)
@@ -20,7 +20,7 @@
 - `packages/pina__cli` — `@pina-rs/cli` npm launcher for prebuilt CLI binaries
 - `packages/pina__skill` — `@pina-rs/skill` agent skill package and installer
 
-There are 31 example programs under `examples/` and 14 vulnerable/secure fixture pairs under `security/`.
+There are 32 example programs under `examples/` and 14 vulnerable/secure fixture pairs under `security/`.
 
 ## Core patterns
 
@@ -57,7 +57,7 @@ These methods return the same reference type they receive, so mutable validation
 
 ### Schema fields and Pod types
 
-In `#[account]`, `#[instruction]`, and `#[event]` structs, declare fields with native Rust scalars (`bool`, `u8`–`u128`, `i8`–`i128`, `Address`), fixed arrays, bounded `String<N>` and `Vec<T, N>`, and fixed `Option<T>`. Pina's macros generate validated, alignment-one `PinaPod` companion views (`*Zc`) automatically.
+In `#[account]`, `#[instruction]`, `#[event]`, and `#[pod]` structs, declare fields with native Rust scalars (`bool`, `u8`–`u128`, `i8`–`i128`, `Address`), reusable `#[pod]` structs and unit enums, fixed arrays, bounded `String<N>` and `Vec<T, N>`, and fixed `Option<T>`. Pina's macros generate validated, alignment-one `PinaPod` companion views (`*Zc`) automatically.
 
 For low-level `#[repr(C)]` structs implementing PinaPod's `ZcElem` and `ZcValidate` contracts (or when inspecting generated `*Zc` fields directly), Pina re-exports alignment-safe wrappers at the crate root:
 

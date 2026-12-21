@@ -1,0 +1,20 @@
+{
+	"paths": [
+		"Cargo.toml",
+		"src/generated/accounts/mod.rs",
+		"src/generated/accounts/policy_account.rs",
+		"src/generated/accounts/tier_book.rs",
+		"src/generated/instructions/initialize_policy.rs",
+		"src/generated/instructions/initialize_tier_book.rs",
+		"src/generated/instructions/mod.rs",
+		"src/generated/instructions/update_policy.rs",
+		"src/generated/instructions/update_tier_book.rs",
+		"src/generated/mod.rs",
+		"src/generated/programs.rs",
+		"src/generated/types/fee_config.rs",
+		"src/generated/types/fee_tier.rs",
+		"src/generated/types/market_policy.rs",
+		"src/generated/types/mod.rs",
+		"src/lib.rs"
+	]
+}

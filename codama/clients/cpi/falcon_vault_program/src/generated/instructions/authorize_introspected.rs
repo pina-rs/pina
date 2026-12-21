@@ -72,7 +72,7 @@ impl<'argument> AuthorizeIntrospectedIx<'argument> {
 		}
 		data[offset..offset + 8].copy_from_slice(&self.action_tag.to_le_bytes());
 		offset += 8;
-		let bytes: &[u8] = &(&self.signature)[..];
+		let bytes: &[u8] = self.signature;
 		if bytes.len() > 666 {
 			return Err(ProgramError::InvalidInstructionData);
 		}

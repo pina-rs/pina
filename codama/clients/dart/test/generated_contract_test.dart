@@ -9,6 +9,7 @@ import 'package:pina_codama_clients/compact_accounts_program.dart'
 import 'package:pina_codama_clients/events_program.dart' as events_program;
 import 'package:pina_codama_clients/migrations_program.dart'
     as migrations_program;
+import 'package:pina_codama_clients/pod_types_program.dart' as pod_types;
 import 'package:pina_codama_clients/profile_program.dart';
 import 'package:pina_codama_clients/src/generated/compact_accounts_program/pina_pod_codecs.dart'
     show getPinaPodBoundedStringDecoder, getPinaPodBoundedStringEncoder;
@@ -64,6 +65,118 @@ void main() {
       expect(generated, expectedPrograms);
       expect(entrypoints, expectedPrograms);
     });
+  });
+
+  group('pod_types_program defined-type codecs', () {
+    test(
+      'round-trips fixed PolicyAccount with nested structs, option, and array',
+      () {
+        const primary = pod_types.FeeConfig(
+          bps: 25,
+          tier: pod_types.FeeTier.standard,
+          active: true,
+        );
+        const fallback = pod_types.FeeConfig(
+          bps: 10,
+          tier: pod_types.FeeTier.discount,
+          active: true,
+        );
+        const overrideFee = pod_types.FeeConfig(
+          bps: 5,
+          tier: pod_types.FeeTier.vip,
+          active: false,
+        );
+        final account = pod_types.PolicyAccount(
+          bump: 253,
+          authority: systemAddress,
+          revision: 7,
+          policy: const pod_types.MarketPolicy(
+            primary: primary,
+            fallback: fallback,
+            limits: [100, 10000],
+          ),
+          overrideFee: overrideFee,
+          tiers: const [primary, fallback],
+        );
+
+        final encoded = pod_types.getPolicyAccountEncoder().encode(account);
+        // 1 disc + 1 version + 1 bump + 32 authority + 4 revision + 13 policy + 5 override + 8 tiers = 65
+        expect(encoded, hasLength(65));
+        expect(encoded.sublist(0, 3), orderedEquals([1, 0, 253]));
+
+        final decoded = pod_types.getPolicyAccountDecoder().decode(encoded);
+        expect(decoded.bump, 253);
+        expect(decoded.authority, systemAddress);
+        expect(decoded.revision, 7);
+        expect(decoded.policy, account.policy);
+        expect(decoded.overrideFee, overrideFee);
+        expect(decoded.tiers, orderedEquals(const [primary, fallback]));
+
+        // Corrupt FeeTier discriminant inside nested policy.primary.tier (offset 39 + 2 = 41).
+        final badTier = Uint8List.fromList(encoded)..[41] = 9;
+        expect(
+          () => pod_types.getPolicyAccountDecoder().decode(badTier),
+          throwsA(anything),
+        );
+      },
+    );
+
+    test(
+      'round-trips compact TierBook with pod header and dynamic entries',
+      () {
+        const defaultFee = pod_types.FeeConfig(
+          bps: 30,
+          tier: pod_types.FeeTier.standard,
+          active: true,
+        );
+        const entries = [
+          pod_types.FeeConfig(
+            bps: 15,
+            tier: pod_types.FeeTier.discount,
+            active: true,
+          ),
+          pod_types.FeeConfig(
+            bps: 5,
+            tier: pod_types.FeeTier.vip,
+            active: false,
+          ),
+        ];
+        final book = pod_types.TierBook(
+          bump: 251,
+          authority: systemAddress,
+          defaultTier: pod_types.FeeTier.discount,
+          defaultFee: defaultFee,
+          label: 'spot-v1',
+          entries: entries,
+        );
+
+        final encoded = pod_types.getTierBookEncoder().encode(book);
+        // Header 43 bytes (1 disc + 1 version + 1 bump + 32 authority + 1 tier + 4 fee + 1 label_len + 2 entries_len)
+        // + 7 label bytes + 2 * 4 entry bytes = 58 bytes.
+        expect(encoded, hasLength(58));
+        final decoded = pod_types.getTierBookDecoder().decode(encoded);
+        expect(decoded.bump, 251);
+        expect(decoded.authority, systemAddress);
+        expect(decoded.defaultTier, pod_types.FeeTier.discount);
+        expect(decoded.defaultFee, defaultFee);
+        expect(decoded.label, 'spot-v1');
+        expect(decoded.entries, orderedEquals(entries));
+
+        // Reject > 4 entries on encode.
+        final tooMany = pod_types.TierBook(
+          bump: 251,
+          authority: systemAddress,
+          defaultTier: pod_types.FeeTier.standard,
+          defaultFee: defaultFee,
+          label: 'ok',
+          entries: List.filled(5, defaultFee),
+        );
+        expect(
+          () => pod_types.getTierBookEncoder().encode(tooMany),
+          throwsA(anything),
+        );
+      },
+    );
   });
 
   group('ProfileState account codec', () {
@@ -804,6 +917,7 @@ const expectedPrograms = <String>[
   'multisig_program',
   'optional_accounts_program',
   'pina_bpf_program',
+  'pod_types_program',
   'privacy_pool_program',
   'profile_program',
   'prop_amm_program',

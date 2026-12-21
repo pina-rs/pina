@@ -1,0 +1,1311 @@
+{
+	"kind": "rootNode",
+	"standard": "codama",
+	"version": "1.8.0",
+	"program": {
+		"kind": "programNode",
+		"name": "podTypesProgram",
+		"publicKey": "DgdMeQUEg3L1rHcuBtwQSg5EAEUof2W8z8yT86FVY2JP",
+		"version": "0.0.0",
+		"docs": [
+			"Reusable `#[pod]` structs and unit enums across fixed and compact schemas.",
+			"",
+			"This example shows how to share fixed-layout helper types ([`FeeTier`],",
+			"[`FeeConfig`], and nested [`MarketPolicy`]) across:",
+			"",
+			"- Fixed PDA state ([`PolicyAccount`]) containing nested `#[pod]` structs,",
+			"`Option<FeeConfig>`, and `[FeeConfig; 2]`.",
+			"- Compact PDA state ([`TierBook`]) storing `#[pod]` fields in its fixed",
+			"header and a dynamic `Vec<FeeConfig, MAX_ENTRIES>` tail resized atomically",
+			"via [`UpdateResizableAccount`].",
+			"- Fixed and compact instructions ([`InitializePolicyInstruction`],",
+			"[`UpdatePolicyInstruction`], [`InitializeTierBookInstruction`], and",
+			"[`UpdateTierBookInstruction`]).",
+			"- Events ([`PolicyUpdated`]) carrying a `#[pod]` struct payload.",
+			"- Capability account handles ([`WritableSignerAccount`], [`WritableAccount`],",
+			"[`ReadonlyAccount`]) with `#[discriminator(entrypoint)]` and",
+			"[`dispatch_entrypoint!`]."
+		],
+		"accounts": [
+			{
+				"kind": "accountNode",
+				"name": "policyAccount",
+				"docs": [
+					"Fixed-layout PDA storing nested `#[pod]` structs, options, and arrays."
+				],
+				"data": {
+					"kind": "structTypeNode",
+					"fields": [
+						{
+							"kind": "structFieldTypeNode",
+							"name": "discriminator",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "migrationVersion",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "bump",
+							"docs": [
+								"Canonical PDA bump."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "authority",
+							"docs": [
+								"Authority permitted to update this policy."
+							],
+							"type": {
+								"kind": "publicKeyTypeNode"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "revision",
+							"docs": [
+								"Monotonic revision incremented on every update."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u32",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "policy",
+							"docs": [
+								"Nested market fee policy."
+							],
+							"type": {
+								"kind": "definedTypeLinkNode",
+								"name": "marketPolicy"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "overrideFee",
+							"docs": [
+								"Optional fee override."
+							],
+							"type": {
+								"kind": "optionTypeNode",
+								"fixed": true,
+								"item": {
+									"kind": "fixedSizeTypeNode",
+									"size": 4,
+									"type": {
+										"kind": "definedTypeLinkNode",
+										"name": "feeConfig"
+									}
+								},
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u8",
+									"endian": "le"
+								}
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "tiers",
+							"docs": [
+								"Two fixed tier slots."
+							],
+							"type": {
+								"kind": "arrayTypeNode",
+								"item": {
+									"kind": "fixedSizeTypeNode",
+									"size": 4,
+									"type": {
+										"kind": "definedTypeLinkNode",
+										"name": "feeConfig"
+									}
+								},
+								"count": {
+									"kind": "fixedCountNode",
+									"value": 2
+								}
+							}
+						}
+					]
+				},
+				"pda": {
+					"kind": "pdaLinkNode",
+					"name": "policyAccount"
+				},
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						}
+					},
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 1,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "accountNode",
+				"name": "tierBook",
+				"docs": [
+					"Compact PDA storing `#[pod]` fields in its fixed header plus dynamic UTF-8",
+					"label and `Vec<FeeConfig, MAX_ENTRIES>` tails."
+				],
+				"data": {
+					"kind": "structTypeNode",
+					"fields": [
+						{
+							"kind": "structFieldTypeNode",
+							"name": "discriminator",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 2
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "migrationVersion",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "bump",
+							"docs": [
+								"Canonical PDA bump."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "authority",
+							"docs": [
+								"Authority permitted to update and fund this tier book."
+							],
+							"type": {
+								"kind": "publicKeyTypeNode"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "defaultTier",
+							"docs": [
+								"Default tier stored in the compact header."
+							],
+							"type": {
+								"kind": "definedTypeLinkNode",
+								"name": "feeTier"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "defaultFee",
+							"docs": [
+								"Default fee configuration stored in the compact header."
+							],
+							"type": {
+								"kind": "definedTypeLinkNode",
+								"name": "feeConfig"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "label",
+							"docs": [
+								"Human-readable label stored as active UTF-8 bytes."
+							],
+							"type": {
+								"kind": "preOffsetTypeNode",
+								"offset": 3,
+								"strategy": "relative",
+								"type": {
+									"kind": "sizePrefixTypeNode",
+									"type": {
+										"kind": "stringTypeNode",
+										"encoding": "utf8"
+									},
+									"prefix": {
+										"kind": "postOffsetTypeNode",
+										"offset": 0,
+										"strategy": "preOffset",
+										"type": {
+											"kind": "preOffsetTypeNode",
+											"offset": 40,
+											"strategy": "absolute",
+											"type": {
+												"kind": "numberTypeNode",
+												"format": "u8",
+												"endian": "le"
+											}
+										}
+									}
+								}
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "entries",
+							"docs": [
+								"Active fee entries. Unused capacity consumes no account bytes."
+							],
+							"type": {
+								"kind": "arrayTypeNode",
+								"item": {
+									"kind": "definedTypeLinkNode",
+									"name": "feeConfig"
+								},
+								"count": {
+									"kind": "prefixedCountNode",
+									"prefix": {
+										"kind": "postOffsetTypeNode",
+										"offset": 0,
+										"strategy": "preOffset",
+										"type": {
+											"kind": "preOffsetTypeNode",
+											"offset": 41,
+											"strategy": "absolute",
+											"type": {
+												"kind": "numberTypeNode",
+												"format": "u16",
+												"endian": "le"
+											}
+										}
+									}
+								}
+							}
+						}
+					]
+				},
+				"pda": {
+					"kind": "pdaLinkNode",
+					"name": "tierBook"
+				},
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 2
+							}
+						}
+					},
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 1,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			}
+		],
+		"instructions": [
+			{
+				"kind": "instructionNode",
+				"name": "initializePolicy",
+				"docs": [
+					"Create and initialize the caller's [`PolicyAccount`] PDA."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "authority",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false,
+						"docs": [
+							"Funds rent and becomes the policy authority."
+						]
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "policyAccount",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false,
+						"docs": [
+							"Empty policy PDA account."
+						],
+						"defaultValue": {
+							"kind": "pdaValueNode",
+							"pda": {
+								"kind": "pdaLinkNode",
+								"name": "policyAccount"
+							},
+							"seeds": [
+								{
+									"kind": "pdaSeedValueNode",
+									"name": "authority",
+									"value": {
+										"kind": "accountValueNode",
+										"name": "authority"
+									}
+								}
+							]
+						}
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "systemProgram",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"docs": [
+							"System program required for PDA creation."
+						],
+						"defaultValue": {
+							"kind": "publicKeyValueNode",
+							"publicKey": "11111111111111111111111111111111"
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 0
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "bump",
+						"docs": [
+							"PDA bump seed for `[SEED_POLICY, authority]`."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "policy",
+						"docs": [
+							"Initial market fee policy."
+						],
+						"type": {
+							"kind": "definedTypeLinkNode",
+							"name": "marketPolicy"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "overrideFee",
+						"docs": [
+							"Optional initial override fee."
+						],
+						"type": {
+							"kind": "optionTypeNode",
+							"fixed": true,
+							"item": {
+								"kind": "fixedSizeTypeNode",
+								"size": 4,
+								"type": {
+									"kind": "definedTypeLinkNode",
+									"name": "feeConfig"
+								}
+							},
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "tiers",
+						"docs": [
+							"Initial fixed tier slots."
+						],
+						"type": {
+							"kind": "arrayTypeNode",
+							"item": {
+								"kind": "fixedSizeTypeNode",
+								"size": 4,
+								"type": {
+									"kind": "definedTypeLinkNode",
+									"name": "feeConfig"
+								}
+							},
+							"count": {
+								"kind": "fixedCountNode",
+								"value": 2
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "updatePolicy",
+				"docs": [
+					"Update an existing [`PolicyAccount`] PDA and advance its revision."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "authority",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false,
+						"docs": [
+							"Recorded policy authority."
+						]
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "policyAccount",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false,
+						"docs": [
+							"Existing policy PDA account."
+						],
+						"defaultValue": {
+							"kind": "pdaValueNode",
+							"pda": {
+								"kind": "pdaLinkNode",
+								"name": "policyAccount"
+							},
+							"seeds": [
+								{
+									"kind": "pdaSeedValueNode",
+									"name": "authority",
+									"value": {
+										"kind": "accountValueNode",
+										"name": "authority"
+									}
+								}
+							]
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 1
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "policy",
+						"docs": [
+							"Replacement market fee policy."
+						],
+						"type": {
+							"kind": "definedTypeLinkNode",
+							"name": "marketPolicy"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "overrideFee",
+						"docs": [
+							"Replacement optional override fee."
+						],
+						"type": {
+							"kind": "optionTypeNode",
+							"fixed": true,
+							"item": {
+								"kind": "fixedSizeTypeNode",
+								"size": 4,
+								"type": {
+									"kind": "definedTypeLinkNode",
+									"name": "feeConfig"
+								}
+							},
+							"prefix": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							}
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "defaultTier",
+						"docs": [
+							"Tier applied to `tiers[0].tier`."
+						],
+						"type": {
+							"kind": "definedTypeLinkNode",
+							"name": "feeTier"
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "initializeTierBook",
+				"docs": [
+					"Create and initialize the caller's compact [`TierBook`] PDA."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "authority",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false,
+						"docs": [
+							"Funds rent and becomes the tier-book authority."
+						]
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "tierBook",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false,
+						"docs": [
+							"Empty compact tier-book PDA account."
+						],
+						"defaultValue": {
+							"kind": "pdaValueNode",
+							"pda": {
+								"kind": "pdaLinkNode",
+								"name": "tierBook"
+							},
+							"seeds": [
+								{
+									"kind": "pdaSeedValueNode",
+									"name": "authority",
+									"value": {
+										"kind": "accountValueNode",
+										"name": "authority"
+									}
+								}
+							]
+						}
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "systemProgram",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"docs": [
+							"System program required for PDA creation."
+						],
+						"defaultValue": {
+							"kind": "publicKeyValueNode",
+							"publicKey": "11111111111111111111111111111111"
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 2
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "bump",
+						"docs": [
+							"PDA bump seed for `[SEED_TIER_BOOK, authority]`."
+						],
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "defaultTier",
+						"docs": [
+							"Initial header default tier."
+						],
+						"type": {
+							"kind": "definedTypeLinkNode",
+							"name": "feeTier"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "defaultFee",
+						"docs": [
+							"Initial header default fee configuration."
+						],
+						"type": {
+							"kind": "definedTypeLinkNode",
+							"name": "feeConfig"
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 2
+							}
+						}
+					}
+				]
+			},
+			{
+				"kind": "instructionNode",
+				"name": "updateTierBook",
+				"docs": [
+					"Compact instruction updating [`TierBook`] header fields and its dynamic",
+					"`entries` tail with zero trailing wire padding."
+				],
+				"accounts": [
+					{
+						"kind": "instructionAccountNode",
+						"name": "authority",
+						"isWritable": true,
+						"isSigner": true,
+						"isOptional": false,
+						"docs": [
+							"Recorded tier-book authority funding growth or receiving rent refunds."
+						]
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "tierBook",
+						"isWritable": true,
+						"isSigner": false,
+						"isOptional": false,
+						"docs": [
+							"Existing compact tier-book PDA account."
+						],
+						"defaultValue": {
+							"kind": "pdaValueNode",
+							"pda": {
+								"kind": "pdaLinkNode",
+								"name": "tierBook"
+							},
+							"seeds": [
+								{
+									"kind": "pdaSeedValueNode",
+									"name": "authority",
+									"value": {
+										"kind": "accountValueNode",
+										"name": "authority"
+									}
+								}
+							]
+						}
+					},
+					{
+						"kind": "instructionAccountNode",
+						"name": "systemProgram",
+						"isWritable": false,
+						"isSigner": false,
+						"isOptional": false,
+						"docs": [
+							"System program required for rent top-ups on growth."
+						],
+						"defaultValue": {
+							"kind": "publicKeyValueNode",
+							"publicKey": "11111111111111111111111111111111"
+						}
+					}
+				],
+				"arguments": [
+					{
+						"kind": "instructionArgumentNode",
+						"name": "discriminator",
+						"defaultValueStrategy": "omitted",
+						"type": {
+							"kind": "numberTypeNode",
+							"format": "u8",
+							"endian": "le"
+						},
+						"defaultValue": {
+							"kind": "numberValueNode",
+							"number": 3
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "defaultTier",
+						"docs": [
+							"Updated header default tier."
+						],
+						"type": {
+							"kind": "definedTypeLinkNode",
+							"name": "feeTier"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "defaultFee",
+						"docs": [
+							"Updated header default fee configuration."
+						],
+						"type": {
+							"kind": "definedTypeLinkNode",
+							"name": "feeConfig"
+						}
+					},
+					{
+						"kind": "instructionArgumentNode",
+						"name": "entries",
+						"docs": [
+							"Updated dynamic fee entries (0..=4 items on the wire)."
+						],
+						"type": {
+							"kind": "arrayTypeNode",
+							"item": {
+								"kind": "definedTypeLinkNode",
+								"name": "feeConfig"
+							},
+							"count": {
+								"kind": "prefixedCountNode",
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u16",
+									"endian": "le"
+								}
+							}
+						}
+					}
+				],
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 3
+							}
+						}
+					}
+				]
+			}
+		],
+		"definedTypes": [
+			{
+				"kind": "definedTypeNode",
+				"name": "feeTier",
+				"docs": [
+					"Fee schedule tier stored as a validated 1-byte `#[pod]` unit enum."
+				],
+				"type": {
+					"kind": "enumTypeNode",
+					"variants": [
+						{
+							"kind": "enumEmptyVariantTypeNode",
+							"name": "standard",
+							"discriminator": 0
+						},
+						{
+							"kind": "enumEmptyVariantTypeNode",
+							"name": "discount",
+							"discriminator": 1
+						},
+						{
+							"kind": "enumEmptyVariantTypeNode",
+							"name": "vip",
+							"discriminator": 2
+						}
+					],
+					"size": {
+						"kind": "numberTypeNode",
+						"format": "u8",
+						"endian": "le"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "feeConfig",
+				"docs": [
+					"Reusable fee configuration embedded in accounts, instructions, and events."
+				],
+				"type": {
+					"kind": "structTypeNode",
+					"fields": [
+						{
+							"kind": "structFieldTypeNode",
+							"name": "bps",
+							"docs": [
+								"Fee rate in basis points (`0..=10_000`)."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u16",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "tier",
+							"docs": [
+								"Schedule tier associated with this fee rate."
+							],
+							"type": {
+								"kind": "definedTypeLinkNode",
+								"name": "feeTier"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "active",
+							"docs": [
+								"Whether this fee schedule is currently active."
+							],
+							"type": {
+								"kind": "booleanTypeNode",
+								"size": {
+									"kind": "numberTypeNode",
+									"format": "u8",
+									"endian": "le"
+								}
+							}
+						}
+					]
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "marketPolicy",
+				"docs": [
+					"Nested `#[pod]` struct composing [`FeeConfig`], `Option<FeeConfig>`, and",
+					"a fixed `[u16; 2]` limit pair."
+				],
+				"type": {
+					"kind": "structTypeNode",
+					"fields": [
+						{
+							"kind": "structFieldTypeNode",
+							"name": "primary",
+							"docs": [
+								"Primary fee configuration."
+							],
+							"type": {
+								"kind": "definedTypeLinkNode",
+								"name": "feeConfig"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "fallback",
+							"docs": [
+								"Optional fallback fee configuration when the primary schedule is inactive."
+							],
+							"type": {
+								"kind": "optionTypeNode",
+								"fixed": true,
+								"item": {
+									"kind": "fixedSizeTypeNode",
+									"size": 4,
+									"type": {
+										"kind": "definedTypeLinkNode",
+										"name": "feeConfig"
+									}
+								},
+								"prefix": {
+									"kind": "numberTypeNode",
+									"format": "u8",
+									"endian": "le"
+								}
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "limits",
+							"docs": [
+								"Minimum and maximum trade-size limits."
+							],
+							"type": {
+								"kind": "arrayTypeNode",
+								"item": {
+									"kind": "numberTypeNode",
+									"format": "u16",
+									"endian": "le"
+								},
+								"count": {
+									"kind": "fixedCountNode",
+									"value": 2
+								}
+							}
+						}
+					]
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityA8TierBookF5Label",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 24,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityA8TierBookF7Entries",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 4,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			},
+			{
+				"kind": "definedTypeNode",
+				"name": "pinaPodV1CompactCapacityI14UpdateTierBookF7Entries",
+				"type": {
+					"kind": "fixedSizeTypeNode",
+					"size": 4,
+					"type": {
+						"kind": "bytesTypeNode"
+					}
+				}
+			}
+		],
+		"pdas": [
+			{
+				"kind": "pdaNode",
+				"name": "policyAccount",
+				"seeds": [
+					{
+						"kind": "constantPdaSeedNode",
+						"type": {
+							"kind": "stringTypeNode",
+							"encoding": "utf8"
+						},
+						"value": {
+							"kind": "stringValueNode",
+							"string": "pod-policy"
+						}
+					},
+					{
+						"kind": "variablePdaSeedNode",
+						"name": "authority",
+						"type": {
+							"kind": "publicKeyTypeNode"
+						}
+					}
+				]
+			},
+			{
+				"kind": "pdaNode",
+				"name": "tierBook",
+				"seeds": [
+					{
+						"kind": "constantPdaSeedNode",
+						"type": {
+							"kind": "stringTypeNode",
+							"encoding": "utf8"
+						},
+						"value": {
+							"kind": "stringValueNode",
+							"string": "pod-tier-book"
+						}
+					},
+					{
+						"kind": "variablePdaSeedNode",
+						"name": "authority",
+						"type": {
+							"kind": "publicKeyTypeNode"
+						}
+					}
+				]
+			}
+		],
+		"events": [
+			{
+				"kind": "eventNode",
+				"name": "policyUpdated",
+				"docs": [
+					"Event emitted whenever [`PolicyAccount`] is initialized or updated."
+				],
+				"data": {
+					"kind": "structTypeNode",
+					"fields": [
+						{
+							"kind": "structFieldTypeNode",
+							"name": "discriminator",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "migrationVersion",
+							"defaultValueStrategy": "omitted",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"defaultValue": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "authority",
+							"docs": [
+								"Policy authority."
+							],
+							"type": {
+								"kind": "publicKeyTypeNode"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "revision",
+							"docs": [
+								"Policy revision after the transition."
+							],
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u32",
+								"endian": "le"
+							}
+						},
+						{
+							"kind": "structFieldTypeNode",
+							"name": "primary",
+							"docs": [
+								"Active primary fee configuration."
+							],
+							"type": {
+								"kind": "definedTypeLinkNode",
+								"name": "feeConfig"
+							}
+						}
+					]
+				},
+				"discriminators": [
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 0,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 1
+							}
+						}
+					},
+					{
+						"kind": "constantDiscriminatorNode",
+						"offset": 1,
+						"constant": {
+							"kind": "constantValueNode",
+							"type": {
+								"kind": "numberTypeNode",
+								"format": "u8",
+								"endian": "le"
+							},
+							"value": {
+								"kind": "numberValueNode",
+								"number": 0
+							}
+						}
+					}
+				]
+			}
+		],
+		"errors": [
+			{
+				"kind": "errorNode",
+				"name": "authorityMismatch",
+				"code": 7200,
+				"message": "The signer does not match the recorded account authority.",
+				"docs": [
+					"The signer does not match the recorded account authority."
+				]
+			},
+			{
+				"kind": "errorNode",
+				"name": "invalidFeeBps",
+				"code": 7201,
+				"message": "A `FeeConfig::bps` value exceeded `MAX_BPS` (10,000).",
+				"docs": [
+					"A `FeeConfig::bps` value exceeded `MAX_BPS` (10,000)."
+				]
+			}
+		]
+	}
+}

@@ -453,7 +453,7 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 							} => {
 								let elem_expr = arg_json_expr(
 									item,
-									"&item_flag",
+									"item_flag",
 									"Some(elem)",
 									true,
 									client_crate,
@@ -462,8 +462,8 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 									"{{ let items = crate::types::json_array({flag_lit}, \
 									 Some(&item))?; let mut out = Vec::with_capacity(items.len()); \
 									 for (index, elem) in items.iter().enumerate() {{ let \
-									 item_flag = format!(\"--{kebab}[{{index}}]\"); \
-									 out.push({elem_expr}); }} out }}"
+									 item_flag = format!(\"--{kebab}[{{index}}]\"); let item_flag = \
+									 item_flag.as_str(); out.push({elem_expr}); }} out }}"
 								)
 							}
 							_ => {
@@ -519,15 +519,15 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 				));
 			}
 			ArgKind::Vec { item, .. } => {
-				let elem_expr = arg_json_expr(item, "&item_flag", "Some(item)", true, client_crate);
+				let elem_expr = arg_json_expr(item, "item_flag", "Some(item)", true, client_crate);
 				locals.push_str(&format!(
 					"\tlet parsed_arg_{name} = {{\n\t\tlet parsed = \
 					 crate::types::parse_json(\"--{kebab}\", &args.{name})?;\n\t\tlet items = \
 					 crate::types::json_array(\"--{kebab}\", Some(&parsed))?;\n\t\tlet mut out = \
 					 Vec::with_capacity(items.len());\n\t\tfor (index, item) in \
 					 items.iter().enumerate() {{\n\t\t\tlet item_flag = \
-					 format!(\"--{kebab}[{{index}}]\");\n\t\t\tout.push({elem_expr});\n\t\t}}\n\t\t\
-					 out\n\t}};\n",
+					 format!(\"--{kebab}[{{index}}]\");\n\t\t\tlet item_flag = \
+					 item_flag.as_str();\n\t\t\tout.push({elem_expr});\n\t\t}}\n\t\tout\n\t}};\n",
 					name = arg.snake,
 				));
 			}
@@ -1063,18 +1063,11 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 						item: inner,
 						dynamic,
 					} => {
+						let mapper = field_json_map_arg(inner);
 						if *dynamic {
-							format!(
-								"account.{}().map(|value| {})",
-								field.snake,
-								field_json_expr(inner, "value", true)
-							)
+							format!("account.{}().map({mapper})", field.snake)
 						} else {
-							format!(
-								"account.{}.get_ref().map(|value| {})",
-								field.snake,
-								field_json_expr(inner, "value", true)
-							)
+							format!("account.{}.get_ref().map({mapper})", field.snake)
 						}
 					}
 					FieldKind::ItemList { item, dynamic } => {
@@ -1083,10 +1076,8 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 						} else {
 							format!("account.{}", field.snake)
 						};
-						format!(
-							"{receiver}.iter().map(|value| {}).collect::<Vec<_>>()",
-							field_json_expr(item, "value", true)
-						)
+						let mapper = field_json_map_arg(item);
+						format!("{receiver}.iter().map({mapper}).collect::<Vec<_>>()")
 					}
 				}
 			} else {
@@ -1122,17 +1113,14 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 						)
 					}
 					FieldKind::OptionItem { item: inner, .. } => {
-						format!(
-							"account.{}.get_ref().map(|value| {})",
-							field.snake,
-							field_json_expr(inner, "value", true)
-						)
+						let mapper = field_json_map_arg(inner);
+						format!("account.{}.get_ref().map({mapper})", field.snake)
 					}
 					FieldKind::ItemList { item, .. } => {
+						let mapper = field_json_map_arg(item);
 						format!(
-							"account.{}.iter().map(|value| {}).collect::<Vec<_>>()",
-							field.snake,
-							field_json_expr(item, "value", true)
+							"account.{}.iter().map({mapper}).collect::<Vec<_>>()",
+							field.snake
 						)
 					}
 				}
@@ -1167,6 +1155,13 @@ fn emit_fetch(model: &CliModel, client_crate: &str) -> String {
 	)
 }
 
+fn field_json_map_arg(kind: &FieldKind) -> String {
+	match kind {
+		FieldKind::Struct { snake } => format!("crate::types::defined_{snake}_json"),
+		other => format!("|value| {}", field_json_expr(other, "value", true)),
+	}
+}
+
 fn field_json_expr(kind: &FieldKind, expr: &str, by_ref: bool) -> String {
 	match kind {
 		FieldKind::Number { plain: true } => {
@@ -1198,15 +1193,12 @@ fn field_json_expr(kind: &FieldKind, expr: &str, by_ref: bool) -> String {
 			}
 		}
 		FieldKind::OptionItem { item: inner, .. } => {
-			format!(
-				"{expr}.get_ref().map(|value| {})",
-				field_json_expr(inner, "value", true)
-			)
+			format!("{expr}.get_ref().map({})", field_json_map_arg(inner))
 		}
 		FieldKind::ItemList { item, .. } => {
 			format!(
-				"{expr}.iter().map(|value| {}).collect::<Vec<_>>()",
-				field_json_expr(item, "value", true)
+				"{expr}.iter().map({}).collect::<Vec<_>>()",
+				field_json_map_arg(item)
 			)
 		}
 	}
@@ -1337,16 +1329,16 @@ fn arg_json_expr(
 			}
 		}
 		ArgKind::FixedArray { item, size } => {
-			let item_expr = arg_json_expr(item, "&item_flag", "Some(item)", pod_mode, client_crate);
+			let item_expr = arg_json_expr(item, "item_flag", "Some(item)", pod_mode, client_crate);
 			format!(
 				"{{ let items = crate::types::json_array({flag_expr}, {val_expr})?; if \
 				 items.len() != {size} {{ return Err(CliError::InvalidData {{ message: \
 				 format!(\"{{}}: expected {size} items, found {{}}\", {flag_expr}, items.len()) \
 				 }}); }} let mut parsed = Vec::with_capacity({size}); for (index, item) in \
 				 items.iter().enumerate() {{ let item_flag = format!(\"{{}}[{{index}}]\", \
-				 {flag_expr}); parsed.push({item_expr}); }} parsed.try_into().map_err(|_| \
-				 CliError::InvalidData {{ message: format!(\"{{}}: expected {size} items\", \
-				 {flag_expr}) }})? }}"
+				 {flag_expr}); let item_flag = item_flag.as_str(); parsed.push({item_expr}); }} \
+				 parsed.try_into().map_err(|_| CliError::InvalidData {{ message: \
+				 format!(\"{{}}: expected {size} items\", {flag_expr}) }})? }}"
 			)
 		}
 		ArgKind::Vec {
@@ -1354,7 +1346,7 @@ fn arg_json_expr(
 			capacity,
 			prefix_bytes,
 		} => {
-			let item_expr = arg_json_expr(item, "&item_flag", "Some(item)", true, client_crate);
+			let item_expr = arg_json_expr(item, "item_flag", "Some(item)", true, client_crate);
 			let item_ty = rust_owned_type(item, client_crate);
 			let ty = format!(
 				"{client_crate}::types::__pina::PodVec<{item_ty}, {capacity}, {prefix_bytes}>"
@@ -1363,10 +1355,10 @@ fn arg_json_expr(
 				"{{ let items = crate::types::json_array({flag_expr}, {val_expr})?; let mut \
 				 parsed = Vec::with_capacity(items.len()); for (index, item) in \
 				 items.iter().enumerate() {{ let item_flag = format!(\"{{}}[{{index}}]\", \
-				 {flag_expr}); parsed.push({item_expr}); }} let mut field: {ty} = \
-				 Default::default(); field.try_set_from_slice(&parsed).map_err(|error| \
-				 CliError::InvalidData {{ message: format!(\"{{}}: {{error}}\", {flag_expr}) \
-				 }})?; field }}"
+				 {flag_expr}); let item_flag = item_flag.as_str(); parsed.push({item_expr}); }} \
+				 let mut field: {ty} = Default::default(); \
+				 field.try_set_from_slice(&parsed).map_err(|error| CliError::InvalidData {{ \
+				 message: format!(\"{{}}: {{error}}\", {flag_expr}) }})?; field }}"
 			)
 		}
 	}
@@ -1375,7 +1367,6 @@ fn arg_json_expr(
 const TYPES_TEMPLATE: &str = r#"@@HEADER@@
 //! Parsers and JSON serializers for defined `#[pod]` types and structured CLI
 //! arguments.
-#![allow(dead_code)]
 
 use serde_json::Map;
 use serde_json::Value;
@@ -1641,15 +1632,21 @@ fn emit_struct_helpers(struct_model: &DefinedStructModel, client_crate: &str) ->
 	let mut out = String::default();
 	if let Some(arg_fields) = &struct_model.arg_fields {
 		let mut allowed = Vec::new();
+		let mut flag_bindings = String::default();
 		let mut inits = String::default();
 		for field in arg_fields {
 			allowed.push(format!("{:?}", field.snake));
 			if field.camel != field.snake {
 				allowed.push(format!("{:?}", field.camel));
 			}
-			let field_flag = format!("&format!(\"{{flag}}.{}\")", field.snake);
+			let flag_var = format!("flag_{}", field.snake);
+			flag_bindings.push_str(&format!(
+				"\tlet {flag_var} = format!(\"{{flag}}.{}\");\n\tlet {flag_var} = \
+				 {flag_var}.as_str();\n",
+				field.snake
+			));
 			let field_val = format!("json_field(map, {:?}, {:?})", field.snake, field.camel);
-			let parsed = arg_json_expr(&field.kind, &field_flag, &field_val, false, client_crate);
+			let parsed = arg_json_expr(&field.kind, &flag_var, &field_val, false, client_crate);
 			inits.push_str(&format!("\t\t{}: {parsed},\n", field.snake));
 		}
 		let allowed_list = allowed.join(", ");
@@ -1660,7 +1657,8 @@ fn emit_struct_helpers(struct_model: &DefinedStructModel, client_crate: &str) ->
 			 Some(&value))\n}}\n\npub(crate) fn parse_defined_json_{snake}(flag: &str, value: \
 			 Option<&Value>) -> Result<{client_crate}::types::{pascal}, CliError> {{\n\tlet map = \
 			 json_object(flag, value)?;\n\treject_unknown_keys(flag, map, \
-			 &[{allowed_list}])?;\n\tOk({client_crate}::types::{pascal} {{\n{inits}\t}})\n}}\n\n",
+			 &[{allowed_list}])?;\n{flag_bindings}\tOk({client_crate}::types::{pascal} \
+			 {{\n{inits}\t}})\n}}\n\n",
 			snake = struct_model.snake,
 			pascal = struct_model.pascal,
 		));

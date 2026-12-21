@@ -60,6 +60,7 @@ const EXAMPLE_PROGRAMS = [
 	"multisig_program",
 	"optional_accounts_program",
 	"pina_bpf_program",
+	"pod_types_program",
 	"privacy_pool_program",
 	"profile_program",
 	"prop_amm_program",
@@ -83,15 +84,57 @@ type NumberTypeNode = {
 	endian: "le" | "be";
 };
 
-type TypeNode = NumberTypeNode | {
-	kind: "bytesTypeNode" | "stringTypeNode" | "publicKeyTypeNode";
-} | {
-	kind: "fixedSizeTypeNode";
-	size: number;
-	type: TypeNode;
-} | {
-	kind: "sizePrefixTypeNode";
-	prefix: NumberTypeNode;
+type ArrayCountNode =
+	| { kind: "fixedCountNode"; value: number }
+	| { kind: "prefixedCountNode"; prefix: NumberTypeNode };
+
+type TypeNode =
+	| NumberTypeNode
+	| {
+		kind:
+			| "bytesTypeNode"
+			| "stringTypeNode"
+			| "publicKeyTypeNode"
+			| "booleanTypeNode";
+	}
+	| {
+		kind: "fixedSizeTypeNode";
+		size: number;
+		type: TypeNode;
+	}
+	| {
+		kind: "sizePrefixTypeNode";
+		prefix: NumberTypeNode;
+		type: TypeNode;
+	}
+	| {
+		kind: "definedTypeLinkNode";
+		name: string;
+	}
+	| {
+		kind: "structTypeNode";
+		fields: Array<{ name: string; type: TypeNode }>;
+	}
+	| {
+		kind: "enumTypeNode";
+		size?: NumberTypeNode;
+		variants: Array<{ kind: string; name: string }>;
+	}
+	| {
+		kind: "optionTypeNode";
+		fixed?: boolean;
+		prefix?: NumberTypeNode;
+		item: TypeNode;
+	}
+	| {
+		kind: "arrayTypeNode";
+		item: TypeNode;
+		count: ArrayCountNode;
+	};
+
+type DefinedTypeNode = {
+	kind: "definedTypeNode";
+	name: string;
 	type: TypeNode;
 };
 
@@ -123,6 +166,7 @@ type ProgramIdl = {
 	program: {
 		publicKey: string;
 		instructions: InstructionNode[];
+		definedTypes?: DefinedTypeNode[];
 	};
 };
 
@@ -230,10 +274,26 @@ function encodeNumber(type: NumberTypeNode, value = 0): Uint8Array {
 	}
 }
 
-function zeroValue(type: TypeNode): Uint8Array {
+function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
+	const total = parts.reduce((sum, part) => sum + part.length, 0);
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const part of parts) {
+		out.set(part, offset);
+		offset += part.length;
+	}
+	return out;
+}
+
+function zeroValue(
+	type: TypeNode,
+	definedTypes: ReadonlyMap<string, TypeNode> = new Map(),
+): Uint8Array {
 	switch (type.kind) {
 		case "numberTypeNode":
 			return encodeNumber(type);
+		case "booleanTypeNode":
+			return new Uint8Array(1);
 		case "publicKeyTypeNode":
 			return new Uint8Array(32);
 		case "bytesTypeNode":
@@ -242,7 +302,7 @@ function zeroValue(type: TypeNode): Uint8Array {
 		case "sizePrefixTypeNode":
 			return encodeNumber(type.prefix);
 		case "fixedSizeTypeNode": {
-			const bytes = zeroValue(type.type);
+			const bytes = zeroValue(type.type, definedTypes);
 			assert.ok(
 				bytes.length <= type.size,
 				`cannot zero-encode fixed ${type.size}-byte IDL value`,
@@ -250,6 +310,38 @@ function zeroValue(type: TypeNode): Uint8Array {
 			const padded = new Uint8Array(type.size);
 			padded.set(bytes);
 			return padded;
+		}
+		case "definedTypeLinkNode": {
+			const target = definedTypes.get(type.name);
+			assert.ok(target, `missing defined type ${type.name}`);
+			return zeroValue(target, definedTypes);
+		}
+		case "structTypeNode":
+			return concatBytes(
+				type.fields.map((field) => zeroValue(field.type, definedTypes)),
+			);
+		case "enumTypeNode":
+			return encodeNumber(
+				type.size ?? { kind: "numberTypeNode", format: "u8", endian: "le" },
+			);
+		case "optionTypeNode": {
+			const prefix = encodeNumber(
+				type.prefix ?? { kind: "numberTypeNode", format: "u8", endian: "le" },
+			);
+			if (type.fixed) {
+				const item = zeroValue(type.item, definedTypes);
+				return concatBytes([prefix, new Uint8Array(item.length)]);
+			}
+			return prefix;
+		}
+		case "arrayTypeNode": {
+			if (type.count.kind === "fixedCountNode") {
+				const item = zeroValue(type.item, definedTypes);
+				return concatBytes(
+					Array.from({ length: type.count.value }, () => item),
+				);
+			}
+			return encodeNumber(type.count.prefix);
 		}
 	}
 }
@@ -263,7 +355,19 @@ function decodeHex(data: string): Uint8Array {
 	return bytes;
 }
 
-function encodeInstruction(instruction: InstructionNode): Uint8Array {
+function definedTypeMap(idl: ProgramIdl): Map<string, TypeNode> {
+	return new Map(
+		(idl.program.definedTypes ?? []).map((defined) => [
+			defined.name,
+			defined.type,
+		]),
+	);
+}
+
+function encodeInstruction(
+	instruction: InstructionNode,
+	definedTypes: ReadonlyMap<string, TypeNode> = new Map(),
+): Uint8Array {
 	const parts = (instruction.discriminators ?? []).map((node) => {
 		assert.equal(node.kind, "constantDiscriminatorNode");
 		const { type, value } = node.constant;
@@ -295,7 +399,7 @@ function encodeInstruction(instruction: InstructionNode): Uint8Array {
 				argument.name !== "discriminator" &&
 				argument.defaultValueStrategy !== "omitted",
 		)
-		.map((argument) => zeroValue(argument.type));
+		.map((argument) => zeroValue(argument.type, definedTypes));
 	const bytes = new Uint8Array(
 		discriminatorSize +
 			args.reduce((size, argument) => size + argument.length, 0),
@@ -540,6 +644,11 @@ const EXPECTED_ENTRYPOINT_CASES: Record<
 		programError: "NotEnoughAccountKeys",
 	},
 	pina_bpf_program: { instruction: "hello", accounts: "none" },
+	pod_types_program: {
+		instruction: "initializePolicy",
+		accounts: "none",
+		programError: "NotEnoughAccountKeys",
+	},
 	privacy_pool_program: {
 		instruction: "initialize",
 		accounts: "none",
@@ -614,6 +723,7 @@ const ACCESS_GUARD_PROGRAMS: Partial<
 	migrations_program: "InvalidAccountData",
 	multisig_program: "InvalidAccountData",
 	optional_accounts_program: "MissingRequiredSignature",
+	pod_types_program: "InvalidAccountData",
 	profile_program: "InvalidAccountData",
 	prop_amm_program: "InvalidAccountData",
 	quantum_vault_program: "InvalidAccountData",
@@ -633,6 +743,7 @@ async function runExpectedEntrypointCase(
 	const expected = EXPECTED_ENTRYPOINT_CASES[descriptor.name];
 	const data = encodeInstruction(
 		instructionByName(descriptor, expected.instruction),
+		definedTypeMap(descriptor.idl),
 	);
 	const accounts = expected.accounts === "payerSigner"
 		? [{
@@ -694,7 +805,7 @@ async function runAccessGuardCase(
 		() =>
 			submit(rawInstruction(
 				descriptor.programId,
-				encodeInstruction(instruction),
+				encodeInstruction(instruction, definedTypeMap(descriptor.idl)),
 				attackerAccounts,
 			)),
 		`${descriptor.name} accepted attacker-controlled readonly account metadata`,
@@ -1097,7 +1208,10 @@ async function runExample(descriptor: ExampleDescriptor): Promise<void> {
 			descriptor,
 			EXPECTED_ENTRYPOINT_CASES[descriptor.name].instruction,
 		);
-		const canonicalData = encodeInstruction(firstInstruction);
+		const canonicalData = encodeInstruction(
+			firstInstruction,
+			definedTypeMap(descriptor.idl),
+		);
 		const invalidData = canonicalData.slice();
 		invalidData.fill(0xff, 0, Math.min(1, invalidData.length));
 

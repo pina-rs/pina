@@ -113,9 +113,12 @@ struct RenderedVariant {
 
 fn render_struct(name: &str, docs: &[String], fields: &[(String, Vec<String>, Encoded)]) -> String {
 	let borrows = fields.iter().any(|(_, _, encoded)| encoded.borrows);
+	let uses_address = fields
+		.iter()
+		.any(|(_, _, encoded)| encoded.rust_type.contains("Address"));
 	let generics = if borrows { "<'a>" } else { "" };
 
-	let mut lines = type_prelude();
+	let mut lines = type_prelude(uses_address);
 	lines.extend(render_docs(docs, 0));
 	lines.push("#[derive(Clone, Copy, Debug, PartialEq, Eq)]".to_string());
 	lines.push(format!("pub struct {name}{generics} {{"));
@@ -140,7 +143,7 @@ fn render_struct(name: &str, docs: &[String], fields: &[(String, Vec<String>, En
 	lines.extend(render_size_constants(fixed, maximum));
 	lines.push(String::new());
 	lines.extend(render_encoder(fields.iter().map(
-		|(field_name, _, encoded)| encoded.clone().with_value(&format!("(&self.{field_name})")),
+		|(field_name, _, encoded)| encoded.clone().with_field(field_name),
 	)));
 	lines.push("}".to_string());
 
@@ -200,9 +203,15 @@ fn render_enum(
 	let borrows = variants
 		.iter()
 		.any(|variant| variant.payload.iter().any(|item| item.borrows));
+	let uses_address = variants.iter().any(|variant| {
+		variant
+			.payload
+			.iter()
+			.any(|item| item.rust_type.contains("Address"))
+	});
 	let generics = if borrows { "<'a>" } else { "" };
 
-	let mut lines = type_prelude();
+	let mut lines = type_prelude(uses_address);
 	lines.extend(render_docs(docs, 0));
 	lines.push("#[derive(Clone, Copy, Debug, PartialEq, Eq)]".to_string());
 	lines.push(format!("pub enum {name}{generics} {{"));
@@ -340,19 +349,25 @@ fn variant_discriminator(variant: &EnumVariantTypeNode, index: usize) -> usize {
 /// Imports and lint allowances shared by every generated type page.
 ///
 /// A generated type encodes through `ProgramError` and may reference sibling
-/// types from the same module, so both are always in scope; `Address` and the
-/// collection helpers are only needed by some types.
-fn type_prelude() -> Vec<String> {
-	vec![
+/// types from the same module, so both are always in scope; `Address` is only
+/// imported when a field or variant payload actually mentions it.
+fn type_prelude(uses_address: bool) -> Vec<String> {
+	let mut lines = vec![
 		"#![allow(rustdoc::broken_intra_doc_links)]".to_string(),
 		String::new(),
-		"use pina::Address;".to_string(),
+	];
+	if uses_address {
+		lines.push("use pina::Address;".to_string());
+	}
+	lines.extend([
 		"use pina::ProgramError;".to_string(),
 		String::new(),
 		"#[allow(unused_imports)]".to_string(),
 		"use super::*;".to_string(),
 		String::new(),
-	]
+	]);
+
+	lines
 }
 
 /// Rewrites an argument type into the lifetime the generated struct declares.

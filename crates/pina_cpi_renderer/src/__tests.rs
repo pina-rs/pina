@@ -2521,6 +2521,98 @@ mod defined_type_pages {
 			.expect_err("u128 discriminants must be rejected");
 		assert!(error.to_string().contains("discriminants must be"));
 	}
+
+	#[test]
+	fn defined_type_pages_gate_address_import_and_avoid_redundant_borrows() {
+		use codama_nodes::EnumEmptyVariantTypeNode;
+		use codama_nodes::EnumTupleVariantTypeNode;
+		use codama_nodes::EnumTypeNode;
+		use codama_nodes::OptionTypeNode;
+		use codama_nodes::StructFieldTypeNode;
+		use codama_nodes::StructTypeNode;
+		use codama_nodes::TupleTypeNode;
+
+		let plain_struct = DefinedTypeNode {
+			name: "feeConfig".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				StructTypeNode::new(vec![
+					StructFieldTypeNode::new("bps", NumberTypeNode::le(NumberFormat::U16)),
+					StructFieldTypeNode::new("active", BooleanTypeNode::default()),
+					StructFieldTypeNode::new(
+						"fallback",
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(U8).into(),
+						},
+					),
+				])
+				.into(),
+			),
+		};
+		let address_struct = DefinedTypeNode {
+			name: "ownerConfig".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				StructTypeNode::new(vec![StructFieldTypeNode::new(
+					"authority",
+					PublicKeyTypeNode {},
+				)])
+				.into(),
+			),
+		};
+		let plain_enum = DefinedTypeNode {
+			name: "tier".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				EnumTypeNode::new(vec![
+					EnumEmptyVariantTypeNode::new("standard").into(),
+					EnumEmptyVariantTypeNode::new("vip").into(),
+				])
+				.into(),
+			),
+		};
+		let address_enum = DefinedTypeNode {
+			name: "target".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				EnumTypeNode::new(vec![
+					EnumEmptyVariantTypeNode::new("none").into(),
+					EnumTupleVariantTypeNode::new(
+						"account",
+						TupleTypeNode::new(vec![PublicKeyTypeNode {}.into()]),
+					)
+					.into(),
+				])
+				.into(),
+			),
+		};
+
+		let mut types = TypeIndex::default();
+		let plain_struct_page = render_type_page(&plain_struct, &mut types)
+			.unwrap_or_else(|error| panic!("plain struct failed: {error}"));
+		assert!(!plain_struct_page.contains("use pina::Address;"));
+		assert!(plain_struct_page.contains("&self.bps.to_le_bytes()"));
+		assert!(plain_struct_page.contains("u8::from(self.active)"));
+		assert!(plain_struct_page.contains("match &self.fallback {"));
+		assert!(!plain_struct_page.contains("(&self.bps)"));
+		assert!(!plain_struct_page.contains("(&self.active)"));
+		assert!(!plain_struct_page.contains("(&self.fallback)"));
+
+		let address_struct_page = render_type_page(&address_struct, &mut types)
+			.unwrap_or_else(|error| panic!("address struct failed: {error}"));
+		assert!(address_struct_page.contains("use pina::Address;"));
+		assert!(address_struct_page.contains("self.authority.as_ref()"));
+
+		let plain_enum_page = render_type_page(&plain_enum, &mut types)
+			.unwrap_or_else(|error| panic!("plain enum failed: {error}"));
+		assert!(!plain_enum_page.contains("use pina::Address;"));
+
+		let address_enum_page = render_type_page(&address_enum, &mut types)
+			.unwrap_or_else(|error| panic!("address enum failed: {error}"));
+		assert!(address_enum_page.contains("use pina::Address;"));
+	}
 }
 
 #[cfg(unix)]

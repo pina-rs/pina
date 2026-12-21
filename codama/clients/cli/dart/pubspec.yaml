@@ -22,6 +22,7 @@ executables:
   hello-solana-program: hello_solana_program
   optional-accounts-program: optional_accounts_program
   pina-bpf-program: pina_bpf_program
+  pod-types-program: pod_types_program
   profile-program: profile_program
   prop-amm-program: prop_amm_program
   quantum-vault-program: quantum_vault_program
