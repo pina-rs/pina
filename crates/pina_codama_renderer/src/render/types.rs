@@ -526,7 +526,7 @@ fn render_defined_struct(name: &str, struct_type: &StructTypeNode, docs: &Docs) 
 	for doc_line in render_docs(docs, 0) {
 		lines.push(doc_line);
 	}
-	lines.push("#[derive(pina::PinaPod)]".to_string());
+	lines.push("#[derive(Clone, Copy, Debug, PartialEq, pina::PinaPod)]".to_string());
 	lines.push("#[pinapod(crate = pina::pinapod, no_inherent)]".to_string());
 	lines.push(format!("pub struct {name} {{"));
 	for field in &struct_type.fields {
@@ -562,14 +562,68 @@ pub(crate) fn render_defined_types_mod(defined_types: &[DefinedTypeNode]) -> Str
 
 #[cfg(test)]
 mod tests {
+	use codama_nodes::ArrayTypeNode;
 	use codama_nodes::BytesTypeNode;
+	use codama_nodes::DefinedTypeLinkNode;
 	use codama_nodes::FixedSizeTypeNode;
 	use codama_nodes::NumberFormat;
 	use codama_nodes::NumberTypeNode;
 	use codama_nodes::OptionTypeNode;
 	use codama_nodes::SizePrefixTypeNode;
+	use codama_nodes::StructFieldTypeNode;
 
 	use super::*;
+
+	#[test]
+	fn renders_defined_struct_with_pod_derives_and_nested_links() {
+		let fee_link = TypeNode::Link(DefinedTypeLinkNode::new("feeTier"));
+		let fixed_fee_link: TypeNode =
+			FixedSizeTypeNode::<TypeNode>::new(fee_link.clone(), 4).into();
+		let defined = DefinedTypeNode {
+			name: "marketPolicy".into(),
+			docs: vec!["Market fee policy.".to_string()].into(),
+			r#type: Box::new(
+				StructTypeNode::new(vec![
+					StructFieldTypeNode::new("bps", NumberTypeNode::le(NumberFormat::U16)),
+					StructFieldTypeNode::new("defaultTier", fee_link),
+					StructFieldTypeNode::new(
+						"fallbackTier",
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(fixed_fee_link.clone()),
+							prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+						},
+					),
+					StructFieldTypeNode::new(
+						"tiers",
+						ArrayTypeNode::fixed(fixed_fee_link.clone(), 2),
+					),
+					StructFieldTypeNode::new(
+						"recent",
+						FixedSizeTypeNode::<TypeNode>::new(
+							ArrayTypeNode::prefixed(
+								fixed_fee_link,
+								NumberTypeNode::le(NumberFormat::U16),
+							),
+							2 + 4 * 3,
+						),
+					),
+				])
+				.into(),
+			),
+		};
+
+		let rendered = render_defined_type_page(&defined).expect("render defined struct");
+		assert!(rendered.contains("/// Market fee policy."));
+		assert!(rendered.contains("#[derive(Clone, Copy, Debug, PartialEq, pina::PinaPod)]"));
+		assert!(rendered.contains("#[pinapod(crate = pina::pinapod, no_inherent)]"));
+		assert!(rendered.contains("pub struct MarketPolicy {"));
+		assert!(rendered.contains("pub bps: u16,"));
+		assert!(rendered.contains("pub default_tier: crate::generated::types::FeeTier,"));
+		assert!(rendered.contains("pub fallback_tier: Option<crate::generated::types::FeeTier>,"));
+		assert!(rendered.contains("pub tiers: [crate::generated::types::FeeTier; 2],"));
+		assert!(rendered.contains("pub recent: pina::Vec<crate::generated::types::FeeTier, 3>,"));
+	}
 
 	#[test]
 	fn renders_size_prefixed_bytes_for_compact_and_fixed_pod_vecs() {

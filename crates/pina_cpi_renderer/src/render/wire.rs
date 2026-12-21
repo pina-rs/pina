@@ -508,7 +508,7 @@ fn plan_fixed_size(
 			}
 		}
 		_ => {
-			let planned = plan_resolved(&resolved, types, context)?;
+			let planned = plan(inner, types, context)?;
 			match planned.fixed_size {
 				Some(inner_size) if inner_size == size => Ok(planned),
 				Some(inner_size) => {
@@ -1981,6 +1981,23 @@ mod tests {
 		let error = plan(&variable.into(), &mut types, "test")
 			.expect_err("variable payloads must be rejected");
 		assert!(error.to_string().contains("variable-length payload"));
+
+		// A fixed-size window around a defined struct link preserves the Rust struct type name.
+		let mut struct_types = index(&[codama_nodes::DefinedTypeNode::new(
+			"point",
+			codama_nodes::StructTypeNode::new(vec![
+				codama_nodes::StructFieldTypeNode::new("x", NumberTypeNode::le(NumberFormat::U16)),
+				codama_nodes::StructFieldTypeNode::new("y", NumberTypeNode::le(NumberFormat::U16)),
+			]),
+		)]);
+		let linked_window = FixedSizeTypeNode::new(
+			TypeNode::Link(codama_nodes::DefinedTypeLinkNode::new("point")),
+			4,
+		);
+		let planned = plan(&linked_window.into(), &mut struct_types, "test")
+			.expect("fixed window around struct link must plan");
+		assert_eq!(planned.rust_type, "Point");
+		assert_eq!(planned.fixed_size, Some(4));
 	}
 
 	#[test]

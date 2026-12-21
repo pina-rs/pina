@@ -93,6 +93,7 @@ pub(super) fn next_migration_version(
 pub(super) struct CurrentProgram {
 	pub(super) program_id: String,
 	pub(super) defined_types: BTreeMap<String, pina_abi::DefinedTypeSchema>,
+	pub(super) all_defined_types: BTreeMap<String, pina_abi::DefinedTypeSchema>,
 	pub(super) contracts: Vec<CurrentContract>,
 	/// Declarations that set `migrations = false` explicitly.
 	pub(super) opt_outs: Vec<CurrentOptOut>,
@@ -100,31 +101,10 @@ pub(super) struct CurrentProgram {
 
 fn collect_defined_types(
 	pinapod_enums: &[crate::ir::PinaPodEnumIr],
+	pinapod_structs: &[crate::ir::PinaPodStructIr],
 ) -> Result<BTreeMap<String, pina_abi::DefinedTypeSchema>, MigrationError> {
-	let mut defined = BTreeMap::new();
-	for item in pinapod_enums {
-		let repr = pina_abi::EnumRepr::from_bytes(item.repr_size).ok_or_else(|| {
-			MigrationError::InvalidHistory(format!(
-				"unsupported PinaPod enum repr width {} for `{}`",
-				item.repr_size, item.name
-			))
-		})?;
-		let variants = item
-			.variants
-			.iter()
-			.map(|variant| {
-				pina_abi::EnumVariantSchema {
-					name: variant.name.clone(),
-					value: u64::from(variant.value),
-				}
-			})
-			.collect();
-		defined.insert(
-			item.name.clone(),
-			pina_abi::DefinedTypeSchema::Enum { repr, variants },
-		);
-	}
-	Ok(defined)
+	crate::ir::defined_types_map(pinapod_enums, pinapod_structs)
+		.map_err(MigrationError::InvalidHistory)
 }
 
 pub(super) fn scan_current_contracts(
@@ -141,7 +121,7 @@ pub(super) fn scan_current_contracts_from_parsed(
 	files: &[parse::module_resolver::ResolvedFile],
 	auto: &MigrationAuto,
 ) -> Result<CurrentProgram, MigrationError> {
-	let defined_types = collect_defined_types(&ir.pinapod_enums)?;
+	let defined_types = collect_defined_types(&ir.pinapod_enums, &ir.pinapod_structs)?;
 	let mut discriminators = Vec::new();
 	let mut events = Vec::new();
 	let mut opt_outs = Vec::new();
@@ -281,17 +261,20 @@ pub(super) fn scan_current_contracts_from_parsed(
 		.filter_map(|field| pina_abi::WireType::parse(&field.rust_type).ok())
 	{
 		let mut names = std::collections::BTreeSet::new();
-		wire.collect_defined_type_refs(&mut names);
+		wire.collect_defined_type_refs_transitive(&defined_types, &mut names);
 		referenced.extend(names.into_iter().map(str::to_owned));
 	}
-	let defined_types = defined_types
-		.into_iter()
-		.filter(|(name, _)| referenced.contains(name))
+	let all_defined_types = defined_types;
+	let defined_types = all_defined_types
+		.iter()
+		.filter(|(name, _)| referenced.contains(*name))
+		.map(|(name, schema)| (name.clone(), schema.clone()))
 		.collect();
 
 	Ok(CurrentProgram {
 		program_id: ir.public_key.clone(),
 		defined_types,
+		all_defined_types,
 		contracts: contracts.into_values().collect(),
 		opt_outs,
 	})
@@ -394,21 +377,34 @@ pub(super) fn validate_program_configuration(
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::ir::FieldIr;
 	use crate::ir::PinaPodEnumIr;
 	use crate::ir::PinaPodEnumVariantIr;
+	use crate::ir::PinaPodStructIr;
 
 	#[test]
 	fn collect_defined_types_maps_valid_widths_and_rejects_unsupported_width() {
-		let valid = collect_defined_types(&[PinaPodEnumIr {
-			name: "Status".to_owned(),
-			repr_size: 2,
-			variants: vec![PinaPodEnumVariantIr {
-				name: "Active".to_owned(),
-				value: 1,
+		let valid = collect_defined_types(
+			&[PinaPodEnumIr {
+				name: "Status".to_owned(),
+				repr_size: 2,
+				variants: vec![PinaPodEnumVariantIr {
+					name: "Active".to_owned(),
+					value: 1,
+				}],
+				docs: Vec::new(),
 			}],
-			docs: Vec::new(),
-		}])
-		.expect("valid u16 enum");
+			&[PinaPodStructIr {
+				name: "FeeConfig".to_owned(),
+				fields: vec![FieldIr {
+					name: "bps".to_owned(),
+					rust_type: "u16".to_owned(),
+					docs: Vec::new(),
+				}],
+				docs: Vec::new(),
+			}],
+		)
+		.expect("valid u16 enum and struct");
 		assert!(matches!(
 			valid.get("Status"),
 			Some(pina_abi::DefinedTypeSchema::Enum {
@@ -416,13 +412,20 @@ mod tests {
 				..
 			})
 		));
+		assert!(matches!(
+			valid.get("FeeConfig"),
+			Some(pina_abi::DefinedTypeSchema::Struct { fields }) if fields.len() == 1
+		));
 
-		let err = collect_defined_types(&[PinaPodEnumIr {
-			name: "Broken".to_owned(),
-			repr_size: 3,
-			variants: Vec::new(),
-			docs: Vec::new(),
-		}])
+		let err = collect_defined_types(
+			&[PinaPodEnumIr {
+				name: "Broken".to_owned(),
+				repr_size: 3,
+				variants: Vec::new(),
+				docs: Vec::new(),
+			}],
+			&[],
+		)
 		.expect_err("3-byte repr must be rejected");
 		assert!(
 			err.to_string()

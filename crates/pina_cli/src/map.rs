@@ -524,6 +524,7 @@ mod tests {
 			name: "map<&>program".to_owned(),
 			public_key: "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS".to_owned(),
 			pinapod_enums: Vec::new(),
+			pinapod_structs: Vec::new(),
 			accounts: vec![AccountIr {
 				name: "ConfigState".to_owned(),
 				fields: vec![field("bump", "u8", &[])],

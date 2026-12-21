@@ -6,6 +6,7 @@
 //! per version, each claiming only the records its version emitted, so a log is
 //! always decoded with the layout that wrote it.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -36,6 +37,7 @@ struct DartImports {
 	numbers: bool,
 	strings: bool,
 	pod_helpers: bool,
+	types: BTreeSet<String>,
 }
 
 impl DartImports {
@@ -46,6 +48,7 @@ impl DartImports {
 		other.numbers |= self.numbers;
 		other.strings |= self.strings;
 		other.pod_helpers |= self.pod_helpers;
+		other.types.extend(self.types.iter().cloned());
 	}
 
 	fn render(&self) -> String {
@@ -81,6 +84,9 @@ impl DartImports {
 		}
 		if self.pod_helpers {
 			lines.push("import '../pina_pod_codecs.dart';".to_owned());
+		}
+		for stem in &self.types {
+			lines.push(format!("import '../types/{stem}.dart';"));
 		}
 		lines.join("\n")
 	}
@@ -964,7 +970,33 @@ fn dart_field(
 				.defined_types
 				.iter()
 				.find(|defined| defined.name.as_ref() == link.name.as_ref())?;
-			dart_field(defined.r#type.as_ref(), program, imports, depth + 1)
+			match defined.r#type.as_ref() {
+				TypeNode::Enum(enum_type) => {
+					let size = match enum_type.size.get_nested_type_node().format {
+						NumberFormat::U8 | NumberFormat::I8 => 1,
+						NumberFormat::U16 | NumberFormat::I16 => 2,
+						NumberFormat::U32 | NumberFormat::I32 => 4,
+						NumberFormat::U64 | NumberFormat::I64 => 8,
+						_ => return None,
+					};
+					let pascal = pascal_case(defined.name.as_ref());
+					imports.types.insert(defined.name.as_ref().to_snake_case());
+					Some((pascal.clone(), format!("get{pascal}Decoder()"), size))
+				}
+				TypeNode::Struct(struct_type) => {
+					let mut scratch = DartImports::default();
+					let mut total = 0usize;
+					for field in &struct_type.fields {
+						let (_, _, size) =
+							dart_field(&field.r#type, program, &mut scratch, depth + 1)?;
+						total = total.checked_add(size)?;
+					}
+					let pascal = pascal_case(defined.name.as_ref());
+					imports.types.insert(defined.name.as_ref().to_snake_case());
+					Some((pascal.clone(), format!("get{pascal}Decoder()"), total))
+				}
+				other => dart_field(other, program, imports, depth + 1),
+			}
 		}
 		_ => None,
 	}
@@ -2039,6 +2071,114 @@ mod tests {
 		let module = event_module("EventsProgram", &facts);
 		assert!(module.contains("getPinaPodBooleanDecoder"));
 		assert!(module.contains("import '../pina_pod_codecs.dart';"));
+	}
+
+	#[test]
+	fn defined_struct_and_enum_event_fields_generate_imports_and_sizes() {
+		let source = r#"
+			declare_id!("11111111111111111111111111111111");
+
+			#[discriminator]
+			pub enum EventKind {
+				FeesUpdated = 1,
+			}
+
+			#[pod]
+			#[repr(u8)]
+			pub enum Tier8 {
+				Standard = 0,
+			}
+
+			#[pod]
+			#[repr(u16)]
+			pub enum Tier16 {
+				Standard = 0,
+			}
+
+			#[pod]
+			#[repr(u32)]
+			pub enum Tier32 {
+				Standard = 0,
+			}
+
+			#[pod]
+			#[repr(u64)]
+			pub enum Tier64 {
+				Standard = 0,
+			}
+
+			#[pod]
+			pub struct FeeConfig {
+				pub bps: u16,
+				pub tier8: Tier8,
+				pub tier16: Tier16,
+				pub tier32: Tier32,
+				pub tier64: Tier64,
+			}
+
+			#[event(discriminator = EventKind::FeesUpdated)]
+			pub struct FeesUpdatedEvent {
+				pub fee: FeeConfig,
+				pub tier: Tier8,
+				pub pair: [FeeConfig; 2],
+			}
+		"#;
+		let file = syn::parse_file(source).expect("parse failed");
+		let ir = crate::parse::assemble_program_ir(&file, "fees").expect("IR failed");
+		let root = crate::codegen::try_ir_to_root_node(&ir).expect("codegen failed");
+		let facts = event_facts(&root.program.events[0], &root.program)
+			.expect("event facts")
+			.expect("some facts");
+		// disc(1) + FeeConfig(17) + Tier8(1) + [FeeConfig; 2](34) = 53
+		assert_eq!(facts.current_size(), 53);
+		let module = event_module("Fees", &facts);
+		assert!(module.contains("import '../types/fee_config.dart';"));
+		assert!(module.contains("import '../types/tier8.dart';"));
+		assert!(module.contains("getFeeConfigDecoder()"));
+		assert!(module.contains("getTier8Decoder()"));
+
+		// Unsupported enum repr width (ShortU16) returns None cleanly.
+		let mut bad_program = root.program.clone();
+		bad_program.defined_types.push(DefinedTypeNode::new(
+			"badEnum",
+			codama_nodes::EnumTypeNode {
+				variants: vec![],
+				size: NumberTypeNode::le(NumberFormat::ShortU16).into(),
+			},
+		));
+		let mut imports = DartImports::default();
+		// Depth guard rejects struct and alias links once recursing past depth 8.
+		bad_program.defined_types.push(DefinedTypeNode::new(
+			"aliasU64",
+			NumberTypeNode::le(NumberFormat::U64),
+		));
+		assert!(
+			dart_field(
+				&TypeNode::Link(DefinedTypeLinkNode::new("feeConfig")),
+				&bad_program,
+				&mut imports,
+				8
+			)
+			.is_none()
+		);
+		assert!(
+			dart_field(
+				&TypeNode::Link(DefinedTypeLinkNode::new("aliasU64")),
+				&bad_program,
+				&mut imports,
+				8
+			)
+			.is_none()
+		);
+		assert!(
+			dart_field(
+				&TypeNode::Link(DefinedTypeLinkNode::new("badEnum")),
+				&bad_program,
+				&mut imports,
+				0
+			)
+			.is_none()
+		);
 	}
 
 	#[test]

@@ -10,6 +10,7 @@ pub mod instruction_data;
 pub mod module_resolver;
 pub mod pda_attr;
 pub mod pod_enum;
+pub mod pod_struct;
 pub mod program_id;
 pub mod seeds;
 pub mod types;
@@ -194,6 +195,7 @@ pub fn assemble_program_ir_multi_with_auto(
 	let mut all_declared_validation_props = HashMap::new();
 	let helpers = validation::HelperFunctions::collect(files);
 	let mut all_pinapod_enums = Vec::new();
+	let mut all_pinapod_structs = Vec::new();
 	let mut public_key = None;
 	let mut pdas_ir = Vec::new();
 	let all_seed_constants = files
@@ -220,6 +222,7 @@ pub fn assemble_program_ir_multi_with_auto(
 				.map_err(|error| IdlError::Other(error.to_string()))?,
 		);
 		all_pinapod_enums.extend(pod_enum::extract_pinapod_enums(file)?);
+		all_pinapod_structs.extend(pod_struct::extract_pinapod_structs(file)?);
 
 		// A hand-written match is authoritative when present. Otherwise the
 		// `#[discriminator(entrypoint)]` annotation carries the same routing facts,
@@ -278,6 +281,7 @@ pub fn assemble_program_ir_multi_with_auto(
 		&all_ix_accounts_structs,
 		&all_errors,
 		&all_pinapod_enums,
+		&all_pinapod_structs,
 		&dispatch,
 		&all_validation_facts,
 		&pdas_ir,
@@ -399,6 +403,7 @@ fn assemble_from_extracted(
 	ix_accounts_structs: &[accounts_struct::AccountsStruct],
 	errors: &[ErrorIr],
 	pinapod_enums: &[crate::ir::PinaPodEnumIr],
+	pinapod_structs: &[crate::ir::PinaPodStructIr],
 	dispatch: &[entrypoint::DispatchEntry],
 	validation_facts: &HashMap<String, HashMap<String, validation::FieldFacts>>,
 	pdas_ir: &[PdaIr],
@@ -495,6 +500,7 @@ fn assemble_from_extracted(
 		name: program_name.to_owned(),
 		public_key,
 		pinapod_enums: pinapod_enums.to_vec(),
+		pinapod_structs: pinapod_structs.to_vec(),
 		accounts,
 		instructions,
 		events,
@@ -573,6 +579,32 @@ pub fn validate_program_ir(ir: &ProgramIr) -> Result<(), IdlError> {
 				"Duplicate PinaPod enum `{}` cannot be flattened into one Codama program",
 				pinapod_enum.name
 			)));
+		}
+	}
+
+	let mut pinapod_struct_names = HashSet::new();
+	for pinapod_struct in &ir.pinapod_structs {
+		if !pinapod_struct_names.insert(pinapod_struct.name.as_str()) {
+			return Err(IdlError::Other(format!(
+				"Duplicate PinaPod struct `{}` cannot be flattened into one Codama program",
+				pinapod_struct.name
+			)));
+		}
+		if pinapod_enum_names.contains(pinapod_struct.name.as_str()) {
+			return Err(IdlError::Other(format!(
+				"Defined type `{}` is declared as both a PinaPod enum and struct",
+				pinapod_struct.name
+			)));
+		}
+	}
+
+	if !ir.pinapod_structs.is_empty() {
+		let defined_types = crate::ir::defined_types_map(&ir.pinapod_enums, &ir.pinapod_structs)
+			.map_err(IdlError::Other)?;
+		for (name, schema) in &defined_types {
+			schema
+				.validate_with_defined(name, &defined_types)
+				.map_err(IdlError::Other)?;
 		}
 	}
 
@@ -1822,6 +1854,7 @@ pub struct RunAccounts<'a> {
 			name: "example".to_owned(),
 			public_key: "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS".to_owned(),
 			pinapod_enums: Vec::new(),
+			pinapod_structs: Vec::new(),
 			accounts: Vec::new(),
 			instructions: Vec::new(),
 			events: Vec::new(),
@@ -1835,6 +1868,82 @@ pub struct RunAccounts<'a> {
 				.to_string()
 				.contains("Duplicate PDA definition `vault`")
 		);
+	}
+
+	#[test]
+	fn assemble_program_ir_extracts_and_validates_pod_structs() {
+		let source = r#"
+			declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+
+			#[pod]
+			pub enum FeeTier {
+				Standard = 0,
+				Discount = 1,
+			}
+
+			#[pod]
+			pub struct FeeConfig {
+				pub bps: u16,
+				pub tier: FeeTier,
+			}
+
+			#[pod]
+			pub struct MarketPolicy {
+				pub fee: FeeConfig,
+			}
+		"#;
+		let file = syn::parse_file(source).expect("parse failed");
+		let ir = assemble_program_ir(&file, "market").expect("valid pod structs must assemble");
+		assert_eq!(ir.pinapod_enums.len(), 1);
+		assert_eq!(ir.pinapod_structs.len(), 2);
+		assert_eq!(ir.pinapod_structs[0].name, "FeeConfig");
+		assert_eq!(ir.pinapod_structs[1].name, "MarketPolicy");
+
+		let duplicate = syn::parse_file(
+			r#"
+				declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+				#[pod]
+				pub struct FeeConfig { pub bps: u16 }
+				mod other {
+					#[pod]
+					pub struct FeeConfig { pub bps: u32 }
+				}
+			"#,
+		)
+		.expect("parse failed");
+		let error = assemble_program_ir(&duplicate, "market")
+			.expect_err("duplicate pod struct names must fail");
+		assert!(error.to_string().contains("Duplicate PinaPod struct"));
+
+		let collision = syn::parse_file(
+			r#"
+				declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+				#[pod]
+				pub enum Shared { A = 0 }
+				mod other {
+					#[pod]
+					pub struct Shared { pub value: u8 }
+				}
+			"#,
+		)
+		.expect("parse failed");
+		let error = assemble_program_ir(&collision, "market")
+			.expect_err("enum/struct name collision must fail");
+		assert!(error.to_string().contains("both a PinaPod enum and struct"));
+
+		let cyclic = syn::parse_file(
+			r#"
+				declare_id!("GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS");
+				#[pod]
+				pub struct NodeA { pub next: NodeB }
+				#[pod]
+				pub struct NodeB { pub next: NodeA }
+			"#,
+		)
+		.expect("parse failed");
+		let error =
+			assemble_program_ir(&cyclic, "market").expect_err("cyclic pod structs must fail");
+		assert!(error.to_string().contains("cyclic"));
 	}
 
 	#[test]
@@ -1865,6 +1974,7 @@ pub struct RunAccounts<'a> {
 			&[],
 			&[discriminator],
 			&[account],
+			&[],
 			&[],
 			&[],
 			&[],

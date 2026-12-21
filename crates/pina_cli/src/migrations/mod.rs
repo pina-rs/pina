@@ -163,6 +163,10 @@ pub(crate) struct IdlMigrationMetadata {
 	/// `current_versions`. Log records emitted before the current version are
 	/// decoded with these, so the IDL lists each one as its own event.
 	pub historical_events: BTreeMap<String, Vec<pina_abi::DataSchema>>,
+	/// Frozen and current defined-type definitions retained by the migration
+	/// manifest so historical event versions keep resolving even after an old
+	/// `#[pod]` type is removed from current Rust source.
+	pub defined_types: BTreeMap<String, pina_abi::DefinedTypeSchema>,
 }
 
 /// Errors produced by migration snapshot and compatibility operations.
@@ -526,10 +530,13 @@ pub fn create_migrations_with_answers(
 	validate_ledger_for_manifest(&ledger, &manifest)?;
 	let previous_version_type = change_version_type(&mut manifest, &ledger, answers.version_type)?;
 	let version_type = manifest.version_type;
+	let frozen_defined = reject_frozen_defined_type_mutation(&manifest, &ledger, &current, &auto)?;
 	let recorded_defined_types = manifest.defined_types.clone();
 	let mut effective_defined_types = recorded_defined_types.clone();
 	for (name, schema) in &current.defined_types {
-		effective_defined_types.insert(name.clone(), schema.clone());
+		if !frozen_defined.contains(name.as_str()) {
+			effective_defined_types.insert(name.clone(), schema.clone());
+		}
 	}
 
 	let mut output = CreateMigrationsOutput {
@@ -768,7 +775,7 @@ pub fn create_migrations_with_answers(
 		.filter_map(|field| pina_abi::WireType::parse(&field.rust_type).ok())
 	{
 		let mut names = BTreeSet::new();
-		wire.collect_defined_type_refs(&mut names);
+		wire.collect_defined_type_refs_transitive(&effective_defined_types, &mut names);
 		referenced_defined.extend(names.into_iter().map(str::to_owned));
 	}
 	manifest.defined_types = effective_defined_types
@@ -790,6 +797,91 @@ pub fn create_migrations_with_answers(
 		.collect();
 	output.version_type = manifest.version_type;
 	Ok(output)
+}
+
+/// Fail closed before writing any transition files when a `#[pod]` enum or
+/// struct referenced by a frozen published version is edited in place.
+fn reject_frozen_defined_type_mutation(
+	manifest: &MigrationManifest,
+	ledger: &PublicationLedger,
+	current: &CurrentProgram,
+	auto: &MigrationAuto,
+) -> Result<BTreeSet<String>, MigrationError> {
+	let current_keys: BTreeSet<String> = current
+		.contracts
+		.iter()
+		.map(|contract| contract.identity.key())
+		.collect();
+	let mut frozen_defined = BTreeSet::new();
+	for (key, history) in &manifest.contracts {
+		if !current_keys.contains(key) && snapshot_released(history, auto, &current.opt_outs) {
+			continue;
+		}
+		for (index, version) in history.versions.iter().enumerate() {
+			if !ledger.version_is_frozen(key, index as u32) {
+				continue;
+			}
+			for wire in version
+				.schema
+				.fields
+				.iter()
+				.filter_map(|field| pina_abi::WireType::parse(&field.rust_type).ok())
+			{
+				wire.collect_defined_type_refs_transitive(
+					&manifest.defined_types,
+					&mut frozen_defined,
+				);
+			}
+		}
+	}
+	for name in &frozen_defined {
+		if let (Some(recorded), Some(updated)) = (
+			manifest.defined_types.get(*name),
+			current.all_defined_types.get(*name),
+		) && !defined_type_same_wire(recorded, updated)
+		{
+			return Err(MigrationError::InvalidHistory(format!(
+				"defined type `{name}` is referenced by a published contract version and cannot \
+				 be modified in place; keep `{name}` unchanged and introduce a new `#[pod]` type \
+				 (for example `{name}V2`) for the updated layout"
+			)));
+		}
+	}
+	Ok(frozen_defined.into_iter().map(str::to_owned).collect())
+}
+
+pub(crate) fn defined_type_same_wire(
+	recorded: &pina_abi::DefinedTypeSchema,
+	updated: &pina_abi::DefinedTypeSchema,
+) -> bool {
+	match (recorded, updated) {
+		(
+			pina_abi::DefinedTypeSchema::Enum {
+				repr: recorded_repr,
+				variants: recorded_variants,
+			},
+			pina_abi::DefinedTypeSchema::Enum {
+				repr: updated_repr,
+				variants: updated_variants,
+			},
+		) => recorded_repr == updated_repr && recorded_variants == updated_variants,
+		(
+			pina_abi::DefinedTypeSchema::Struct {
+				fields: recorded_fields,
+			},
+			pina_abi::DefinedTypeSchema::Struct {
+				fields: updated_fields,
+			},
+		) => {
+			recorded_fields.len() == updated_fields.len()
+				&& recorded_fields.iter().zip(updated_fields).all(|(a, b)| {
+					a.name == b.name
+						&& pina_abi::WireType::parse(&a.rust_type).ok()
+							== pina_abi::WireType::parse(&b.rust_type).ok()
+				})
+		}
+		_ => false,
+	}
 }
 
 /// Move a contract between the enveloped and snapshot-only framings.
@@ -1048,6 +1140,7 @@ fn check_program_migrations_with_manifest(
 		.validate()
 		.map_err(MigrationError::InvalidHistory)?;
 	validate_ledger_for_manifest(&ledger, &manifest)?;
+	reject_frozen_defined_type_mutation(&manifest, &ledger, &current, &auto)?;
 
 	let mut seen = BTreeMap::new();
 	let mut statuses = Vec::new();
@@ -1215,6 +1308,7 @@ fn build_idl_migration_metadata(
 				(key, schemas)
 			})
 			.collect(),
+		defined_types: manifest.defined_types,
 	})
 }
 

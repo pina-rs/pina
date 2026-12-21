@@ -31,6 +31,7 @@ fn program(accounts: Vec<AccountIr>) -> ProgramIr {
 		name: "fixture".to_owned(),
 		public_key: "GJQcuWrT2f3f4KNuJcXhhwUa1ZQTYbxzzJ1hotzKu8hS".to_owned(),
 		pinapod_enums: Vec::new(),
+		pinapod_structs: Vec::new(),
 		accounts,
 		instructions: vec![InstructionIr {
 			name: "increment".to_owned(),
