@@ -292,6 +292,7 @@ pub struct Vault {
 	pub fee: FeeConfig,
 	pub tiers: [FeeConfig; 2],
 	pub fallback: Option<FeeConfig>,
+	pub list: Vec<FeeConfig, 4>,
 }
 ```
 
