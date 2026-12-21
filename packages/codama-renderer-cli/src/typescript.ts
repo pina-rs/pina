@@ -641,9 +641,9 @@ function tsJsonValueExpr(
 		case "fixedString":
 			return `${prefix}jsonString(${flagExpr}, ${valueExpr})`;
 		case "enum":
-			return `${prefix}parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `${prefix}parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
 		case "struct":
-			return `${prefix}parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `${prefix}parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
 		case "option":
 			return `${prefix}parseJsonOption(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
 				tsJsonValueExpr(kind.item, "itemFlag", "item", prefix)
@@ -676,15 +676,17 @@ function argValueExpression(arg: InstructionModel["args"][number]): string {
 			return isBigIntFormat(arg.type.format)
 				? `bigInteger(${flag}, options.${arg.camel})`
 				: `smallInteger(${flag}, options.${arg.camel})`;
+		case "bool":
+			return `((flag: string, raw: string): boolean => { const normalized = raw.trim().toLowerCase(); if (normalized === "true" || normalized === "1") return true; if (normalized === "false" || normalized === "0") return false; throw new CliError(\`\${flag}: expected true or false\`); })(${flag}, options.${arg.camel})`;
 		case "pubkey":
 			return `pubkey(${flag}, options.${arg.camel})`;
 		case "fixedBytes":
 		case "byteVec":
 			return `bytesArg(${flag}, options.${arg.camel})`;
 		case "enum":
-			return `types.parse${arg.type.pascal}(${flag}, options.${arg.camel})`;
+			return `types.parseDefined${arg.type.pascal}(${flag}, options.${arg.camel})`;
 		case "struct":
-			return `types.parse${arg.type.pascal}(${flag}, options.${arg.camel})`;
+			return `types.parseDefined${arg.type.pascal}(${flag}, options.${arg.camel})`;
 		case "option":
 		case "fixedArray":
 		case "vec":
@@ -789,12 +791,22 @@ function renderCommand(instruction: InstructionModel): string {
 	const usesTypes = instruction.args.some((arg) =>
 		argUsesTypesModule(arg.type)
 	);
+	const usesBool = instruction.args.some((arg) => arg.type.kind === "bool");
+	const contextImports = [
+		"CliContext",
+		...(usesBool ? ["CliError"] : []),
+		"bigInteger",
+		"bytesArg",
+		"pubkey",
+		"registerGlobals",
+		"smallInteger",
+	].join(", ");
 	const typesImport = usesTypes ? `\nimport * as types from "../types";` : "";
 
 	return `${HEADER}
 import { Command } from "commander";
 import { ${clientImports} } from "../client";
-import { CliContext, bigInteger, bytesArg, pubkey, registerGlobals, smallInteger } from "../context";${typesImport}
+import { ${contextImports} } from "../context";${typesImport}
 
 export const ${instruction.camel}Command = registerGlobals(new Command("${instruction.snake}"))
 	.description(${commandDescription(instruction.docs, instruction.camel)})
@@ -841,7 +853,7 @@ function renderTsEnumHelpers(enumModel: DefinedEnumModel): string {
 		);
 	}
 
-	return `export function parse${enumModel.pascal}(flag: string, raw: string): ${enumModel.pascal} {
+	return `export function parseDefined${enumModel.pascal}(flag: string, raw: string): ${enumModel.pascal} {
 	switch (raw.trim().toLowerCase()) {
 ${strCases.join("\n")}
 		default:
@@ -849,9 +861,9 @@ ${strCases.join("\n")}
 	}
 }
 
-export function parse${enumModel.pascal}Value(flag: string, value: unknown): ${enumModel.pascal} {
+export function parseDefined${enumModel.pascal}Value(flag: string, value: unknown): ${enumModel.pascal} {
 	if (typeof value === "string") {
-		return parse${enumModel.pascal}(flag, value);
+		return parseDefined${enumModel.pascal}(flag, value);
 	}
 	if (typeof value === "number" && Number.isInteger(value)) {
 		switch (value) {
@@ -886,11 +898,11 @@ function renderTsStructHelpers(structModel: DefinedStructModel): string {
 	}
 	const allowedList = [...allowed].map((key) => JSON.stringify(key)).join(", ");
 
-	return `export function parse${structModel.pascal}(flag: string, raw: string): ${structModel.pascal}Args {
-	return parse${structModel.pascal}Value(flag, parseJson(flag, raw));
+	return `export function parseDefined${structModel.pascal}(flag: string, raw: string): ${structModel.pascal}Args {
+	return parseDefined${structModel.pascal}Value(flag, parseJson(flag, raw));
 }
 
-export function parse${structModel.pascal}Value(flag: string, value: unknown): ${structModel.pascal}Args {
+export function parseDefined${structModel.pascal}Value(flag: string, value: unknown): ${structModel.pascal}Args {
 	const record = jsonObject(flag, value);
 	rejectUnknownKeys(flag, record, [${allowedList}]);
 	return {

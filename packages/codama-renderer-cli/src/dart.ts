@@ -1042,9 +1042,9 @@ function dartJsonValueExpr(
 		case "fixedString":
 			return `jsonString(${flagExpr}, ${valueExpr})`;
 		case "enum":
-			return `parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
 		case "struct":
-			return `parse${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
 		case "option":
 			return `parseJsonOption(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
 				dartJsonValueExpr(kind.item, "itemFlag", "item")
@@ -1065,7 +1065,7 @@ function dartFieldJsonExpr(kind: FieldKind, expr: string): string {
 		case "enum":
 			return `${expr}.name`;
 		case "struct":
-			return `encode${kind.pascal}Json(${expr})`;
+			return `encodeDefined${kind.pascal}Json(${expr})`;
 		case "optionItem":
 			return `encodeJsonOption(${expr}, (item) => ${
 				dartFieldJsonExpr(kind.item, "item")
@@ -1111,9 +1111,9 @@ function argExpression(arg: { snake: string; type: ArgKind }): string {
 		case "bool":
 			return `results['${arg.snake}'] as bool? ?? false`;
 		case "enum":
-			return `parse${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
+			return `parseDefined${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
 		case "struct":
-			return `parse${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
+			return `parseDefined${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
 		case "option":
 		case "fixedArray":
 		case "vec":
@@ -1342,7 +1342,7 @@ function renderDartEnumHelpers(enumModel: DefinedEnumModel): string {
 		);
 	}
 
-	return `${enumModel.pascal} parse${enumModel.pascal}(String flag, String raw) {
+	return `${enumModel.pascal} parseDefined${enumModel.pascal}(String flag, String raw) {
   switch (raw.trim().toLowerCase()) {
 ${strCases.join("\n")}
     default:
@@ -1352,9 +1352,9 @@ ${strCases.join("\n")}
   }
 }
 
-${enumModel.pascal} parse${enumModel.pascal}Value(String flag, Object? value) {
+${enumModel.pascal} parseDefined${enumModel.pascal}Value(String flag, Object? value) {
   if (value is String) {
-    return parse${enumModel.pascal}(flag, value);
+    return parseDefined${enumModel.pascal}(flag, value);
   }
   if (value is int) {
     switch (value) {
@@ -1389,11 +1389,11 @@ function renderDartStructHelpers(structModel: DefinedStructModel): string {
 		}
 		const allowedList = [...allowed].map(dartString).join(", ");
 		parts.push(
-			`${structModel.pascal} parse${structModel.pascal}(String flag, String raw) {
-  return parse${structModel.pascal}Value(flag, parseJson(flag, raw));
+			`${structModel.pascal} parseDefined${structModel.pascal}(String flag, String raw) {
+  return parseDefined${structModel.pascal}Value(flag, parseJson(flag, raw));
 }
 
-${structModel.pascal} parse${structModel.pascal}Value(String flag, Object? value) {
+${structModel.pascal} parseDefined${structModel.pascal}Value(String flag, Object? value) {
   final map = jsonObject(flag, value);
   rejectUnknownKeys(flag, map, const <String>{${allowedList}});
   return ${structModel.pascal}(
@@ -1413,7 +1413,7 @@ ${args.join("\n")}
 			)
 			.join("\n");
 		parts.push(
-			`Map<String, Object?> encode${structModel.pascal}Json(${structModel.pascal} value) {
+			`Map<String, Object?> encodeDefined${structModel.pascal}Json(${structModel.pascal} value) {
   return <String, Object?>{
 ${entries}
   };

@@ -450,12 +450,20 @@ fn render_boolean_type(boolean_type: &BooleanTypeNode, context: &str) -> Result<
 	Ok("bool".to_string())
 }
 
-pub(crate) fn render_defined_type_page(defined_type: &DefinedTypeNode) -> Result<String> {
+pub(crate) fn render_defined_type_page(
+	defined_type: &DefinedTypeNode,
+	defined_types: &[DefinedTypeNode],
+) -> Result<String> {
 	let name = pascal(defined_type.name.as_ref());
 	let context = format!("defined type `{name}`");
 	match defined_type.r#type.as_ref() {
 		TypeNode::Struct(struct_type) => {
-			render_defined_struct(name.as_str(), struct_type, &defined_type.docs)
+			render_defined_struct(
+				name.as_str(),
+				struct_type,
+				&defined_type.docs,
+				defined_types,
+			)
 		}
 		TypeNode::Enum(enum_type) => {
 			render_defined_pinapod_enum(name.as_str(), enum_type, &defined_type.docs)
@@ -521,7 +529,12 @@ fn render_defined_pinapod_enum(
 	Ok(lines.join("\n"))
 }
 
-fn render_defined_struct(name: &str, struct_type: &StructTypeNode, docs: &Docs) -> Result<String> {
+fn render_defined_struct(
+	name: &str,
+	struct_type: &StructTypeNode,
+	docs: &Docs,
+	defined_types: &[DefinedTypeNode],
+) -> Result<String> {
 	let mut lines = Vec::new();
 	for doc_line in render_docs(docs, 0) {
 		lines.push(doc_line);
@@ -538,7 +551,11 @@ fn render_defined_struct(name: &str, struct_type: &StructTypeNode, docs: &Docs) 
 			lines.push(doc_line);
 		}
 		lines.push(format!("\tpub {field_name}: {field_type},"));
-		let converted = render_zc_field_conversion(&field.r#type, &format!("value.{field_name}"));
+		let converted = render_zc_field_conversion(
+			&field.r#type,
+			&format!("value.{field_name}"),
+			defined_types,
+		);
 		conversions.push(format!("\t\t\t{field_name}: {converted},"));
 	}
 	lines.push("}".to_string());
@@ -560,23 +577,55 @@ fn render_defined_struct(name: &str, struct_type: &StructTypeNode, docs: &Docs) 
 	Ok(lines.join("\n"))
 }
 
-fn render_zc_field_conversion(r#type: &TypeNode, expr: &str) -> String {
-	match r#type {
+fn resolve_alias_target<'a>(
+	mut r#type: &'a TypeNode,
+	defined_types: &'a [DefinedTypeNode],
+) -> &'a TypeNode {
+	let mut seen = Vec::new();
+	loop {
+		let link_target = match r#type {
+			TypeNode::FixedSize(fixed) => fixed.r#type.as_ref(),
+			other => other,
+		};
+		let TypeNode::Link(link) = link_target else {
+			break;
+		};
+		let target_name = link.name.as_ref();
+		if seen.contains(&target_name) {
+			break;
+		}
+		let Some(defined) = defined_types
+			.iter()
+			.find(|candidate| candidate.name.as_ref() == target_name)
+		else {
+			break;
+		};
+		seen.push(target_name);
+		r#type = defined.r#type.as_ref();
+	}
+	r#type
+}
+
+fn render_zc_field_conversion(
+	r#type: &TypeNode,
+	expr: &str,
+	defined_types: &[DefinedTypeNode],
+) -> String {
+	match resolve_alias_target(r#type, defined_types) {
 		TypeNode::Option(option)
-			if option.fixed == Some(true)
-				&& matches!(
-					option.prefix.get_nested_type_node().format,
-					NumberFormat::U8
-				) =>
+			if matches!(
+				option.prefix.get_nested_type_node().format,
+				NumberFormat::U8
+			) =>
 		{
-			let inner = render_zc_field_conversion(&option.item, "item");
+			let inner = render_zc_field_conversion(&option.item, "item", defined_types);
 			format!(
 				"match {expr} {{ Some(item) => pina::PodOption::some({inner}), None => \
 				 pina::PodOption::none() }}"
 			)
 		}
-		TypeNode::Array(array) if matches!(array.count.as_ref(), CountNode::Fixed(_)) => {
-			let inner = render_zc_field_conversion(&array.item, "item");
+		TypeNode::Array(array) => {
+			let inner = render_zc_field_conversion(&array.item, "item", defined_types);
 			format!("{expr}.map(|item| {inner})")
 		}
 		_ => format!("::core::convert::Into::into({expr})"),
@@ -585,6 +634,9 @@ fn render_zc_field_conversion(r#type: &TypeNode, expr: &str) -> String {
 
 pub(crate) fn render_defined_types_mod(defined_types: &[DefinedTypeNode]) -> String {
 	let mut lines = Vec::new();
+	lines.push("#[doc(hidden)]".to_string());
+	lines.push("pub use pina as __pina;".to_string());
+	lines.push(String::new());
 	for defined_type in defined_types {
 		lines.push(format!(
 			"pub(crate) mod r#{};",

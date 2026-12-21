@@ -637,6 +637,8 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	use codama_nodes::NumberFormat;
 	use codama_nodes::NumberTypeNode;
 	use codama_nodes::OptionTypeNode;
+	use codama_nodes::PreOffsetStrategy;
+	use codama_nodes::PreOffsetTypeNode;
 	use codama_nodes::PublicKeyTypeNode;
 	use codama_nodes::SizePrefixTypeNode;
 	use codama_nodes::StringTypeNode;
@@ -694,13 +696,22 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	let opt_string: TypeNode = OptionTypeNode {
 		fixed: Some(true),
 		item: Box::new(
-			SizePrefixTypeNode::<TypeNode>::new(
-				StringTypeNode::utf8(),
-				NumberTypeNode::le(NumberFormat::U8),
+			FixedSizeTypeNode::<TypeNode>::new(
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+				17,
 			)
 			.into(),
 		),
 		prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+	}
+	.into();
+	let wide_opt_u16: TypeNode = OptionTypeNode {
+		fixed: Some(true),
+		item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+		prefix: NumberTypeNode::le(NumberFormat::U16).into(),
 	}
 	.into();
 	let opt_fee: TypeNode = OptionTypeNode {
@@ -721,6 +732,7 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 		StructFieldTypeNode::new("tier", fixed_fee_tier.clone()),
 		StructFieldTypeNode::new("smallOpt", opt_u8.clone()),
 		StructFieldTypeNode::new("bigOpt", opt_u64.clone()),
+		StructFieldTypeNode::new("wideOpt", wide_opt_u16.clone()),
 		StructFieldTypeNode::new("noteOpt", opt_string),
 		StructFieldTypeNode::new(
 			"scores",
@@ -779,6 +791,8 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 				InstructionArgumentNode::new("aliasFee", alias_link.clone()),
 				InstructionArgumentNode::new("extra", ix_only_link),
 				InstructionArgumentNode::new("optFee", opt_fee.clone()),
+				InstructionArgumentNode::new("optU8", opt_u8.clone()),
+				InstructionArgumentNode::new("wideOpt", wide_opt_u16.clone()),
 				InstructionArgumentNode::new(
 					"optFlag",
 					OptionTypeNode {
@@ -826,6 +840,7 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 				InstructionArgumentNode::new("tier", fixed_fee_tier.clone()),
 				InstructionArgumentNode::new("policy", policy_link.clone()),
 				InstructionArgumentNode::new("optFee", opt_fee.clone()),
+				InstructionArgumentNode::new("wideOpt", wide_opt_u16),
 				InstructionArgumentNode::new(
 					"optMemo",
 					OptionTypeNode {
@@ -882,6 +897,25 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			],
 			..InstructionNode::default()
 		},
+		InstructionNode {
+			name: "setOptionalMemo".into(),
+			accounts: vec![],
+			arguments: vec![InstructionArgumentNode::new(
+				"memo",
+				OptionTypeNode {
+					fixed: None,
+					item: Box::new(
+						SizePrefixTypeNode::<TypeNode>::new(
+							StringTypeNode::utf8(),
+							NumberTypeNode::le(NumberFormat::U8),
+						)
+						.into(),
+					),
+					prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+				},
+			)],
+			..InstructionNode::default()
+		},
 	];
 
 	root.program.accounts = vec![
@@ -906,6 +940,38 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 				StructFieldTypeNode::new("tier", fee_tier_link),
 				StructFieldTypeNode::new("policy", policy_link),
 				StructFieldTypeNode::new("optFee", opt_fee),
+				StructFieldTypeNode::new(
+					"optPreNote",
+					OptionTypeNode {
+						fixed: None,
+						item: Box::new(
+							PreOffsetTypeNode::new(
+								TypeNode::from(SizePrefixTypeNode::<TypeNode>::new(
+									StringTypeNode::utf8(),
+									NumberTypeNode::le(NumberFormat::U8),
+								)),
+								PreOffsetStrategy::Relative,
+								0,
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				StructFieldTypeNode::new(
+					"optBytes",
+					OptionTypeNode {
+						fixed: None,
+						item: Box::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								BytesTypeNode::new(),
+								NumberTypeNode::le(NumberFormat::U16),
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
 				StructFieldTypeNode::new(
 					"fixedSlots",
 					ArrayTypeNode::fixed(fixed_fee_tier.clone(), 2),
@@ -934,6 +1000,13 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	let model = super::model::CliModel::from_root(&root)?;
 	assert!(model.needs_types_module());
 	assert_eq!(model.defined_types.len(), 5);
+	assert!(
+		model
+			.instructions
+			.iter()
+			.find(|ix| ix.snake == "set_optional_memo")
+			.is_some_and(|ix| ix.compact)
+	);
 	let files = render_files(&model, "fixture-client")?;
 
 	let main_rs = files.get("src/main.rs").ok_or("missing main.rs")?;
@@ -943,28 +1016,40 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(types_rs.contains("#![allow(dead_code)]"));
 	assert!(types_rs.contains("pub(crate) fn json_u128("));
 	assert!(types_rs.contains("pub(crate) fn json_i128("));
-	assert!(types_rs.contains("pub(crate) fn parse_fee_tier("));
+	assert!(types_rs.contains("pub(crate) fn parse_defined_fee_tier("));
 	assert!(
 		types_rs.contains("\"standard\" | \"0\" => Ok(fixture_client::types::FeeTier::Standard)")
 	);
 	assert!(types_rs.contains("\"vip_tier\" | \"vip-tier\" | \"viptier\" | \"1\""));
 	assert!(types_rs.contains(
-		"pub(crate) fn parse_fee_config(flag: &str, raw: &str) -> Result<fixture_client::types::FeeConfig, CliError>"
+		"pub(crate) fn parse_defined_fee_config(flag: &str, raw: &str) -> Result<fixture_client::types::FeeConfig, CliError>"
 	));
 	assert!(types_rs.contains("&[\"version\", \"bps\", \"active\", \"authority\", \"tag\", \"label\", \"blob\", \"tier\", \"small_opt\", \"smallOpt\","));
 	assert!(types_rs.contains("crate::types::json_u8("));
-	assert!(types_rs.contains("crate::types::json_u16("));
+	assert!(types_rs.contains(
+		"bps: crate::types::json_u16(&format!(\"{flag}.bps\"), json_field(map, \"bps\", \"bps\"))?,"
+	));
 	assert!(types_rs.contains("crate::types::json_bool("));
 	assert!(types_rs.contains("crate::types::json_pubkey("));
 	assert!(types_rs.contains("crate::types::json_fixed_bytes::<4>("));
-	assert!(types_rs.contains("crate::types::json_string("));
-	assert!(types_rs.contains("crate::types::json_byte_vec("));
-	assert!(types_rs.contains("crate::types::parse_fee_tier_value("));
-	assert!(types_rs.contains("crate::types::parse_fee_config_value("));
+	assert!(types_rs.contains(
+		"let mut field: fixture_client::types::__pina::PodString<16, 1> = Default::default();"
+	));
+	assert!(types_rs.contains(
+		"let mut field: fixture_client::types::__pina::PodVec<u8, 8, 2> = Default::default();"
+	));
+	assert!(types_rs.contains(
+		"let mut field: fixture_client::types::__pina::PodOption<<u16 as fixture_client::types::__pina::ZcField>::Pod, 2> = Default::default();"
+	));
+	assert!(types_rs.contains(
+		"let mut field: fixture_client::types::__pina::PodVec<fixture_client::types::FeeTier, 4, 2> = Default::default();"
+	));
+	assert!(types_rs.contains("crate::types::parse_defined_fee_tier_value("));
+	assert!(types_rs.contains("crate::types::parse_defined_fee_config_value("));
 	assert!(types_rs.contains("match json_field(map, \"small_opt\", \"smallOpt\")"));
 	assert!(types_rs.contains("expected 2 items"));
 	assert!(types_rs.contains("field.try_set_from_slice(&parsed)"));
-	assert!(types_rs.contains("pub(crate) fn fee_config_json("));
+	assert!(types_rs.contains("pub(crate) fn defined_fee_config_json("));
 	assert!(types_rs.contains("serde_json::json!({"));
 	assert!(types_rs.contains("\"version\": value.version,"));
 	assert!(types_rs.contains("\"bps\": value.bps.get(),"));
@@ -989,32 +1074,43 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(types_rs.contains(
 		"\"recent_tiers\": value.recent_tiers.iter().map(|value| value.to_string()).collect::<Vec<_>>(),"
 	));
-	assert!(types_rs.contains("pub(crate) fn parse_market_policy("));
-	assert!(types_rs.contains("pub(crate) fn market_policy_json("));
-	assert!(types_rs.contains("\"primary\": crate::types::fee_config_json(&value.primary),"));
+	assert!(types_rs.contains("pub(crate) fn parse_defined_market_policy("));
+	assert!(types_rs.contains("pub(crate) fn defined_market_policy_json("));
+	assert!(
+		types_rs.contains("\"primary\": crate::types::defined_fee_config_json(&value.primary),")
+	);
 	assert!(types_rs.contains(
-		"\"backup\": value.backup.get_ref().map(|value| crate::types::fee_config_json(value)),"
+		"\"backup\": value.backup.get_ref().map(|value| crate::types::defined_fee_config_json(value)),"
 	));
-	assert!(types_rs.contains("\"slots\": value.slots.iter().map(|value| crate::types::fee_config_json(value)).collect::<Vec<_>>(),"));
-	assert!(types_rs.contains("pub(crate) fn account_only_meta_json("));
-	assert!(!types_rs.contains("pub(crate) fn parse_account_only_meta("));
-	assert!(types_rs.contains("pub(crate) fn parse_ix_only_params("));
-	assert!(!types_rs.contains("pub(crate) fn ix_only_params_json("));
+	assert!(types_rs.contains("\"slots\": value.slots.iter().map(|value| crate::types::defined_fee_config_json(value)).collect::<Vec<_>>(),"));
+	assert!(types_rs.contains("pub(crate) fn defined_account_only_meta_json("));
+	assert!(!types_rs.contains("pub(crate) fn parse_defined_account_only_meta("));
+	assert!(types_rs.contains("pub(crate) fn parse_defined_ix_only_params("));
+	assert!(!types_rs.contains("pub(crate) fn defined_ix_only_params_json("));
 
 	let fixed_ix = files
 		.get("src/commands/configure_fixed.rs")
 		.ok_or("missing configure_fixed.rs")?;
-	assert!(fixed_ix.contains("crate::types::parse_fee_tier(\"--tier\""));
-	assert!(fixed_ix.contains("crate::types::parse_market_policy(\"--policy\""));
+	assert!(fixed_ix.contains("crate::types::parse_defined_fee_tier(\"--tier\""));
+	assert!(fixed_ix.contains("crate::types::parse_defined_market_policy(\"--policy\""));
 	assert!(fixed_ix.contains("data.tier = tier.into();"));
 	assert!(fixed_ix.contains("data.policy = policy.into();"));
-	assert!(
-		fixed_ix
-			.contains("crate::types::parse_fee_config_value(\"--opt-fee\", Some(&item))?.into()")
-	);
+	assert!(fixed_ix.contains(
+		"crate::types::parse_defined_fee_config_value(\"--opt-fee\", Some(&item))?.into()"
+	));
+	assert!(fixed_ix.contains("Some(crate::types::json_u8(\"--opt-u8\", Some(&item))?)"));
+	assert!(fixed_ix.contains("Some(crate::types::json_u16(\"--wide-opt\", Some(&item))?.into())"));
+	assert!(fixed_ix.contains("data.wide_opt.set(wide_opt);"));
+	assert!(fixed_ix.contains("crate::types::json_u16(\"--opt-nested\", Some(item))?.into()"));
 	assert!(fixed_ix.contains("crate::types::json_bool(\"--opt-flag\", Some(&item))?.into()"));
+	assert!(fixed_ix.contains(
+		"let mut field: fixture_client::types::__pina::PodOption<<u16 as fixture_client::types::__pina::ZcField>::Pod, 1> = Default::default();"
+	));
 	assert!(fixed_ix.contains("field.set(opt); field"));
 	assert!(fixed_ix.contains("data.opt_fee.set(opt_fee);"));
+	assert!(fixed_ix.contains(
+		"parsed.push(crate::types::parse_defined_fee_tier_value(&item_flag, Some(item))?.into());"
+	));
 	assert!(fixed_ix.contains("data.history.try_set_from_slice(&history)"));
 
 	let compact_ix = files
@@ -1023,17 +1119,89 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(compact_ix.contains(".tier(tier)"));
 	assert!(compact_ix.contains(".policy(policy)"));
 	assert!(compact_ix.contains(".opt_fee(opt_fee)"));
+	assert!(compact_ix.contains(
+		"let mut field: fixture_client::types::__pina::PodOption<<u16 as fixture_client::types::__pina::ZcField>::Pod, 2> = Default::default();"
+	));
+	assert!(compact_ix.contains(".wide_opt(wide_opt)"));
+	assert!(
+		compact_ix.contains("crate::types::json_string(\"--opt-memo\", Some(&item))?.to_string()")
+	);
+	assert!(compact_ix.contains("crate::types::json_byte_vec(\"--opt-blob\", Some(&item))?"));
+	assert!(compact_ix.contains(
+		"let item_flag = format!(\"--opt-entries[{index}]\"); out.push(crate::types::parse_defined_fee_config_value(&item_flag, Some(elem))?.into());"
+	));
+	assert!(!compact_ix.contains("field.try_set_from_slice(&parsed)"));
+	assert!(compact_ix.contains(
+		"parsed.push(crate::types::parse_defined_fee_tier_value(&item_flag, Some(item))?);"
+	));
 	assert!(compact_ix.contains(".opt_memo(opt_memo.as_deref())"));
 	assert!(compact_ix.contains(".replace_opt_blob(opt_blob.as_deref())"));
 	assert!(compact_ix.contains(".replace_opt_entries(opt_entries.as_deref())"));
 	assert!(compact_ix.contains(".replace_entries(&entries)"));
 
+	let opt_memo_ix = files
+		.get("src/commands/set_optional_memo.rs")
+		.ok_or("missing set_optional_memo.rs")?;
+	assert!(opt_memo_ix.contains("SetOptionalMemoInstructionPatch::new()"));
+	assert!(opt_memo_ix.contains(".memo(memo.as_deref())"));
+
 	let fetch_rs = files.get("src/fetch.rs").ok_or("missing fetch.rs")?;
-	assert!(fetch_rs.contains("crate::types::market_policy_json(&account.policy)"));
+	assert!(fetch_rs.contains("crate::types::defined_market_policy_json(&account.policy)"));
+	assert!(fetch_rs.contains("\"opt_pre_note\": account.opt_pre_note(),"));
+	assert!(fetch_rs.contains(
+		"\"opt_fee\": account.opt_fee.get_ref().map(|value| crate::types::defined_fee_config_json(value)),"
+	));
+	assert!(fetch_rs.contains("\"opt_bytes\": account.opt_bytes().map(|value| value.to_vec()),"));
 	assert!(fetch_rs.contains("account.fixed_slots.iter().map("));
 	assert!(fetch_rs.contains("account.fixed_header_vec.iter().map("));
 	assert!(fetch_rs.contains("account.dynamic_entries().iter().map("));
 	assert!(fetch_rs.contains("account.small_opt.get_ref().map(|value| *value)"));
+
+	// Defined type named `json` uses collision-safe `parse_defined_json` / `defined_json_json`.
+	let mut json_named = read_root_node(&fixture("counter_program"))?;
+	json_named.program.defined_types = vec![DefinedTypeNode::new(
+		"json",
+		StructTypeNode::new(vec![StructFieldTypeNode::new(
+			"code",
+			NumberTypeNode::le(NumberFormat::U8),
+		)]),
+	)];
+	json_named.program.instructions = vec![InstructionNode {
+		name: "setJson".into(),
+		accounts: vec![],
+		arguments: vec![InstructionArgumentNode::new(
+			"payload",
+			DefinedTypeLinkNode::new("json"),
+		)],
+		..InstructionNode::default()
+	}];
+	json_named.program.accounts = vec![AccountNode::new(
+		"jsonHolder",
+		StructTypeNode::new(vec![StructFieldTypeNode::new(
+			"payload",
+			DefinedTypeLinkNode::new("json"),
+		)]),
+	)];
+	let json_model = super::model::CliModel::from_root(&json_named)?;
+	let json_files = render_files(&json_model, "json-client")?;
+	let json_types = json_files.get("src/types.rs").ok_or("missing types.rs")?;
+	assert!(json_types.contains("pub(crate) fn parse_json("));
+	assert!(json_types.contains("pub(crate) fn parse_defined_json("));
+	assert!(json_types.contains("pub(crate) fn defined_json_json("));
+
+	// Unsupported SizePrefix payload in an account field is rejected cleanly.
+	let mut bad_prefix_acc = read_root_node(&fixture("counter_program"))?;
+	bad_prefix_acc.program.accounts = vec![AccountNode::new(
+		"badPrefix",
+		StructTypeNode::new(vec![StructFieldTypeNode::new(
+			"bad",
+			SizePrefixTypeNode::<TypeNode>::new(
+				NumberTypeNode::le(NumberFormat::U16),
+				NumberTypeNode::le(NumberFormat::U8),
+			),
+		)]),
+	)];
+	assert!(super::model::CliModel::from_root(&bad_prefix_acc).is_err());
 
 	// Account-only defined type with zero instructions still triggers needs_types_module().
 	let mut acc_only = read_root_node(&fixture("counter_program"))?;
@@ -1055,64 +1223,765 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	let acc_only_model = super::model::CliModel::from_root(&acc_only)?;
 	assert!(acc_only_model.needs_types_module());
 
-	// Option-only instruction without defined types still triggers needs_types_module().
+	// Option-only instruction without defined types still triggers needs_types_module(),
+	// and dynamic compact optional tails do not require `types::__pina`.
 	let mut opt_only = read_root_node(&fixture("counter_program"))?;
 	opt_only.program.defined_types.clear();
 	opt_only.program.accounts.clear();
-	opt_only.program.instructions = vec![InstructionNode {
-		name: "setFlag".into(),
-		accounts: vec![],
-		arguments: vec![InstructionArgumentNode::new(
-			"flag",
-			OptionTypeNode {
-				fixed: Some(true),
-				item: Box::new(BooleanTypeNode::default().into()),
-				prefix: NumberTypeNode::le(NumberFormat::U8).into(),
-			},
-		)],
-		..InstructionNode::default()
-	}];
+	opt_only.program.instructions = vec![
+		InstructionNode {
+			name: "setFlag".into(),
+			accounts: vec![],
+			arguments: vec![
+				InstructionArgumentNode::new(
+					"flag",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(BooleanTypeNode::default().into()),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				InstructionArgumentNode::new(
+					"pair",
+					ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+				),
+				InstructionArgumentNode::new(
+					"nums",
+					FixedSizeTypeNode::<TypeNode>::new(
+						ArrayTypeNode::prefixed(
+							NumberTypeNode::le(NumberFormat::U16),
+							NumberTypeNode::le(NumberFormat::U16),
+						),
+						6,
+					),
+				),
+			],
+			..InstructionNode::default()
+		},
+		InstructionNode {
+			name: "setCompactOpt".into(),
+			accounts: vec![],
+			arguments: vec![
+				InstructionArgumentNode::new(
+					"optFlag",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(BooleanTypeNode::default().into()),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				InstructionArgumentNode::new(
+					"optMemo",
+					OptionTypeNode {
+						fixed: None,
+						item: Box::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								StringTypeNode::utf8(),
+								NumberTypeNode::le(NumberFormat::U8),
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				InstructionArgumentNode::new(
+					"optBlob",
+					OptionTypeNode {
+						fixed: None,
+						item: Box::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								BytesTypeNode::new(),
+								NumberTypeNode::le(NumberFormat::U16),
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				InstructionArgumentNode::new(
+					"optNums",
+					OptionTypeNode {
+						fixed: None,
+						item: Box::new(
+							ArrayTypeNode::prefixed(
+								NumberTypeNode::le(NumberFormat::U16),
+								NumberTypeNode::le(NumberFormat::U16),
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				InstructionArgumentNode::new(
+					"optPair",
+					ArrayTypeNode::fixed(
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+						},
+						2,
+					),
+				),
+			],
+			..InstructionNode::default()
+		},
+	];
 	let opt_model = super::model::CliModel::from_root(&opt_only)?;
 	assert!(opt_model.defined_types.is_empty());
 	assert!(opt_model.needs_types_module());
+	assert!(!opt_model.instructions[0].compact);
+	assert!(opt_model.instructions[1].compact);
 
-	// Exact depth boundary: 8 nested defined-type hops succeed, 9 fail.
-	let make_chain = |hops: usize| -> codama_nodes::RootNode {
-		let mut chain_root = read_root_node(&fixture("counter_program"))
-			.unwrap_or_else(|error| panic!("fixture: {error}"));
-		chain_root.program.accounts.clear();
-		chain_root.program.defined_types = (0..hops)
-			.map(|index| {
-				let field_type: TypeNode = if index + 1 == hops {
-					NumberTypeNode::le(NumberFormat::U8).into()
-				} else {
-					DefinedTypeLinkNode::new(format!("node{}", index + 1)).into()
-				};
-				DefinedTypeNode::new(
-					format!("node{index}"),
-					StructTypeNode::new(vec![StructFieldTypeNode::new("inner", field_type)]),
-				)
-			})
-			.collect();
-		chain_root.program.instructions = vec![InstructionNode {
+	// Instructions that need `types::__pina` (nested containers or wide Option) fail cleanly
+	// when the program has no defined types.
+	let pina_reexport_cases: Vec<Vec<InstructionArgumentNode>> = vec![
+		vec![InstructionArgumentNode::new(
+			"optStr",
+			OptionTypeNode {
+				fixed: Some(true),
+				item: Box::new(
+					FixedSizeTypeNode::<TypeNode>::new(
+						SizePrefixTypeNode::<TypeNode>::new(
+							StringTypeNode::utf8(),
+							NumberTypeNode::le(NumberFormat::U8),
+						),
+						17,
+					)
+					.into(),
+				),
+				prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+			},
+		)],
+		vec![InstructionArgumentNode::new(
+			"arrOpt",
+			ArrayTypeNode::fixed(
+				OptionTypeNode {
+					fixed: Some(true),
+					item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+					prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+				},
+				2,
+			),
+		)],
+		vec![InstructionArgumentNode::new(
+			"vecStr",
+			FixedSizeTypeNode::<TypeNode>::new(
+				ArrayTypeNode::prefixed(
+					FixedSizeTypeNode::<TypeNode>::new(
+						SizePrefixTypeNode::<TypeNode>::new(
+							StringTypeNode::utf8(),
+							NumberTypeNode::le(NumberFormat::U8),
+						),
+						5,
+					),
+					NumberTypeNode::le(NumberFormat::U16),
+				),
+				12,
+			),
+		)],
+		vec![
+			InstructionArgumentNode::new(
+				"wideOpt",
+				OptionTypeNode {
+					fixed: Some(true),
+					item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+					prefix: NumberTypeNode::le(NumberFormat::U16).into(),
+				},
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![
+			InstructionArgumentNode::new(
+				"headerOptStr",
+				OptionTypeNode {
+					fixed: Some(true),
+					item: Box::new(
+						FixedSizeTypeNode::<TypeNode>::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								StringTypeNode::utf8(),
+								NumberTypeNode::le(NumberFormat::U8),
+							),
+							5,
+						)
+						.into(),
+					),
+					prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+				},
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![
+			InstructionArgumentNode::new(
+				"arrWideOpt",
+				ArrayTypeNode::fixed(
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+						prefix: NumberTypeNode::le(NumberFormat::U16).into(),
+					},
+					2,
+				),
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![
+			InstructionArgumentNode::new(
+				"arrOptStr",
+				ArrayTypeNode::fixed(
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(
+							FixedSizeTypeNode::<TypeNode>::new(
+								SizePrefixTypeNode::<TypeNode>::new(
+									StringTypeNode::utf8(),
+									NumberTypeNode::le(NumberFormat::U8),
+								),
+								5,
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+					2,
+				),
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![InstructionArgumentNode::new(
+			"optVecStr",
+			OptionTypeNode {
+				fixed: None,
+				item: Box::new(
+					ArrayTypeNode::prefixed(
+						FixedSizeTypeNode::<TypeNode>::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								StringTypeNode::utf8(),
+								NumberTypeNode::le(NumberFormat::U8),
+							),
+							5,
+						),
+						NumberTypeNode::le(NumberFormat::U16),
+					)
+					.into(),
+				),
+				prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+			},
+		)],
+		vec![InstructionArgumentNode::new(
+			"optArrStr",
+			OptionTypeNode {
+				fixed: Some(true),
+				item: Box::new(
+					ArrayTypeNode::fixed(
+						FixedSizeTypeNode::<TypeNode>::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								StringTypeNode::utf8(),
+								NumberTypeNode::le(NumberFormat::U8),
+							),
+							5,
+						),
+						2,
+					)
+					.into(),
+				),
+				prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+			},
+		)],
+	];
+	for args in pina_reexport_cases {
+		let mut bad = read_root_node(&fixture("counter_program"))?;
+		bad.program.defined_types.clear();
+		bad.program.accounts.clear();
+		bad.program.instructions = vec![InstructionNode {
 			name: "run".into(),
 			accounts: vec![],
-			arguments: vec![InstructionArgumentNode::new(
-				"root",
-				DefinedTypeLinkNode::new("node0"),
-			)],
+			arguments: args,
 			..InstructionNode::default()
 		}];
-		chain_root
-	};
-	assert!(super::model::CliModel::from_root(&make_chain(8)).is_ok());
-	let too_deep = super::model::CliModel::from_root(&make_chain(9))
+		let err = super::model::CliModel::from_root(&bad)
+			.unwrap_err()
+			.to_string();
+		assert!(err.contains("types::__pina"), "unexpected error: {err}");
+	}
+
+	// Variable PDA seed typed as a defined enum is rejected in fetch_seeds.
+	let mut bad_seed = read_root_node(&fixture("counter_program"))?;
+	bad_seed.program.instructions.clear();
+	bad_seed.program.defined_types = vec![DefinedTypeNode::new(
+		"seedTier",
+		EnumTypeNode::new(vec![EnumEmptyVariantTypeNode::new("a").into()]),
+	)];
+	bad_seed.program.pdas = vec![codama_nodes::PdaNode::new(
+		"badPda",
+		vec![
+			codama_nodes::VariablePdaSeedNode::new("tier", DefinedTypeLinkNode::new("seedTier"))
+				.into(),
+		],
+	)];
+	bad_seed.program.accounts = vec![AccountNode {
+		pda: Some(codama_nodes::PdaLinkNode::new("badPda")),
+		..AccountNode::new("badSeedAcc", StructTypeNode::new(vec![]))
+	}];
+	let bad_seed_err = super::model::CliModel::from_root(&bad_seed)
 		.unwrap_err()
 		.to_string();
 	assert!(
-		too_deep.contains("maximum nesting depth of 8"),
-		"{too_deep}"
+		bad_seed_err.contains("PDA seed `tier` must be a pubkey or number value"),
+		"unexpected error: {bad_seed_err}"
 	);
+
+	// Exact depth boundary: 8 nested defined-type hops succeed, 9 fail, regardless of resolution order.
+	let make_chain =
+		|hops: usize, preload_tail: bool, for_account: bool| -> codama_nodes::RootNode {
+			let mut chain_root = read_root_node(&fixture("counter_program"))
+				.unwrap_or_else(|error| panic!("fixture: {error}"));
+			chain_root.program.accounts.clear();
+			chain_root.program.instructions.clear();
+			chain_root.program.defined_types = (0..hops)
+				.map(|index| {
+					let field_type: TypeNode = if index + 1 == hops {
+						NumberTypeNode::le(NumberFormat::U8).into()
+					} else {
+						DefinedTypeLinkNode::new(format!("node{}", index + 1)).into()
+					};
+					DefinedTypeNode::new(
+						format!("node{index}"),
+						StructTypeNode::new(vec![StructFieldTypeNode::new("inner", field_type)]),
+					)
+				})
+				.collect();
+			if for_account {
+				let mut fields = Vec::new();
+				if preload_tail {
+					fields.push(StructFieldTypeNode::new(
+						"tail",
+						DefinedTypeLinkNode::new("node1"),
+					));
+				}
+				fields.push(StructFieldTypeNode::new(
+					"root",
+					DefinedTypeLinkNode::new("node0"),
+				));
+				chain_root.program.accounts =
+					vec![AccountNode::new("chainAcc", StructTypeNode::new(fields))];
+			} else {
+				let mut arguments = Vec::new();
+				if preload_tail {
+					arguments.push(InstructionArgumentNode::new(
+						"tail",
+						DefinedTypeLinkNode::new("node1"),
+					));
+				}
+				arguments.push(InstructionArgumentNode::new(
+					"root",
+					DefinedTypeLinkNode::new("node0"),
+				));
+				chain_root.program.instructions = vec![InstructionNode {
+					name: "run".into(),
+					accounts: vec![],
+					arguments,
+					..InstructionNode::default()
+				}];
+			}
+			chain_root
+		};
+	for (preload, for_account) in [(false, false), (true, false), (false, true), (true, true)] {
+		assert!(super::model::CliModel::from_root(&make_chain(8, preload, for_account)).is_ok());
+		let too_deep = super::model::CliModel::from_root(&make_chain(9, preload, for_account))
+			.unwrap_err()
+			.to_string();
+		assert!(
+			too_deep.contains("maximum nesting depth of 8"),
+			"{too_deep}"
+		);
+	}
+	// Alias link counts toward the cached depth of a parent struct.
+	for for_account in [false, true] {
+		let mut alias_chain = make_chain(8, true, for_account);
+		alias_chain.program.defined_types.push(DefinedTypeNode::new(
+			"node0Alias",
+			DefinedTypeLinkNode::new("node1"),
+		));
+		alias_chain.program.defined_types[0] = DefinedTypeNode::new(
+			"node0",
+			StructTypeNode::new(vec![StructFieldTypeNode::new(
+				"inner",
+				DefinedTypeLinkNode::new("node0Alias"),
+			)]),
+		);
+		let err = super::model::CliModel::from_root(&alias_chain)
+			.unwrap_err()
+			.to_string();
+		assert!(err.contains("maximum nesting depth of 8"), "{err}");
+	}
+
+	// Prefix widths and fixed_type_node_size validation paths.
+	let mut prefix_sizes_root = read_root_node(&fixture("counter_program"))?;
+	prefix_sizes_root.program.accounts.clear();
+	prefix_sizes_root.program.defined_types = vec![DefinedTypeNode::new(
+		"wideHolder",
+		StructTypeNode::new(vec![
+			StructFieldTypeNode::new(
+				"s4",
+				FixedSizeTypeNode::<TypeNode>::new(
+					SizePrefixTypeNode::<TypeNode>::new(
+						StringTypeNode::utf8(),
+						NumberTypeNode::le(NumberFormat::U32),
+					),
+					12,
+				),
+			),
+			StructFieldTypeNode::new(
+				"b8",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						NumberTypeNode::le(NumberFormat::U8),
+						NumberTypeNode::le(NumberFormat::U64),
+					),
+					12,
+				),
+			),
+			StructFieldTypeNode::new(
+				"o4",
+				OptionTypeNode {
+					fixed: Some(true),
+					item: Box::new(NumberTypeNode::le(NumberFormat::U32).into()),
+					prefix: NumberTypeNode::le(NumberFormat::U32).into(),
+				},
+			),
+			StructFieldTypeNode::new(
+				"v_bool",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						BooleanTypeNode::default(),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					4,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_pk",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						PublicKeyTypeNode::new(),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					34,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_u32",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						NumberTypeNode::le(NumberFormat::U32),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					6,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_u64",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						NumberTypeNode::le(NumberFormat::U64),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					10,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_arr",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					10,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_opt",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+						},
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					8,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_opt2",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(NumberFormat::U16).into(),
+						},
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					10,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_opt4",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(NumberFormat::U32).into(),
+						},
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					14,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_pre",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						PreOffsetTypeNode::new(
+							codama_nodes::PostOffsetTypeNode::new(
+								NumberTypeNode::le(NumberFormat::I8),
+								codama_nodes::PostOffsetStrategy::Relative,
+								0,
+							),
+							PreOffsetStrategy::Relative,
+							0,
+						),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					4,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_bytes",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), 4),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					10,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_str",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						FixedSizeTypeNode::<TypeNode>::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								StringTypeNode::utf8(),
+								NumberTypeNode::le(NumberFormat::U8),
+							),
+							5,
+						),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					12,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_bvec",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						FixedSizeTypeNode::<TypeNode>::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								BytesTypeNode::new(),
+								NumberTypeNode::le(NumberFormat::U16),
+							),
+							6,
+						),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					14,
+				),
+			),
+			StructFieldTypeNode::new(
+				"v_vec",
+				FixedSizeTypeNode::<TypeNode>::new(
+					ArrayTypeNode::prefixed(
+						FixedSizeTypeNode::<TypeNode>::new(
+							ArrayTypeNode::prefixed(
+								NumberTypeNode::le(NumberFormat::U16),
+								NumberTypeNode::le(NumberFormat::U16),
+							),
+							6,
+						),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					14,
+				),
+			),
+		]),
+	)];
+	prefix_sizes_root.program.instructions = vec![InstructionNode {
+		name: "useWide".into(),
+		accounts: vec![],
+		arguments: vec![InstructionArgumentNode::new(
+			"holder",
+			DefinedTypeLinkNode::new("wideHolder"),
+		)],
+		..InstructionNode::default()
+	}];
+	let wide_model = super::model::CliModel::from_root(&prefix_sizes_root)?;
+	let wide_files = render_files(&wide_model, "wide-client")?;
+	let wide_types = wide_files.get("src/types.rs").ok_or("missing types.rs")?;
+	assert!(wide_types.contains("PodString<8, 4>"));
+	assert!(wide_types.contains("PodVec<u8, 4, 8>"));
+	assert!(wide_types.contains("PodOption<<u32 as wide_client::types::__pina::ZcField>::Pod, 4>"));
+	assert!(wide_types.contains("PodVec<bool, 2, 2>"));
+	assert!(wide_types.contains("PodVec<solana_sdk::pubkey::Pubkey, 1, 2>"));
+	assert!(wide_types.contains("PodVec<u32, 1, 2>"));
+	assert!(wide_types.contains("PodVec<u64, 1, 2>"));
+	assert!(wide_types.contains("PodVec<i8, 2, 2>"));
+	assert!(wide_types.contains("PodVec<[u16; 2], 2, 2>"));
+	assert!(wide_types.contains("PodVec<Option<u16>, 2, 2>"));
+	assert!(wide_types.contains("PodVec<wide_client::types::__pina::PodOption<<u16 as wide_client::types::__pina::ZcField>::Pod, 2>, 2, 2>"));
+	assert!(wide_types.contains("PodVec<wide_client::types::__pina::PodOption<<u16 as wide_client::types::__pina::ZcField>::Pod, 4>, 2, 2>"));
+	assert!(wide_types.contains("PodVec<[u8; 4], 2, 2>"));
+	assert!(wide_types.contains("PodVec<wide_client::types::__pina::PodString<4, 1>, 2, 2>"));
+	assert!(wide_types.contains("PodVec<wide_client::types::__pina::PodVec<u8, 4, 2>, 2, 2>"));
+	assert!(wide_types.contains("PodVec<wide_client::types::__pina::PodVec<u16, 2, 2>, 2, 2>"));
+
+	let bad_arg_cases: Vec<(TypeNode, &str)> = vec![
+		(
+			FixedSizeTypeNode::<TypeNode>::new(
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U32),
+				),
+				2,
+			)
+			.into(),
+			"smaller than its length prefix",
+		),
+		(
+			FixedSizeTypeNode::<TypeNode>::new(
+				ArrayTypeNode::prefixed(
+					NumberTypeNode::le(NumberFormat::U8),
+					NumberTypeNode::le(NumberFormat::U32),
+				),
+				2,
+			)
+			.into(),
+			"smaller than its length prefix",
+		),
+		(
+			FixedSizeTypeNode::<TypeNode>::new(
+				ArrayTypeNode::prefixed(
+					NumberTypeNode::le(NumberFormat::U16),
+					NumberTypeNode::le(NumberFormat::U32),
+				),
+				2,
+			)
+			.into(),
+			"smaller than its length prefix",
+		),
+		(
+			FixedSizeTypeNode::<TypeNode>::new(
+				ArrayTypeNode::prefixed(
+					NumberTypeNode::le(NumberFormat::U16),
+					NumberTypeNode::le(NumberFormat::U16),
+				),
+				5,
+			)
+			.into(),
+			"not an exact number of elements",
+		),
+		(
+			FixedSizeTypeNode::<TypeNode>::new(
+				ArrayTypeNode::prefixed(
+					FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), 0),
+					NumberTypeNode::le(NumberFormat::U16),
+				),
+				6,
+			)
+			.into(),
+			"not an exact number of elements",
+		),
+		(
+			FixedSizeTypeNode::<TypeNode>::new(
+				ArrayTypeNode::prefixed(
+					OptionTypeNode {
+						fixed: None,
+						item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+					NumberTypeNode::le(NumberFormat::U16),
+				),
+				6,
+			)
+			.into(),
+			"cannot determine fixed element byte size",
+		),
+		(
+			FixedSizeTypeNode::<TypeNode>::new(
+				ArrayTypeNode::prefixed(
+					ArrayTypeNode::prefixed(
+						NumberTypeNode::le(NumberFormat::U16),
+						NumberTypeNode::le(NumberFormat::U16),
+					),
+					NumberTypeNode::le(NumberFormat::U16),
+				),
+				6,
+			)
+			.into(),
+			"cannot determine fixed element byte size",
+		),
+		(
+			OptionTypeNode {
+				fixed: Some(true),
+				item: Box::new(NumberTypeNode::le(NumberFormat::U8).into()),
+				prefix: NumberTypeNode::le(NumberFormat::U64).into(),
+			}
+			.into(),
+			"number format `U64` is not supported",
+		),
+	];
+	for (ty, expected) in bad_arg_cases {
+		let mut bad = read_root_node(&fixture("counter_program"))?;
+		bad.program.accounts.clear();
+		bad.program.instructions = vec![InstructionNode {
+			name: "run".into(),
+			accounts: vec![],
+			arguments: vec![InstructionArgumentNode::new("bad", ty)],
+			..InstructionNode::default()
+		}];
+		let err = super::model::CliModel::from_root(&bad)
+			.unwrap_err()
+			.to_string();
+		assert!(err.contains(expected), "expected `{expected}`, got `{err}`");
+	}
 
 	// Error cases: missing link, cycle, empty enum, data enum, invalid enum repr, remainder field array.
 	let mut missing = read_root_node(&fixture("counter_program"))?;
@@ -1269,7 +2138,7 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			.contains("bytes, size-prefixed strings or bytes, arrays, or defined types")
 	);
 
-	// Additional field_kind branches: PostOffset, PreOffset OptionString, and error paths.
+	// Additional field_kind branches: PostOffset, PreOffset OptionString, and nested OptionString.
 	let mut extra_fields = read_root_node(&fixture("counter_program"))?;
 	extra_fields.program.accounts = vec![AccountNode::new(
 		"extraAcc",
@@ -1287,12 +2156,12 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 				OptionTypeNode {
 					fixed: None,
 					item: Box::new(
-						codama_nodes::PreOffsetTypeNode::new(
+						PreOffsetTypeNode::new(
 							SizePrefixTypeNode::<TypeNode>::new(
 								StringTypeNode::utf8(),
 								NumberTypeNode::le(NumberFormat::U8),
 							),
-							codama_nodes::PreOffsetStrategy::Relative,
+							PreOffsetStrategy::Relative,
 							0,
 						)
 						.into(),
@@ -1300,10 +2169,34 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 					prefix: NumberTypeNode::le(NumberFormat::U8).into(),
 				},
 			),
+			StructFieldTypeNode::new(
+				"optStrList",
+				ArrayTypeNode::fixed(
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(
+							SizePrefixTypeNode::<TypeNode>::new(
+								StringTypeNode::utf8(),
+								NumberTypeNode::le(NumberFormat::U8),
+							)
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+					2,
+				),
+			),
 		]),
 	)];
 	let extra_model = super::model::CliModel::from_root(&extra_fields)?;
-	assert_eq!(extra_model.accounts[0].fields.len(), 2);
+	assert_eq!(extra_model.accounts[0].fields.len(), 3);
+	let extra_rendered = render_files(&extra_model, "extra-client")?;
+	assert!(
+		extra_rendered
+			.get("src/fetch.rs")
+			.ok_or("missing fetch.rs")?
+			.contains("value.get_ref().map(|value| value.as_str())")
+	);
 
 	let field_error_cases: Vec<(TypeNode, &str)> = vec![
 		(

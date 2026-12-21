@@ -498,9 +498,10 @@ fn render_program_to_files(root: &RootNode) -> Result<BTreeMap<PathBuf, String>>
 			page(&render_defined_types_mod(&public_defined_types)),
 		);
 
-		for defined_type in public_defined_types {
+		for defined_type in &public_defined_types {
 			let filename = format!("types/{}.rs", snake(defined_type.name.as_ref()));
-			let defined_type_content = render_defined_type_page(&defined_type)?;
+			let defined_type_content =
+				render_defined_type_page(defined_type, &public_defined_types)?;
 
 			files.insert(PathBuf::from(filename), page(&defined_type_content));
 		}

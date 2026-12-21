@@ -430,5 +430,188 @@ describe("extractCliModel", () => {
 		expect(() => extractCliModel(makeChain(9))).toThrow(
 			/maximum nesting depth of 8/,
 		);
+
+		// Caching node1 before node0 must not bypass the 8-hop depth limit for args or fields.
+		const makeOrderedChain = (hops: number, mode: "arg" | "field") => {
+			const base = makeChain(hops);
+			if (mode === "arg") {
+				base.program.instructions = [
+					{
+						name: "go",
+						arguments: [
+							{
+								name: "tail",
+								type: { kind: "definedTypeLinkNode", name: "node1" },
+							},
+							{
+								name: "root",
+								type: { kind: "definedTypeLinkNode", name: "node0" },
+							},
+						],
+					},
+				];
+			} else {
+				base.program.instructions = [];
+				(base.program as Record<string, unknown>).accounts = [
+					{
+						name: "state",
+						data: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "tail",
+									type: { kind: "definedTypeLinkNode", name: "node1" },
+								},
+								{
+									name: "root",
+									type: { kind: "definedTypeLinkNode", name: "node0" },
+								},
+							],
+						},
+					},
+				];
+			}
+			return base;
+		};
+		expect(() => extractCliModel(makeOrderedChain(8, "arg"))).not.toThrow();
+		expect(() => extractCliModel(makeOrderedChain(9, "arg"))).toThrow(
+			/maximum nesting depth of 8/,
+		);
+		expect(() => extractCliModel(makeOrderedChain(8, "field"))).not.toThrow();
+		expect(() => extractCliModel(makeOrderedChain(9, "field"))).toThrow(
+			/maximum nesting depth of 8/,
+		);
+
+		// Enum validation failures: unsupported size, big-endian size, empty enum, and non-unit variant.
+		const makeEnumRoot = (enumType: Record<string, unknown>) => ({
+			program: {
+				name: "badEnum",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				definedTypes: [{ name: "kind", type: enumType }],
+				instructions: [
+					{
+						name: "go",
+						arguments: [
+							{
+								name: "x",
+								type: { kind: "definedTypeLinkNode", name: "kind" },
+							},
+						],
+					},
+				],
+			},
+		});
+		expect(() =>
+			extractCliModel(
+				makeEnumRoot({
+					kind: "enumTypeNode",
+					size: { kind: "numberTypeNode", format: "u8", endian: "be" },
+					variants: [{ kind: "enumEmptyVariantTypeNode", name: "a" }],
+				}),
+			)
+		).toThrow(/only little-endian enum sizes/);
+		expect(() =>
+			extractCliModel(
+				makeEnumRoot({
+					kind: "enumTypeNode",
+					size: { kind: "numberTypeNode", format: "i8", endian: "le" },
+					variants: [{ kind: "enumEmptyVariantTypeNode", name: "a" }],
+				}),
+			)
+		).toThrow(/enum size format `i8` is not supported/);
+		expect(() =>
+			extractCliModel(
+				makeEnumRoot({
+					kind: "enumTypeNode",
+					size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+					variants: [],
+				}),
+			)
+		).toThrow(/must declare at least one unit variant/);
+		expect(() =>
+			extractCliModel(
+				makeEnumRoot({
+					kind: "enumTypeNode",
+					size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+					variants: [
+						{
+							kind: "enumStructVariantTypeNode",
+							name: "payload",
+							struct: { kind: "structTypeNode", fields: [] },
+						},
+					],
+				}),
+			)
+		).toThrow(/only supports unit variants/);
+
+		// Variable PDA seeds reject defined enums/structs while keeping fixedBytes.
+		expect(() =>
+			extractCliModel({
+				program: {
+					name: "seedBad",
+					publicKey: "11111111111111111111111111111111",
+					version: "0.0.0",
+					definedTypes: [
+						{
+							name: "tier",
+							type: {
+								kind: "enumTypeNode",
+								size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+								variants: [{ kind: "enumEmptyVariantTypeNode", name: "a" }],
+							},
+						},
+					],
+					pdas: [
+						{
+							name: "statePda",
+							seeds: [
+								{
+									kind: "variablePdaSeedNode",
+									name: "tier",
+									type: { kind: "definedTypeLinkNode", name: "tier" },
+								},
+							],
+						},
+					],
+					accounts: [
+						{
+							name: "state",
+							pda: { kind: "pdaLinkNode", name: "statePda" },
+							data: { kind: "structTypeNode", fields: [] },
+						},
+					],
+				},
+			})
+		).toThrow(/PDA seed `tier` must be a pubkey or number value/);
+
+		// Account-only itemList / optionItem triggers needsTypesModule even with no instructions or definedTypes.
+		const accountOnlyList = extractCliModel({
+			program: {
+				name: "accOnlyList",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				accounts: [
+					{
+						name: "flags",
+						data: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "bits",
+									type: {
+										kind: "arrayTypeNode",
+										item: { kind: "booleanTypeNode" },
+										count: { kind: "fixedCountNode", value: 2 },
+									},
+								},
+							],
+						},
+					},
+				],
+			},
+		});
+		expect(accountOnlyList.definedTypes).toEqual([]);
+		expect(accountOnlyList.needsTypesModule).toBe(true);
 	});
 });

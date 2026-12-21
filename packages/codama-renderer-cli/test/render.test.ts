@@ -493,9 +493,9 @@ describe("renderDart", () => {
 			clientImportPath: "../../../js/pod_types_program/src/generated/index",
 		});
 		const tsTypes = tsFiles.get("src/types.ts")!;
-		expect(tsTypes).toContain("export function parseFeeTier(");
+		expect(tsTypes).toContain("export function parseDefinedFeeTier(");
 		expect(tsTypes).toContain('case "vip-tier":');
-		expect(tsTypes).toContain("export function parseFeeConfig(");
+		expect(tsTypes).toContain("export function parseDefinedFeeConfig(");
 		expect(tsTypes).toContain("export function parseJsonOption<T>(");
 		expect(tsTypes).toContain("export function formatJsonValue(");
 		expect(tsTypes).toContain("u128:");
@@ -511,10 +511,10 @@ describe("renderDart", () => {
 			clientBarrel: "package:pina_codama_clients/pod_types_program.dart",
 		});
 		const dartTypes = dartFiles.get("lib/src/pod_types_program/types.dart")!;
-		expect(dartTypes).toContain("FeeTier parseFeeTier(");
+		expect(dartTypes).toContain("FeeTier parseDefinedFeeTier(");
 		expect(dartTypes).toContain("return FeeTier.vipTier;");
-		expect(dartTypes).toContain("FeeConfig parseFeeConfig(");
-		expect(dartTypes).toContain("encodeFeeConfigJson(FeeConfig value)");
+		expect(dartTypes).toContain("FeeConfig parseDefinedFeeConfig(");
+		expect(dartTypes).toContain("encodeDefinedFeeConfigJson(FeeConfig value)");
 		expect(dartTypes).toContain("Object? encodeJsonOption<T>(");
 		expect(dartTypes).toContain("'u128':");
 		expect(dartTypes).toContain(
@@ -525,9 +525,104 @@ describe("renderDart", () => {
 		).toContain("import '../types.dart';");
 		expect(
 			dartFiles.get("lib/src/pod_types_program/commands/fetch.dart")!,
-		).toContain("encodeFeeConfigJson(account.data.fee)");
+		).toContain("encodeDefinedFeeConfigJson(account.data.fee)");
 		expect(
 			dartFiles.get("lib/src/pod_types_program/commands/fetch.dart")!,
 		).toContain("encodeJsonOption(account.data.fallback");
+
+		// Defined type named `json`, boolean alias args, and account-only `[bool; 2]` render cleanly.
+		const edgeModel = extractCliModel({
+			program: {
+				name: "edge_program",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				definedTypes: [
+					{
+						name: "json",
+						type: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "code",
+									type: { kind: "numberTypeNode", format: "u8", endian: "le" },
+								},
+							],
+						},
+					},
+					{
+						name: "flagAlias",
+						type: { kind: "booleanTypeNode" },
+					},
+				],
+				instructions: [
+					{
+						name: "setFlags",
+						arguments: [
+							{
+								name: "payload",
+								type: { kind: "definedTypeLinkNode", name: "json" },
+							},
+							{
+								name: "enabled",
+								type: { kind: "definedTypeLinkNode", name: "flagAlias" },
+							},
+						],
+					},
+				],
+			},
+		});
+		const edgeTs = renderTypeScript(edgeModel, {
+			clientImportPath: "../../../js/edge_program/src/generated/index",
+		});
+		expect(edgeTs.get("src/types.ts")!).toContain(
+			"export function parseDefinedJson(",
+		);
+		expect(edgeTs.get("src/types.ts")!).toContain("export function parseJson(");
+		const setFlagsTs = edgeTs.get("src/commands/set_flags.ts")!;
+		expect(setFlagsTs).toContain("CliError");
+		expect(setFlagsTs).toContain('normalized === "false"');
+		expect(setFlagsTs).toContain("types.parseDefinedJson(");
+
+		const edgeDart = renderDart(edgeModel, {
+			packageName: "pina_cli_apps",
+			clientBarrel: "package:pina_codama_clients/edge_program.dart",
+		});
+		expect(edgeDart.get("lib/src/edge_program/types.dart")!).toContain(
+			"Json parseDefinedJson(",
+		);
+		expect(edgeDart.get("lib/src/edge_program/types.dart")!).toContain(
+			"Object? parseJson(",
+		);
+
+		const boolListModel = extractCliModel({
+			program: {
+				name: "bool_list_program",
+				publicKey: "11111111111111111111111111111111",
+				version: "0.0.0",
+				accounts: [
+					{
+						name: "flags",
+						data: {
+							kind: "structTypeNode",
+							fields: [
+								{
+									name: "bits",
+									type: {
+										kind: "arrayTypeNode",
+										item: { kind: "booleanTypeNode" },
+										count: { kind: "fixedCountNode", value: 2 },
+									},
+								},
+							],
+						},
+					},
+				],
+			},
+		});
+		const boolListDart = renderDart(boolListModel, {
+			packageName: "pina_cli_apps",
+			clientBarrel: "package:pina_codama_clients/bool_list_program.dart",
+		});
+		expect(boolListDart.has("lib/src/bool_list_program/types.dart")).toBe(true);
 	});
 });
