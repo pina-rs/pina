@@ -551,11 +551,14 @@ fn render_defined_struct(
 			lines.push(doc_line);
 		}
 		lines.push(format!("\tpub {field_name}: {field_type},"));
+		let mut seen = Vec::new();
 		let converted = render_zc_field_conversion(
 			&field.r#type,
 			&format!("value.{field_name}"),
 			defined_types,
-		);
+			&mut seen,
+			&field_context,
+		)?;
 		conversions.push(format!("\t\t\t{field_name}: {converted},"));
 	}
 	lines.push("}".to_string());
@@ -580,62 +583,70 @@ fn render_defined_struct(
 fn resolve_alias_target<'a>(
 	mut r#type: &'a TypeNode,
 	defined_types: &'a [DefinedTypeNode],
-) -> &'a TypeNode {
-	let mut seen = Vec::new();
+	seen: &mut Vec<&'a str>,
+	context: &str,
+) -> Result<&'a TypeNode> {
 	loop {
 		let link_target = match r#type {
 			TypeNode::FixedSize(fixed) => fixed.r#type.as_ref(),
 			other => other,
 		};
 		let TypeNode::Link(link) = link_target else {
-			break;
+			return Ok(r#type);
 		};
 		let target_name = link.name.as_ref();
 		if seen.contains(&target_name) {
-			break;
+			return Err(RenderError::UnsupportedType {
+				context: context.to_string(),
+				kind: "definedTypeLinkNode",
+				reason: format!("cyclic defined type alias `{target_name}`"),
+			});
 		}
 		let Some(defined) = defined_types
 			.iter()
 			.find(|candidate| candidate.name.as_ref() == target_name)
 		else {
-			break;
+			return Ok(r#type);
 		};
 		seen.push(target_name);
 		r#type = defined.r#type.as_ref();
 	}
-	r#type
 }
 
-fn render_zc_field_conversion(
-	r#type: &TypeNode,
+fn render_zc_field_conversion<'a>(
+	r#type: &'a TypeNode,
 	expr: &str,
-	defined_types: &[DefinedTypeNode],
-) -> String {
-	match resolve_alias_target(r#type, defined_types) {
+	defined_types: &'a [DefinedTypeNode],
+	seen: &mut Vec<&'a str>,
+	context: &str,
+) -> Result<String> {
+	match resolve_alias_target(r#type, defined_types, seen, context)? {
 		TypeNode::Option(option)
 			if matches!(
 				option.prefix.get_nested_type_node().format,
 				NumberFormat::U8
 			) =>
 		{
-			let inner = render_zc_field_conversion(&option.item, "item", defined_types);
-			format!(
+			let inner =
+				render_zc_field_conversion(&option.item, "item", defined_types, seen, context)?;
+			Ok(format!(
 				"match {expr} {{ Some(item) => pina::PodOption::some({inner}), None => \
 				 pina::PodOption::none() }}"
-			)
+			))
 		}
 		TypeNode::Array(array) => {
-			let inner = render_zc_field_conversion(&array.item, "item", defined_types);
-			format!("{expr}.map(|item| {inner})")
+			let inner =
+				render_zc_field_conversion(&array.item, "item", defined_types, seen, context)?;
+			Ok(format!("{expr}.map(|item| {inner})"))
 		}
-		_ => format!("::core::convert::Into::into({expr})"),
+		_ => Ok(format!("::core::convert::Into::into({expr})")),
 	}
 }
 
 pub(crate) fn render_defined_types_mod(defined_types: &[DefinedTypeNode]) -> String {
 	let mut lines = Vec::new();
 	lines.push("#[doc(hidden)]".to_string());
-	lines.push("pub use pina as __pina;".to_string());
+	lines.push("pub use ::pina as __pina;".to_string());
 	lines.push(String::new());
 	for defined_type in defined_types {
 		lines.push(format!(

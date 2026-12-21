@@ -493,9 +493,15 @@ describe("renderDart", () => {
 			clientImportPath: "../../../js/pod_types_program/src/generated/index",
 		});
 		const tsTypes = tsFiles.get("src/types.ts")!;
-		expect(tsTypes).toContain("export function parseDefinedFeeTier(");
+		expect(tsTypes).toContain('import * as clientTypes from "./client";');
+		expect(tsTypes).toContain("export function parseDefinedStrFeeTier(");
+		expect(tsTypes).toContain("export function parseDefinedJsonFeeTier(");
 		expect(tsTypes).toContain('case "vip-tier":');
-		expect(tsTypes).toContain("export function parseDefinedFeeConfig(");
+		expect(tsTypes).toContain("return clientTypes.FeeTier.VipTier;");
+		expect(tsTypes).toContain("export function parseDefinedStrFeeConfig(");
+		expect(tsTypes).toContain("export function parseDefinedJsonFeeConfig(");
+		expect(tsTypes).toContain("Object.hasOwn(record, snake)");
+		expect(tsTypes).toContain("Object.hasOwn(record, camel)");
 		expect(tsTypes).toContain("export function parseJsonOption<T>(");
 		expect(tsTypes).toContain("export function formatJsonValue(");
 		expect(tsTypes).toContain("u128:");
@@ -511,10 +517,25 @@ describe("renderDart", () => {
 			clientBarrel: "package:pina_codama_clients/pod_types_program.dart",
 		});
 		const dartTypes = dartFiles.get("lib/src/pod_types_program/types.dart")!;
-		expect(dartTypes).toContain("FeeTier parseDefinedFeeTier(");
-		expect(dartTypes).toContain("return FeeTier.vipTier;");
-		expect(dartTypes).toContain("FeeConfig parseDefinedFeeConfig(");
-		expect(dartTypes).toContain("encodeDefinedFeeConfigJson(FeeConfig value)");
+		expect(dartTypes).toContain(
+			"import 'package:pina_codama_clients/pod_types_program.dart' as client_types;",
+		);
+		expect(dartTypes).toContain(
+			"client_types.FeeTier parseDefinedStrFeeTier(",
+		);
+		expect(dartTypes).toContain(
+			"client_types.FeeTier parseDefinedJsonFeeTier(",
+		);
+		expect(dartTypes).toContain("return client_types.FeeTier.vipTier;");
+		expect(dartTypes).toContain(
+			"client_types.FeeConfig parseDefinedStrFeeConfig(",
+		);
+		expect(dartTypes).toContain(
+			"client_types.FeeConfig parseDefinedJsonFeeConfig(",
+		);
+		expect(dartTypes).toContain(
+			"encodeDefinedFeeConfigJson(client_types.FeeConfig value)",
+		);
 		expect(dartTypes).toContain("Object? encodeJsonOption<T>(");
 		expect(dartTypes).toContain("'u128':");
 		expect(dartTypes).toContain(
@@ -530,7 +551,9 @@ describe("renderDart", () => {
 			dartFiles.get("lib/src/pod_types_program/commands/fetch.dart")!,
 		).toContain("encodeJsonOption(account.data.fallback");
 
-		// Defined type named `json`, boolean alias args, and account-only `[bool; 2]` render cleanly.
+		// Defined types named `json`, `address`, `number`, `foo`, and `fooValue` never collide
+		// with runtime imports, globals, or each other; boolean alias args and account-only
+		// `[bool; 2]` also render cleanly.
 		const edgeModel = extractCliModel({
 			program: {
 				name: "edge_program",
@@ -550,6 +573,38 @@ describe("renderDart", () => {
 						},
 					},
 					{
+						name: "address",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "primary" }],
+						},
+					},
+					{
+						name: "number",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "zero" }],
+						},
+					},
+					{
+						name: "foo",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "a" }],
+						},
+					},
+					{
+						name: "fooValue",
+						type: {
+							kind: "enumTypeNode",
+							size: { kind: "numberTypeNode", format: "u8", endian: "le" },
+							variants: [{ kind: "enumEmptyVariantTypeNode", name: "b" }],
+						},
+					},
+					{
 						name: "flagAlias",
 						type: { kind: "booleanTypeNode" },
 					},
@@ -563,6 +618,22 @@ describe("renderDart", () => {
 								type: { kind: "definedTypeLinkNode", name: "json" },
 							},
 							{
+								name: "addrKind",
+								type: { kind: "definedTypeLinkNode", name: "address" },
+							},
+							{
+								name: "numKind",
+								type: { kind: "definedTypeLinkNode", name: "number" },
+							},
+							{
+								name: "foo",
+								type: { kind: "definedTypeLinkNode", name: "foo" },
+							},
+							{
+								name: "fooValue",
+								type: { kind: "definedTypeLinkNode", name: "fooValue" },
+							},
+							{
 								name: "enabled",
 								type: { kind: "definedTypeLinkNode", name: "flagAlias" },
 							},
@@ -574,25 +645,44 @@ describe("renderDart", () => {
 		const edgeTs = renderTypeScript(edgeModel, {
 			clientImportPath: "../../../js/edge_program/src/generated/index",
 		});
-		expect(edgeTs.get("src/types.ts")!).toContain(
-			"export function parseDefinedJson(",
-		);
-		expect(edgeTs.get("src/types.ts")!).toContain("export function parseJson(");
+		const edgeTsTypes = edgeTs.get("src/types.ts")!;
+		expect(edgeTsTypes).toContain('import * as clientTypes from "./client";');
+		expect(edgeTsTypes).not.toContain("import { Address");
+		expect(edgeTsTypes).toContain("export function parseDefinedStrJson(");
+		expect(edgeTsTypes).toContain("export function parseDefinedJsonJson(");
+		expect(edgeTsTypes).toContain("export function parseDefinedStrFoo(");
+		expect(edgeTsTypes).toContain("export function parseDefinedJsonFoo(");
+		expect(edgeTsTypes).toContain("export function parseDefinedStrFooValue(");
+		expect(edgeTsTypes).toContain("export function parseDefinedJsonFooValue(");
+		expect(edgeTsTypes).toContain("export function parseJson(");
 		const setFlagsTs = edgeTs.get("src/commands/set_flags.ts")!;
 		expect(setFlagsTs).toContain("CliError");
 		expect(setFlagsTs).toContain('normalized === "false"');
-		expect(setFlagsTs).toContain("types.parseDefinedJson(");
+		expect(setFlagsTs).toContain("types.parseDefinedStrJson(");
+		expect(setFlagsTs).toContain("types.parseDefinedStrFoo(");
+		expect(setFlagsTs).toContain("types.parseDefinedStrFooValue(");
 
 		const edgeDart = renderDart(edgeModel, {
 			packageName: "pina_cli_apps",
 			clientBarrel: "package:pina_codama_clients/edge_program.dart",
 		});
-		expect(edgeDart.get("lib/src/edge_program/types.dart")!).toContain(
-			"Json parseDefinedJson(",
+		const edgeDartTypes = edgeDart.get("lib/src/edge_program/types.dart")!;
+		expect(edgeDartTypes).toContain(
+			"client_types.Json parseDefinedStrJson(",
 		);
-		expect(edgeDart.get("lib/src/edge_program/types.dart")!).toContain(
-			"Object? parseJson(",
+		expect(edgeDartTypes).toContain(
+			"client_types.Foo parseDefinedStrFoo(",
 		);
+		expect(edgeDartTypes).toContain(
+			"client_types.Foo parseDefinedJsonFoo(",
+		);
+		expect(edgeDartTypes).toContain(
+			"client_types.FooValue parseDefinedStrFooValue(",
+		);
+		expect(edgeDartTypes).toContain(
+			"client_types.FooValue parseDefinedJsonFooValue(",
+		);
+		expect(edgeDartTypes).toContain("Object? parseJson(");
 
 		const boolListModel = extractCliModel({
 			program: {

@@ -1108,7 +1108,31 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 		docs: Docs::default(),
 		r#type: Box::new(DefinedTypeLinkNode::new("cycleA").into()),
 	};
-	let all_defined = vec![weights_alias, inner_struct, cycle_a, cycle_b];
+	let rec_arr = DefinedTypeNode {
+		name: "recArr".into(),
+		docs: Docs::default(),
+		r#type: Box::new(ArrayTypeNode::fixed(DefinedTypeLinkNode::new("recArr"), 1).into()),
+	};
+	let rec_opt = DefinedTypeNode {
+		name: "recOpt".into(),
+		docs: Docs::default(),
+		r#type: Box::new(
+			OptionTypeNode {
+				fixed: Some(true),
+				item: Box::new(DefinedTypeLinkNode::new("recOpt").into()),
+				prefix: NumberTypeNode::le(U8).into(),
+			}
+			.into(),
+		),
+	};
+	let all_defined = vec![
+		weights_alias,
+		inner_struct,
+		cycle_a,
+		cycle_b,
+		rec_arr,
+		rec_opt,
+	];
 
 	let defined = DefinedTypeNode {
 		name: "settings".into(),
@@ -1150,7 +1174,6 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 					),
 				),
 				StructFieldTypeNode::new("nested", DefinedTypeLinkNode::new("inner")),
-				StructFieldTypeNode::new("cyclic", DefinedTypeLinkNode::new("cycleA")),
 				StructFieldTypeNode::new("external", DefinedTypeLinkNode::new("unknownType")),
 			])
 			.into(),
@@ -1175,8 +1198,28 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 	);
 	assert!(content.contains("recent: ::core::convert::Into::into(value.recent),"));
 	assert!(content.contains("nested: ::core::convert::Into::into(value.nested),"));
-	assert!(content.contains("cyclic: ::core::convert::Into::into(value.cyclic),"));
 	assert!(content.contains("external: ::core::convert::Into::into(value.external),"));
+
+	for cyclic_target in ["cycleA", "recArr", "recOpt"] {
+		let cyclic_struct = DefinedTypeNode {
+			name: "badStruct".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				StructTypeNode::new(vec![StructFieldTypeNode::new(
+					"bad",
+					DefinedTypeLinkNode::new(cyclic_target),
+				)])
+				.into(),
+			),
+		};
+		let err = render_defined_type_page(&cyclic_struct, &all_defined)
+			.expect_err("cyclic alias must error")
+			.to_string();
+		assert!(
+			err.contains(&format!("cyclic defined type alias `{cyclic_target}`")),
+			"{err}"
+		);
+	}
 
 	let empty = DefinedTypeNode {
 		name: "marker".into(),
@@ -1188,7 +1231,7 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 	assert!(empty_content.contains("fn from(_value: Marker) -> Self {"));
 
 	let mod_rs = render_defined_types_mod(&all_defined);
-	assert!(mod_rs.contains("#[doc(hidden)]\npub use pina as __pina;"));
+	assert!(mod_rs.contains("#[doc(hidden)]\npub use ::pina as __pina;"));
 }
 
 #[test]

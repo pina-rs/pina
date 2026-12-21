@@ -1042,9 +1042,9 @@ function dartJsonValueExpr(
 		case "fixedString":
 			return `jsonString(${flagExpr}, ${valueExpr})`;
 		case "enum":
-			return `parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `parseDefinedJson${kind.pascal}(${flagExpr}, ${valueExpr})`;
 		case "struct":
-			return `parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `parseDefinedJson${kind.pascal}(${flagExpr}, ${valueExpr})`;
 		case "option":
 			return `parseJsonOption(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
 				dartJsonValueExpr(kind.item, "itemFlag", "item")
@@ -1111,9 +1111,9 @@ function argExpression(arg: { snake: string; type: ArgKind }): string {
 		case "bool":
 			return `results['${arg.snake}'] as bool? ?? false`;
 		case "enum":
-			return `parseDefined${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
+			return `parseDefinedStr${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
 		case "struct":
-			return `parseDefined${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
+			return `parseDefinedStr${arg.type.pascal}(${flag}, results['${arg.snake}']! as String)`;
 		case "option":
 		case "fixedArray":
 		case "vec":
@@ -1336,13 +1336,15 @@ function renderDartEnumHelpers(enumModel: DefinedEnumModel): string {
 		for (const alias of aliases) {
 			strCases.push(`    case ${dartString(alias)}:`);
 		}
-		strCases.push(`      return ${enumModel.pascal}.${variant.camel};`);
+		strCases.push(
+			`      return client_types.${enumModel.pascal}.${variant.camel};`,
+		);
 		numCases.push(
-			`      case ${variant.value}:\n        return ${enumModel.pascal}.${variant.camel};`,
+			`      case ${variant.value}:\n        return client_types.${enumModel.pascal}.${variant.camel};`,
 		);
 	}
 
-	return `${enumModel.pascal} parseDefined${enumModel.pascal}(String flag, String raw) {
+	return `client_types.${enumModel.pascal} parseDefinedStr${enumModel.pascal}(String flag, String raw) {
   switch (raw.trim().toLowerCase()) {
 ${strCases.join("\n")}
     default:
@@ -1352,9 +1354,9 @@ ${strCases.join("\n")}
   }
 }
 
-${enumModel.pascal} parseDefined${enumModel.pascal}Value(String flag, Object? value) {
+client_types.${enumModel.pascal} parseDefinedJson${enumModel.pascal}(String flag, Object? value) {
   if (value is String) {
-    return parseDefined${enumModel.pascal}(flag, value);
+    return parseDefinedStr${enumModel.pascal}(flag, value);
   }
   if (value is int) {
     switch (value) {
@@ -1389,14 +1391,14 @@ function renderDartStructHelpers(structModel: DefinedStructModel): string {
 		}
 		const allowedList = [...allowed].map(dartString).join(", ");
 		parts.push(
-			`${structModel.pascal} parseDefined${structModel.pascal}(String flag, String raw) {
-  return parseDefined${structModel.pascal}Value(flag, parseJson(flag, raw));
+			`client_types.${structModel.pascal} parseDefinedStr${structModel.pascal}(String flag, String raw) {
+  return parseDefinedJson${structModel.pascal}(flag, parseJson(flag, raw));
 }
 
-${structModel.pascal} parseDefined${structModel.pascal}Value(String flag, Object? value) {
+client_types.${structModel.pascal} parseDefinedJson${structModel.pascal}(String flag, Object? value) {
   final map = jsonObject(flag, value);
   rejectUnknownKeys(flag, map, const <String>{${allowedList}});
-  return ${structModel.pascal}(
+  return client_types.${structModel.pascal}(
 ${args.join("\n")}
   );
 }
@@ -1413,7 +1415,7 @@ ${args.join("\n")}
 			)
 			.join("\n");
 		parts.push(
-			`Map<String, Object?> encodeDefined${structModel.pascal}Json(${structModel.pascal} value) {
+			`Map<String, Object?> encodeDefined${structModel.pascal}Json(client_types.${structModel.pascal} value) {
   return <String, Object?>{
 ${entries}
   };
@@ -1435,7 +1437,7 @@ function renderDartTypes(model: CliModel, clientBarrel: string): string {
 		}
 	}
 	const clientImport = model.definedTypes.length > 0
-		? `import '${clientBarrel}';\n`
+		? `import '${clientBarrel}' as client_types;\n`
 		: "";
 	const needsAddress = model.definedTypes.some(
 		(defined) =>

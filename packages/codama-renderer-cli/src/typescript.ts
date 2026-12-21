@@ -641,9 +641,9 @@ function tsJsonValueExpr(
 		case "fixedString":
 			return `${prefix}jsonString(${flagExpr}, ${valueExpr})`;
 		case "enum":
-			return `${prefix}parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `${prefix}parseDefinedJson${kind.pascal}(${flagExpr}, ${valueExpr})`;
 		case "struct":
-			return `${prefix}parseDefined${kind.pascal}Value(${flagExpr}, ${valueExpr})`;
+			return `${prefix}parseDefinedJson${kind.pascal}(${flagExpr}, ${valueExpr})`;
 		case "option":
 			return `${prefix}parseJsonOption(${flagExpr}, ${valueExpr}, (itemFlag, item) => ${
 				tsJsonValueExpr(kind.item, "itemFlag", "item", prefix)
@@ -684,9 +684,9 @@ function argValueExpression(arg: InstructionModel["args"][number]): string {
 		case "byteVec":
 			return `bytesArg(${flag}, options.${arg.camel})`;
 		case "enum":
-			return `types.parseDefined${arg.type.pascal}(${flag}, options.${arg.camel})`;
+			return `types.parseDefinedStr${arg.type.pascal}(${flag}, options.${arg.camel})`;
 		case "struct":
-			return `types.parseDefined${arg.type.pascal}(${flag}, options.${arg.camel})`;
+			return `types.parseDefinedStr${arg.type.pascal}(${flag}, options.${arg.camel})`;
 		case "option":
 		case "fixedArray":
 		case "vec":
@@ -847,13 +847,15 @@ function renderTsEnumHelpers(enumModel: DefinedEnumModel): string {
 		for (const alias of aliases) {
 			strCases.push(`\t\tcase ${JSON.stringify(alias)}:`);
 		}
-		strCases.push(`\t\t\treturn ${enumModel.pascal}.${variant.pascal};`);
+		strCases.push(
+			`\t\t\treturn clientTypes.${enumModel.pascal}.${variant.pascal};`,
+		);
 		numCases.push(
-			`\t\tcase ${variant.value}:\n\t\t\treturn ${enumModel.pascal}.${variant.pascal};`,
+			`\t\tcase ${variant.value}:\n\t\t\treturn clientTypes.${enumModel.pascal}.${variant.pascal};`,
 		);
 	}
 
-	return `export function parseDefined${enumModel.pascal}(flag: string, raw: string): ${enumModel.pascal} {
+	return `export function parseDefinedStr${enumModel.pascal}(flag: string, raw: string): clientTypes.${enumModel.pascal} {
 	switch (raw.trim().toLowerCase()) {
 ${strCases.join("\n")}
 		default:
@@ -861,9 +863,9 @@ ${strCases.join("\n")}
 	}
 }
 
-export function parseDefined${enumModel.pascal}Value(flag: string, value: unknown): ${enumModel.pascal} {
+export function parseDefinedJson${enumModel.pascal}(flag: string, value: unknown): clientTypes.${enumModel.pascal} {
 	if (typeof value === "string") {
-		return parseDefined${enumModel.pascal}(flag, value);
+		return parseDefinedStr${enumModel.pascal}(flag, value);
 	}
 	if (typeof value === "number" && Number.isInteger(value)) {
 		switch (value) {
@@ -898,11 +900,11 @@ function renderTsStructHelpers(structModel: DefinedStructModel): string {
 	}
 	const allowedList = [...allowed].map((key) => JSON.stringify(key)).join(", ");
 
-	return `export function parseDefined${structModel.pascal}(flag: string, raw: string): ${structModel.pascal}Args {
-	return parseDefined${structModel.pascal}Value(flag, parseJson(flag, raw));
+	return `export function parseDefinedStr${structModel.pascal}(flag: string, raw: string): clientTypes.${structModel.pascal}Args {
+	return parseDefinedJson${structModel.pascal}(flag, parseJson(flag, raw));
 }
 
-export function parseDefined${structModel.pascal}Value(flag: string, value: unknown): ${structModel.pascal}Args {
+export function parseDefinedJson${structModel.pascal}(flag: string, value: unknown): clientTypes.${structModel.pascal}Args {
 	const record = jsonObject(flag, value);
 	rejectUnknownKeys(flag, record, [${allowedList}]);
 	return {
@@ -913,19 +915,19 @@ ${fieldAssignments.join("\n")}
 }
 
 function renderTsTypes(model: CliModel): string {
-	const clientImports: string[] = [];
+	let needsClientTypes = false;
 	const helpers: string[] = [];
 	for (const defined of model.definedTypes) {
 		if (defined.kind === "enum") {
-			clientImports.push(defined.pascal);
+			needsClientTypes = true;
 			helpers.push(renderTsEnumHelpers(defined));
 		} else if (defined.argFields !== null) {
-			clientImports.push(`type ${defined.pascal}Args`);
+			needsClientTypes = true;
 			helpers.push(renderTsStructHelpers(defined));
 		}
 	}
-	const clientImportLine = clientImports.length > 0
-		? `import { ${clientImports.join(", ")} } from "./client";\n`
+	const clientImportLine = needsClientTypes
+		? `import * as clientTypes from "./client";\n`
 		: "";
 
 	return `${HEADER}
@@ -993,7 +995,13 @@ export function jsonField(
 	snake: string,
 	camel: string,
 ): unknown {
-	return snake in record ? record[snake] : record[camel];
+	if (Object.hasOwn(record, snake)) {
+		return record[snake];
+	}
+	if (Object.hasOwn(record, camel)) {
+		return record[camel];
+	}
+	return undefined;
 }
 
 export function rejectUnknownKeys(

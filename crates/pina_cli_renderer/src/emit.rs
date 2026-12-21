@@ -404,7 +404,7 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 			}
 			ArgKind::Enum { snake, .. } | ArgKind::Struct { snake, .. } => {
 				locals.push_str(&format!(
-					"\tlet {name} = crate::types::parse_defined_{snake}(\"--{kebab}\", \
+					"\tlet parsed_arg_{name} = crate::types::parse_defined_str_{snake}(\"--{kebab}\", \
 					 &args.{name})?;\n",
 					name = arg.snake,
 				));
@@ -418,12 +418,25 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 					let opt_expr =
 						arg_json_expr(&arg.kind, &flag_lit, "Some(&parsed)", true, client_crate);
 					locals.push_str(&format!(
-						"\tlet {name} = {{\n\t\tlet parsed = \
+						"\tlet parsed_arg_{name} = {{\n\t\tlet parsed = \
 						 crate::types::parse_json(\"--{kebab}\", \
 						 &args.{name})?;\n\t\t{opt_expr}\n\t}};\n",
 						name = arg.snake,
 					));
 				} else {
+					let nested_pod = instruction.compact
+						&& matches!(
+							inner.as_ref(),
+							ArgKind::FixedArray { .. } | ArgKind::Option { .. }
+						);
+					let annotation = if nested_pod {
+						format!(
+							": Option<<{} as {client_crate}::types::__pina::ZcField>::Pod>",
+							rust_owned_type(inner, client_crate),
+						)
+					} else {
+						String::new()
+					};
 					let inner_expr = if instruction.compact {
 						match inner.as_ref() {
 							ArgKind::FixedString { capacity: 0, .. } => {
@@ -454,14 +467,20 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 								)
 							}
 							_ => {
-								arg_json_expr(inner, &flag_lit, "Some(&item)", false, client_crate)
+								arg_json_expr(
+									inner,
+									&flag_lit,
+									"Some(&item)",
+									nested_pod,
+									client_crate,
+								)
 							}
 						}
 					} else {
 						arg_json_expr(inner, &flag_lit, "Some(&item)", true, client_crate)
 					};
 					locals.push_str(&format!(
-						"\tlet {name} = {{\n\t\tlet parsed = \
+						"\tlet parsed_arg_{name}{annotation} = {{\n\t\tlet parsed = \
 						 crate::types::parse_json(\"--{kebab}\", &args.{name})?;\n\t\tmatch parsed \
 						 {{\n\t\t\tserde_json::Value::Null => None,\n\t\t\titem => \
 						 Some({inner_expr}),\n\t\t}}\n\t}};\n",
@@ -469,26 +488,42 @@ fn emit_instruction(instruction: &InstructionModel, client_crate: &str) -> Strin
 					));
 				}
 			}
-			ArgKind::FixedArray { .. } => {
+			ArgKind::FixedArray { item, .. } => {
+				let nested_pod = matches!(
+					item.as_ref(),
+					ArgKind::FixedArray { .. } | ArgKind::Option { .. }
+				);
+				let pod_mode = !instruction.compact || nested_pod;
+				let annotation = if !instruction.compact {
+					String::new()
+				} else if nested_pod {
+					format!(
+						": <{} as {client_crate}::types::__pina::ZcField>::Pod",
+						rust_owned_type(&arg.kind, client_crate),
+					)
+				} else {
+					format!(": {}", rust_owned_type(&arg.kind, client_crate))
+				};
 				let array_expr = arg_json_expr(
 					&arg.kind,
 					&format!("\"--{kebab}\""),
 					"Some(&parsed)",
-					!instruction.compact,
+					pod_mode,
 					client_crate,
 				);
 				locals.push_str(&format!(
-					"\tlet {name} = {{\n\t\tlet parsed = crate::types::parse_json(\"--{kebab}\", \
-					 &args.{name})?;\n\t\t{array_expr}\n\t}};\n",
+					"\tlet parsed_arg_{name}{annotation} = {{\n\t\tlet parsed = \
+					 crate::types::parse_json(\"--{kebab}\", &args.{name})?;\n\t\t{array_expr}\n\t\
+					 }};\n",
 					name = arg.snake,
 				));
 			}
 			ArgKind::Vec { item, .. } => {
 				let elem_expr = arg_json_expr(item, "&item_flag", "Some(item)", true, client_crate);
 				locals.push_str(&format!(
-					"\tlet {name} = {{\n\t\tlet parsed = crate::types::parse_json(\"--{kebab}\", \
-					 &args.{name})?;\n\t\tlet items = crate::types::json_array(\"--{kebab}\", \
-					 Some(&parsed))?;\n\t\tlet mut out = \
+					"\tlet parsed_arg_{name} = {{\n\t\tlet parsed = \
+					 crate::types::parse_json(\"--{kebab}\", &args.{name})?;\n\t\tlet items = \
+					 crate::types::json_array(\"--{kebab}\", Some(&parsed))?;\n\t\tlet mut out = \
 					 Vec::with_capacity(items.len());\n\t\tfor (index, item) in \
 					 items.iter().enumerate() {{\n\t\t\tlet item_flag = \
 					 format!(\"--{kebab}[{{index}}]\");\n\t\t\tout.push({elem_expr});\n\t\t}}\n\t\t\
@@ -593,37 +628,48 @@ fn data_setup_for(instruction: &InstructionModel) -> String {
 				ArgKind::Number { .. } | ArgKind::Bool => {
 					builders.push_str(&format!("\n\t\t.{name}(args.{name})", name = arg.snake));
 				}
-				ArgKind::Pubkey
-				| ArgKind::FixedBytes { .. }
-				| ArgKind::Enum { .. }
-				| ArgKind::Struct { .. }
-				| ArgKind::FixedArray { .. } => {
+				ArgKind::Pubkey | ArgKind::FixedBytes { .. } => {
 					builders.push_str(&format!("\n\t\t.{name}({name})", name = arg.snake));
+				}
+				ArgKind::Enum { .. } | ArgKind::Struct { .. } | ArgKind::FixedArray { .. } => {
+					builders.push_str(&format!(
+						"\n\t\t.{name}(parsed_arg_{name})",
+						name = arg.snake
+					));
 				}
 				ArgKind::Option { item: inner, .. } => {
 					match inner.as_ref() {
 						ArgKind::FixedString { capacity: 0, .. } => {
 							builders.push_str(&format!(
-								"\n\t\t.{name}({name}.as_deref())",
+								"\n\t\t.{name}(parsed_arg_{name}.as_deref())",
 								name = arg.snake
 							));
 						}
 						ArgKind::ByteVec { capacity: 0, .. } | ArgKind::Vec { capacity: 0, .. } => {
 							builders.push_str(&format!(
-								"\n\t\t.replace_{name}({name}.as_deref())",
+								"\n\t\t.replace_{name}(parsed_arg_{name}.as_deref())",
 								name = arg.snake
 							));
 						}
 						_ => {
-							builders.push_str(&format!("\n\t\t.{name}({name})", name = arg.snake));
+							builders.push_str(&format!(
+								"\n\t\t.{name}(parsed_arg_{name})",
+								name = arg.snake
+							));
 						}
 					}
 				}
 				ArgKind::FixedString { .. } => {
 					builders.push_str(&format!("\n\t\t.{name}(&args.{name})", name = arg.snake));
 				}
-				ArgKind::ByteVec { .. } | ArgKind::Vec { .. } => {
+				ArgKind::ByteVec { .. } => {
 					builders.push_str(&format!("\n\t\t.replace_{name}(&{name})", name = arg.snake));
+				}
+				ArgKind::Vec { .. } => {
+					builders.push_str(&format!(
+						"\n\t\t.replace_{name}(&parsed_arg_{name})",
+						name = arg.snake
+					));
 				}
 			}
 		}
@@ -661,14 +707,26 @@ fn data_setup_for(instruction: &InstructionModel) -> String {
 					arg.snake, arg.snake
 				));
 			}
-			ArgKind::Pubkey | ArgKind::FixedBytes { .. } | ArgKind::FixedArray { .. } => {
+			ArgKind::Pubkey | ArgKind::FixedBytes { .. } => {
 				assignments.push_str(&format!("\t\tdata.{} = {};\n", arg.snake, arg.snake));
 			}
+			ArgKind::FixedArray { .. } => {
+				assignments.push_str(&format!(
+					"\t\tdata.{} = parsed_arg_{};\n",
+					arg.snake, arg.snake
+				));
+			}
 			ArgKind::Enum { .. } | ArgKind::Struct { .. } => {
-				assignments.push_str(&format!("\t\tdata.{} = {}.into();\n", arg.snake, arg.snake));
+				assignments.push_str(&format!(
+					"\t\tdata.{} = parsed_arg_{}.into();\n",
+					arg.snake, arg.snake
+				));
 			}
 			ArgKind::Option { .. } => {
-				assignments.push_str(&format!("\t\tdata.{}.set({});\n", arg.snake, arg.snake));
+				assignments.push_str(&format!(
+					"\t\tdata.{}.set(parsed_arg_{});\n",
+					arg.snake, arg.snake
+				));
 			}
 			ArgKind::FixedString { .. } => {
 				fallible = true;
@@ -678,10 +736,18 @@ fn data_setup_for(instruction: &InstructionModel) -> String {
 					name = arg.snake
 				));
 			}
-			ArgKind::ByteVec { .. } | ArgKind::Vec { .. } => {
+			ArgKind::ByteVec { .. } => {
 				fallible = true;
 				assignments.push_str(&format!(
 					"\t\tif let Err(error) = data.{name}.try_set_from_slice(&{name}) \
+					 {{\n\t\t\tinvalid = Some(format!(\"--{name}: {{error}}\"));\n\t\t}}\n",
+					name = arg.snake
+				));
+			}
+			ArgKind::Vec { .. } => {
+				fallible = true;
+				assignments.push_str(&format!(
+					"\t\tif let Err(error) = data.{name}.try_set_from_slice(&parsed_arg_{name}) \
 					 {{\n\t\t\tinvalid = Some(format!(\"--{name}: {{error}}\"));\n\t\t}}\n",
 					name = arg.snake
 				));
@@ -1244,11 +1310,9 @@ fn arg_json_expr(
 		}
 		ArgKind::Enum { snake, .. } | ArgKind::Struct { snake, .. } => {
 			if pod_mode {
-				format!(
-					"crate::types::parse_defined_{snake}_value({flag_expr}, {val_expr})?.into()"
-				)
+				format!("crate::types::parse_defined_json_{snake}({flag_expr}, {val_expr})?.into()")
 			} else {
-				format!("crate::types::parse_defined_{snake}_value({flag_expr}, {val_expr})?")
+				format!("crate::types::parse_defined_json_{snake}({flag_expr}, {val_expr})?")
 			}
 		}
 		ArgKind::Option { item, prefix_bytes } => {
@@ -1553,13 +1617,13 @@ fn emit_enum_helpers(enum_model: &DefinedEnumModel, client_crate: &str) -> Strin
 	let expected = names.join(", ");
 
 	format!(
-		"pub(crate) fn parse_defined_{snake}(flag: &str, raw: &str) -> \
+		"pub(crate) fn parse_defined_str_{snake}(flag: &str, raw: &str) -> \
 		 Result<{client_crate}::types::{pascal}, CliError> {{\n\tmatch \
 		 raw.trim().to_ascii_lowercase().as_str() {{\n{str_arms}\t\t_ => Err(CliError::InvalidData \
 		 {{\n\t\t\tmessage: format!(\"{{flag}}: invalid {pascal} `{{raw}}`; expected one of: \
-		 {expected}\"),\n\t\t}}),\n\t}}\n}}\n\npub(crate) fn parse_defined_{snake}_value(flag: \
+		 {expected}\"),\n\t\t}}),\n\t}}\n}}\n\npub(crate) fn parse_defined_json_{snake}(flag: \
 		 &str, value: Option<&Value>) -> Result<{client_crate}::types::{pascal}, CliError> \
-		 {{\n\tmatch value {{\n\t\tSome(Value::String(raw)) => parse_defined_{snake}(flag, \
+		 {{\n\tmatch value {{\n\t\tSome(Value::String(raw)) => parse_defined_str_{snake}(flag, \
 		 raw),\n\t\tSome(Value::Number(number)) => match number.as_u64() {{\n\t\t\tSome(raw) => \
 		 match raw {{\n{num_arms}\t\t\t\t_ => Err(CliError::InvalidData {{\n\t\t\t\t\tmessage: \
 		 format!(\"{{flag}}: invalid {pascal} discriminant `{{raw}}`; expected one of: \
@@ -1590,10 +1654,10 @@ fn emit_struct_helpers(struct_model: &DefinedStructModel, client_crate: &str) ->
 		}
 		let allowed_list = allowed.join(", ");
 		out.push_str(&format!(
-			"pub(crate) fn parse_defined_{snake}(flag: &str, raw: &str) -> \
+			"pub(crate) fn parse_defined_str_{snake}(flag: &str, raw: &str) -> \
 			 Result<{client_crate}::types::{pascal}, CliError> {{\n\tlet value = \
-			 parse_json(flag, raw)?;\n\tparse_defined_{snake}_value(flag, \
-			 Some(&value))\n}}\n\npub(crate) fn parse_defined_{snake}_value(flag: &str, value: \
+			 parse_json(flag, raw)?;\n\tparse_defined_json_{snake}(flag, \
+			 Some(&value))\n}}\n\npub(crate) fn parse_defined_json_{snake}(flag: &str, value: \
 			 Option<&Value>) -> Result<{client_crate}::types::{pascal}, CliError> {{\n\tlet map = \
 			 json_object(flag, value)?;\n\treject_unknown_keys(flag, map, \
 			 &[{allowed_list}])?;\n\tOk({client_crate}::types::{pascal} {{\n{inits}\t}})\n}}\n\n",

@@ -883,9 +883,57 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
 					},
 				),
+				InstructionArgumentNode::new("context", fixed_fee_tier.clone()),
 				InstructionArgumentNode::new(
 					"pair",
 					ArrayTypeNode::fixed(fixed_fee_tier.clone(), 2),
+				),
+				InstructionArgumentNode::new(
+					"weights",
+					ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+				),
+				InstructionArgumentNode::new(
+					"matrix",
+					ArrayTypeNode::fixed(
+						ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+						2,
+					),
+				),
+				InstructionArgumentNode::new(
+					"optPair",
+					ArrayTypeNode::fixed(
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+						},
+						2,
+					),
+				),
+				InstructionArgumentNode::new(
+					"optArr",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(
+							ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2).into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				InstructionArgumentNode::new(
+					"optOpt",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(
+							OptionTypeNode {
+								fixed: Some(true),
+								item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+								prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+							}
+							.into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
 				),
 				InstructionArgumentNode::new(
 					"entries",
@@ -1050,13 +1098,13 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(types_rs.contains("#![allow(dead_code)]"));
 	assert!(types_rs.contains("pub(crate) fn json_u128("));
 	assert!(types_rs.contains("pub(crate) fn json_i128("));
-	assert!(types_rs.contains("pub(crate) fn parse_defined_fee_tier("));
+	assert!(types_rs.contains("pub(crate) fn parse_defined_str_fee_tier("));
 	assert!(
 		types_rs.contains("\"standard\" | \"0\" => Ok(fixture_client::types::FeeTier::Standard)")
 	);
 	assert!(types_rs.contains("\"vip_tier\" | \"vip-tier\" | \"viptier\" | \"1\""));
 	assert!(types_rs.contains(
-		"pub(crate) fn parse_defined_fee_config(flag: &str, raw: &str) -> Result<fixture_client::types::FeeConfig, CliError>"
+		"pub(crate) fn parse_defined_str_fee_config(flag: &str, raw: &str) -> Result<fixture_client::types::FeeConfig, CliError>"
 	));
 	assert!(types_rs.contains("&[\"version\", \"bps\", \"active\", \"authority\", \"tag\", \"label\", \"blob\", \"tier\", \"small_opt\", \"smallOpt\","));
 	assert!(types_rs.contains("crate::types::json_u8("));
@@ -1078,8 +1126,8 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(types_rs.contains(
 		"let mut field: fixture_client::types::__pina::PodVec<fixture_client::types::FeeTier, 4, 2> = Default::default();"
 	));
-	assert!(types_rs.contains("crate::types::parse_defined_fee_tier_value("));
-	assert!(types_rs.contains("crate::types::parse_defined_fee_config_value("));
+	assert!(types_rs.contains("crate::types::parse_defined_json_fee_tier("));
+	assert!(types_rs.contains("crate::types::parse_defined_json_fee_config("));
 	assert!(types_rs.contains("match json_field(map, \"small_opt\", \"smallOpt\")"));
 	assert!(types_rs.contains("expected 2 items"));
 	assert!(types_rs.contains("field.try_set_from_slice(&parsed)"));
@@ -1108,7 +1156,7 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(types_rs.contains(
 		"\"recent_tiers\": value.recent_tiers.iter().map(|value| value.to_string()).collect::<Vec<_>>(),"
 	));
-	assert!(types_rs.contains("pub(crate) fn parse_defined_market_policy("));
+	assert!(types_rs.contains("pub(crate) fn parse_defined_str_market_policy("));
 	assert!(types_rs.contains("pub(crate) fn defined_market_policy_json("));
 	assert!(
 		types_rs.contains("\"primary\": crate::types::defined_fee_config_json(&value.primary),")
@@ -1118,45 +1166,60 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	));
 	assert!(types_rs.contains("\"slots\": value.slots.iter().map(|value| crate::types::defined_fee_config_json(value)).collect::<Vec<_>>(),"));
 	assert!(types_rs.contains("pub(crate) fn defined_account_only_meta_json("));
-	assert!(!types_rs.contains("pub(crate) fn parse_defined_account_only_meta("));
-	assert!(types_rs.contains("pub(crate) fn parse_defined_ix_only_params("));
+	assert!(!types_rs.contains("pub(crate) fn parse_defined_str_account_only_meta("));
+	assert!(types_rs.contains("pub(crate) fn parse_defined_str_ix_only_params("));
 	assert!(!types_rs.contains("pub(crate) fn defined_ix_only_params_json("));
 
 	let fixed_ix = files
 		.get("src/commands/configure_fixed.rs")
 		.ok_or("missing configure_fixed.rs")?;
-	assert!(fixed_ix.contains("crate::types::parse_defined_fee_tier(\"--tier\""));
-	assert!(fixed_ix.contains("crate::types::parse_defined_market_policy(\"--policy\""));
-	assert!(fixed_ix.contains("data.tier = tier.into();"));
-	assert!(fixed_ix.contains("data.policy = policy.into();"));
+	assert!(
+		fixed_ix
+			.contains("let parsed_arg_tier = crate::types::parse_defined_str_fee_tier(\"--tier\"")
+	);
 	assert!(fixed_ix.contains(
-		"crate::types::parse_defined_fee_config_value(\"--opt-fee\", Some(&item))?.into()"
+		"let parsed_arg_policy = crate::types::parse_defined_str_market_policy(\"--policy\""
+	));
+	assert!(fixed_ix.contains("data.tier = parsed_arg_tier.into();"));
+	assert!(fixed_ix.contains("data.policy = parsed_arg_policy.into();"));
+	assert!(fixed_ix.contains(
+		"crate::types::parse_defined_json_fee_config(\"--opt-fee\", Some(&item))?.into()"
 	));
 	assert!(fixed_ix.contains("Some(crate::types::json_u8(\"--opt-u8\", Some(&item))?)"));
 	assert!(fixed_ix.contains("Some(crate::types::json_u16(\"--wide-opt\", Some(&item))?.into())"));
-	assert!(fixed_ix.contains("data.wide_opt.set(wide_opt);"));
+	assert!(fixed_ix.contains("data.wide_opt.set(parsed_arg_wide_opt);"));
+	assert!(fixed_ix.contains("let parsed_arg_opt_nested = {"));
 	assert!(fixed_ix.contains("crate::types::json_u16(\"--opt-nested\", Some(item))?.into()"));
 	assert!(fixed_ix.contains("crate::types::json_bool(\"--opt-flag\", Some(&item))?.into()"));
 	assert!(fixed_ix.contains(
 		"let mut field: fixture_client::types::__pina::PodOption<<u16 as fixture_client::types::__pina::ZcField>::Pod, 1> = Default::default();"
 	));
 	assert!(fixed_ix.contains("field.set(opt); field"));
-	assert!(fixed_ix.contains("data.opt_fee.set(opt_fee);"));
+	assert!(fixed_ix.contains("data.opt_fee.set(parsed_arg_opt_fee);"));
+	assert!(fixed_ix.contains("let parsed_arg_pair = {"));
+	assert!(fixed_ix.contains("data.pair = parsed_arg_pair;"));
 	assert!(fixed_ix.contains(
-		"parsed.push(crate::types::parse_defined_fee_tier_value(&item_flag, Some(item))?.into());"
+		"parsed.push(crate::types::parse_defined_json_fee_tier(&item_flag, Some(item))?.into());"
 	));
-	assert!(fixed_ix.contains("data.history.try_set_from_slice(&history)"));
+	assert!(fixed_ix.contains("data.history.try_set_from_slice(&parsed_arg_history)"));
 
 	let compact_ix = files
 		.get("src/commands/configure_compact.rs")
 		.ok_or("missing configure_compact.rs")?;
-	assert!(compact_ix.contains(".tier(tier)"));
-	assert!(compact_ix.contains(".policy(policy)"));
-	assert!(compact_ix.contains(".opt_fee(opt_fee)"));
+	assert!(compact_ix.contains("let parsed_arg_context = crate::types::parse_defined_str_fee_tier(\"--context\", &args.context)?;"));
+	assert!(!compact_ix.contains("let context ="));
+	assert!(compact_ix.contains(".context(parsed_arg_context)"));
+	assert!(compact_ix.contains(".tier(parsed_arg_tier)"));
+	assert!(compact_ix.contains(".policy(parsed_arg_policy)"));
+	assert!(compact_ix.contains("let parsed_arg_opt_fee = {"));
+	assert!(compact_ix.contains(
+		"item => Some(crate::types::parse_defined_json_fee_config(\"--opt-fee\", Some(&item))?),"
+	));
+	assert!(compact_ix.contains(".opt_fee(parsed_arg_opt_fee)"));
 	assert!(compact_ix.contains(
 		"let mut field: fixture_client::types::__pina::PodOption<<u16 as fixture_client::types::__pina::ZcField>::Pod, 2> = Default::default();"
 	));
-	assert!(compact_ix.contains(".wide_opt(wide_opt)"));
+	assert!(compact_ix.contains(".wide_opt(parsed_arg_wide_opt)"));
 	assert!(compact_ix.contains(
 		"item => Some(crate::types::json_string(\"--opt-memo\", Some(&item))?.to_string()),"
 	));
@@ -1165,22 +1228,45 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			.contains("item => Some(crate::types::json_byte_vec(\"--opt-blob\", Some(&item))?),")
 	);
 	assert!(compact_ix.contains(
-		"let item_flag = format!(\"--opt-entries[{index}]\"); out.push(crate::types::parse_defined_fee_config_value(&item_flag, Some(elem))?.into());"
+		"let item_flag = format!(\"--opt-entries[{index}]\"); out.push(crate::types::parse_defined_json_fee_config(&item_flag, Some(elem))?.into());"
 	));
 	assert!(!compact_ix.contains("field.try_set_from_slice(&parsed)"));
+	assert!(compact_ix.contains("let parsed_arg_pair: [fixture_client::types::FeeTier; 2] = {"));
 	assert!(compact_ix.contains(
-		"parsed.push(crate::types::parse_defined_fee_tier_value(&item_flag, Some(item))?);"
+		"parsed.push(crate::types::parse_defined_json_fee_tier(&item_flag, Some(item))?);"
 	));
-	assert!(compact_ix.contains(".opt_memo(opt_memo.as_deref())"));
-	assert!(compact_ix.contains(".replace_opt_blob(opt_blob.as_deref())"));
-	assert!(compact_ix.contains(".replace_opt_entries(opt_entries.as_deref())"));
-	assert!(compact_ix.contains(".replace_entries(&entries)"));
+	assert!(compact_ix.contains("let parsed_arg_weights: [u16; 2] = {"));
+	assert!(compact_ix.contains("parsed.push(crate::types::json_u16(&item_flag, Some(item))?);"));
+	assert!(compact_ix.contains(
+		"let parsed_arg_matrix: <[[u16; 2]; 2] as fixture_client::types::__pina::ZcField>::Pod = {"
+	));
+	assert!(compact_ix.contains(
+		"let parsed_arg_opt_pair: <[Option<u16>; 2] as fixture_client::types::__pina::ZcField>::Pod = {"
+	));
+	assert!(compact_ix.contains(
+		"let parsed_arg_opt_arr: Option<<[u16; 2] as fixture_client::types::__pina::ZcField>::Pod> = {"
+	));
+	assert!(compact_ix.contains(
+		"let parsed_arg_opt_opt: Option<<Option<u16> as fixture_client::types::__pina::ZcField>::Pod> = {"
+	));
+	assert!(
+		compact_ix.contains("parsed.push(crate::types::json_u16(&item_flag, Some(item))?.into());")
+	);
+	assert!(compact_ix.contains(".weights(parsed_arg_weights)"));
+	assert!(compact_ix.contains(".matrix(parsed_arg_matrix)"));
+	assert!(compact_ix.contains(".opt_pair(parsed_arg_opt_pair)"));
+	assert!(compact_ix.contains(".opt_arr(parsed_arg_opt_arr)"));
+	assert!(compact_ix.contains(".opt_opt(parsed_arg_opt_opt)"));
+	assert!(compact_ix.contains(".opt_memo(parsed_arg_opt_memo.as_deref())"));
+	assert!(compact_ix.contains(".replace_opt_blob(parsed_arg_opt_blob.as_deref())"));
+	assert!(compact_ix.contains(".replace_opt_entries(parsed_arg_opt_entries.as_deref())"));
+	assert!(compact_ix.contains(".replace_entries(&parsed_arg_entries)"));
 
 	let opt_memo_ix = files
 		.get("src/commands/set_optional_memo.rs")
 		.ok_or("missing set_optional_memo.rs")?;
 	assert!(opt_memo_ix.contains("SetOptionalMemoInstructionPatch::new()"));
-	assert!(opt_memo_ix.contains(".memo(memo.as_deref())"));
+	assert!(opt_memo_ix.contains(".memo(parsed_arg_memo.as_deref())"));
 
 	let fetch_rs = files.get("src/fetch.rs").ok_or("missing fetch.rs")?;
 	assert!(fetch_rs.contains("crate::types::defined_market_policy_json(&account.policy)"));
@@ -1197,22 +1283,39 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(fetch_rs.contains("account.dynamic_entries().iter().map("));
 	assert!(fetch_rs.contains("account.small_opt.get_ref().map(|value| *value)"));
 
-	// Defined type named `json` uses collision-safe `parse_defined_json` / `defined_json_json`.
+	// Defined types named `json`, `foo`, and `fooValue` never collide with `parse_json` or each other.
 	let mut json_named = read_root_node(&fixture("counter_program"))?;
-	json_named.program.defined_types = vec![DefinedTypeNode::new(
-		"json",
-		StructTypeNode::new(vec![StructFieldTypeNode::new(
-			"code",
-			NumberTypeNode::le(NumberFormat::U8),
-		)]),
-	)];
+	json_named.program.defined_types = vec![
+		DefinedTypeNode::new(
+			"json",
+			StructTypeNode::new(vec![StructFieldTypeNode::new(
+				"code",
+				NumberTypeNode::le(NumberFormat::U8),
+			)]),
+		),
+		DefinedTypeNode::new(
+			"foo",
+			EnumTypeNode {
+				size: NumberTypeNode::le(NumberFormat::U8).into(),
+				variants: vec![EnumEmptyVariantTypeNode::new("a").into()],
+			},
+		),
+		DefinedTypeNode::new(
+			"fooValue",
+			EnumTypeNode {
+				size: NumberTypeNode::le(NumberFormat::U8).into(),
+				variants: vec![EnumEmptyVariantTypeNode::new("b").into()],
+			},
+		),
+	];
 	json_named.program.instructions = vec![InstructionNode {
 		name: "setJson".into(),
 		accounts: vec![],
-		arguments: vec![InstructionArgumentNode::new(
-			"payload",
-			DefinedTypeLinkNode::new("json"),
-		)],
+		arguments: vec![
+			InstructionArgumentNode::new("payload", DefinedTypeLinkNode::new("json")),
+			InstructionArgumentNode::new("foo", DefinedTypeLinkNode::new("foo")),
+			InstructionArgumentNode::new("fooValue", DefinedTypeLinkNode::new("fooValue")),
+		],
 		..InstructionNode::default()
 	}];
 	json_named.program.accounts = vec![AccountNode::new(
@@ -1226,7 +1329,12 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	let json_files = render_files(&json_model, "json-client")?;
 	let json_types = json_files.get("src/types.rs").ok_or("missing types.rs")?;
 	assert!(json_types.contains("pub(crate) fn parse_json("));
-	assert!(json_types.contains("pub(crate) fn parse_defined_json("));
+	assert!(json_types.contains("pub(crate) fn parse_defined_str_json("));
+	assert!(json_types.contains("pub(crate) fn parse_defined_json_json("));
+	assert!(json_types.contains("pub(crate) fn parse_defined_str_foo("));
+	assert!(json_types.contains("pub(crate) fn parse_defined_json_foo("));
+	assert!(json_types.contains("pub(crate) fn parse_defined_str_foo_value("));
+	assert!(json_types.contains("pub(crate) fn parse_defined_json_foo_value("));
 	assert!(json_types.contains("pub(crate) fn defined_json_json("));
 
 	// Unsupported SizePrefix payload in an account field is rejected cleanly.
@@ -1284,6 +1392,13 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 				InstructionArgumentNode::new(
 					"pair",
 					ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+				),
+				InstructionArgumentNode::new(
+					"matrix",
+					ArrayTypeNode::fixed(
+						ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+						2,
+					),
 				),
 				InstructionArgumentNode::new(
 					"nums",
@@ -1353,15 +1468,8 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 					},
 				),
 				InstructionArgumentNode::new(
-					"optPair",
-					ArrayTypeNode::fixed(
-						OptionTypeNode {
-							fixed: Some(true),
-							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
-							prefix: NumberTypeNode::le(NumberFormat::U8).into(),
-						},
-						2,
-					),
+					"pair",
+					ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
 				),
 			],
 			..InstructionNode::default()
@@ -1374,7 +1482,8 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(opt_model.instructions[1].compact);
 
 	// Instructions that need `types::__pina` (nested containers or wide Option) fail cleanly
-	// when the program has no defined types.
+	// when the program has no public defined types (including when only capacity markers exist),
+	// and succeed when the client emits `types/mod.rs` for an unused public defined type.
 	let pina_reexport_cases: Vec<Vec<InstructionArgumentNode>> = vec![
 		vec![InstructionArgumentNode::new(
 			"optStr",
@@ -1512,6 +1621,107 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 				),
 			),
 		],
+		vec![
+			InstructionArgumentNode::new(
+				"arrStr",
+				ArrayTypeNode::fixed(
+					FixedSizeTypeNode::<TypeNode>::new(
+						SizePrefixTypeNode::<TypeNode>::new(
+							StringTypeNode::utf8(),
+							NumberTypeNode::le(NumberFormat::U8),
+						),
+						5,
+					),
+					2,
+				),
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![
+			InstructionArgumentNode::new(
+				"matrix",
+				ArrayTypeNode::fixed(
+					ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2),
+					2,
+				),
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![
+			InstructionArgumentNode::new(
+				"optPair",
+				ArrayTypeNode::fixed(
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+					2,
+				),
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![
+			InstructionArgumentNode::new(
+				"optArr",
+				OptionTypeNode {
+					fixed: Some(true),
+					item: Box::new(
+						ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2).into(),
+					),
+					prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+				},
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
+		vec![
+			InstructionArgumentNode::new(
+				"optOpt",
+				OptionTypeNode {
+					fixed: Some(true),
+					item: Box::new(
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+						}
+						.into(),
+					),
+					prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+				},
+			),
+			InstructionArgumentNode::new(
+				"tail",
+				SizePrefixTypeNode::<TypeNode>::new(
+					StringTypeNode::utf8(),
+					NumberTypeNode::le(NumberFormat::U8),
+				),
+			),
+		],
 		vec![InstructionArgumentNode::new(
 			"optVecStr",
 			OptionTypeNode {
@@ -1553,14 +1763,17 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			},
 		)],
 	];
-	for args in pina_reexport_cases {
+	for args in &pina_reexport_cases {
 		let mut bad = read_root_node(&fixture("counter_program"))?;
-		bad.program.defined_types.clear();
+		bad.program.defined_types = vec![DefinedTypeNode::new(
+			"pinaPodV1CompactCapacityI3RunF4Tail",
+			StructTypeNode::new(vec![]),
+		)];
 		bad.program.accounts.clear();
 		bad.program.instructions = vec![InstructionNode {
 			name: "run".into(),
 			accounts: vec![],
-			arguments: args,
+			arguments: args.clone(),
 			..InstructionNode::default()
 		}];
 		let err = super::model::CliModel::from_root(&bad)
@@ -1568,6 +1781,25 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			.to_string();
 		assert!(err.contains("types::__pina"), "unexpected error: {err}");
 	}
+
+	let mut unused_public_defined = read_root_node(&fixture("counter_program"))?;
+	unused_public_defined.program.defined_types = vec![DefinedTypeNode::new(
+		"unusedTier",
+		EnumTypeNode {
+			size: NumberTypeNode::le(NumberFormat::U8).into(),
+			variants: vec![EnumEmptyVariantTypeNode::new("base").into()],
+		},
+	)];
+	unused_public_defined.program.accounts.clear();
+	unused_public_defined.program.instructions = vec![InstructionNode {
+		name: "run".into(),
+		accounts: vec![],
+		arguments: pina_reexport_cases[0].clone(),
+		..InstructionNode::default()
+	}];
+	let unused_model = super::model::CliModel::from_root(&unused_public_defined)?;
+	assert!(unused_model.defined_types.is_empty());
+	assert!(unused_model.needs_types_module());
 
 	// Variable PDA seed typed as a defined enum is rejected in fetch_seeds.
 	let mut bad_seed = read_root_node(&fixture("counter_program"))?;

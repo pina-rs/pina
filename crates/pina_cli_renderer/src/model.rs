@@ -267,13 +267,21 @@ impl ArgKind {
 							capacity: 0,
 							..
 						} => elem.needs_pina_reexport(true),
+						Self::FixedArray { .. } | Self::Option { .. } => true,
 						_ => *prefix_bytes != 1 || item.needs_pina_reexport(false),
 					}
 				} else {
 					item.needs_pina_reexport(true)
 				}
 			}
-			Self::FixedArray { item, .. } => item.needs_pina_reexport(!compact),
+			Self::FixedArray { item, .. } => {
+				if compact {
+					matches!(item.as_ref(), Self::FixedArray { .. } | Self::Option { .. })
+						|| item.needs_pina_reexport(false)
+				} else {
+					item.needs_pina_reexport(true)
+				}
+			}
 			Self::Vec { item, .. } => item.needs_pina_reexport(true),
 			_ => false,
 		}
@@ -432,7 +440,13 @@ impl CliModel {
 
 		let errors = program.errors.iter().map(error_model).collect::<Vec<_>>();
 		let defined_types = resolver.into_defined_types();
-		if defined_types.is_empty() {
+		let client_emits_types_mod = program.defined_types.iter().any(|defined| {
+			!defined
+				.name
+				.as_ref()
+				.starts_with("pinaPodV1CompactCapacity")
+		});
+		if !client_emits_types_mod {
 			for instruction in &instructions {
 				for arg in &instruction.args {
 					if arg.kind.top_level_needs_pina_reexport(instruction.compact) {
