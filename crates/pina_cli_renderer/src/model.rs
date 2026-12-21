@@ -239,13 +239,13 @@ impl ArgKind {
 		)
 	}
 
-	fn needs_pina_reexport(&self, pod_mode: bool) -> bool {
+	fn needs_pina_reexport(&self) -> bool {
 		match self {
-			Self::ByteVec { .. } | Self::FixedString { .. } | Self::Vec { .. } => true,
-			Self::Option { item, prefix_bytes } => {
-				pod_mode || *prefix_bytes != 1 || item.needs_pina_reexport(false)
-			}
-			Self::FixedArray { item, .. } => item.needs_pina_reexport(pod_mode),
+			Self::ByteVec { .. }
+			| Self::FixedString { .. }
+			| Self::Vec { .. }
+			| Self::Option { .. } => true,
+			Self::FixedArray { item, .. } => item.needs_pina_reexport(),
 			Self::Number { .. }
 			| Self::Bool
 			| Self::Pubkey
@@ -266,23 +266,19 @@ impl ArgKind {
 							item: elem,
 							capacity: 0,
 							..
-						} => elem.needs_pina_reexport(true),
-						Self::FixedArray { .. } | Self::Option { .. } => true,
-						_ => *prefix_bytes != 1 || item.needs_pina_reexport(false),
+						} => elem.needs_pina_reexport(),
+						Self::FixedArray { .. } => true,
+						_ => *prefix_bytes != 1 || item.needs_pina_reexport(),
 					}
 				} else {
-					item.needs_pina_reexport(true)
+					item.needs_pina_reexport()
 				}
 			}
 			Self::FixedArray { item, .. } => {
-				if compact {
-					matches!(item.as_ref(), Self::FixedArray { .. } | Self::Option { .. })
-						|| item.needs_pina_reexport(false)
-				} else {
-					item.needs_pina_reexport(true)
-				}
+				(compact && matches!(item.as_ref(), Self::FixedArray { .. }))
+					|| item.needs_pina_reexport()
 			}
-			Self::Vec { item, .. } => item.needs_pina_reexport(true),
+			Self::Vec { item, .. } => item.needs_pina_reexport(),
 			_ => false,
 		}
 	}

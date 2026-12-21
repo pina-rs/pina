@@ -1401,6 +1401,16 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 					),
 				),
 				InstructionArgumentNode::new(
+					"optArr",
+					OptionTypeNode {
+						fixed: Some(true),
+						item: Box::new(
+							ArrayTypeNode::fixed(NumberTypeNode::le(NumberFormat::U16), 2).into(),
+						),
+						prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+					},
+				),
+				InstructionArgumentNode::new(
 					"nums",
 					FixedSizeTypeNode::<TypeNode>::new(
 						ArrayTypeNode::prefixed(
