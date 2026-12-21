@@ -3,6 +3,8 @@
 //! The IR is constructed from syn-parsed source files and later lowered into
 //! `codama-nodes` types for JSON output.
 
+use std::collections::BTreeMap;
+
 /// Top-level IR for a single program crate.
 #[derive(Debug, Clone)]
 pub struct ProgramIr {
@@ -16,6 +18,7 @@ pub struct ProgramIr {
 	pub name: String,
 	pub public_key: String,
 	pub pinapod_enums: Vec<PinaPodEnumIr>,
+	pub pinapod_structs: Vec<PinaPodStructIr>,
 	pub accounts: Vec<AccountIr>,
 	pub instructions: Vec<InstructionIr>,
 	pub events: Vec<EventIr>,
@@ -46,7 +49,7 @@ impl EventIr {
 	}
 }
 
-/// A local unit enum derived with `PinaPod` and its generated companion.
+/// A local unit enum decorated with `#[pod]` or `#[derive(PinaPod)]`.
 #[derive(Debug, Clone)]
 pub struct PinaPodEnumIr {
 	pub name: String,
@@ -60,6 +63,62 @@ pub struct PinaPodEnumIr {
 pub struct PinaPodEnumVariantIr {
 	pub name: String,
 	pub value: u32,
+}
+
+/// A local reusable fixed-layout struct decorated with `#[pod]`.
+#[derive(Debug, Clone)]
+pub struct PinaPodStructIr {
+	pub name: String,
+	pub fields: Vec<FieldIr>,
+	pub docs: Vec<String>,
+}
+
+/// Build the unified `pina_abi::DefinedTypeSchema` registry from extracted
+/// `#[pod]` / `PinaPod` enums and structs.
+pub(crate) fn defined_types_map(
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+) -> Result<BTreeMap<String, pina_abi::DefinedTypeSchema>, String> {
+	let mut defined = BTreeMap::new();
+	for item in pinapod_enums {
+		let repr = pina_abi::EnumRepr::from_bytes(item.repr_size).ok_or_else(|| {
+			format!(
+				"unsupported PinaPod enum repr width {} for `{}`",
+				item.repr_size, item.name
+			)
+		})?;
+		let variants = item
+			.variants
+			.iter()
+			.map(|variant| {
+				pina_abi::EnumVariantSchema {
+					name: variant.name.clone(),
+					value: u64::from(variant.value),
+				}
+			})
+			.collect();
+		defined.insert(
+			item.name.clone(),
+			pina_abi::DefinedTypeSchema::Enum { repr, variants },
+		);
+	}
+	for item in pinapod_structs {
+		let fields = item
+			.fields
+			.iter()
+			.map(|field| {
+				pina_abi::FieldSchema {
+					name: field.name.clone(),
+					rust_type: field.rust_type.clone(),
+				}
+			})
+			.collect();
+		defined.insert(
+			item.name.clone(),
+			pina_abi::DefinedTypeSchema::Struct { fields },
+		);
+	}
+	Ok(defined)
 }
 
 /// An on-chain account type decorated with `#[account]`.

@@ -241,6 +241,7 @@ mod tests {
 			name: "test".to_owned(),
 			public_key: "1111111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts,
 			instructions,
 			events: vec![],

@@ -106,7 +106,7 @@ fn discover_module_paths(
 		};
 
 		// Inline modules are already in the parent file's AST.
-		if item_mod.content.is_some() {
+		if item_mod.content.is_some() || super::pod_enum::is_cfg_test(&item_mod.attrs) {
 			continue;
 		}
 
@@ -305,13 +305,36 @@ mod tests {
 		fs::create_dir_all(&src).unwrap_or_else(|e| panic!("mkdir: {e}"));
 		fs::write(
 			src.join("lib.rs"),
-			"#[cfg(feature = \"client\")]\nmod client;\npub fn hello() {}",
+			"#[cfg(feature = \"client\")]\nmod client;\n\
+			 #[cfg(test)]\nmod tests;\n\
+			 mod types;\n\
+			 pub fn hello() {}",
 		)
 		.unwrap_or_else(|e| panic!("write: {e}"));
+		assert!(fs::write(src.join("tests.rs"), "#[pod]\npub struct Dup { pub x: u8 }").is_ok());
+		assert!(
+			fs::write(
+				src.join("types.rs"),
+				"#[pod]\npub struct Dup { pub x: u16 }"
+			)
+			.is_ok()
+		);
 
 		let files =
 			resolve_crate(&src, &src.join("lib.rs")).unwrap_or_else(|e| panic!("resolve: {e}"));
-		assert_eq!(files.len(), 1);
+		assert_eq!(files.len(), 2);
+		assert!(
+			files
+				.iter()
+				.all(|resolved| !resolved.path.ends_with("tests.rs")),
+			"#[cfg(test)] external modules must be skipped"
+		);
+		assert!(
+			files
+				.iter()
+				.any(|resolved| resolved.path.ends_with("types.rs")),
+			"production external modules must still be resolved"
+		);
 	}
 
 	#[test]

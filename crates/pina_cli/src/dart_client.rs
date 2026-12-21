@@ -319,6 +319,38 @@ Decoder<String> getPinaPodBoundedStringDecoder(
 });
 ";
 
+const DART_COMPOSITE_LAYOUT_CLASSES: &str = r"
+final class PinaPodArrayLayout extends PinaPodFixedLayout {
+  const PinaPodArrayLayout(this.length, this.itemBytes, this.item);
+
+  final int length;
+  final int itemBytes;
+  final PinaPodFixedLayout item;
+
+  @override
+  void validate(Uint8List bytes, int offset) {
+    var itemOffset = offset;
+    for (var index = 0; index < length; index++) {
+      item.validate(bytes, itemOffset);
+      itemOffset += itemBytes;
+    }
+  }
+}
+
+final class PinaPodStructLayout extends PinaPodFixedLayout {
+  const PinaPodStructLayout(this.fields);
+
+  final List<(int, PinaPodFixedLayout)> fields;
+
+  @override
+  void validate(Uint8List bytes, int offset) {
+    for (final (fieldOffset, layout) in fields) {
+      layout.validate(bytes, offset + fieldOffset);
+    }
+  }
+}
+";
+
 /// Validates Dart renderer inputs before any Dart source is emitted.
 ///
 /// The workspace pins the renderer patch needed for Codama offset nodes so
@@ -385,9 +417,27 @@ enum DartFixedLayout {
 		item_bytes: usize,
 		item: Option<Box<Self>>,
 	},
+	Array {
+		length: usize,
+		item_bytes: usize,
+		item: Box<Self>,
+	},
+	Struct {
+		fields: Vec<(usize, Self)>,
+	},
 }
 
 impl DartFixedLayout {
+	fn uses_composite_layouts(&self) -> bool {
+		match self {
+			Self::Array { .. } | Self::Struct { .. } => true,
+			Self::Option { item, .. } | Self::Vec { item, .. } => {
+				item.as_deref().is_some_and(Self::uses_composite_layouts)
+			}
+			Self::Bool | Self::Enum { .. } | Self::String { .. } => false,
+		}
+	}
+
 	fn render(&self) -> String {
 		match self {
 			Self::Bool => "const PinaPodBoolLayout()".to_owned(),
@@ -420,6 +470,24 @@ impl DartFixedLayout {
 					.map_or_else(|| "null".to_owned(), Self::render);
 				format!("PinaPodVecLayout({prefix_bytes}, {capacity}, {item_bytes}, {item})")
 			}
+			Self::Array {
+				length,
+				item_bytes,
+				item,
+			} => {
+				format!(
+					"PinaPodArrayLayout({length}, {item_bytes}, {})",
+					item.render()
+				)
+			}
+			Self::Struct { fields } => {
+				let entries = fields
+					.iter()
+					.map(|(offset, layout)| format!("({offset}, {})", layout.render()))
+					.collect::<Vec<_>>()
+					.join(", ");
+				format!("PinaPodStructLayout([{entries}])")
+			}
 		}
 	}
 }
@@ -439,9 +507,24 @@ fn dart_fixed_layout(
 	total_size: usize,
 	program: &ProgramNode,
 ) -> Option<DartFixedLayout> {
+	dart_fixed_layout_at(node, total_size, program, 0)
+}
+
+fn dart_fixed_layout_at(
+	node: &TypeNode,
+	total_size: usize,
+	program: &ProgramNode,
+	depth: usize,
+) -> Option<DartFixedLayout> {
+	if depth > 16 {
+		return None;
+	}
+	let next_depth = depth + 1;
 	match node {
 		TypeNode::Boolean(_) => Some(DartFixedLayout::Bool),
-		TypeNode::FixedSize(fixed) => dart_fixed_layout(&fixed.r#type, fixed.size, program),
+		TypeNode::FixedSize(fixed) => {
+			dart_fixed_layout_at(&fixed.r#type, fixed.size, program, next_depth)
+		}
 		TypeNode::SizePrefix(prefix) if matches!(prefix.r#type.as_ref(), TypeNode::String(_)) => {
 			let prefix_bytes = number_node_size(prefix.prefix.get_nested_type_node())?;
 			Some(DartFixedLayout::String {
@@ -459,28 +542,42 @@ fn dart_fixed_layout(
 			})
 		}
 		TypeNode::Array(array) => {
-			let CountNode::Prefixed(count) = array.count.as_ref() else {
-				return None;
-			};
-			let prefix_bytes = number_node_size(count.prefix.get_nested_type_node())?;
-			let item_bytes = dart_type_size(&array.item, program)?;
-			let payload_bytes = total_size.checked_sub(prefix_bytes)?;
-			if item_bytes == 0 || payload_bytes % item_bytes != 0 {
-				return None;
+			match array.count.as_ref() {
+				CountNode::Prefixed(count) => {
+					let prefix_bytes = number_node_size(count.prefix.get_nested_type_node())?;
+					let item_bytes = dart_type_size_at(&array.item, program, next_depth)?;
+					let payload_bytes = total_size.checked_sub(prefix_bytes)?;
+					if item_bytes == 0 || payload_bytes % item_bytes != 0 {
+						return None;
+					}
+					Some(DartFixedLayout::Vec {
+						prefix_bytes,
+						capacity: payload_bytes / item_bytes,
+						item_bytes,
+						item: dart_fixed_layout_at(&array.item, item_bytes, program, next_depth)
+							.map(Box::new),
+					})
+				}
+				CountNode::Fixed(count) => {
+					let length = usize::try_from(count.value).ok()?;
+					let item_bytes = dart_type_size_at(&array.item, program, next_depth)?;
+					let item = dart_fixed_layout_at(&array.item, item_bytes, program, next_depth)?;
+					Some(DartFixedLayout::Array {
+						length,
+						item_bytes,
+						item: Box::new(item),
+					})
+				}
+				CountNode::Remainder(_) => None,
 			}
-			Some(DartFixedLayout::Vec {
-				prefix_bytes,
-				capacity: payload_bytes / item_bytes,
-				item_bytes,
-				item: dart_fixed_layout(&array.item, item_bytes, program).map(Box::new),
-			})
 		}
 		TypeNode::Option(option) if option.fixed == Some(true) => {
 			let prefix_bytes = number_node_size(option.prefix.get_nested_type_node())?;
 			let item_bytes = total_size.checked_sub(prefix_bytes)?;
 			Some(DartFixedLayout::Option {
 				prefix_bytes,
-				item: dart_fixed_layout(&option.item, item_bytes, program).map(Box::new),
+				item: dart_fixed_layout_at(&option.item, item_bytes, program, next_depth)
+					.map(Box::new),
 			})
 		}
 		TypeNode::Link(link) => {
@@ -488,38 +585,67 @@ fn dart_fixed_layout(
 				.defined_types
 				.iter()
 				.find(|defined| defined.name == link.name)?;
-			let TypeNode::Enum(enum_type) = defined.r#type.as_ref() else {
-				return None;
-			};
-			let byte_width = number_node_size(enum_type.size.get_nested_type_node())?;
-			let values = enum_type
-				.variants
-				.iter()
-				.enumerate()
-				.map(|(index, variant)| {
-					let discriminator = match variant {
-						EnumVariantTypeNode::Empty(variant) => variant.discriminator,
-						EnumVariantTypeNode::Struct(variant) => variant.discriminator,
-						EnumVariantTypeNode::Tuple(variant) => variant.discriminator,
-					};
-					discriminator.unwrap_or(u32::try_from(index).unwrap_or(u32::MAX))
-				})
-				.collect();
-			Some(DartFixedLayout::Enum { byte_width, values })
+			match defined.r#type.as_ref() {
+				TypeNode::Enum(enum_type) => {
+					let byte_width = number_node_size(enum_type.size.get_nested_type_node())?;
+					let values = enum_type
+						.variants
+						.iter()
+						.enumerate()
+						.map(|(index, variant)| {
+							let discriminator = match variant {
+								EnumVariantTypeNode::Empty(variant) => variant.discriminator,
+								EnumVariantTypeNode::Struct(variant) => variant.discriminator,
+								EnumVariantTypeNode::Tuple(variant) => variant.discriminator,
+							};
+							discriminator.unwrap_or(u32::try_from(index).unwrap_or(u32::MAX))
+						})
+						.collect();
+					Some(DartFixedLayout::Enum { byte_width, values })
+				}
+				TypeNode::Struct(struct_type) => {
+					let mut fields = Vec::new();
+					let mut offset = 0usize;
+					for field in &struct_type.fields {
+						let field_size = dart_type_size_at(&field.r#type, program, next_depth)?;
+						if let Some(layout) =
+							dart_fixed_layout_at(&field.r#type, field_size, program, next_depth)
+						{
+							fields.push((offset, layout));
+						}
+						offset = offset.checked_add(field_size)?;
+					}
+					(!fields.is_empty()).then_some(DartFixedLayout::Struct { fields })
+				}
+				_ => None,
+			}
 		}
 		_ => None,
 	}
 }
 
-fn dart_type_size(node: &TypeNode, program: &ProgramNode) -> Option<usize> {
+fn dart_type_size_at(node: &TypeNode, program: &ProgramNode, depth: usize) -> Option<usize> {
+	if depth > 16 {
+		return None;
+	}
+	let next_depth = depth + 1;
 	match node {
 		TypeNode::Number(number) => number_node_size(number),
 		TypeNode::Boolean(_) => Some(1),
 		TypeNode::PublicKey(_) => Some(32),
 		TypeNode::FixedSize(fixed) => Some(fixed.size),
+		TypeNode::Array(array) => {
+			match array.count.as_ref() {
+				CountNode::Fixed(count) => {
+					let length = usize::try_from(count.value).ok()?;
+					dart_type_size_at(&array.item, program, next_depth)?.checked_mul(length)
+				}
+				_ => None,
+			}
+		}
 		TypeNode::Option(option) if option.fixed == Some(true) => {
 			let prefix = number_node_size(option.prefix.get_nested_type_node())?;
-			prefix.checked_add(dart_type_size(&option.item, program)?)
+			prefix.checked_add(dart_type_size_at(&option.item, program, next_depth)?)
 		}
 		TypeNode::Link(link) => {
 			let defined = program
@@ -529,6 +655,17 @@ fn dart_type_size(node: &TypeNode, program: &ProgramNode) -> Option<usize> {
 			match defined.r#type.as_ref() {
 				TypeNode::Enum(enum_type) => {
 					number_node_size(enum_type.size.get_nested_type_node())
+				}
+				TypeNode::Struct(struct_type) => {
+					let mut total = 0usize;
+					for field in &struct_type.fields {
+						total = total.checked_add(dart_type_size_at(
+							&field.r#type,
+							program,
+							next_depth,
+						)?)?;
+					}
+					Some(total)
 				}
 				_ => None,
 			}
@@ -582,6 +719,7 @@ pub fn harden_generated_dart_clients(
 
 		strip_dart_capacity_marker_artifacts(&generated, &capacity_index)?;
 		let mut needs_helper = !capacity_index.capacities().is_empty();
+		let mut needs_composite_helpers = false;
 		for account in &root.program.accounts {
 			let path = generated
 				.join("accounts")
@@ -597,11 +735,13 @@ pub fn harden_generated_dart_clients(
 						.map(|layout| (field.name.as_ref().to_owned(), layout))
 				})
 				.collect::<Vec<_>>();
-			if capacities.is_empty() && layouts.is_empty() {
-				continue;
-			}
-			needs_helper = true;
-			harden_dart_file(&path, &capacities, &layouts)?;
+			harden_dart_layouts(
+				&path,
+				&capacities,
+				&layouts,
+				&mut needs_helper,
+				&mut needs_composite_helpers,
+			)?;
 		}
 
 		for instruction in &root.program.instructions {
@@ -618,18 +758,53 @@ pub fn harden_generated_dart_clients(
 						.map(|layout| (argument.name.as_ref().to_owned(), layout))
 				})
 				.collect::<Vec<_>>();
-			if capacities.is_empty() && layouts.is_empty() {
+			harden_dart_layouts(
+				&path,
+				&capacities,
+				&layouts,
+				&mut needs_helper,
+				&mut needs_composite_helpers,
+			)?;
+		}
+
+		for defined_type in &root.program.defined_types {
+			let TypeNode::Struct(struct_type) = defined_type.r#type.as_ref() else {
+				continue;
+			};
+			let path = generated.join("types").join(format!(
+				"{}.dart",
+				defined_type.name.as_ref().to_snake_case()
+			));
+			let layouts = struct_type
+				.fields
+				.iter()
+				.filter_map(|field| {
+					dart_raw_layout(&field.r#type, &root.program)
+						.map(|layout| (field.name.as_ref().to_owned(), layout))
+				})
+				.collect::<Vec<_>>();
+			if !path.exists() {
 				continue;
 			}
-			needs_helper = true;
-			harden_dart_file(&path, &capacities, &layouts)?;
+			harden_dart_layouts(
+				&path,
+				&[],
+				&layouts,
+				&mut needs_helper,
+				&mut needs_composite_helpers,
+			)?;
 		}
 
 		needs_helper |= crate::dart_events::emit_dart_event_modules(&generated, program, &root)?;
 
 		if needs_helper {
 			let helper_path = generated.join("pina_pod_codecs.dart");
-			std::fs::write(&helper_path, DART_HELPER_MODULE).map_err(|source| {
+			let helper_source = if needs_composite_helpers {
+				format!("{DART_HELPER_MODULE}{DART_COMPOSITE_LAYOUT_CLASSES}")
+			} else {
+				DART_HELPER_MODULE.to_owned()
+			};
+			std::fs::write(&helper_path, helper_source).map_err(|source| {
 				CodamaError::DartClient {
 					path: helper_path,
 					source: Box::new(source),
@@ -642,6 +817,23 @@ pub fn harden_generated_dart_clients(
 	}
 
 	Ok(())
+}
+
+fn harden_dart_layouts(
+	path: &Path,
+	capacities: &[(String, CompactCapacity)],
+	layouts: &[(String, DartFixedLayout)],
+	needs_helper: &mut bool,
+	needs_composite_helpers: &mut bool,
+) -> Result<(), CodamaError> {
+	if capacities.is_empty() && layouts.is_empty() {
+		return Ok(());
+	}
+	*needs_helper = true;
+	*needs_composite_helpers |= layouts
+		.iter()
+		.any(|(_, layout)| layout.uses_composite_layouts());
+	harden_dart_file(path, capacities, layouts)
 }
 
 fn harden_dart_file(
@@ -1321,6 +1513,255 @@ mod tests {
 			version: 1,
 			version_bytes: 1,
 		}
+	}
+
+	#[test]
+	fn dart_composite_layouts_render_and_harden_defined_structs() {
+		let source = r#"
+			declare_id!("11111111111111111111111111111111");
+
+			#[discriminator]
+			pub enum AccountKind {
+				Vault = 1,
+			}
+
+			#[discriminator]
+			pub enum IxKind {
+				SetConfig = 1,
+			}
+
+			#[pod]
+			pub enum FeeTier {
+				Standard = 0,
+				Discount = 1,
+			}
+
+			#[pod]
+			pub struct PlainNumbers {
+				pub value: u16,
+			}
+
+			#[pod]
+			pub struct FeeConfig {
+				pub bps: u16,
+				pub tier: FeeTier,
+				pub label: String<8>,
+			}
+
+			#[account(discriminator = AccountKind::Vault)]
+			pub struct VaultState {
+				pub schedules: [FeeConfig; 2],
+				pub recent: Vec<FeeConfig, 4>,
+				pub matrix: Vec<[FeeConfig; 2], 2>,
+				pub fixed_u64s: [u64; 2],
+			}
+
+			#[instruction(discriminator = IxKind::SetConfig)]
+			pub struct SetConfigIx {
+				pub recent: Vec<FeeConfig, 2>,
+			}
+		"#;
+		let file = syn::parse_file(source).expect("parse failed");
+		let ir = crate::parse::assemble_program_ir(&file, "vault").expect("IR failed");
+		let root = crate::codegen::try_ir_to_root_node(&ir).expect("codegen failed");
+
+		let account_fields = &root.program.accounts[0].data.get_nested_type_node().fields;
+		let recent_layout = dart_raw_layout(&account_fields[2].r#type, &root.program)
+			.expect("Vec<FeeConfig, 4> must build composite layout");
+		assert!(recent_layout.uses_composite_layouts());
+		let rendered_recent = recent_layout.render();
+		assert!(rendered_recent.contains("PinaPodVecLayout("));
+		assert!(rendered_recent.contains("PinaPodStructLayout("));
+		assert!(rendered_recent.contains("PinaPodEnumLayout("));
+		assert!(rendered_recent.contains("PinaPodStringLayout("));
+
+		let matrix_layout = dart_raw_layout(&account_fields[3].r#type, &root.program)
+			.expect("Vec<[FeeConfig; 2], 2> must build composite array layout");
+		assert!(matrix_layout.uses_composite_layouts());
+		assert!(
+			matrix_layout
+				.render()
+				.contains("PinaPodArrayLayout(2, 12, PinaPodStructLayout(")
+		);
+
+		// Direct bare struct link sizing, non-enum/struct link fallback, and mixed enum variants.
+		assert_eq!(
+			dart_type_size_at(
+				&TypeNode::Link(DefinedTypeLinkNode::new("feeConfig")),
+				&root.program,
+				0
+			),
+			Some(12)
+		);
+		let mut extra_program = root.program.clone();
+		extra_program
+			.defined_types
+			.push(DefinedTypeNode::new("aliasKey", PublicKeyTypeNode::new()));
+		let mut struct_variant = codama_nodes::EnumStructVariantTypeNode::new(
+			"structVar",
+			codama_nodes::StructTypeNode::new(vec![]),
+		);
+		struct_variant.discriminator = Some(1);
+		let mut tuple_variant = codama_nodes::EnumTupleVariantTypeNode::new(
+			"tupleVar",
+			codama_nodes::TupleTypeNode::new(vec![]),
+		);
+		tuple_variant.discriminator = Some(2);
+		extra_program.defined_types.push(DefinedTypeNode::new(
+			"mixedEnum",
+			EnumTypeNode {
+				variants: vec![
+					EnumVariantTypeNode::Empty(EnumEmptyVariantTypeNode::new("emptyVar")),
+					EnumVariantTypeNode::Struct(struct_variant),
+					EnumVariantTypeNode::Tuple(tuple_variant),
+				],
+				size: NumberTypeNode::le(NumberFormat::U8).into(),
+			},
+		));
+		assert_eq!(
+			dart_fixed_layout_at(
+				&TypeNode::Link(DefinedTypeLinkNode::new("aliasKey")),
+				32,
+				&extra_program,
+				0
+			),
+			None
+		);
+		assert_eq!(
+			dart_fixed_layout_at(
+				&TypeNode::Link(DefinedTypeLinkNode::new("mixedEnum")),
+				1,
+				&extra_program,
+				0
+			),
+			Some(DartFixedLayout::Enum {
+				byte_width: 1,
+				values: vec![0, 1, 2],
+			})
+		);
+
+		// Depth guard accepts leaves at depth 16 and returns None once recursing past 16.
+		assert_eq!(
+			dart_fixed_layout_at(
+				&TypeNode::Boolean(codama_nodes::BooleanTypeNode::default()),
+				1,
+				&root.program,
+				16
+			),
+			Some(DartFixedLayout::Bool)
+		);
+		assert_eq!(
+			dart_type_size_at(
+				&TypeNode::Boolean(codama_nodes::BooleanTypeNode::default()),
+				&root.program,
+				16
+			),
+			Some(1)
+		);
+		let fixed_bool: TypeNode =
+			FixedSizeTypeNode::<TypeNode>::new(codama_nodes::BooleanTypeNode::default(), 1).into();
+		let fixed_opt_bool: TypeNode = OptionTypeNode {
+			fixed: Some(true),
+			item: Box::new(codama_nodes::BooleanTypeNode::default().into()),
+			prefix: NumberTypeNode::le(NumberFormat::U8).into(),
+		}
+		.into();
+		let fixed_arr_bool: TypeNode =
+			ArrayTypeNode::fixed(codama_nodes::BooleanTypeNode::default(), 2).into();
+		let prefixed_arr_bool: TypeNode = ArrayTypeNode::prefixed(
+			codama_nodes::BooleanTypeNode::default(),
+			NumberTypeNode::le(NumberFormat::U16),
+		)
+		.into();
+		let fee_link = TypeNode::Link(DefinedTypeLinkNode::new("feeConfig"));
+		assert_eq!(
+			dart_fixed_layout_at(&fixed_bool, 1, &root.program, 16),
+			None
+		);
+		assert_eq!(
+			dart_fixed_layout_at(&fixed_arr_bool, 2, &root.program, 16),
+			None
+		);
+		assert_eq!(
+			dart_fixed_layout_at(&prefixed_arr_bool, 4, &root.program, 16),
+			None
+		);
+		assert_eq!(
+			dart_fixed_layout_at(&fixed_opt_bool, 2, &root.program, 16),
+			Some(DartFixedLayout::Option {
+				prefix_bytes: 1,
+				item: None,
+			})
+		);
+		assert_eq!(dart_fixed_layout_at(&fee_link, 12, &root.program, 16), None);
+		assert_eq!(dart_type_size_at(&fixed_arr_bool, &root.program, 16), None);
+		assert_eq!(dart_type_size_at(&fixed_opt_bool, &root.program, 16), None);
+		assert_eq!(dart_type_size_at(&fee_link, &root.program, 16), None);
+		assert_eq!(
+			dart_fixed_layout_at(&account_fields[1].r#type, 24, &root.program, 17),
+			None
+		);
+		assert_eq!(
+			dart_type_size_at(&account_fields[1].r#type, &root.program, 17),
+			None
+		);
+		let remainder: TypeNode =
+			ArrayTypeNode::remainder(NumberTypeNode::le(NumberFormat::U8)).into();
+		assert_eq!(dart_fixed_layout_at(&remainder, 1, &root.program, 0), None);
+		assert_eq!(dart_type_size_at(&remainder, &root.program, 0), None);
+		assert_eq!(
+			dart_type_size_at(&account_fields[4].r#type, &root.program, 0),
+			Some(16)
+		);
+		assert!(!DartFixedLayout::Bool.uses_composite_layouts());
+
+		// End-to-end hardening hardens accounts, instructions, and `types/fee_config.dart`.
+		let temp = tempfile::tempdir().expect("tempdir");
+		let idl_path = temp.path().join("vault.json");
+		std::fs::write(
+			&idl_path,
+			serde_json::to_string_pretty(&root).expect("idl json"),
+		)
+		.expect("write idl");
+		let generated = temp.path().join("lib/src/generated/vault");
+		std::fs::create_dir_all(generated.join("accounts")).expect("accounts dir");
+		std::fs::create_dir_all(generated.join("instructions")).expect("instructions dir");
+		std::fs::create_dir_all(generated.join("types")).expect("types dir");
+		std::fs::write(
+			generated.join("accounts/vault_state.dart"),
+			"import 'package:solana_kit_codecs_core/solana_kit_codecs_core.dart';\n\
+			 ('recent', fixEncoderSize(getBytesEncoder(), 49)),\n\
+			 ('recent', fixDecoderSize(getBytesDecoder(), 49)),\n",
+		)
+		.expect("write account");
+		std::fs::write(
+			generated.join("instructions/set_config.dart"),
+			"import 'package:solana_kit_codecs_core/solana_kit_codecs_core.dart';\n\
+			 ('recent', fixEncoderSize(getBytesEncoder(), 26)),\n\
+			 ('recent', fixDecoderSize(getBytesDecoder(), 26)),\n",
+		)
+		.expect("write instruction");
+		std::fs::write(
+			generated.join("types/fee_config.dart"),
+			"import 'package:solana_kit_codecs_core/solana_kit_codecs_core.dart';\n\
+			 ('label', fixEncoderSize(getBytesEncoder(), 9)),\n\
+			 ('label', fixDecoderSize(getBytesDecoder(), 9)),\n",
+		)
+		.expect("write defined type");
+
+		harden_generated_dart_clients(temp.path(), &["vault".to_owned()], &[&idl_path])
+			.expect("harden dart client");
+		let hardened_type = std::fs::read_to_string(generated.join("types/fee_config.dart"))
+			.expect("read hardened type");
+		assert!(hardened_type.contains("getPinaPodFixedBytesEncoder("));
+		assert!(hardened_type.contains("PinaPodStringLayout(1, 8)"));
+		let hardened_ix = std::fs::read_to_string(generated.join("instructions/set_config.dart"))
+			.expect("read hardened instruction");
+		assert!(hardened_ix.contains("PinaPodStructLayout("));
+		let helper =
+			std::fs::read_to_string(generated.join("pina_pod_codecs.dart")).expect("read helper");
+		assert!(helper.contains("final class PinaPodStructLayout"));
+		assert!(helper.contains("final class PinaPodArrayLayout"));
 	}
 
 	/// A decoder already carrying the direction-aware check must be reported as

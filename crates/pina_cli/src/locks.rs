@@ -910,6 +910,7 @@ mod tests {
 			name: "locks_program".to_owned(),
 			public_key: PROGRAM_ID.to_owned(),
 			pinapod_enums: Vec::new(),
+			pinapod_structs: Vec::new(),
 			accounts: Vec::new(),
 			instructions,
 			events: Vec::new(),

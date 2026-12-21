@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use codama_nodes::ArrayTypeNode;
 use codama_nodes::BooleanTypeNode;
 use codama_nodes::BytesTypeNode;
@@ -15,17 +17,20 @@ use codama_nodes::PublicKeyTypeNode;
 use codama_nodes::SizePrefixTypeNode;
 use codama_nodes::StringTypeNode;
 use codama_nodes::TypeNode;
+use pina_abi::DefinedTypeSchema;
 use pina_abi::FixedPointKind;
 use pina_abi::WireType;
 
 use crate::ir::PinaPodEnumIr;
+use crate::ir::PinaPodStructIr;
+use crate::ir::defined_types_map;
 
 /// Fallible type mapping used by IDL generation.
 ///
 /// Unsupported Pod collection layouts are rejected rather than silently
 /// emitted as public keys with an incorrect wire size.
 pub fn try_rust_type_to_codama(ty: &str) -> Result<TypeNode, String> {
-	try_rust_type_to_codama_with_pinapod_enums(ty, &[])
+	try_rust_type_to_codama_with_defined(ty, &[], &[])
 }
 
 /// Fallible type mapping with the local `PinaPod` enum registry.
@@ -33,18 +38,40 @@ pub fn try_rust_type_to_codama_with_pinapod_enums(
 	ty: &str,
 	pinapod_enums: &[PinaPodEnumIr],
 ) -> Result<TypeNode, String> {
+	try_rust_type_to_codama_with_defined(ty, pinapod_enums, &[])
+}
+
+/// Fallible type mapping with both local `PinaPod` enum and `#[pod]` struct
+/// registries.
+pub fn try_rust_type_to_codama_with_defined(
+	ty: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+) -> Result<TypeNode, String> {
+	let defined = defined_types_map(pinapod_enums, pinapod_structs)?;
+	try_rust_type_to_codama_with_map(ty, pinapod_enums, pinapod_structs, &defined)
+}
+
+pub(crate) fn try_rust_type_to_codama_with_map(
+	ty: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
+) -> Result<TypeNode, String> {
 	let trimmed = ty.trim();
 	if trimmed == "PodOption" || trimmed.starts_with("PodOption<") {
-		return parse_explicit_pod_option(trimmed, pinapod_enums);
+		return parse_explicit_pod_option(trimmed, pinapod_enums, pinapod_structs, defined);
 	}
 	let wire = WireType::parse(trimmed)?;
-	wire_type_to_codama(&wire, trimmed, pinapod_enums)
+	wire_type_to_codama(&wire, trimmed, pinapod_enums, pinapod_structs, defined)
 }
 
 fn wire_type_to_codama(
 	wire: &WireType,
 	original_ty: &str,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
 ) -> Result<TypeNode, String> {
 	match wire {
 		WireType::U8 => Ok(NumberTypeNode::le(NumberFormat::U8).into()),
@@ -81,7 +108,16 @@ fn wire_type_to_codama(
 			if matches!(element.as_ref(), WireType::U8) {
 				Ok(FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), *len).into())
 			} else {
-				let item = wire_type_to_codama(element, original_ty, pinapod_enums)?;
+				let (mut item, item_size) = wire_type_to_codama_with_size(
+					element,
+					original_ty,
+					pinapod_enums,
+					pinapod_structs,
+					defined,
+				)?;
+				if matches!(item, TypeNode::Link(_)) {
+					item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
+				}
 				Ok(ArrayTypeNode::fixed(item, *len as u64).into())
 			}
 		}
@@ -109,8 +145,13 @@ fn wire_type_to_codama(
 				let bytes = SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix);
 				return Ok(FixedSizeTypeNode::<TypeNode>::new(bytes, size).into());
 			}
-			let (mut item, item_size) =
-				wire_type_to_codama_with_size(element, original_ty, pinapod_enums)?;
+			let (mut item, item_size) = wire_type_to_codama_with_size(
+				element,
+				original_ty,
+				pinapod_enums,
+				pinapod_structs,
+				defined,
+			)?;
 			if matches!(item, TypeNode::Link(_)) {
 				item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
 			}
@@ -123,8 +164,13 @@ fn wire_type_to_codama(
 			Ok(FixedSizeTypeNode::<TypeNode>::new(array, size).into())
 		}
 		WireType::Option(inner) => {
-			let (mut item, item_size) =
-				wire_type_to_codama_with_size(inner, original_ty, pinapod_enums)?;
+			let (mut item, item_size) = wire_type_to_codama_with_size(
+				inner,
+				original_ty,
+				pinapod_enums,
+				pinapod_structs,
+				defined,
+			)?;
 			if matches!(item, TypeNode::Link(_)) {
 				item = FixedSizeTypeNode::<TypeNode>::new(item, item_size).into();
 			}
@@ -140,12 +186,14 @@ fn wire_type_to_codama(
 		}
 		WireType::Defined(name) => {
 			let key = pina_abi::defined_type_key(name);
-			if pinapod_enums.iter().any(|item| item.name == key) {
+			if pinapod_enums.iter().any(|item| item.name == key)
+				|| pinapod_structs.iter().any(|item| item.name == key)
+			{
 				Ok(DefinedTypeLinkNode::new(key).into())
 			} else {
 				Err(format!(
-					"unknown fixed-layout type `{original_ty}`; only Address and Pubkey map to \
-					 public keys"
+					"unknown fixed-layout type `{original_ty}`; only Address, Pubkey, and local \
+					 `#[pod]` types are supported"
 				))
 			}
 		}
@@ -156,19 +204,14 @@ fn wire_type_to_codama_with_size(
 	wire: &WireType,
 	original_ty: &str,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
 ) -> Result<(TypeNode, usize), String> {
-	let item = wire_type_to_codama(wire, original_ty, pinapod_enums)?;
-	let size = match wire {
-		WireType::Defined(name) => {
-			let key = pina_abi::defined_type_key(name);
-			pinapod_enums
-				.iter()
-				.find(|item| item.name == key)
-				.map(|item| item.repr_size)
-		}
-		_ => type_node_size(&item),
-	}
-	.ok_or_else(|| format!("cannot determine the byte size of `{original_ty}`"))?;
+	let item = wire_type_to_codama(wire, original_ty, pinapod_enums, pinapod_structs, defined)?;
+	let size = wire
+		.fixed_size(defined)
+		.or_else(|| type_node_size(&item))
+		.ok_or_else(|| format!("cannot determine the byte size of `{original_ty}`"))?;
 	Ok((item, size))
 }
 
@@ -180,7 +223,25 @@ pub fn try_rust_type_to_codama_compact_tail(
 	context: &str,
 	pinapod_enums: &[PinaPodEnumIr],
 ) -> Result<TypeNode, crate::error::IdlError> {
-	try_rust_type_to_codama_compact_tail_at(ty, context, pinapod_enums, None, 0)
+	try_rust_type_to_codama_compact_tail_at_with_defined(ty, context, pinapod_enums, &[], None, 0)
+}
+
+/// Map a trailing collection in a compact account with both `#[pod]` enums and
+/// structs available.
+pub fn try_rust_type_to_codama_compact_tail_with_defined(
+	ty: &str,
+	context: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+) -> Result<TypeNode, crate::error::IdlError> {
+	try_rust_type_to_codama_compact_tail_at_with_defined(
+		ty,
+		context,
+		pinapod_enums,
+		pinapod_structs,
+		None,
+		0,
+	)
 }
 
 /// The supported dynamic suffix grammar for a compact `PinaPod` account.
@@ -368,10 +429,11 @@ fn compact_tail_grammar_error(ty: &str) -> String {
 /// advances the first tail over the remaining header prefixes before its
 /// payload is decoded. Nested pre/post offsets make the count read restore the
 /// payload cursor, matching pinapod's header-then-payload layout.
-pub(crate) fn try_rust_type_to_codama_compact_tail_at(
+pub(crate) fn try_rust_type_to_codama_compact_tail_at_with_defined(
 	ty: &str,
 	context: &str,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
 	prefix_offset: Option<usize>,
 	payload_skip: usize,
 ) -> Result<TypeNode, crate::error::IdlError> {
@@ -382,6 +444,7 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 			reason,
 		}
 	};
+	let defined = defined_types_map(pinapod_enums, pinapod_structs).map_err(error)?;
 	let schema = compact_tail_schema(ty)
 		.map_err(&error)?
 		.ok_or_else(|| error(compact_tail_grammar_error(ty)))?;
@@ -407,13 +470,14 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 		} else if item_ty == "u8" {
 			Ok(SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix).into())
 		} else {
-			if !is_known_fixed_size_type(item_ty, pinapod_enums) {
+			if !is_known_fixed_size_type(item_ty, pinapod_enums, pinapod_structs, &defined) {
 				return Err(error(format!(
 					"cannot determine compact `Vec` element size for `{item_ty}`"
 				)));
 			}
-			let item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)
-				.map_err(&error)?;
+			let item =
+				try_rust_type_to_codama_with_map(item_ty, pinapod_enums, pinapod_structs, &defined)
+					.map_err(&error)?;
 			Ok(ArrayTypeNode::prefixed(item, prefix).into())
 		}
 	};
@@ -432,13 +496,18 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 			if item_ty == "u8" {
 				SizePrefixTypeNode::<TypeNode>::new(BytesTypeNode::new(), prefix).into()
 			} else {
-				if !is_known_fixed_size_type(item_ty, pinapod_enums) {
+				if !is_known_fixed_size_type(item_ty, pinapod_enums, pinapod_structs, &defined) {
 					return Err(error(format!(
 						"cannot determine compact `Vec` element size for `{item_ty}`"
 					)));
 				}
-				let item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)
-					.map_err(&error)?;
+				let item = try_rust_type_to_codama_with_map(
+					item_ty,
+					pinapod_enums,
+					pinapod_structs,
+					&defined,
+				)
+				.map_err(&error)?;
 				ArrayTypeNode::prefixed(item, prefix).into()
 			}
 		}
@@ -482,6 +551,8 @@ pub(crate) fn try_rust_type_to_codama_compact_tail_at(
 fn parse_explicit_pod_option(
 	ty: &str,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
 ) -> Result<TypeNode, String> {
 	let Some((name, args)) = parse_generic_args(ty) else {
 		return Err(format!("unable to parse Pod collection type `{ty}`"));
@@ -490,18 +561,18 @@ fn parse_explicit_pod_option(
 		return Err(format!("`{ty}` expects one or two generic arguments"));
 	}
 	let item_ty = &args[0];
-	let is_pinapod_enum = pinapod_enums.iter().any(|item| item.name == *item_ty);
-	if !is_pinapod_enum && !is_known_pinapod_storage_type(item_ty) {
+	let key = pina_abi::defined_type_key(item_ty);
+	let is_pinapod_defined = pinapod_enums.iter().any(|item| item.name == key)
+		|| pinapod_structs.iter().any(|item| item.name == key);
+	if !is_pinapod_defined && !is_known_pinapod_storage_type(item_ty) {
 		return Err(format!(
 			"`{ty}` requires an alignment-one PinaPod storage element; use `Option<{item_ty}>` \
 			 for a native schema type"
 		));
 	}
-	let mut item = try_rust_type_to_codama_with_pinapod_enums(item_ty, pinapod_enums)?;
-	let item_size = pinapod_enums
-		.iter()
-		.find(|item| item.name == *item_ty)
-		.map(|item| item.repr_size)
+	let mut item =
+		try_rust_type_to_codama_with_map(item_ty, pinapod_enums, pinapod_structs, defined)?;
+	let item_size = pina_abi::fixed_type_size_with_defined(item_ty, defined)
 		.or_else(|| type_node_size(&item))
 		.ok_or_else(|| format!("cannot determine the byte size of `{item_ty}`"))?;
 	if matches!(item, TypeNode::Link(_)) {
@@ -600,8 +671,13 @@ fn prefix_number_type(pfx: usize, ty: &str) -> Result<NumberTypeNode, String> {
 	Ok(NumberTypeNode::le(format))
 }
 
-fn is_known_fixed_size_type(ty: &str, pinapod_enums: &[PinaPodEnumIr]) -> bool {
-	try_rust_type_to_codama_with_pinapod_enums(ty, pinapod_enums).is_ok()
+fn is_known_fixed_size_type(
+	ty: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
+) -> bool {
+	try_rust_type_to_codama_with_map(ty, pinapod_enums, pinapod_structs, defined).is_ok()
 }
 
 /// Compute the on-chain byte size of a fixed-size Codama type node.
@@ -712,6 +788,28 @@ mod tests {
 
 	fn mapped(ty: &str) -> TypeNode {
 		try_rust_type_to_codama(ty).unwrap_or_else(|error| panic!("failed to map `{ty}`: {error}"))
+	}
+
+	fn is_known_fixed_size_type(ty: &str, pinapod_enums: &[PinaPodEnumIr]) -> bool {
+		let defined = defined_types_map(pinapod_enums, &[]).expect("enum defined types");
+		super::is_known_fixed_size_type(ty, pinapod_enums, &[], &defined)
+	}
+
+	fn try_rust_type_to_codama_compact_tail_at(
+		ty: &str,
+		context: &str,
+		pinapod_enums: &[PinaPodEnumIr],
+		prefix_offset: Option<usize>,
+		payload_skip: usize,
+	) -> Result<TypeNode, crate::error::IdlError> {
+		try_rust_type_to_codama_compact_tail_at_with_defined(
+			ty,
+			context,
+			pinapod_enums,
+			&[],
+			prefix_offset,
+			payload_skip,
+		)
 	}
 
 	#[test]
@@ -1363,5 +1461,73 @@ mod tests {
 		let opt_enum = try_rust_type_to_codama_with_pinapod_enums("PodOption<Status, 2>", &enums)
 			.expect("PodOption<Status, 2> must resolve");
 		assert!(matches!(opt_enum, TypeNode::Option(_)));
+	}
+
+	#[test]
+	fn maps_pinapod_structs_in_fixed_containers_and_compact_tails() {
+		let enums = [PinaPodEnumIr {
+			name: "FeeTier".to_owned(),
+			repr_size: 1,
+			variants: vec![crate::ir::PinaPodEnumVariantIr {
+				name: "Standard".to_owned(),
+				value: 0,
+			}],
+			docs: Vec::new(),
+		}];
+		let structs = [PinaPodStructIr {
+			name: "FeeConfig".to_owned(),
+			fields: vec![
+				crate::ir::FieldIr {
+					name: "bps".to_owned(),
+					rust_type: "u16".to_owned(),
+					docs: Vec::new(),
+				},
+				crate::ir::FieldIr {
+					name: "tier".to_owned(),
+					rust_type: "FeeTier".to_owned(),
+					docs: Vec::new(),
+				},
+			],
+			docs: Vec::new(),
+		}];
+
+		let direct = try_rust_type_to_codama_with_defined("FeeConfig", &enums, &structs)
+			.expect("direct struct link");
+		assert!(matches!(direct, TypeNode::Link(link) if link.name.as_ref() == "feeConfig"));
+
+		let array = try_rust_type_to_codama_with_defined("[FeeConfig; 2]", &enums, &structs)
+			.expect("array of pod struct");
+		assert!(matches!(
+			array,
+			TypeNode::Array(array_node)
+				if matches!(
+					array_node.item.as_ref(),
+					TypeNode::FixedSize(fixed)
+						if fixed.size == 3 && matches!(fixed.r#type.as_ref(), TypeNode::Link(_))
+				)
+		));
+
+		let opt_array =
+			try_rust_type_to_codama_with_defined("Option<[FeeConfig; 2]>", &enums, &structs)
+				.expect("Option<[FeeConfig; 2]>");
+		assert_eq!(type_node_size(&opt_array), Some(7));
+
+		let fixed_vec = try_rust_type_to_codama_with_defined("Vec<FeeConfig, 4>", &enums, &structs)
+			.expect("fixed Vec<FeeConfig, 4>");
+		assert_eq!(type_node_size(&fixed_vec), Some(14));
+
+		let pod_opt =
+			try_rust_type_to_codama_with_defined("PodOption<FeeConfig, 2>", &enums, &structs)
+				.expect("PodOption<FeeConfig, 2>");
+		assert!(matches!(pod_opt, TypeNode::Option(_)));
+
+		let compact_tail = try_rust_type_to_codama_compact_tail_with_defined(
+			"Vec<FeeConfig, 4>",
+			"account `Vault.fees`",
+			&enums,
+			&structs,
+		)
+		.expect("compact Vec<FeeConfig, 4>");
+		assert!(matches!(compact_tail, TypeNode::Array(_)));
 	}
 }

@@ -104,27 +104,8 @@ impl ProgramCatalog {
 				}
 			})
 			.collect();
-		let defined_types: std::collections::BTreeMap<String, pina_abi::DefinedTypeSchema> = ir
-			.pinapod_enums
-			.iter()
-			.filter_map(|item| {
-				let repr = pina_abi::EnumRepr::from_bytes(item.repr_size)?;
-				let variants = item
-					.variants
-					.iter()
-					.map(|variant| {
-						pina_abi::EnumVariantSchema {
-							name: variant.name.clone(),
-							value: u64::from(variant.value),
-						}
-					})
-					.collect();
-				Some((
-					item.name.clone(),
-					pina_abi::DefinedTypeSchema::Enum { repr, variants },
-				))
-			})
-			.collect();
+		let defined_types = crate::ir::defined_types_map(&ir.pinapod_enums, &ir.pinapod_structs)
+			.unwrap_or_default();
 		let accounts = ir
 			.accounts
 			.iter()

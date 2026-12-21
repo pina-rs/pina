@@ -30,6 +30,7 @@ use codama_nodes::NestedTypeNodeTrait;
 use codama_nodes::TypeNode;
 use heck::ToLowerCamelCase;
 use heck::ToSnakeCase;
+use pina_abi::DefinedTypeSchema;
 use serde::Serialize;
 
 use crate::error::IdlError;
@@ -40,13 +41,15 @@ use crate::ir::InstructionIr;
 use crate::ir::PdaIr;
 use crate::ir::PdaSeedIr;
 use crate::ir::PinaPodEnumIr;
+use crate::ir::PinaPodStructIr;
 use crate::ir::ProgramIr;
+use crate::ir::defined_types_map;
 use crate::locks::ConflictKind;
 use crate::locks::LockReport;
 use crate::locks::LocksError;
 use crate::locks::SeedSummary;
 use crate::parse::types::compact_tail_schema;
-use crate::parse::types::try_rust_type_to_codama_with_pinapod_enums;
+use crate::parse::types::try_rust_type_to_codama_with_map;
 use crate::parse::types::type_node_size;
 use crate::project::Project;
 use crate::project::ProjectError;
@@ -252,10 +255,19 @@ pub fn build_spec(ir: &ProgramIr, locks: &LockReport, migration_width: usize) ->
 		.map(|node| (node.id.as_str(), node.address.as_deref()))
 		.collect();
 
+	let defined = defined_types_map(&ir.pinapod_enums, &ir.pinapod_structs).unwrap_or_default();
 	let accounts = ir
 		.accounts
 		.iter()
-		.map(|account| build_account_spec(account, &ir.pinapod_enums, migration_width))
+		.map(|account| {
+			build_account_spec(
+				account,
+				&ir.pinapod_enums,
+				&ir.pinapod_structs,
+				&defined,
+				migration_width,
+			)
+		})
 		.collect();
 	let pdas = ir.pdas.iter().map(build_pda_spec).collect();
 	let spec_prefix = spec_id_prefix(&ir.name);
@@ -269,6 +281,8 @@ pub fn build_spec(ir: &ProgramIr, locks: &LockReport, migration_width: usize) ->
 				index + 1,
 				&spec_prefix,
 				&ir.pinapod_enums,
+				&ir.pinapod_structs,
+				&defined,
 				migration_width,
 				locks,
 			)
@@ -413,19 +427,35 @@ fn spec_id_prefix(program_name: &str) -> String {
 	}
 }
 
-fn resolved_type_node_size(node: &TypeNode, pinapod_enums: &[PinaPodEnumIr]) -> Option<usize> {
+fn resolved_type_node_size(
+	node: &TypeNode,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
+) -> Option<usize> {
 	match node {
 		TypeNode::Link(link) => {
-			pinapod_enums
+			if let Some(item) = pinapod_enums
 				.iter()
 				.find(|item| CamelCaseString::new(&item.name) == link.name)
-				.map(|item| item.repr_size)
+			{
+				return Some(item.repr_size);
+			}
+			pinapod_structs
+				.iter()
+				.find(|item| CamelCaseString::new(&item.name) == link.name)
+				.and_then(|item| {
+					defined
+						.get(&item.name)
+						.and_then(|schema| schema.fixed_size(defined))
+				})
 		}
 		TypeNode::Array(array) => {
 			match array.count.as_ref() {
 				CountNode::Fixed(count) => {
 					let count = usize::try_from(count.value).ok()?;
-					resolved_type_node_size(&array.item, pinapod_enums)?.checked_mul(count)
+					resolved_type_node_size(&array.item, pinapod_enums, pinapod_structs, defined)?
+						.checked_mul(count)
 				}
 				_ => None,
 			}
@@ -433,26 +463,35 @@ fn resolved_type_node_size(node: &TypeNode, pinapod_enums: &[PinaPodEnumIr]) -> 
 		TypeNode::Option(option) if option.fixed == Some(true) => {
 			let prefix = TypeNode::Number(option.prefix.get_nested_type_node().clone());
 			let prefix_size = type_node_size(&prefix)?;
-			let item_size = resolved_type_node_size(&option.item, pinapod_enums)?;
+			let item_size =
+				resolved_type_node_size(&option.item, pinapod_enums, pinapod_structs, defined)?;
 			prefix_size.checked_add(item_size)
 		}
 		_ => type_node_size(node),
 	}
 }
 
-fn field_size(rust_type: &str, pinapod_enums: &[PinaPodEnumIr], is_compact: bool) -> Option<usize> {
+fn field_size(
+	rust_type: &str,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
+	is_compact: bool,
+) -> Option<usize> {
 	if is_compact && compact_tail_schema(rust_type).ok().flatten().is_some() {
 		return None;
 	}
 
-	try_rust_type_to_codama_with_pinapod_enums(rust_type, pinapod_enums)
+	try_rust_type_to_codama_with_map(rust_type, pinapod_enums, pinapod_structs, defined)
 		.ok()
-		.and_then(|node| resolved_type_node_size(&node, pinapod_enums))
+		.and_then(|node| resolved_type_node_size(&node, pinapod_enums, pinapod_structs, defined))
 }
 
 fn layout_fields(
 	fields: &[FieldIr],
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
 	start_offset: usize,
 	is_compact: bool,
 ) -> (Vec<FieldLayoutSpec>, Option<usize>) {
@@ -460,7 +499,13 @@ fn layout_fields(
 	let mut out = Vec::with_capacity(fields.len());
 
 	for field in fields {
-		let size = field_size(&field.rust_type, pinapod_enums, is_compact);
+		let size = field_size(
+			&field.rust_type,
+			pinapod_enums,
+			pinapod_structs,
+			defined,
+			is_compact,
+		);
 		let offset = cursor;
 		cursor = offset.zip(size).and_then(|(off, sz)| off.checked_add(sz));
 		out.push(FieldLayoutSpec {
@@ -478,6 +523,8 @@ fn layout_fields(
 fn build_account_spec(
 	account: &AccountIr,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
 	migration_width: usize,
 ) -> AccountSpec {
 	let version_bytes = if account.is_migratable() {
@@ -487,8 +534,14 @@ fn build_account_spec(
 	};
 	let header_size = account.discriminator.repr_size + version_bytes;
 	let is_compact = account.is_compact();
-	let (fields, total_size) =
-		layout_fields(&account.fields, pinapod_enums, header_size, is_compact);
+	let (fields, total_size) = layout_fields(
+		&account.fields,
+		pinapod_enums,
+		pinapod_structs,
+		defined,
+		header_size,
+		is_compact,
+	);
 
 	AccountSpec {
 		name: account.name.clone(),
@@ -536,11 +589,14 @@ fn build_pda_spec(pda: &PdaIr) -> PdaSpec {
 	}
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_instruction_spec(
 	instruction: &InstructionIr,
 	ordinal: usize,
 	spec_prefix: &str,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined: &BTreeMap<String, DefinedTypeSchema>,
 	migration_width: usize,
 	locks: &LockReport,
 ) -> InstructionSpec {
@@ -550,8 +606,14 @@ fn build_instruction_spec(
 		0
 	};
 	let header_size = instruction.discriminator.repr_size + version_bytes;
-	let (arguments, payload_size) =
-		layout_fields(&instruction.arguments, pinapod_enums, header_size, false);
+	let (arguments, payload_size) = layout_fields(
+		&instruction.arguments,
+		pinapod_enums,
+		pinapod_structs,
+		defined,
+		header_size,
+		false,
+	);
 
 	let accounts = instruction
 		.accounts
@@ -1121,6 +1183,7 @@ mod tests {
 				variants: Vec::new(),
 				docs: Vec::new(),
 			}],
+			pinapod_structs: Vec::new(),
 			accounts: vec![
 				AccountIr {
 					name: "Config".to_owned(),
@@ -1361,15 +1424,69 @@ mod tests {
 			},
 		];
 
-		// Direct enum, acronym enum, fixed array, nested fixed array, and fixed option sizing.
-		assert_eq!(field_size("Status", &enums, false), Some(1));
-		assert_eq!(field_size("OrderKind", &enums, false), Some(2));
-		assert_eq!(field_size("XMLState", &enums, false), Some(4));
-		assert_eq!(field_size("[Status; 4]", &enums, false), Some(4));
-		assert_eq!(field_size("[OrderKind; 4]", &enums, false), Some(8));
-		assert_eq!(field_size("[XMLState; 2]", &enums, false), Some(8));
-		assert_eq!(field_size("[[OrderKind; 2]; 3]", &enums, false), Some(12));
-		assert_eq!(field_size("Option<OrderKind>", &enums, false), Some(3));
+		let structs = vec![PinaPodStructIr {
+			name: "FeeConfig".to_owned(),
+			fields: vec![
+				FieldIr {
+					name: "bps".to_owned(),
+					rust_type: "u16".to_owned(),
+					docs: Vec::new(),
+				},
+				FieldIr {
+					name: "status".to_owned(),
+					rust_type: "Status".to_owned(),
+					docs: Vec::new(),
+				},
+			],
+			docs: Vec::new(),
+		}];
+		let defined = defined_types_map(&enums, &structs).expect("defined types");
+
+		// Direct enum, acronym enum, pod struct, fixed array, nested fixed array, and fixed option sizing.
+		assert_eq!(
+			field_size("Status", &enums, &structs, &defined, false),
+			Some(1)
+		);
+		assert_eq!(
+			field_size("OrderKind", &enums, &structs, &defined, false),
+			Some(2)
+		);
+		assert_eq!(
+			field_size("XMLState", &enums, &structs, &defined, false),
+			Some(4)
+		);
+		assert_eq!(
+			field_size("FeeConfig", &enums, &structs, &defined, false),
+			Some(3)
+		);
+		assert_eq!(
+			field_size("[FeeConfig; 2]", &enums, &structs, &defined, false),
+			Some(6)
+		);
+		assert_eq!(
+			field_size("Option<FeeConfig>", &enums, &structs, &defined, false),
+			Some(4)
+		);
+		assert_eq!(
+			field_size("[Status; 4]", &enums, &structs, &defined, false),
+			Some(4)
+		);
+		assert_eq!(
+			field_size("[OrderKind; 4]", &enums, &structs, &defined, false),
+			Some(8)
+		);
+		assert_eq!(
+			field_size("[XMLState; 2]", &enums, &structs, &defined, false),
+			Some(8)
+		);
+		assert_eq!(
+			field_size("[[OrderKind; 2]; 3]", &enums, &structs, &defined, false),
+			Some(12)
+		);
+		assert_eq!(
+			field_size("Option<OrderKind>", &enums, &structs, &defined, false),
+			Some(3)
+		);
 
 		// Unwrapped Link inside Option and non-fixed Option/Array nodes.
 		let fixed_opt_link: TypeNode = OptionTypeNode {
@@ -1378,7 +1495,10 @@ mod tests {
 			item: Box::new(DefinedTypeLinkNode::new("OrderKind").into()),
 		}
 		.into();
-		assert_eq!(resolved_type_node_size(&fixed_opt_link, &enums), Some(3));
+		assert_eq!(
+			resolved_type_node_size(&fixed_opt_link, &enums, &structs, &defined),
+			Some(3)
+		);
 
 		let fixed_opt_array: TypeNode = OptionTypeNode {
 			fixed: Some(true),
@@ -1386,7 +1506,10 @@ mod tests {
 			item: Box::new(ArrayTypeNode::fixed(DefinedTypeLinkNode::new("OrderKind"), 3).into()),
 		}
 		.into();
-		assert_eq!(resolved_type_node_size(&fixed_opt_array, &enums), Some(8));
+		assert_eq!(
+			resolved_type_node_size(&fixed_opt_array, &enums, &structs, &defined),
+			Some(8)
+		);
 
 		let dynamic_opt_link: TypeNode = OptionTypeNode {
 			fixed: None,
@@ -1394,18 +1517,30 @@ mod tests {
 			item: Box::new(DefinedTypeLinkNode::new("OrderKind").into()),
 		}
 		.into();
-		assert_eq!(resolved_type_node_size(&dynamic_opt_link, &enums), None);
+		assert_eq!(
+			resolved_type_node_size(&dynamic_opt_link, &enums, &structs, &defined),
+			None
+		);
 
 		let remainder_array: TypeNode =
 			ArrayTypeNode::remainder(DefinedTypeLinkNode::new("Status")).into();
-		assert_eq!(resolved_type_node_size(&remainder_array, &enums), None);
+		assert_eq!(
+			resolved_type_node_size(&remainder_array, &enums, &structs, &defined),
+			None
+		);
 
 		// Compact vs non-compact field sizing (fixed-capacity String<N> vs dynamic compact tail).
-		assert_eq!(field_size("String<64>", &enums, false), Some(65));
-		assert_eq!(field_size("String<64>", &enums, true), None);
-		assert_eq!(field_size("u32", &enums, true), Some(4));
+		assert_eq!(
+			field_size("String<64>", &enums, &structs, &defined, false),
+			Some(65)
+		);
+		assert_eq!(
+			field_size("String<64>", &enums, &structs, &defined, true),
+			None
+		);
+		assert_eq!(field_size("u32", &enums, &structs, &defined, true), Some(4));
 
-		// Account with enum array keeps exact offsets for every following field.
+		// Account with enum array and pod struct keeps exact offsets for every following field.
 		let enum_account = build_account_spec(
 			&AccountIr {
 				name: "OrderBook".to_owned(),
@@ -1418,6 +1553,11 @@ mod tests {
 					FieldIr {
 						name: "kind".to_owned(),
 						rust_type: "OrderKind".to_owned(),
+						docs: Vec::new(),
+					},
+					FieldIr {
+						name: "fee".to_owned(),
+						rust_type: "FeeConfig".to_owned(),
 						docs: Vec::new(),
 					},
 					FieldIr {
@@ -1434,6 +1574,8 @@ mod tests {
 				pda_name: None,
 			},
 			&enums,
+			&structs,
+			&defined,
 			0,
 		);
 		assert_eq!(enum_account.fields[0].offset, Some(1));
@@ -1441,8 +1583,10 @@ mod tests {
 		assert_eq!(enum_account.fields[1].offset, Some(5));
 		assert_eq!(enum_account.fields[1].size, Some(2));
 		assert_eq!(enum_account.fields[2].offset, Some(7));
-		assert_eq!(enum_account.fields[2].size, Some(8));
-		assert_eq!(enum_account.total_size, Some(15));
+		assert_eq!(enum_account.fields[2].size, Some(3));
+		assert_eq!(enum_account.fields[3].offset, Some(10));
+		assert_eq!(enum_account.fields[3].size, Some(8));
+		assert_eq!(enum_account.total_size, Some(18));
 
 		// Real compact example keeps fixed header offsets while marking dynamic tails variable.
 		let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))

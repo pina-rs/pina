@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
 use codama_nodes::AccountNode;
 use codama_nodes::AccountValueNode;
 use codama_nodes::Base16;
@@ -39,7 +42,9 @@ use codama_nodes::StructTypeNode;
 use codama_nodes::VariablePdaSeedNode;
 use pina_abi::ContractIdentity;
 use pina_abi::ContractKind;
+use pina_abi::DefinedTypeSchema;
 use pina_abi::MigrationVersionType;
+use pina_abi::fixed_type_size_with_defined;
 
 use crate::compact_capacity::COMPACT_CAPACITY_MARKER_PREFIX;
 use crate::compact_capacity::compact_capacity_marker_name;
@@ -55,14 +60,16 @@ use crate::ir::InstructionIr;
 use crate::ir::PdaIr;
 use crate::ir::PdaSeedIr;
 use crate::ir::PinaPodEnumIr;
+use crate::ir::PinaPodEnumVariantIr;
+use crate::ir::PinaPodStructIr;
 use crate::ir::ProgramIr;
+use crate::ir::defined_types_map;
 use crate::migrations::IdlMigrationMetadata;
 use crate::parse::types::CompactTailSchema;
 use crate::parse::types::compact_tail_schema;
-use crate::parse::types::try_rust_type_to_codama_compact_tail;
-use crate::parse::types::try_rust_type_to_codama_compact_tail_at;
-use crate::parse::types::try_rust_type_to_codama_with_pinapod_enums;
-use crate::parse::types::type_node_size;
+use crate::parse::types::try_rust_type_to_codama_compact_tail_at_with_defined;
+use crate::parse::types::try_rust_type_to_codama_compact_tail_with_defined;
+use crate::parse::types::try_rust_type_to_codama_with_map;
 
 /// Validate every IR type mapping and convert a `ProgramIr` into a Codama
 /// `RootNode`.
@@ -80,6 +87,9 @@ pub(crate) fn try_ir_to_root_node_with_migrations(
 		program.docs = ir.docs.clone().into();
 	}
 
+	let defined_map =
+		defined_types_map(&ir.pinapod_enums, &ir.pinapod_structs).map_err(IdlError::Other)?;
+
 	for pinapod_enum in &ir.pinapod_enums {
 		let normalized_name = CamelCaseString::new(&pinapod_enum.name);
 		if normalized_name
@@ -94,6 +104,25 @@ pub(crate) fn try_ir_to_root_node_with_migrations(
 		program = program.add_defined_type(build_pinapod_enum_node(pinapod_enum));
 	}
 
+	for pinapod_struct in &ir.pinapod_structs {
+		let normalized_name = CamelCaseString::new(&pinapod_struct.name);
+		if normalized_name
+			.as_ref()
+			.starts_with(COMPACT_CAPACITY_MARKER_PREFIX)
+		{
+			return Err(IdlError::Other(format!(
+				"defined type `{}` uses Pina's reserved compact-capacity namespace `{}`",
+				pinapod_struct.name, COMPACT_CAPACITY_MARKER_PREFIX,
+			)));
+		}
+		program = program.add_defined_type(build_pinapod_struct_node(
+			pinapod_struct,
+			&ir.pinapod_enums,
+			&ir.pinapod_structs,
+			&defined_map,
+		)?);
+	}
+
 	for account in &ir.accounts {
 		let migration = current_migration(
 			ContractKind::Account,
@@ -102,7 +131,13 @@ pub(crate) fn try_ir_to_root_node_with_migrations(
 			account.is_migratable(),
 			migrations,
 		)?;
-		program = program.add_account(build_account_node(account, &ir.pinapod_enums, migration)?);
+		program = program.add_account(build_account_node(
+			account,
+			&ir.pinapod_enums,
+			&ir.pinapod_structs,
+			&defined_map,
+			migration,
+		)?);
 
 		if account.is_compact() {
 			for field in &account.fields {
@@ -135,6 +170,8 @@ pub(crate) fn try_ir_to_root_node_with_migrations(
 			instruction,
 			&ir.pdas,
 			&ir.pinapod_enums,
+			&ir.pinapod_structs,
+			&defined_map,
 			migration,
 		)?);
 
@@ -151,6 +188,19 @@ pub(crate) fn try_ir_to_root_node_with_migrations(
 		}
 	}
 
+	let historical_registry = collect_historical_defined_types(ir, migrations, &defined_map)?;
+	for pinapod_enum in &historical_registry.extra_enums {
+		program = program.add_defined_type(build_pinapod_enum_node(pinapod_enum));
+	}
+	for pinapod_struct in &historical_registry.extra_structs {
+		program = program.add_defined_type(build_pinapod_struct_node(
+			pinapod_struct,
+			&historical_registry.enums,
+			&historical_registry.structs,
+			&historical_registry.defined_map,
+		)?);
+	}
+
 	for event in &ir.events {
 		let migration = current_migration(
 			ContractKind::Event,
@@ -159,8 +209,22 @@ pub(crate) fn try_ir_to_root_node_with_migrations(
 			event.is_migratable(),
 			migrations,
 		)?;
-		program = program.add_event(build_event_node(event, &ir.pinapod_enums, migration)?);
-		for historical in historical_event_nodes(ir, event, migration, migrations)? {
+		program = program.add_event(build_event_node(
+			event,
+			&ir.pinapod_enums,
+			&ir.pinapod_structs,
+			&defined_map,
+			migration,
+		)?);
+		for historical in historical_event_nodes(
+			ir,
+			event,
+			migration,
+			migrations,
+			&historical_registry.enums,
+			&historical_registry.structs,
+			&historical_registry.defined_map,
+		)? {
 			program = program.add_event(historical);
 		}
 	}
@@ -273,9 +337,36 @@ fn build_pinapod_enum_node(pinapod_enum: &PinaPodEnumIr) -> DefinedTypeNode {
 	node
 }
 
+fn build_pinapod_struct_node(
+	pinapod_struct: &PinaPodStructIr,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined_map: &BTreeMap<String, DefinedTypeSchema>,
+) -> Result<DefinedTypeNode, IdlError> {
+	let fields = pinapod_struct
+		.fields
+		.iter()
+		.map(|field| {
+			let context = format!("defined type `{}.{}`", pinapod_struct.name, field.name);
+			build_struct_field(field, context, pinapod_enums, pinapod_structs, defined_map)
+		})
+		.collect::<Result<Vec<_>, _>>()?;
+	let mut node = DefinedTypeNode {
+		name: pinapod_struct.name.as_str().into(),
+		docs: pinapod_struct.docs.clone().into(),
+		r#type: Box::new(StructTypeNode::new(fields).into()),
+	};
+	if node.docs.is_empty() {
+		node.docs = vec![format!("PinaPod schema struct `{}`.", pinapod_struct.name)].into();
+	}
+	Ok(node)
+}
+
 fn build_account_node(
 	account: &AccountIr,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined_map: &BTreeMap<String, DefinedTypeSchema>,
 	migration: Option<CurrentMigration>,
 ) -> Result<AccountNode, IdlError> {
 	let mut fields = vec![build_account_discriminator_field(&account.discriminator)];
@@ -357,28 +448,40 @@ fn build_account_node(
 				0
 			};
 			let r#type = if uses_shared_header_offsets {
-				try_rust_type_to_codama_compact_tail_at(
+				try_rust_type_to_codama_compact_tail_at_with_defined(
 					&field.rust_type,
 					&context,
 					pinapod_enums,
+					pinapod_structs,
 					Some(prefix_offset),
 					skip,
 				)?
 			} else {
-				try_rust_type_to_codama_compact_tail(&field.rust_type, &context, pinapod_enums)?
+				try_rust_type_to_codama_compact_tail_with_defined(
+					&field.rust_type,
+					&context,
+					pinapod_enums,
+					pinapod_structs,
+				)?
 			};
 			StructFieldTypeNode::new(field.name.as_str(), r#type)
 		} else {
-			let node = build_struct_field(field, context, pinapod_enums)?;
+			let node =
+				build_struct_field(field, context, pinapod_enums, pinapod_structs, defined_map)?;
 			if account.is_compact() {
 				header_offset = header_offset
-					.checked_add(type_node_size(&node.r#type).ok_or_else(|| {
-						IdlError::UnsupportedType {
-							ty: field.rust_type.clone(),
-							context: format!("account `{}.{}`", account.name, field.name),
-							reason: "compact inline fields must have a fixed byte size".to_string(),
-						}
-					})?)
+					.checked_add(
+						fixed_type_size_with_defined(&field.rust_type, defined_map).ok_or_else(
+							|| {
+								IdlError::UnsupportedType {
+									ty: field.rust_type.clone(),
+									context: format!("account `{}.{}`", account.name, field.name),
+									reason: "compact inline fields must have a fixed byte size"
+										.to_string(),
+								}
+							},
+						)?,
+					)
 					.ok_or_else(|| IdlError::Other("compact header size overflowed".to_string()))?;
 			}
 			node
@@ -422,6 +525,8 @@ fn build_instruction_node(
 	instruction: &InstructionIr,
 	pdas: &[PdaIr],
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined_map: &BTreeMap<String, DefinedTypeSchema>,
 	migration: Option<CurrentMigration>,
 ) -> Result<InstructionNode, IdlError> {
 	let accounts: Vec<InstructionAccountNode> = instruction
@@ -517,27 +622,44 @@ fn build_instruction_node(
 				0
 			};
 			if uses_shared_header_offsets {
-				try_rust_type_to_codama_compact_tail_at(
+				try_rust_type_to_codama_compact_tail_at_with_defined(
 					&argument.rust_type,
 					&context,
 					pinapod_enums,
+					pinapod_structs,
 					Some(prefix_offset),
 					skip,
 				)?
 			} else {
-				try_rust_type_to_codama_compact_tail(&argument.rust_type, &context, pinapod_enums)?
+				try_rust_type_to_codama_compact_tail_with_defined(
+					&argument.rust_type,
+					&context,
+					pinapod_enums,
+					pinapod_structs,
+				)?
 			}
 		} else {
-			let mapped = map_type(&argument.rust_type, context.clone(), pinapod_enums)?;
+			let mapped = map_type(
+				&argument.rust_type,
+				context.clone(),
+				pinapod_enums,
+				pinapod_structs,
+				defined_map,
+			)?;
 			if instruction.is_compact() {
 				header_offset = header_offset
-					.checked_add(type_node_size(&mapped).ok_or_else(|| {
-						IdlError::UnsupportedType {
-							ty: argument.rust_type.clone(),
-							context,
-							reason: "compact inline fields must have a fixed byte size".to_string(),
-						}
-					})?)
+					.checked_add(
+						fixed_type_size_with_defined(&argument.rust_type, defined_map).ok_or_else(
+							|| {
+								IdlError::UnsupportedType {
+									ty: argument.rust_type.clone(),
+									context,
+									reason: "compact inline fields must have a fixed byte size"
+										.to_string(),
+								}
+							},
+						)?,
+					)
 					.ok_or_else(|| IdlError::Other("compact header size overflowed".to_string()))?;
 			}
 			mapped
@@ -670,8 +792,16 @@ fn build_struct_field(
 	field: &FieldIr,
 	context: String,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined_map: &BTreeMap<String, DefinedTypeSchema>,
 ) -> Result<StructFieldTypeNode, IdlError> {
-	let type_node = map_type(&field.rust_type, context, pinapod_enums)?;
+	let type_node = map_type(
+		&field.rust_type,
+		context,
+		pinapod_enums,
+		pinapod_structs,
+		defined_map,
+	)?;
 	let mut node = StructFieldTypeNode::new(field.name.as_str(), type_node);
 
 	if !field.docs.is_empty() {
@@ -685,14 +815,18 @@ fn map_type(
 	ty: &str,
 	context: String,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined_map: &BTreeMap<String, DefinedTypeSchema>,
 ) -> Result<codama_nodes::TypeNode, IdlError> {
-	try_rust_type_to_codama_with_pinapod_enums(ty, pinapod_enums).map_err(|reason| {
-		IdlError::UnsupportedType {
-			ty: ty.to_owned(),
-			context,
-			reason,
-		}
-	})
+	try_rust_type_to_codama_with_map(ty, pinapod_enums, pinapod_structs, defined_map).map_err(
+		|reason| {
+			IdlError::UnsupportedType {
+				ty: ty.to_owned(),
+				context,
+				reason,
+			}
+		},
+	)
 }
 
 fn build_account_discriminator_field(disc: &DiscriminatorIr) -> StructFieldTypeNode {
@@ -800,7 +934,13 @@ fn build_pda_node(pda: &PdaIr) -> Result<PdaNode, IdlError> {
 				PdaSeedIr::Variable { name, rust_type } => {
 					PdaSeedNode::Variable(VariablePdaSeedNode::new(
 						name.as_str(),
-						map_type(rust_type, format!("PDA `{}.{name}`", pda.name), &[])?,
+						map_type(
+							rust_type,
+							format!("PDA `{}.{name}`", pda.name),
+							&[],
+							&[],
+							&BTreeMap::new(),
+						)?,
 					))
 				}
 			})
@@ -875,6 +1015,7 @@ mod tests {
 			name: "capacity_program".to_owned(),
 			public_key: "11111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![account],
 			events: Vec::new(),
 			instructions: vec![],
@@ -923,6 +1064,7 @@ mod tests {
 			name: "documented_program".to_owned(),
 			public_key: "11111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			events: Vec::new(),
 			instructions: vec![],
@@ -960,6 +1102,7 @@ mod tests {
 				variants: vec![],
 				docs: vec![],
 			}],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			events: Vec::new(),
 			instructions: vec![],
@@ -971,6 +1114,34 @@ mod tests {
 			.expect_err("reserved capacity marker namespace must reject source types");
 		assert!(
 			error
+				.to_string()
+				.contains("reserved compact-capacity namespace")
+		);
+
+		let struct_ir = ProgramIr {
+			docs: Vec::new(),
+			name: "reserved_struct_program".to_owned(),
+			public_key: "11111111111111111111111111111111".to_owned(),
+			pinapod_enums: vec![],
+			pinapod_structs: vec![PinaPodStructIr {
+				name: "PinaPodV1CompactCapacityStruct".to_owned(),
+				fields: vec![FieldIr {
+					name: "value".to_owned(),
+					rust_type: "u8".to_owned(),
+					docs: vec![],
+				}],
+				docs: vec![],
+			}],
+			accounts: vec![],
+			events: Vec::new(),
+			instructions: vec![],
+			errors: vec![],
+			pdas: vec![],
+		};
+		let struct_error = try_ir_to_root_node(&struct_ir)
+			.expect_err("reserved capacity marker namespace must reject pod structs");
+		assert!(
+			struct_error
 				.to_string()
 				.contains("reserved compact-capacity namespace")
 		);
@@ -999,13 +1170,17 @@ mod tests {
 			}
 		}
 
-		let missing_tail = build_account_node(&compact_account(vec![]), &[], None)
-			.expect_err("compact IR without a tail must be rejected");
+		let empty_defined = BTreeMap::new();
+		let missing_tail =
+			build_account_node(&compact_account(vec![]), &[], &[], &empty_defined, None)
+				.expect_err("compact IR without a tail must be rejected");
 		assert!(missing_tail.to_string().contains("at least one dynamic"));
 
 		let inline_after_tail = build_account_node(
 			&compact_account(vec![field("values", "Vec<u64, 8>"), field("count", "u64")]),
 			&[],
+			&[],
+			&empty_defined,
 			None,
 		)
 		.expect_err("inline fields after a tail must be rejected");
@@ -1027,6 +1202,8 @@ mod tests {
 				field("values", "Vec<u64, 8>"),
 			]),
 			&enums,
+			&[],
+			&empty_defined,
 			None,
 		)
 		.expect_err("compact inline fields need a known byte size");
@@ -1042,6 +1219,8 @@ mod tests {
 				field("unknown", "Vec<Unknown, 8>"),
 			]),
 			&[],
+			&[],
+			&empty_defined,
 			None,
 		)
 		.expect_err("every compact tail element needs a known size");
@@ -1146,19 +1325,29 @@ mod tests {
 			}
 		};
 
-		let malformed_tail =
-			build_instruction_node(&compact_ix(vec![field("memo", "String")]), &[], &[], None)
-				.expect_err("malformed compact tail must fail");
+		let empty_defined = BTreeMap::new();
+		let malformed_tail = build_instruction_node(
+			&compact_ix(vec![field("memo", "String")]),
+			&[],
+			&[],
+			&[],
+			&empty_defined,
+			None,
+		)
+		.expect_err("malformed compact tail must fail");
 		assert!(malformed_tail.to_string().contains("String"));
 
-		let missing_tail = build_instruction_node(&compact_ix(vec![]), &[], &[], None)
-			.expect_err("compact instruction without a tail must fail");
+		let missing_tail =
+			build_instruction_node(&compact_ix(vec![]), &[], &[], &[], &empty_defined, None)
+				.expect_err("compact instruction without a tail must fail");
 		assert!(missing_tail.to_string().contains("at least one dynamic"));
 
 		let inline_after_tail = build_instruction_node(
 			&compact_ix(vec![field("memo", "String<16>"), field("nonce", "u64")]),
 			&[],
 			&[],
+			&[],
+			&empty_defined,
 			None,
 		)
 		.expect_err("inline field after compact tail must fail");
@@ -1178,6 +1367,8 @@ mod tests {
 			&compact_ix(vec![field("status", "Status"), field("memo", "String<16>")]),
 			&[],
 			&enums,
+			&[],
+			&empty_defined,
 			None,
 		)
 		.expect_err("unresolved compact inline size must fail");
@@ -1190,6 +1381,8 @@ mod tests {
 			]),
 			&[],
 			&[],
+			&[],
+			&empty_defined,
 			None,
 		)
 		.expect_err("unknown compact tail element must fail");
@@ -1260,6 +1453,7 @@ mod tests {
 			name: "discriminator_program".to_string(),
 			public_key: "11111111111111111111111111111111".to_string(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![AccountIr {
 				name: "State".to_string(),
 				pda_name: None,
@@ -1320,6 +1514,7 @@ mod tests {
 			name: "migration_program".to_owned(),
 			public_key: "11111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![AccountIr {
 				name: "State".to_owned(),
 				fields: vec![],
@@ -1356,6 +1551,7 @@ mod tests {
 			version_type: MigrationVersionType::U16,
 			current_versions: BTreeMap::from([(account_key.clone(), 7), (instruction_key, 9)]),
 			historical_events: BTreeMap::new(),
+			defined_types: BTreeMap::new(),
 		};
 
 		let missing = try_ir_to_root_node(&ir)
@@ -1369,6 +1565,7 @@ mod tests {
 			version_type: MigrationVersionType::U16,
 			current_versions: BTreeMap::from([(account_key.clone(), 7)]),
 			historical_events: BTreeMap::new(),
+			defined_types: BTreeMap::new(),
 		};
 		let missing_instruction =
 			try_ir_to_root_node_with_migrations(&ir, Some(&account_only_metadata))
@@ -1448,6 +1645,7 @@ mod tests {
 			name: "migration_program".to_owned(),
 			public_key: "11111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			instructions: vec![],
 			events: vec![
@@ -1467,6 +1665,7 @@ mod tests {
 			version_type: MigrationVersionType::U8,
 			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
 			historical_events: BTreeMap::new(),
+			defined_types: BTreeMap::new(),
 		};
 
 		let root = try_ir_to_root_node_with_migrations(&ir, Some(&metadata))
@@ -1552,6 +1751,7 @@ mod tests {
 			name: "migration_program".to_owned(),
 			public_key: "11111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			instructions: vec![],
 			events: vec![event(
@@ -1576,6 +1776,7 @@ mod tests {
 			version_type: MigrationVersionType::U8,
 			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
 			historical_events: BTreeMap::from([(event_key, vec![v0])]),
+			defined_types: BTreeMap::new(),
 		};
 
 		let root = try_ir_to_root_node_with_migrations(&ir, Some(&metadata));
@@ -1617,12 +1818,292 @@ mod tests {
 	}
 
 	#[test]
+	fn historical_events_resolve_removed_pod_types_from_frozen_registry() {
+		let discriminator = DiscriminatorIr {
+			value: 4,
+			repr_size: 1,
+		};
+		let event_key = ContractIdentity::try_new(ContractKind::Event, 1, 4)
+			.expect("event identity")
+			.key();
+		let current_ir = ProgramIr {
+			docs: Vec::new(),
+			name: "fees_program".to_owned(),
+			public_key: "11111111111111111111111111111111".to_owned(),
+			pinapod_enums: vec![PinaPodEnumIr {
+				name: "SharedTier".to_owned(),
+				repr_size: 1,
+				variants: vec![PinaPodEnumVariantIr {
+					name: "Standard".to_owned(),
+					value: 0,
+				}],
+				docs: Vec::new(),
+			}],
+			pinapod_structs: vec![PinaPodStructIr {
+				name: "FeeConfigV2".to_owned(),
+				fields: vec![
+					FieldIr {
+						name: "bps".to_owned(),
+						rust_type: "u32".to_owned(),
+						docs: Vec::new(),
+					},
+					FieldIr {
+						name: "tier".to_owned(),
+						rust_type: "SharedTier".to_owned(),
+						docs: Vec::new(),
+					},
+				],
+				docs: Vec::new(),
+			}],
+			accounts: vec![],
+			instructions: vec![],
+			events: vec![crate::ir::EventIr {
+				name: "FeesUpdated".to_owned(),
+				discriminator,
+				fields: vec![FieldIr {
+					name: "config".to_owned(),
+					rust_type: "FeeConfigV2".to_owned(),
+					docs: Vec::new(),
+				}],
+				docs: vec![crate::ir::MIGRATABLE_DOC_MARKER.to_owned()],
+			}],
+			errors: vec![],
+			pdas: vec![],
+		};
+
+		let mut frozen_defined = BTreeMap::new();
+		frozen_defined.insert(
+			"LegacyTier".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: pina_abi::EnumRepr::U8,
+				variants: vec![pina_abi::EnumVariantSchema {
+					name: "Basic".to_owned(),
+					value: 0,
+				}],
+			},
+		);
+		frozen_defined.insert(
+			"SharedTier".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: pina_abi::EnumRepr::U8,
+				variants: vec![pina_abi::EnumVariantSchema {
+					name: "Standard".to_owned(),
+					value: 0,
+				}],
+			},
+		);
+		frozen_defined.insert(
+			"FeeConfig".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![
+					pina_abi::FieldSchema {
+						name: "bps".to_owned(),
+						rust_type: "u16".to_owned(),
+					},
+					pina_abi::FieldSchema {
+						name: "legacy".to_owned(),
+						rust_type: "LegacyTier".to_owned(),
+					},
+					pina_abi::FieldSchema {
+						name: "shared".to_owned(),
+						rust_type: "SharedTier".to_owned(),
+					},
+				],
+			},
+		);
+		frozen_defined.insert(
+			"UnreferencedFrozen".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![pina_abi::FieldSchema {
+					name: "flag".to_owned(),
+					rust_type: "u8".to_owned(),
+				}],
+			},
+		);
+		let v0 = pina_abi::DataSchema::try_new_with_defined(
+			pina_abi::LayoutKind::Fixed,
+			vec![pina_abi::FieldSchema {
+				name: "config".to_owned(),
+				rust_type: "FeeConfig".to_owned(),
+			}],
+			&frozen_defined,
+		)
+		.expect("v0 schema");
+		let metadata = IdlMigrationMetadata {
+			version_type: MigrationVersionType::U8,
+			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
+			historical_events: BTreeMap::from([(event_key.clone(), vec![v0])]),
+			defined_types: frozen_defined.clone(),
+		};
+
+		let root = try_ir_to_root_node_with_migrations(&current_ir, Some(&metadata))
+			.expect("removed historical pod types must lower from frozen registry");
+		let defined_names: Vec<&str> = root
+			.program
+			.defined_types
+			.iter()
+			.map(|defined| defined.name.as_ref())
+			.collect();
+		assert_eq!(
+			defined_names,
+			vec!["sharedTier", "feeConfigV2", "legacyTier", "feeConfig"]
+		);
+		assert_eq!(root.program.events.len(), 2);
+		assert_eq!(root.program.events[0].name.as_ref(), "feesUpdated");
+		assert_eq!(root.program.events[1].name.as_ref(), "feesUpdatedV0");
+
+		// Current event fields still resolve only against current definitions (not frozen-only types).
+		let mut broken_current = current_ir.clone();
+		broken_current.events[0].fields[0].rust_type = "FeeConfig".to_owned();
+		assert!(
+			try_ir_to_root_node_with_migrations(&broken_current, Some(&metadata)).is_err(),
+			"current event referencing removed type must still fail"
+		);
+
+		// Missing historical definition in frozen registry fails cleanly when lowering event v0.
+		let missing_metadata = IdlMigrationMetadata {
+			version_type: MigrationVersionType::U8,
+			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
+			historical_events: metadata.historical_events.clone(),
+			defined_types: BTreeMap::new(),
+		};
+		assert!(try_ir_to_root_node_with_migrations(&current_ir, Some(&missing_metadata)).is_err());
+
+		// Reserved namespace and out-of-range u64 discriminants fail closed.
+		let mut reserved_defined = BTreeMap::new();
+		reserved_defined.insert(
+			"PinaPodV1CompactCapacityBad".to_owned(),
+			DefinedTypeSchema::Struct {
+				fields: vec![pina_abi::FieldSchema {
+					name: "v".to_owned(),
+					rust_type: "u8".to_owned(),
+				}],
+			},
+		);
+		let reserved_v0 = pina_abi::DataSchema::try_new_with_defined(
+			pina_abi::LayoutKind::Fixed,
+			vec![pina_abi::FieldSchema {
+				name: "bad".to_owned(),
+				rust_type: "PinaPodV1CompactCapacityBad".to_owned(),
+			}],
+			&reserved_defined,
+		)
+		.expect("reserved v0");
+		let reserved_meta = IdlMigrationMetadata {
+			version_type: MigrationVersionType::U8,
+			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
+			historical_events: BTreeMap::from([(event_key.clone(), vec![reserved_v0])]),
+			defined_types: reserved_defined,
+		};
+		assert!(
+			try_ir_to_root_node_with_migrations(&current_ir, Some(&reserved_meta))
+				.unwrap_err()
+				.to_string()
+				.contains("reserved compact-capacity namespace")
+		);
+
+		let mut wide_defined = BTreeMap::new();
+		wide_defined.insert(
+			"WideEnum".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: pina_abi::EnumRepr::U64,
+				variants: vec![pina_abi::EnumVariantSchema {
+					name: "Huge".to_owned(),
+					value: u64::from(u32::MAX) + 1,
+				}],
+			},
+		);
+		let wide_v0 = pina_abi::DataSchema::try_new_with_defined(
+			pina_abi::LayoutKind::Fixed,
+			vec![pina_abi::FieldSchema {
+				name: "wide".to_owned(),
+				rust_type: "WideEnum".to_owned(),
+			}],
+			&wide_defined,
+		)
+		.expect("wide v0");
+		let wide_meta = IdlMigrationMetadata {
+			version_type: MigrationVersionType::U8,
+			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
+			historical_events: BTreeMap::from([(event_key.clone(), vec![wide_v0])]),
+			defined_types: wide_defined,
+		};
+		assert!(
+			try_ir_to_root_node_with_migrations(&current_ir, Some(&wide_meta))
+				.unwrap_err()
+				.to_string()
+				.contains("exceeds Codama's u32 range")
+		);
+
+		// Conflicting overlapping current vs frozen definition fails closed instead of
+		// substituting the current layout into historical event v0.
+		let mut conflicting_defined = frozen_defined.clone();
+		conflicting_defined.insert(
+			"SharedTier".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: pina_abi::EnumRepr::U16,
+				variants: vec![pina_abi::EnumVariantSchema {
+					name: "Standard".to_owned(),
+					value: 0,
+				}],
+			},
+		);
+		let conflict_meta = IdlMigrationMetadata {
+			version_type: MigrationVersionType::U8,
+			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
+			historical_events: metadata.historical_events.clone(),
+			defined_types: conflicting_defined,
+		};
+		assert!(
+			try_ir_to_root_node_with_migrations(&current_ir, Some(&conflict_meta))
+				.unwrap_err()
+				.to_string()
+				.contains("conflicts with current definition")
+		);
+
+		// Historical defined type colliding after CamelCase normalization fails closed.
+		let mut norm_defined = BTreeMap::new();
+		norm_defined.insert(
+			"Shared_Tier".to_owned(),
+			DefinedTypeSchema::Enum {
+				repr: pina_abi::EnumRepr::U8,
+				variants: vec![pina_abi::EnumVariantSchema {
+					name: "Standard".to_owned(),
+					value: 0,
+				}],
+			},
+		);
+		let norm_v0 = pina_abi::DataSchema::try_new_with_defined(
+			pina_abi::LayoutKind::Fixed,
+			vec![pina_abi::FieldSchema {
+				name: "tier".to_owned(),
+				rust_type: "Shared_Tier".to_owned(),
+			}],
+			&norm_defined,
+		)
+		.expect("norm v0");
+		let norm_meta = IdlMigrationMetadata {
+			version_type: MigrationVersionType::U8,
+			current_versions: BTreeMap::from([(event_key.clone(), 1)]),
+			historical_events: BTreeMap::from([(event_key, vec![norm_v0])]),
+			defined_types: norm_defined,
+		};
+		assert!(
+			try_ir_to_root_node_with_migrations(&current_ir, Some(&norm_meta))
+				.unwrap_err()
+				.to_string()
+				.contains("collides with another defined type after normalization")
+		);
+	}
+
+	#[test]
 	fn migratable_events_require_checked_in_metadata() {
 		let ir = ProgramIr {
 			docs: Vec::new(),
 			name: "migration_program".to_owned(),
 			public_key: "11111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			instructions: vec![],
 			events: vec![crate::ir::EventIr {
@@ -1658,6 +2139,7 @@ mod tests {
 			name: "optional_pda_program".to_string(),
 			public_key: "11111111111111111111111111111111".to_string(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			events: Vec::new(),
 			instructions: vec![InstructionIr {
@@ -1752,6 +2234,7 @@ mod tests {
 			name: "positions".to_owned(),
 			public_key: "11111111111111111111111111111111".to_owned(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			events: Vec::new(),
 			instructions: vec![InstructionIr {
@@ -1822,6 +2305,7 @@ mod tests {
 				name: "strategy_program".to_string(),
 				public_key: "11111111111111111111111111111111".to_string(),
 				pinapod_enums: vec![],
+				pinapod_structs: vec![],
 				accounts: vec![],
 				events: Vec::new(),
 				instructions: vec![InstructionIr {
@@ -1871,6 +2355,7 @@ mod tests {
 			name: "unsupported_collection_program".to_string(),
 			public_key: "11111111111111111111111111111111".to_string(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![AccountIr {
 				name: "State".to_string(),
 				pda_name: None,
@@ -1919,6 +2404,7 @@ mod tests {
 				],
 				docs: vec![],
 			}],
+			pinapod_structs: vec![],
 			accounts: vec![AccountIr {
 				name: "Palette".to_string(),
 				pda_name: None,
@@ -1959,12 +2445,217 @@ mod tests {
 	}
 
 	#[test]
+	fn lowers_local_pinapod_structs_and_compact_inline_headers() {
+		let source = r#"
+			declare_id!("11111111111111111111111111111111");
+
+			#[discriminator]
+			pub enum AccountKind {
+				Vault = 1,
+				CompactVault = 2,
+			}
+
+			#[discriminator]
+			pub enum IxKind {
+				UpdateFees = 1,
+			}
+
+			#[discriminator]
+			pub enum EventKind {
+				FeesUpdated = 1,
+			}
+
+			#[pod]
+			pub enum FeeTier {
+				Standard = 0,
+				Discount = 1,
+			}
+
+			/// Fee parameters shared across accounts and instructions.
+			#[pod]
+			pub struct FeeConfig {
+				pub bps: u16,
+				pub tier: FeeTier,
+			}
+
+			#[pod]
+			pub struct VaultLimits {
+				pub fee: FeeConfig,
+				pub max_amount: u64,
+			}
+
+			#[account(discriminator = AccountKind::Vault)]
+			pub struct VaultState {
+				pub limits: VaultLimits,
+				pub schedules: [FeeConfig; 2],
+				pub override_fee: Option<FeeConfig>,
+			}
+
+			#[account(discriminator = AccountKind::CompactVault, compact)]
+			pub struct CompactVaultState {
+				pub fee: FeeConfig,
+				pub tier: FeeTier,
+				pub label: String<32>,
+				pub history: Vec<FeeConfig, 4>,
+			}
+
+			#[instruction(discriminator = IxKind::UpdateFees, compact)]
+			pub struct UpdateFeesIx {
+				pub fee: FeeConfig,
+				pub reason: String<32>,
+				pub overrides: Vec<FeeConfig, 4>,
+			}
+
+			#[event(discriminator = EventKind::FeesUpdated)]
+			pub struct FeesUpdatedEvent {
+				pub fee: FeeConfig,
+			}
+		"#;
+		let file = syn::parse_file(source).expect("parse failed");
+		let ir = crate::parse::assemble_program_ir(&file, "vault").expect("IR failed");
+		let root = try_ir_to_root_node(&ir).expect("codegen failed");
+
+		let fee_config_node = root
+			.program
+			.defined_types
+			.iter()
+			.find(|dt| dt.name.as_ref() == "feeConfig")
+			.expect("feeConfig defined type missing");
+		assert_eq!(
+			fee_config_node
+				.docs
+				.iter()
+				.map(String::as_str)
+				.collect::<Vec<_>>(),
+			vec!["Fee parameters shared across accounts and instructions."]
+		);
+		let vault_limits_node = root
+			.program
+			.defined_types
+			.iter()
+			.find(|dt| dt.name.as_ref() == "vaultLimits")
+			.expect("vaultLimits defined type missing");
+		assert_eq!(
+			vault_limits_node
+				.docs
+				.iter()
+				.map(String::as_str)
+				.collect::<Vec<_>>(),
+			vec!["PinaPod schema struct `VaultLimits`."]
+		);
+
+		// Compact account header: disc (1) + FeeConfig (3) + FeeTier (1) = offset 5.
+		// Shared tail prefixes: label (u8=1) + history (u16=2) = total_prefix_size 3.
+		let compact_account = root.program.accounts[1].data.get_nested_type_node();
+		let label_json = serde_json::to_value(&compact_account.fields[3].r#type).expect("label");
+		assert_eq!(label_json["kind"], "preOffsetTypeNode");
+		assert_eq!(label_json["offset"], 3);
+		assert_eq!(label_json["type"]["prefix"]["type"]["offset"], 5);
+		let history_json =
+			serde_json::to_value(&compact_account.fields[4].r#type).expect("history");
+		assert_eq!(history_json["kind"], "arrayTypeNode");
+		assert_eq!(history_json["count"]["prefix"]["type"]["offset"], 6);
+		assert_eq!(history_json["item"]["kind"], "definedTypeLinkNode");
+		assert_eq!(history_json["item"]["name"], "feeConfig");
+
+		// Compact instruction header: disc (1) + FeeConfig (3) = offset 4.
+		let reason_json = serde_json::to_value(&root.program.instructions[0].arguments[2].r#type)
+			.expect("reason");
+		assert_eq!(reason_json["kind"], "preOffsetTypeNode");
+		assert_eq!(reason_json["offset"], 3);
+		assert_eq!(reason_json["type"]["prefix"]["type"]["offset"], 4);
+
+		// Event lowers FeeConfig as a definedTypeLinkNode.
+		assert!(matches!(
+			root.program.events[0].data.as_ref(),
+			TypeNode::Struct(event_struct)
+				if matches!(event_struct.fields[1].r#type.as_ref(), TypeNode::Link(_))
+		));
+
+		// Invalid field inside a #[pod] struct fails closed during lowering.
+		let invalid_struct = PinaPodStructIr {
+			name: "BrokenPod".to_owned(),
+			fields: vec![FieldIr {
+				name: "bad".to_owned(),
+				rust_type: "UnknownType".to_owned(),
+				docs: vec![],
+			}],
+			docs: vec![],
+		};
+		assert!(build_pinapod_struct_node(&invalid_struct, &[], &[], &BTreeMap::new()).is_err());
+
+		// End-to-end render into both Rust Codama client and Rust CPI client crates.
+		let temp = tempfile::tempdir().expect("tempdir");
+		let rust_dir = temp.path().join("rust_client");
+		pina_codama_renderer::render_root_node(
+			&root,
+			&rust_dir,
+			&pina_codama_renderer::RenderConfig::default(),
+		)
+		.expect("Rust Codama client must render nested #[pod] structs");
+		let rendered_fee =
+			std::fs::read_to_string(rust_dir.join("src/generated/types/fee_config.rs"))
+				.expect("fee_config.rs");
+		assert!(rendered_fee.contains("pub struct FeeConfig"));
+		assert!(rendered_fee.contains("pub tier: crate::generated::types::FeeTier"));
+		let rendered_account =
+			std::fs::read_to_string(rust_dir.join("src/generated/accounts/vault_state.rs"))
+				.expect("vault_state.rs");
+		assert!(rendered_account.contains("pub limits: crate::generated::types::VaultLimits"));
+		assert!(
+			rendered_account.contains("pub schedules: [crate::generated::types::FeeConfig; 2]")
+		);
+		assert!(
+			rendered_account
+				.contains("pub override_fee: Option<crate::generated::types::FeeConfig>")
+		);
+
+		let mut cpi_root = root.clone();
+		cpi_root.program.instructions = vec![InstructionNode {
+			name: "setFee".into(),
+			arguments: vec![
+				build_instruction_discriminator_argument(&DiscriminatorIr {
+					value: 2,
+					repr_size: 1,
+				}),
+				InstructionArgumentNode::new(
+					"fee",
+					codama_nodes::DefinedTypeLinkNode::new("feeConfig"),
+				),
+			],
+			discriminators: vec![build_discriminator_node(&DiscriminatorIr {
+				value: 2,
+				repr_size: 1,
+			})],
+			..Default::default()
+		}];
+		cpi_root.program.accounts.truncate(1);
+		let cpi_dir = temp.path().join("cpi_client");
+		pina_cpi_renderer::render_root_node(
+			&cpi_root,
+			&cpi_dir,
+			&pina_cpi_renderer::RenderConfig::default(),
+		)
+		.expect("Rust CPI client must render nested #[pod] structs");
+		let rendered_cpi_fee =
+			std::fs::read_to_string(cpi_dir.join("src/generated/types/fee_config.rs"))
+				.expect("cpi fee");
+		assert!(rendered_cpi_fee.contains("pub struct FeeConfig"));
+		let rendered_cpi_account =
+			std::fs::read_to_string(cpi_dir.join("src/generated/accounts/vault_state.rs"))
+				.expect("cpi vault_state");
+		assert!(rendered_cpi_account.contains("pub schedules: [FeeConfig; 2],"));
+		assert!(rendered_cpi_account.contains("pub override_fee: Option<FeeConfig>,"));
+	}
+
+	#[test]
 	fn lowers_pda_instruction_account_default_from_account_seed() {
 		let ir = ProgramIr {
 			docs: Vec::new(),
 			name: "default_program".to_string(),
 			public_key: "11111111111111111111111111111111".to_string(),
 			pinapod_enums: vec![],
+			pinapod_structs: vec![],
 			accounts: vec![],
 			events: Vec::new(),
 			instructions: vec![InstructionIr {
@@ -2035,6 +2726,136 @@ mod tests {
 	}
 }
 
+struct HistoricalDefinedTypes {
+	enums: Vec<PinaPodEnumIr>,
+	structs: Vec<PinaPodStructIr>,
+	defined_map: BTreeMap<String, DefinedTypeSchema>,
+	extra_enums: Vec<PinaPodEnumIr>,
+	extra_structs: Vec<PinaPodStructIr>,
+}
+
+fn collect_historical_defined_types(
+	ir: &ProgramIr,
+	metadata: Option<&IdlMigrationMetadata>,
+	current_defined: &BTreeMap<String, DefinedTypeSchema>,
+) -> Result<HistoricalDefinedTypes, IdlError> {
+	let mut enums = ir.pinapod_enums.clone();
+	let mut structs = ir.pinapod_structs.clone();
+	let mut defined_map = current_defined.clone();
+	let mut extra_enums = Vec::new();
+	let mut extra_structs = Vec::new();
+
+	let Some(metadata) = metadata else {
+		return Ok(HistoricalDefinedTypes {
+			enums,
+			structs,
+			defined_map,
+			extra_enums,
+			extra_structs,
+		});
+	};
+
+	let mut referenced = BTreeSet::new();
+	for wire in metadata
+		.historical_events
+		.values()
+		.flatten()
+		.flat_map(|schema| &schema.fields)
+		.filter_map(|field| pina_abi::WireType::parse(&field.rust_type).ok())
+	{
+		wire.collect_defined_type_refs_transitive(&metadata.defined_types, &mut referenced);
+	}
+
+	for (name, schema) in &metadata.defined_types {
+		if !referenced.contains(name.as_str()) {
+			continue;
+		}
+		if let Some(current_schema) = defined_map.get(name.as_str()) {
+			if !crate::migrations::defined_type_same_wire(schema, current_schema) {
+				return Err(IdlError::Other(format!(
+					"historical defined type `{name}` conflicts with current definition `{name}`; \
+					 keep `{name}` unchanged or remove it from current source"
+				)));
+			}
+			continue;
+		}
+		let normalized_name = CamelCaseString::new(name);
+		if normalized_name
+			.as_ref()
+			.starts_with(COMPACT_CAPACITY_MARKER_PREFIX)
+		{
+			return Err(IdlError::Other(format!(
+				"defined type `{name}` uses Pina's reserved compact-capacity namespace \
+				 `{COMPACT_CAPACITY_MARKER_PREFIX}`"
+			)));
+		}
+		if defined_map
+			.keys()
+			.any(|existing| CamelCaseString::new(existing) == normalized_name)
+		{
+			return Err(IdlError::Other(format!(
+				"historical defined type `{name}` collides with another defined type after \
+				 normalization; rename or remove one of them"
+			)));
+		}
+		defined_map.insert(name.clone(), schema.clone());
+		match schema {
+			DefinedTypeSchema::Enum { repr, variants } => {
+				let ir_variants = variants
+					.iter()
+					.map(|variant| {
+						let value = u32::try_from(variant.value).map_err(|_| {
+							IdlError::Other(format!(
+								"historical defined enum `{name}` variant `{}` discriminant {} \
+								 exceeds Codama's u32 range",
+								variant.name, variant.value
+							))
+						})?;
+						Ok(PinaPodEnumVariantIr {
+							name: variant.name.clone(),
+							value,
+						})
+					})
+					.collect::<Result<Vec<_>, IdlError>>()?;
+				let enum_ir = PinaPodEnumIr {
+					name: name.clone(),
+					repr_size: repr.bytes(),
+					variants: ir_variants,
+					docs: Vec::new(),
+				};
+				enums.push(enum_ir.clone());
+				extra_enums.push(enum_ir);
+			}
+			DefinedTypeSchema::Struct { fields } => {
+				let struct_ir = PinaPodStructIr {
+					name: name.clone(),
+					fields: fields
+						.iter()
+						.map(|field| {
+							FieldIr {
+								name: field.name.clone(),
+								rust_type: field.rust_type.clone(),
+								docs: Vec::new(),
+							}
+						})
+						.collect(),
+					docs: Vec::new(),
+				};
+				structs.push(struct_ir.clone());
+				extra_structs.push(struct_ir);
+			}
+		}
+	}
+
+	Ok(HistoricalDefinedTypes {
+		enums,
+		structs,
+		defined_map,
+		extra_enums,
+		extra_structs,
+	})
+}
+
 /// Build one event node per earlier version of a migration-aware event.
 ///
 /// Events are versioned, not migrated: a log record keeps the layout of the
@@ -2043,11 +2864,15 @@ mod tests {
 /// its own event, `<Event>V<n>`, whose discriminators are the event's
 /// discriminator and its version, so every generated client decodes the full
 /// history with the codecs it already renders.
+#[allow(clippy::too_many_arguments)]
 fn historical_event_nodes(
 	ir: &ProgramIr,
 	event: &crate::ir::EventIr,
 	migration: Option<CurrentMigration>,
 	metadata: Option<&IdlMigrationMetadata>,
+	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined_map: &BTreeMap<String, DefinedTypeSchema>,
 ) -> Result<Vec<EventNode>, IdlError> {
 	let (Some(migration), Some(metadata)) = (migration, metadata) else {
 		return Ok(Vec::new());
@@ -2100,7 +2925,9 @@ fn historical_event_nodes(
 			};
 			build_event_node(
 				&historical,
-				&ir.pinapod_enums,
+				pinapod_enums,
+				pinapod_structs,
+				defined_map,
 				Some(CurrentMigration {
 					version_type: migration.version_type,
 					version: version as u32,
@@ -2115,6 +2942,8 @@ fn historical_event_nodes(
 fn build_event_node(
 	event: &crate::ir::EventIr,
 	pinapod_enums: &[PinaPodEnumIr],
+	pinapod_structs: &[PinaPodStructIr],
+	defined_map: &BTreeMap<String, DefinedTypeSchema>,
 	migration: Option<CurrentMigration>,
 ) -> Result<EventNode, IdlError> {
 	// Events are emitted as `[discriminator][migrationVersion?][payload]`
@@ -2127,7 +2956,13 @@ fn build_event_node(
 	}
 	for field in &event.fields {
 		let context = format!("event `{}.{}`", event.name, field.name);
-		fields.push(build_struct_field(field, context, pinapod_enums)?);
+		fields.push(build_struct_field(
+			field,
+			context,
+			pinapod_enums,
+			pinapod_structs,
+			defined_map,
+		)?);
 	}
 
 	let mut node = EventNode::new(event.name.as_str(), StructTypeNode::new(fields));

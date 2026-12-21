@@ -3614,6 +3614,319 @@ fn pinapod_enum_defined_types_are_recorded_checked_and_frozen_on_publish() {
 	));
 }
 
+#[test]
+fn pod_struct_defined_types_lifecycle_transitive_freeze_and_zero_safety() {
+	let fixture = migration_fixture();
+	let write_source = |fee_fields: &str, extra_account_fields: &str, extra_defs: &str| {
+		std::fs::write(
+			fixture.root.join("src/lib.rs"),
+			format!(
+				"use pina::*;\ndeclare_id!(\"{}\");\n\
+				 #[discriminator]\nenum Kind {{ Vault = 1 }}\n\
+				 #[pod]\npub enum FeeTier {{ Standard = 0, Discount = 1 }}\n\
+				 #[pod]\npub struct FeeConfig {{ {fee_fields} }}\n\
+				 #[pod]\npub struct MarketPolicy {{ pub fee: FeeConfig }}\n\
+				 #[pod]\npub struct UnusedHelper {{ pub flag: u8 }}\n\
+				 {extra_defs}\n\
+				 #[account(discriminator = Kind::Vault, migrations)]\n\
+				 pub struct VaultState {{ pub policy: MarketPolicy{extra_account_fields} }}\n",
+				fixture.program_id
+			),
+		)
+		.expect("write pod struct source");
+	};
+	write_source("pub bps: u16, pub tier: FeeTier", "", "");
+
+	create_migrations(&fixture.root).expect("create pod struct v0");
+	let manifest = load_manifest(&fixture.root.join(MANIFEST_PATH))
+		.expect("load manifest")
+		.expect("manifest");
+	assert!(manifest.defined_types.contains_key("MarketPolicy"));
+	assert!(manifest.defined_types.contains_key("FeeConfig"));
+	assert!(manifest.defined_types.contains_key("FeeTier"));
+	assert!(
+		!manifest.defined_types.contains_key("UnusedHelper"),
+		"unreferenced #[pod] structs must not bloat manifest.defined_types"
+	);
+	check_migrations(&fixture.root).expect("check pod struct v0");
+
+	// Editing a transitively referenced #[pod] struct in draft triggers SchemaDrift and refreshes.
+	write_source("pub bps: u16, pub min_bps: u16, pub tier: FeeTier", "", "");
+	assert!(matches!(
+		check_migrations(&fixture.root),
+		Err(MigrationError::SchemaDrift { .. })
+	));
+	create_migrations(&fixture.root).expect("update draft with edited FeeConfig");
+	check_migrations(&fixture.root).expect("check refreshed pod struct draft");
+
+	// Publish v0 to freeze VaultState and transitively freeze MarketPolicy, FeeConfig, FeeTier.
+	let artifact = fixture.root.join("program.so");
+	std::fs::write(&artifact, b"pod-struct-artifact").expect("write artifact");
+	let digest: [u8; 32] = Sha256::digest(b"pod-struct-artifact").into();
+	begin_publication(
+		&fixture.root,
+		"devnet",
+		"https://api.devnet.solana.com",
+		fixture.program_id,
+		&artifact,
+		digest,
+	)
+	.expect("begin pub");
+	record_publication(
+		&fixture.root,
+		"devnet",
+		"https://api.devnet.solana.com",
+		fixture.program_id,
+		&artifact,
+		digest,
+	)
+	.expect("record pub");
+
+	// Wire-equivalent spelling edits (`u16` -> `PodU16`) on a frozen #[pod] struct stay valid
+	// without rewriting the recorded spelling in manifest.defined_types.
+	write_source(
+		"pub bps: PodU16, pub min_bps: u16, pub tier: FeeTier",
+		"",
+		"",
+	);
+	let spelling_ok =
+		create_migrations(&fixture.root).expect("wire-equivalent spelling on frozen pod must pass");
+	assert_eq!(spelling_ok.unchanged_contracts, ["account:1:01"]);
+	check_migrations(&fixture.root).expect("check after wire-equivalent spelling");
+
+	// Mutating a transitively referenced published #[pod] struct in place fails closed with guidance.
+	write_source("pub bps: u32, pub min_bps: u16, pub tier: FeeTier", "", "");
+	let mutation_error = create_migrations(&fixture.root)
+		.expect_err("in-place mutation of published #[pod] struct must fail closed");
+	let message = mutation_error.to_string();
+	assert!(
+		message.contains("FeeConfig") && message.contains("FeeConfigV2"),
+		"error should guide author to introduce FeeConfigV2: {message}"
+	);
+
+	// Mutating a transitively referenced published #[pod] enum in place also fails closed.
+	std::fs::write(
+		fixture.root.join("src/lib.rs"),
+		format!(
+			"use pina::*;\ndeclare_id!(\"{}\");\n\
+			 #[discriminator]\nenum Kind {{ Vault = 1 }}\n\
+			 #[pod]\npub enum FeeTier {{ Standard = 0, Discount = 1, Vip = 2 }}\n\
+			 #[pod]\npub struct FeeConfig {{ pub bps: u16, pub min_bps: u16, pub tier: FeeTier }}\n\
+			 #[pod]\npub struct MarketPolicy {{ pub fee: FeeConfig }}\n\
+			 #[account(discriminator = Kind::Vault, migrations)]\n\
+			 pub struct VaultState {{ pub policy: MarketPolicy }}\n",
+			fixture.program_id
+		),
+	)
+	.expect("write mutated enum source");
+	let enum_error = create_migrations(&fixture.root)
+		.expect_err("in-place mutation of published #[pod] enum must fail closed");
+	assert!(
+		enum_error.to_string().contains("FeeTier") && enum_error.to_string().contains("FeeTierV2"),
+		"error should guide author to introduce FeeTierV2: {enum_error}"
+	);
+
+	// Verify defined_type_same_wire rejects struct field renames, count mismatches, and enum/struct swaps.
+	let struct_a = pina_abi::DefinedTypeSchema::Struct {
+		fields: vec![pina_abi::FieldSchema {
+			name: "bps".to_owned(),
+			rust_type: "u16".to_owned(),
+		}],
+	};
+	let struct_pod = pina_abi::DefinedTypeSchema::Struct {
+		fields: vec![pina_abi::FieldSchema {
+			name: "bps".to_owned(),
+			rust_type: "PodU16".to_owned(),
+		}],
+	};
+	let struct_renamed = pina_abi::DefinedTypeSchema::Struct {
+		fields: vec![pina_abi::FieldSchema {
+			name: "rate".to_owned(),
+			rust_type: "u16".to_owned(),
+		}],
+	};
+	let struct_extra = pina_abi::DefinedTypeSchema::Struct {
+		fields: vec![
+			pina_abi::FieldSchema {
+				name: "bps".to_owned(),
+				rust_type: "u16".to_owned(),
+			},
+			pina_abi::FieldSchema {
+				name: "cap".to_owned(),
+				rust_type: "u16".to_owned(),
+			},
+		],
+	};
+	let enum_u8 = pina_abi::DefinedTypeSchema::Enum {
+		repr: pina_abi::EnumRepr::U8,
+		variants: vec![pina_abi::EnumVariantSchema {
+			name: "A".to_owned(),
+			value: 0,
+		}],
+	};
+	let enum_u16 = pina_abi::DefinedTypeSchema::Enum {
+		repr: pina_abi::EnumRepr::U16,
+		variants: vec![pina_abi::EnumVariantSchema {
+			name: "A".to_owned(),
+			value: 0,
+		}],
+	};
+	assert!(super::defined_type_same_wire(&struct_a, &struct_pod));
+	assert!(!super::defined_type_same_wire(&struct_a, &struct_renamed));
+	assert!(!super::defined_type_same_wire(&struct_a, &struct_extra));
+	assert!(!super::defined_type_same_wire(&struct_a, &enum_u8));
+	assert!(!super::defined_type_same_wire(&enum_u8, &enum_u16));
+
+	// Verify reject_frozen_defined_type_mutation skips released snapshot-only
+	// instructions while still guarding non-released frozen contracts.
+	{
+		let ix_id = pina_abi::ContractIdentity::try_new(pina_abi::ContractKind::Instruction, 1, 9)
+			.expect("ix identity");
+		let ix_key = ix_id.key();
+		let ix_schema = pina_abi::DataSchema::try_new_with_defined(
+			pina_abi::LayoutKind::Fixed,
+			vec![pina_abi::FieldSchema {
+				name: "fee".to_owned(),
+				rust_type: "FeeConfig".to_owned(),
+			}],
+			&BTreeMap::from([("FeeConfig".to_owned(), struct_a.clone())]),
+		)
+		.expect("ix schema");
+		let mut snap_manifest =
+			MigrationManifest::new(fixture.program_id.to_string(), MigrationVersionType::U8);
+		snap_manifest
+			.defined_types
+			.insert("FeeConfig".to_owned(), struct_a.clone());
+		snap_manifest.contracts.insert(
+			ix_key.clone(),
+			pina_abi::ContractHistory {
+				identity: ix_id,
+				rust_name: "SetFee".to_owned(),
+				envelope: false,
+				versions: vec![pina_abi::SchemaVersion {
+					schema: ix_schema,
+					process: None,
+					transition: None,
+				}],
+			},
+		);
+		let mut snap_ledger = PublicationLedger::default();
+		snap_ledger.receipts.push(pina_abi::PublicationReceipt {
+			rpc_url: "https://api.devnet.solana.com".to_owned(),
+			executable_sha256: "0".repeat(64),
+			versions: BTreeMap::from([(ix_key.clone(), 0)]),
+			freezes: true,
+			abandoned: false,
+			environment: None,
+		});
+		let mut mutated_current = super::CurrentProgram {
+			program_id: fixture.program_id.to_string(),
+			defined_types: BTreeMap::from([("FeeConfig".to_owned(), struct_extra.clone())]),
+			all_defined_types: BTreeMap::from([("FeeConfig".to_owned(), struct_extra.clone())]),
+			contracts: Vec::new(),
+			opt_outs: vec![super::CurrentOptOut {
+				kind: pina_abi::ContractKind::Instruction,
+				rust_name: "SetFee".to_owned(),
+			}],
+		};
+		// Released snapshot-only instruction no longer freezes FeeConfig.
+		assert!(
+			super::reject_frozen_defined_type_mutation(
+				&snap_manifest,
+				&snap_ledger,
+				&mutated_current,
+				&MigrationAuto::none(),
+			)
+			.is_ok()
+		);
+		// Enveloped contract absent from current_keys is NOT released and still freezes FeeConfig.
+		snap_manifest.contracts.get_mut(&ix_key).unwrap().envelope = true;
+		mutated_current.opt_outs.clear();
+		assert!(
+			super::reject_frozen_defined_type_mutation(
+				&snap_manifest,
+				&snap_ledger,
+				&mutated_current,
+				&MigrationAuto::all(),
+			)
+			.is_err()
+		);
+	}
+
+	// Adding a zero-safe #[pod] struct field advances automatically to v1.
+	write_source(
+		"pub bps: u16, pub min_bps: u16, pub tier: FeeTier",
+		", pub backup: FeeConfig",
+		"",
+	);
+	let advanced = create_migrations(&fixture.root).expect("advance to v1 automatically");
+	assert_eq!(advanced.advanced_versions, ["account:1:01@1"]);
+	assert!(advanced.manual_transitions.is_empty());
+	check_migrations(&fixture.root).expect("check automatic v1");
+
+	// Updating draft v1 to switch to a new #[pod] struct (`FeeConfigV2`) keeps the
+	// published `FeeConfig` in `manifest.defined_types` for v0 and generates a manual
+	// transition for the type change.
+	std::fs::write(
+		fixture.root.join("src/lib.rs"),
+		format!(
+			"use pina::*;\ndeclare_id!(\"{}\");\n\
+			 #[discriminator]\nenum Kind {{ Vault = 1 }}\n\
+			 #[pod]\npub enum FeeTier {{ Standard = 0, Discount = 1 }}\n\
+			 #[pod]\npub struct FeeConfig {{ pub bps: u16, pub min_bps: u16, pub tier: FeeTier }}\n\
+			 #[pod]\npub struct FeeConfigV2 {{ pub bps: u32, pub min_bps: u16, pub tier: FeeTier }}\n\
+			 #[pod]\npub struct MarketPolicy {{ pub fee: FeeConfig }}\n\
+			 #[pod]\npub struct MarketPolicyV2 {{ pub fee: FeeConfigV2 }}\n\
+			 #[account(discriminator = Kind::Vault, migrations)]\n\
+			 pub struct VaultState {{ pub policy: MarketPolicyV2, pub backup: FeeConfigV2 }}\n",
+			fixture.program_id
+		),
+	)
+	.expect("write v2 pod struct source");
+	let manual_draft =
+		create_migrations(&fixture.root).expect("update draft v1 with FeeConfigV2 type change");
+	assert_eq!(manual_draft.manual_transitions.len(), 1);
+	let manifest = load_manifest(&fixture.root.join(MANIFEST_PATH))
+		.expect("load manifest")
+		.expect("manifest");
+	assert!(manifest.defined_types.contains_key("MarketPolicy"));
+	assert!(manifest.defined_types.contains_key("FeeConfig"));
+	assert!(manifest.defined_types.contains_key("MarketPolicyV2"));
+	assert!(manifest.defined_types.contains_key("FeeConfigV2"));
+	assert!(manifest.defined_types.contains_key("FeeTier"));
+
+	// Even when no current contract references `FeeConfig`, mutating the still-declared
+	// frozen `FeeConfig` in place must fail closed on both `create` and `check`.
+	std::fs::write(
+		fixture.root.join("src/lib.rs"),
+		format!(
+			"use pina::*;\ndeclare_id!(\"{}\");\n\
+			 #[discriminator]\nenum Kind {{ Vault = 1 }}\n\
+			 #[pod]\npub enum FeeTier {{ Standard = 0, Discount = 1 }}\n\
+			 #[pod]\npub struct FeeConfig {{ pub bps: u64, pub min_bps: u16, pub tier: FeeTier }}\n\
+			 #[pod]\npub struct FeeConfigV2 {{ pub bps: u32, pub min_bps: u16, pub tier: FeeTier }}\n\
+			 #[pod]\npub struct MarketPolicy {{ pub fee: FeeConfig }}\n\
+			 #[pod]\npub struct MarketPolicyV2 {{ pub fee: FeeConfigV2 }}\n\
+			 #[account(discriminator = Kind::Vault, migrations)]\n\
+			 pub struct VaultState {{ pub policy: MarketPolicyV2, pub backup: FeeConfigV2 }}\n",
+			fixture.program_id
+		),
+	)
+	.expect("write mutated unreferenced frozen FeeConfig");
+	assert!(
+		create_migrations(&fixture.root)
+			.unwrap_err()
+			.to_string()
+			.contains("FeeConfigV2")
+	);
+	assert!(
+		check_migrations(&fixture.root)
+			.unwrap_err()
+			.to_string()
+			.contains("FeeConfigV2")
+	);
+}
+
 /// Enabling the migration envelope on a contract in a program that is already
 /// live is a wire-format change: every byte after the discriminator shifts, so
 /// every generated client, fixture, and hand-written decoder for that contract

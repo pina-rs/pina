@@ -1096,7 +1096,7 @@ fn renders_defined_structs_with_the_pinapod_crate_path() {
 
 	let content = render_defined_type_page(&defined)
 		.unwrap_or_else(|error| panic!("defined struct render failed: {error}"));
-	assert!(content.contains("#[derive(pina::PinaPod)]"));
+	assert!(content.contains("#[derive(Clone, Copy, Debug, PartialEq, pina::PinaPod)]"));
 	assert!(content.contains("#[pinapod(crate = pina::pinapod, no_inherent)]"));
 	assert!(content.contains("pub counter: u64,"));
 }

@@ -1267,6 +1267,7 @@ mod tests {
 			name: "wide".to_owned(),
 			public_key: "Wide1111111111111111111111111111111111111111".to_owned(),
 			pinapod_enums: Vec::new(),
+			pinapod_structs: Vec::new(),
 			accounts: Vec::new(),
 			instructions: vec![
 				instruction("first", 0x0102, 2),
