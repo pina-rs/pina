@@ -2521,6 +2521,220 @@ mod defined_type_pages {
 			.expect_err("u128 discriminants must be rejected");
 		assert!(error.to_string().contains("discriminants must be"));
 	}
+
+	#[test]
+	fn defined_type_pages_gate_address_import_and_avoid_redundant_borrows() {
+		use codama_nodes::EnumEmptyVariantTypeNode;
+		use codama_nodes::EnumTupleVariantTypeNode;
+		use codama_nodes::EnumTypeNode;
+		use codama_nodes::OptionTypeNode;
+		use codama_nodes::StructFieldTypeNode;
+		use codama_nodes::StructTypeNode;
+		use codama_nodes::TupleTypeNode;
+
+		let plain_struct = DefinedTypeNode {
+			name: "feeConfig".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				StructTypeNode::new(vec![
+					StructFieldTypeNode::new("bps", NumberTypeNode::le(NumberFormat::U16)),
+					StructFieldTypeNode::new("active", BooleanTypeNode::default()),
+					StructFieldTypeNode::new(
+						"fallback",
+						OptionTypeNode {
+							fixed: Some(true),
+							item: Box::new(NumberTypeNode::le(NumberFormat::U16).into()),
+							prefix: NumberTypeNode::le(U8).into(),
+						},
+					),
+				])
+				.into(),
+			),
+		};
+		let address_struct = DefinedTypeNode {
+			name: "ownerConfig".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				StructTypeNode::new(vec![StructFieldTypeNode::new(
+					"authority",
+					PublicKeyTypeNode {},
+				)])
+				.into(),
+			),
+		};
+		let plain_enum = DefinedTypeNode {
+			name: "tier".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				EnumTypeNode::new(vec![
+					EnumEmptyVariantTypeNode::new("standard").into(),
+					EnumEmptyVariantTypeNode::new("vip").into(),
+				])
+				.into(),
+			),
+		};
+		let address_enum = DefinedTypeNode {
+			name: "target".into(),
+			docs: Docs::default(),
+			r#type: Box::new(
+				EnumTypeNode::new(vec![
+					EnumEmptyVariantTypeNode::new("none").into(),
+					EnumTupleVariantTypeNode::new(
+						"account",
+						TupleTypeNode::new(vec![PublicKeyTypeNode {}.into()]),
+					)
+					.into(),
+				])
+				.into(),
+			),
+		};
+
+		let mut types = TypeIndex::default();
+		let plain_struct_page = render_type_page(&plain_struct, &mut types)
+			.unwrap_or_else(|error| panic!("plain struct failed: {error}"));
+		assert!(!plain_struct_page.contains("use pina::Address;"));
+		assert!(plain_struct_page.contains("&self.bps.to_le_bytes()"));
+		assert!(plain_struct_page.contains("u8::from(self.active)"));
+		assert!(plain_struct_page.contains("match &self.fallback {"));
+		assert!(!plain_struct_page.contains("(&self.bps)"));
+		assert!(!plain_struct_page.contains("(&self.active)"));
+		assert!(!plain_struct_page.contains("(&self.fallback)"));
+
+		let address_struct_page = render_type_page(&address_struct, &mut types)
+			.unwrap_or_else(|error| panic!("address struct failed: {error}"));
+		assert!(address_struct_page.contains("use pina::Address;"));
+		assert!(address_struct_page.contains("self.authority.as_ref()"));
+
+		let plain_enum_page = render_type_page(&plain_enum, &mut types)
+			.unwrap_or_else(|error| panic!("plain enum failed: {error}"));
+		assert!(!plain_enum_page.contains("use pina::Address;"));
+
+		let address_enum_page = render_type_page(&address_enum, &mut types)
+			.unwrap_or_else(|error| panic!("address enum failed: {error}"));
+		assert!(address_enum_page.contains("use pina::Address;"));
+	}
+
+	#[test]
+	fn module_indexers_preludes_docs_and_enum_variants_render_expected_code() {
+		use codama_nodes::AccountNode;
+		use codama_nodes::EnumEmptyVariantTypeNode;
+		use codama_nodes::EnumTupleVariantTypeNode;
+		use codama_nodes::EnumTypeNode;
+		use codama_nodes::ProgramNode;
+		use codama_nodes::StructFieldTypeNode;
+		use codama_nodes::StructTypeNode;
+		use codama_nodes::TupleTypeNode;
+
+		// Module indexers for accounts, types, instructions (empty + skipped), and root.
+		assert_eq!(
+			render::accounts::render_accounts_mod(&["vaultAccount".to_string()]),
+			"pub(crate) mod r#vault_account;\n\npub use self::r#vault_account::*;"
+		);
+		assert_eq!(
+			render::types::render_types_mod(&["feeConfig".to_string()]),
+			"pub(crate) mod r#fee_config;\n\npub use self::r#fee_config::*;"
+		);
+		assert_eq!(
+			render::instructions::render_instructions_mod(&["ping".to_string()], &[]),
+			"pub(crate) mod r#ping;\n\npub use self::r#ping::*;"
+		);
+		assert_eq!(
+			render::instructions::render_instructions_mod(
+				&["ping".to_string()],
+				&[("bad".to_string(), "unsupported".to_string())],
+			),
+			"// Skipped `bad`: unsupported\n\npub(crate) mod r#ping;\n\npub use self::r#ping::*;"
+		);
+		let root_mod = render::mods::render_root_mod(&ProgramNode::default(), true, true);
+		assert!(root_mod.contains("pub(crate) mod types;"));
+		assert!(root_mod.contains("pub mod accounts;"));
+		assert!(root_mod.contains("mod programs;"));
+		assert!(root_mod.contains("pub use types::*;"));
+		assert!(root_mod.contains("pub use programs::*;"));
+
+		// Account prelude with and without Address.
+		let mut types = TypeIndex::default();
+		let plain_account = AccountNode::new(
+			"plainState",
+			StructTypeNode::new(vec![StructFieldTypeNode::new(
+				"count",
+				NumberTypeNode::le(NumberFormat::U16),
+			)]),
+		);
+		let planned_plain = render::accounts::plan_account(&plain_account, &mut types)
+			.unwrap_or_else(|error| panic!("plain account failed: {error}"));
+		let plain_account_page = render::accounts::render_planned_account(&planned_plain);
+		assert!(plain_account_page.contains("#![allow(rustdoc::broken_intra_doc_links)]"));
+		assert!(plain_account_page.contains("use crate::generated_types::*;"));
+		assert!(!plain_account_page.contains("use pina::Address;"));
+
+		let addr_account = AccountNode::new(
+			"ownerState",
+			StructTypeNode::new(vec![StructFieldTypeNode::new(
+				"owner",
+				PublicKeyTypeNode {},
+			)]),
+		);
+		let planned_addr = render::accounts::plan_account(&addr_account, &mut types)
+			.unwrap_or_else(|error| panic!("owner account failed: {error}"));
+		let addr_account_page = render::accounts::render_planned_account(&planned_addr);
+		assert!(addr_account_page.contains("#![allow(rustdoc::broken_intra_doc_links)]"));
+		assert!(addr_account_page.contains("use pina::Address;"));
+		assert!(addr_account_page.contains("use crate::generated_types::*;"));
+
+		// Documented struct with LEN constant.
+		let mut field_with_docs =
+			StructFieldTypeNode::new("bps", NumberTypeNode::le(NumberFormat::U16));
+		field_with_docs.docs = Docs::from(vec!["Basis points.".to_string()]);
+		let documented_struct = DefinedTypeNode {
+			name: "documentedFee".into(),
+			docs: Docs::from(vec!["Fee parameters.".to_string()]),
+			r#type: Box::new(StructTypeNode::new(vec![field_with_docs]).into()),
+		};
+		let struct_page = render_type_page(&documented_struct, &mut types)
+			.unwrap_or_else(|error| panic!("documented struct failed: {error}"));
+		assert!(struct_page.contains("/// Fee parameters."));
+		assert!(struct_page.contains("\t/// Basis points."));
+		assert!(struct_page.contains("pub const LEN: usize = 2;"));
+
+		// Enum exercising 0-field, 1-field, and 2-field variants + MAX_LEN constant.
+		let multi_enum = DefinedTypeNode {
+			name: "action".into(),
+			docs: Docs::from(vec!["Action selector.".to_string()]),
+			r#type: Box::new(
+				EnumTypeNode::new(vec![
+					EnumEmptyVariantTypeNode::new("none").into(),
+					EnumTupleVariantTypeNode::new(
+						"single",
+						TupleTypeNode::new(vec![NumberTypeNode::le(NumberFormat::U16).into()]),
+					)
+					.into(),
+					EnumTupleVariantTypeNode::new(
+						"pair",
+						TupleTypeNode::new(vec![
+							NumberTypeNode::le(NumberFormat::U8).into(),
+							NumberTypeNode::le(NumberFormat::U16).into(),
+						]),
+					)
+					.into(),
+				])
+				.into(),
+			),
+		};
+		let enum_page = render_type_page(&multi_enum, &mut types)
+			.unwrap_or_else(|error| panic!("multi enum failed: {error}"));
+		assert!(enum_page.contains("/// Action selector."));
+		assert!(enum_page.contains("\tNone,"));
+		assert!(enum_page.contains("\tSingle(u16),"));
+		assert!(enum_page.contains("\tPair {\n\t\tfield_0: u8,\n\t\tfield_1: u16,\n\t},"));
+		assert!(enum_page.contains("pub const MAX_LEN: usize = 4;"));
+		assert!(enum_page.contains("Self::None => {"));
+		assert!(enum_page.contains("Self::Single(value) => {"));
+		assert!(enum_page.contains("Self::Pair { field_0, field_1 } => {"));
+		assert!(enum_page.contains("(*value).to_le_bytes()"));
+		assert!(enum_page.contains("(*field_0).to_le_bytes()"));
+		assert!(enum_page.contains("(*field_1).to_le_bytes()"));
+	}
 }
 
 #[cfg(unix)]

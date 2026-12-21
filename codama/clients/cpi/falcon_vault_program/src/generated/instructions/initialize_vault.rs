@@ -95,7 +95,7 @@ impl<'argument> InitializeVaultIx<'argument> {
 		}
 		data[offset..offset + 32].copy_from_slice(self.close_authority.as_ref());
 		offset += 32;
-		let bytes: &[u8] = &(&self.raw_public_key)[..];
+		let bytes: &[u8] = self.raw_public_key;
 		if bytes.len() > 897 {
 			return Err(ProgramError::InvalidInstructionData);
 		}

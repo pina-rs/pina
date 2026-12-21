@@ -637,7 +637,11 @@ fn render_zc_field_conversion<'a>(
 		TypeNode::Array(array) => {
 			let inner =
 				render_zc_field_conversion(&array.item, "item", defined_types, seen, context)?;
-			Ok(format!("{expr}.map(|item| {inner})"))
+			if inner == "::core::convert::Into::into(item)" {
+				Ok(format!("{expr}.map(::core::convert::Into::into)"))
+			} else {
+				Ok(format!("{expr}.map(|item| {inner})"))
+			}
 		}
 		_ => Ok(format!("::core::convert::Into::into({expr})")),
 	}

@@ -830,6 +830,16 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 						242,
 					),
 				),
+				InstructionArgumentNode::new(
+					"payload",
+					FixedSizeTypeNode::<TypeNode>::new(
+						SizePrefixTypeNode::<TypeNode>::new(
+							BytesTypeNode::new(),
+							NumberTypeNode::le(NumberFormat::U8),
+						),
+						9,
+					),
+				),
 			],
 			..InstructionNode::default()
 		},
@@ -1006,6 +1016,10 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			StructTypeNode::new(vec![
 				StructFieldTypeNode::new("tier", fee_tier_link),
 				StructFieldTypeNode::new("policy", policy_link),
+				StructFieldTypeNode::new(
+					"digest",
+					FixedSizeTypeNode::<TypeNode>::new(BytesTypeNode::new(), 4),
+				),
 				StructFieldTypeNode::new("optFee", opt_fee),
 				StructFieldTypeNode::new(
 					"optNonFixedFee",
@@ -1095,7 +1109,7 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(main_rs.contains("mod types;"));
 
 	let types_rs = files.get("src/types.rs").ok_or("missing types.rs")?;
-	assert!(types_rs.contains("#![allow(dead_code)]"));
+	assert!(!types_rs.contains("#![allow(dead_code)]"));
 	assert!(types_rs.contains("pub(crate) fn json_u128("));
 	assert!(types_rs.contains("pub(crate) fn json_i128("));
 	assert!(types_rs.contains("pub(crate) fn parse_defined_str_fee_tier("));
@@ -1108,9 +1122,12 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	));
 	assert!(types_rs.contains("&[\"version\", \"bps\", \"active\", \"authority\", \"tag\", \"label\", \"blob\", \"tier\", \"small_opt\", \"smallOpt\","));
 	assert!(types_rs.contains("crate::types::json_u8("));
-	assert!(types_rs.contains(
-		"bps: crate::types::json_u16(&format!(\"{flag}.bps\"), json_field(map, \"bps\", \"bps\"))?,"
-	));
+	assert!(types_rs.contains("let flag_bps = format!(\"{flag}.bps\");"));
+	assert!(types_rs.contains("let flag_bps = flag_bps.as_str();"));
+	assert!(
+		types_rs
+			.contains("bps: crate::types::json_u16(flag_bps, json_field(map, \"bps\", \"bps\"))?,")
+	);
 	assert!(types_rs.contains("crate::types::json_bool("));
 	assert!(types_rs.contains("crate::types::json_pubkey("));
 	assert!(types_rs.contains("crate::types::json_fixed_bytes::<4>("));
@@ -1162,9 +1179,11 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 		types_rs.contains("\"primary\": crate::types::defined_fee_config_json(&value.primary),")
 	);
 	assert!(types_rs.contains(
-		"\"backup\": value.backup.get_ref().map(|value| crate::types::defined_fee_config_json(value)),"
+		"\"backup\": value.backup.get_ref().map(crate::types::defined_fee_config_json),"
 	));
-	assert!(types_rs.contains("\"slots\": value.slots.iter().map(|value| crate::types::defined_fee_config_json(value)).collect::<Vec<_>>(),"));
+	assert!(types_rs.contains(
+		"\"slots\": value.slots.iter().map(crate::types::defined_fee_config_json).collect::<Vec<_>>(),"
+	));
 	assert!(types_rs.contains("pub(crate) fn defined_account_only_meta_json("));
 	assert!(!types_rs.contains("pub(crate) fn parse_defined_str_account_only_meta("));
 	assert!(types_rs.contains("pub(crate) fn parse_defined_str_ix_only_params("));
@@ -1199,9 +1218,11 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 	assert!(fixed_ix.contains("let parsed_arg_pair = {"));
 	assert!(fixed_ix.contains("data.pair = parsed_arg_pair;"));
 	assert!(fixed_ix.contains(
-		"parsed.push(crate::types::parse_defined_json_fee_tier(&item_flag, Some(item))?.into());"
+		"parsed.push(crate::types::parse_defined_json_fee_tier(item_flag, Some(item))?.into());"
 	));
 	assert!(fixed_ix.contains("data.history.try_set_from_slice(&parsed_arg_history)"));
+	assert!(fixed_ix.contains("data.payload.try_set_from_slice(&payload)"));
+	assert!(fixed_ix.contains("--payload: {error}"));
 
 	let compact_ix = files
 		.get("src/commands/configure_compact.rs")
@@ -1228,15 +1249,15 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 			.contains("item => Some(crate::types::json_byte_vec(\"--opt-blob\", Some(&item))?),")
 	);
 	assert!(compact_ix.contains(
-		"let item_flag = format!(\"--opt-entries[{index}]\"); out.push(crate::types::parse_defined_json_fee_config(&item_flag, Some(elem))?.into());"
+		"let item_flag = format!(\"--opt-entries[{index}]\"); let item_flag = item_flag.as_str(); out.push(crate::types::parse_defined_json_fee_config(item_flag, Some(elem))?.into());"
 	));
 	assert!(!compact_ix.contains("field.try_set_from_slice(&parsed)"));
 	assert!(compact_ix.contains("let parsed_arg_pair: [fixture_client::types::FeeTier; 2] = {"));
 	assert!(compact_ix.contains(
-		"parsed.push(crate::types::parse_defined_json_fee_tier(&item_flag, Some(item))?);"
+		"parsed.push(crate::types::parse_defined_json_fee_tier(item_flag, Some(item))?);"
 	));
 	assert!(compact_ix.contains("let parsed_arg_weights: [u16; 2] = {"));
-	assert!(compact_ix.contains("parsed.push(crate::types::json_u16(&item_flag, Some(item))?);"));
+	assert!(compact_ix.contains("parsed.push(crate::types::json_u16(item_flag, Some(item))?);"));
 	assert!(compact_ix.contains(
 		"let parsed_arg_matrix: <[[u16; 2]; 2] as fixture_client::types::__pina::ZcField>::Pod = {"
 	));
@@ -1250,7 +1271,7 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 		"let parsed_arg_opt_opt: Option<<Option<u16> as fixture_client::types::__pina::ZcField>::Pod> = {"
 	));
 	assert!(
-		compact_ix.contains("parsed.push(crate::types::json_u16(&item_flag, Some(item))?.into());")
+		compact_ix.contains("parsed.push(crate::types::json_u16(item_flag, Some(item))?.into());")
 	);
 	assert!(compact_ix.contains(".weights(parsed_arg_weights)"));
 	assert!(compact_ix.contains(".matrix(parsed_arg_matrix)"));
@@ -1270,12 +1291,13 @@ fn renders_defined_types_enums_structs_options_and_arrays() -> Result<(), Box<dy
 
 	let fetch_rs = files.get("src/fetch.rs").ok_or("missing fetch.rs")?;
 	assert!(fetch_rs.contains("crate::types::defined_market_policy_json(&account.policy)"));
+	assert!(fetch_rs.contains("\"digest\": account.digest.to_string(),"));
 	assert!(fetch_rs.contains("\"opt_pre_note\": account.opt_pre_note(),"));
 	assert!(fetch_rs.contains(
-		"\"opt_fee\": account.opt_fee.get_ref().map(|value| crate::types::defined_fee_config_json(value)),"
+		"\"opt_fee\": account.opt_fee.get_ref().map(crate::types::defined_fee_config_json),"
 	));
 	assert!(fetch_rs.contains(
-		"\"opt_non_fixed_fee\": account.opt_non_fixed_fee.get_ref().map(|value| crate::types::defined_fee_config_json(value)),"
+		"\"opt_non_fixed_fee\": account.opt_non_fixed_fee.get_ref().map(crate::types::defined_fee_config_json),"
 	));
 	assert!(fetch_rs.contains("\"opt_bytes\": account.opt_bytes().map(|value| value.to_vec()),"));
 	assert!(fetch_rs.contains("account.fixed_slots.iter().map("));

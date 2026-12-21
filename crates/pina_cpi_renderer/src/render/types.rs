@@ -9,6 +9,8 @@
 //! A type borrows only when one of its fields does, so the common fixed-layout
 //! case stays `Copy`.
 
+use std::fmt::Write;
+
 use codama_nodes::DefinedTypeNode;
 use codama_nodes::EnumTypeNode;
 use codama_nodes::EnumVariantTypeNode;
@@ -26,21 +28,29 @@ use super::wire::plan_variant_payload;
 use super::wire::unsupported;
 use crate::error::Result;
 
+fn push_lines(out: &mut String, lines: impl IntoIterator<Item = String>) {
+	for line in lines {
+		out.push_str(&line);
+		out.push('\n');
+	}
+}
+
 /// Renders the `types` module index for the registered types.
 pub(crate) fn render_types_mod(names: &[String]) -> String {
-	let mut lines = Vec::new();
+	let mut out = String::new();
 
 	for name in names {
-		lines.push(format!("pub(crate) mod r#{};", snake(name)));
+		let _ = writeln!(out, "pub(crate) mod r#{};", snake(name));
 	}
 
-	lines.push(String::new());
+	out.push('\n');
 
 	for name in names {
-		lines.push(format!("pub use self::r#{}::*;", snake(name)));
+		let _ = writeln!(out, "pub use self::r#{}::*;", snake(name));
 	}
 
-	lines.join("\n")
+	out.pop();
+	out
 }
 
 /// Renders one generated type page.
@@ -113,22 +123,25 @@ struct RenderedVariant {
 
 fn render_struct(name: &str, docs: &[String], fields: &[(String, Vec<String>, Encoded)]) -> String {
 	let borrows = fields.iter().any(|(_, _, encoded)| encoded.borrows);
+	let uses_address = fields
+		.iter()
+		.any(|(_, _, encoded)| encoded.rust_type.contains("Address"));
 	let generics = if borrows { "<'a>" } else { "" };
 
-	let mut lines = type_prelude();
-	lines.extend(render_docs(docs, 0));
-	lines.push("#[derive(Clone, Copy, Debug, PartialEq, Eq)]".to_string());
-	lines.push(format!("pub struct {name}{generics} {{"));
+	let mut out = String::from(type_prelude(uses_address));
+	push_lines(&mut out, render_docs(docs, 0));
+	let _ = writeln!(
+		out,
+		"#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct {name}{generics} {{"
+	);
 	for (field_name, field_docs, encoded) in fields {
-		lines.extend(render_docs(field_docs, 1));
-		lines.push(format!(
+		push_lines(&mut out, render_docs(field_docs, 1));
+		let _ = writeln!(
+			out,
 			"\tpub {field_name}: {},",
 			lifetime_type(&encoded.rust_type)
-		));
+		);
 	}
-	lines.push("}".to_string());
-	lines.push(String::new());
-
 	let fixed = fields.iter().try_fold(0usize, |total, (_, _, encoded)| {
 		encoded.fixed_size.map(|size| total.saturating_add(size))
 	});
@@ -136,15 +149,18 @@ fn render_struct(name: &str, docs: &[String], fields: &[(String, Vec<String>, En
 		total.saturating_add(encoded.max_size)
 	});
 
-	lines.push(format!("impl{generics} {name}{generics} {{"));
-	lines.extend(render_size_constants(fixed, maximum));
-	lines.push(String::new());
-	lines.extend(render_encoder(fields.iter().map(
-		|(field_name, _, encoded)| encoded.clone().with_value(&format!("(&self.{field_name})")),
-	)));
-	lines.push("}".to_string());
+	let _ = writeln!(out, "}}\n\nimpl{generics} {name}{generics} {{");
+	write_size_constants(&mut out, fixed, maximum);
+	out.push('\n');
+	write_encoder(
+		&mut out,
+		fields
+			.iter()
+			.map(|(field_name, _, encoded)| encoded.clone().with_field(field_name)),
+	);
+	out.push('}');
 
-	lines.join("\n")
+	out
 }
 
 fn render_enum(
@@ -200,124 +216,117 @@ fn render_enum(
 	let borrows = variants
 		.iter()
 		.any(|variant| variant.payload.iter().any(|item| item.borrows));
+	let uses_address = variants.iter().any(|variant| {
+		variant
+			.payload
+			.iter()
+			.any(|item| item.rust_type.contains("Address"))
+	});
 	let generics = if borrows { "<'a>" } else { "" };
 
-	let mut lines = type_prelude();
-	lines.extend(render_docs(docs, 0));
-	lines.push("#[derive(Clone, Copy, Debug, PartialEq, Eq)]".to_string());
-	lines.push(format!("pub enum {name}{generics} {{"));
+	let mut out = String::from(type_prelude(uses_address));
+	push_lines(&mut out, render_docs(docs, 0));
+	let _ = writeln!(
+		out,
+		"#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum {name}{generics} {{"
+	);
 	for variant in variants {
-		lines.extend(render_docs(&variant.docs, 1));
+		push_lines(&mut out, render_docs(&variant.docs, 1));
 		match variant.payload.len() {
-			0 => lines.push(format!("\t{},", variant.name)),
+			0 => {
+				let _ = writeln!(out, "\t{},", variant.name);
+			}
 			1 => {
-				lines.push(format!(
+				let _ = writeln!(
+					out,
 					"\t{}({}),",
 					variant.name,
 					lifetime_type(&variant.payload[0].rust_type)
-				));
+				);
 			}
 			_ => {
-				lines.push(format!("\t{} {{", variant.name));
+				let _ = writeln!(out, "\t{} {{", variant.name);
 				for (index, item) in variant.payload.iter().enumerate() {
-					lines.push(format!(
+					let _ = writeln!(
+						out,
 						"\t\tfield_{index}: {},",
 						lifetime_type(&item.rust_type)
-					));
+					);
 				}
-				lines.push("\t},".to_string());
+				out.push_str("\t},\n");
 			}
 		}
 	}
-	lines.push("}".to_string());
-	lines.push(String::new());
 
-	lines.push(format!("impl{generics} {name}{generics} {{"));
-	lines.extend(render_size_constants(
+	let _ = writeln!(out, "}}\n\nimpl{generics} {name}{generics} {{");
+	write_size_constants(
+		&mut out,
 		uniform_width.map(|width| tag_width.saturating_add(width)),
 		maximum,
-	));
-	lines.push(String::new());
-
-	let arms = variants
-		.iter()
-		.map(|variant| {
-			let fields = (0..variant.payload.len())
-				.map(|index| format!("field_{index}"))
-				.collect::<Vec<_>>();
-			let pattern = match variant.payload.len() {
-				0 => format!("Self::{}", variant.name),
-				1 => format!("Self::{}(value)", variant.name),
-				_ => format!("Self::{} {{ {} }}", variant.name, fields.join(", ")),
-			};
-			let mut lines = vec![format!(
-				"let tag: {tag_type} = {};\nif offset + {tag_width} > data.len() {{\n\treturn \
-				 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
-				 {tag_width}].copy_from_slice(&tag.to_le_bytes());\noffset += {tag_width};",
-				variant.discriminator
-			)];
-			for (index, item) in variant.payload.iter().enumerate() {
-				let value = if variant.payload.len() == 1 {
-					"value".to_string()
-				} else {
-					format!("field_{index}")
-				};
-				lines.push(item.clone().with_value(&value).encode);
-			}
-
-			// The arm body is indented one level past the `match` block that
-			// encloses it.
-			format!("{pattern} => {{\n{}\n\t\t}}", indent(&lines.join("\n"), 3))
-		})
-		.collect::<Vec<_>>();
-
-	lines.push("\t/// Writes this value into `data` and advances `offset`.".to_string());
-	lines.push(
-		"\tpub fn encode_into(&self, data: &mut [u8], __offset: &mut usize) -> Result<(), \
-		 ProgramError> {"
-			.to_string(),
 	);
-	lines.push("\t\tlet mut offset = *__offset;".to_string());
-	lines.push(format!(
-		"\t\tmatch self {{\n\t\t\t{}\n\t\t}}",
-		arms.join("\n\t\t\t")
-	));
-	lines.push(String::new());
-	lines.push("\t\t*__offset = offset;".to_string());
-	lines.push("\t\tOk(())".to_string());
-	lines.push("\t}".to_string());
-	lines.push("}".to_string());
+	out.push_str(
+		"\n\t/// Writes this value into `data` and advances `offset`.\n\tpub fn encode_into(&self, \
+		 data: &mut [u8], __offset: &mut usize) -> Result<(), ProgramError> {\n\t\tlet mut offset \
+		 = *__offset;\n\t\tmatch self {\n",
+	);
 
-	Ok(lines.join("\n"))
-}
+	for variant in variants {
+		let fields = (0..variant.payload.len())
+			.map(|index| format!("field_{index}"))
+			.collect::<Vec<_>>();
+		let pattern = match variant.payload.len() {
+			0 => format!("Self::{}", variant.name),
+			1 => format!("Self::{}(value)", variant.name),
+			_ => format!("Self::{} {{ {} }}", variant.name, fields.join(", ")),
+		};
+		let mut body = format!(
+			"let tag: {tag_type} = {};\nif offset + {tag_width} > data.len() {{\n\treturn \
+			 Err(ProgramError::InvalidInstructionData);\n}}\ndata[offset..offset + \
+			 {tag_width}].copy_from_slice(&tag.to_le_bytes());\noffset += {tag_width};",
+			variant.discriminator
+		);
+		for (index, item) in variant.payload.iter().enumerate() {
+			let value = if variant.payload.len() == 1 {
+				"value".to_string()
+			} else {
+				format!("field_{index}")
+			};
+			body.push('\n');
+			body.push_str(&item.clone().with_value(&value).encode);
+		}
 
-fn render_size_constants(fixed: Option<usize>, maximum: usize) -> Vec<String> {
-	vec![
-		"\t/// Encoded length of this type.".to_string(),
-		match fixed {
-			Some(size) => format!("\tpub const LEN: usize = {size};"),
-			None => format!("\tpub const MAX_LEN: usize = {maximum};"),
-		},
-	]
-}
-
-fn render_encoder(fields: impl Iterator<Item = Encoded>) -> Vec<String> {
-	let mut lines = vec![
-		"\t/// Writes this value into `data` and advances `offset`.".to_string(),
-		"\tpub fn encode_into(&self, data: &mut [u8], __offset: &mut usize) -> Result<(), \
-		 ProgramError> {"
-			.to_string(),
-	];
-	lines.push("\t\tlet mut offset = *__offset;".to_string());
-	for encoded in fields {
-		lines.push(indent(&encoded.encode, 2));
+		// The arm body is indented one level past the `match` block that
+		// encloses it.
+		let _ = writeln!(out, "\t\t\t{pattern} => {{\n{}\n\t\t}}", indent(&body, 3));
 	}
-	lines.push(String::new());
-	lines.push("\t\t*__offset = offset;".to_string());
-	lines.push("\t\tOk(())".to_string());
-	lines.push("\t}".to_string());
 
-	lines
+	out.push_str("\t\t}\n\n\t\t*__offset = offset;\n\t\tOk(())\n\t}\n}");
+
+	Ok(out)
+}
+
+fn write_size_constants(out: &mut String, fixed: Option<usize>, maximum: usize) {
+	out.push_str("\t/// Encoded length of this type.\n");
+	match fixed {
+		Some(size) => {
+			let _ = writeln!(out, "\tpub const LEN: usize = {size};");
+		}
+		None => {
+			let _ = writeln!(out, "\tpub const MAX_LEN: usize = {maximum};");
+		}
+	}
+}
+
+fn write_encoder(out: &mut String, fields: impl Iterator<Item = Encoded>) {
+	out.push_str(
+		"\t/// Writes this value into `data` and advances `offset`.\n\tpub fn encode_into(&self, \
+		 data: &mut [u8], __offset: &mut usize) -> Result<(), ProgramError> {\n\t\tlet mut offset \
+		 = *__offset;\n",
+	);
+	for encoded in fields {
+		let _ = writeln!(out, "{}", indent(&encoded.encode, 2));
+	}
+	out.push_str("\n\t\t*__offset = offset;\n\t\tOk(())\n\t}\n");
 }
 
 /// Enum variants carry display metadata, not doc comments.
@@ -340,19 +349,16 @@ fn variant_discriminator(variant: &EnumVariantTypeNode, index: usize) -> usize {
 /// Imports and lint allowances shared by every generated type page.
 ///
 /// A generated type encodes through `ProgramError` and may reference sibling
-/// types from the same module, so both are always in scope; `Address` and the
-/// collection helpers are only needed by some types.
-fn type_prelude() -> Vec<String> {
-	vec![
-		"#![allow(rustdoc::broken_intra_doc_links)]".to_string(),
-		String::new(),
-		"use pina::Address;".to_string(),
-		"use pina::ProgramError;".to_string(),
-		String::new(),
-		"#[allow(unused_imports)]".to_string(),
-		"use super::*;".to_string(),
-		String::new(),
-	]
+/// types from the same module, so both are always in scope; `Address` is only
+/// imported when a field or variant payload actually mentions it.
+fn type_prelude(uses_address: bool) -> &'static str {
+	if uses_address {
+		"#![allow(rustdoc::broken_intra_doc_links)]\n\nuse pina::Address;\nuse \
+		 pina::ProgramError;\n\n#[allow(unused_imports)]\nuse super::*;\n\n"
+	} else {
+		"#![allow(rustdoc::broken_intra_doc_links)]\n\nuse \
+		 pina::ProgramError;\n\n#[allow(unused_imports)]\nuse super::*;\n\n"
+	}
 }
 
 /// Rewrites an argument type into the lifetime the generated struct declares.

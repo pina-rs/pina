@@ -1,6 +1,6 @@
 # Examples
 
-The 31 `examples/` workspace members demonstrate focused framework patterns. They are reference implementations for specific capabilities, not audited production deployment templates:
+The 32 `examples/` workspace members demonstrate focused framework patterns. They are reference implementations for specific capabilities, not audited production deployment templates:
 
 - `hello_solana_program`: minimal program structure and instruction dispatch.
 - `counter_program`: PDA creation, mutation, `#[discriminator(entrypoint)]`, `dispatch_entrypoint!`, and account validation.
@@ -11,6 +11,7 @@ The 31 `examples/` workspace members demonstrate focused framework patterns. The
 - `role_registry_program`: role-based configuration and registry PDAs with admin rotation.
 - `staking_rewards_program`: staking pool and position bookkeeping with real stake/reward vault transfers, observed-delta deposit accounting, and `SetRewardIndex` reserve gating.
 - `profile_program`: fixed-capacity user profile registry with bounded UTF-8 strings, `Vec<u64, 8>`, and `Option<u64>`.
+- `pod_types_program`: reusable `#[pod]` structs and unit enums shared across fixed PDAs (`Option<T>`, `[T; N]`, nested `#[pod]` structs), compact PDAs (`String<N>` and `Vec<T, N>` tails resized via `UpdateResizableAccount`), fixed and compact instructions, events, and all generated client/CLI families.
 - `pina_bpf_program`: minimal BPF entrypoint consuming a standalone generated CPI crate (`prop_amm_program_cpi`).
 - `prop_amm_program`: Pina-native semantic port of Anchor's `prop-amm` benchmark focused on authority-controlled oracle updates in safe Rust.
 - `declare_id_program`: program-ID verification and mismatch checks.

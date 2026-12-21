@@ -80,9 +80,7 @@ impl RenderedArgument {
 			rust_type: planned.rust_type,
 			wire_size: planned.max_size,
 			// Rebind the planner's placeholder to this argument's field.
-			write: planned
-				.encode
-				.replace("self_value", &format!("(&self.{field})")),
+			write: super::wire::rebind_field_expression(&planned.encode, &field),
 			borrows: planned.borrows,
 			docs: Vec::new(),
 			variable,

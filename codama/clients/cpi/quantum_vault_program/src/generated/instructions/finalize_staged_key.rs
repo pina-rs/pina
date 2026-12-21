@@ -68,7 +68,7 @@ impl<'argument> FinalizeStagedKeyIx<'argument> {
 		}
 		data[offset..offset + 32].copy_from_slice(&self.identity_hash);
 		offset += 32;
-		let bytes: &[u8] = &(&self.raw_public_key)[..];
+		let bytes: &[u8] = self.raw_public_key;
 		if bytes.len() > 1312 {
 			return Err(ProgramError::InvalidInstructionData);
 		}

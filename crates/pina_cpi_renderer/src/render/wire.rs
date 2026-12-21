@@ -253,6 +253,65 @@ impl Encoded {
 		self.encode = self.encode.replace("self_value", value);
 		self
 	}
+
+	/// Rebinds `self_value` directly to `self.<field>` without redundant
+	/// reference/dereference or match-scrutinee parentheses.
+	pub(crate) fn with_field(mut self, field: &str) -> Self {
+		self.encode = rebind_field_expression(&self.encode, field);
+		self
+	}
+}
+
+/// Rebinds the planner's `self_value` reference placeholder to `self.<field>`
+/// while preserving borrow semantics cleanly for `clippy` and `rustc`.
+#[inline(never)]
+pub(crate) fn rebind_field_expression(encode: &str, field: &str) -> String {
+	const PLACEHOLDER: &str = "self_value";
+
+	let mut access = String::from("self.");
+	access.push_str(field);
+	let mut out = String::new();
+	let mut rest = encode;
+	while let Some(pos) = rest.find(PLACEHOLDER) {
+		let (before, tail) = rest.split_at(pos);
+		let after = &tail[PLACEHOLDER.len()..];
+		if let Some(prefix) = before.strip_suffix("(*")
+			&& let Some(after) = after.strip_prefix(").")
+		{
+			out.push_str(prefix);
+			out.push_str(&access);
+			out.push('.');
+			rest = after;
+		} else if let Some(prefix) = before.strip_suffix("let bytes: &[u8] = &")
+			&& let Some(after) = after.strip_prefix("[..];")
+		{
+			out.push_str(prefix);
+			out.push_str("let bytes: &[u8] = ");
+			out.push_str(&access);
+			out.push(';');
+			rest = after;
+		} else if let Some(prefix) = before.strip_suffix('&')
+			&& let Some(after) = after.strip_prefix("[..]")
+		{
+			out.push_str(prefix);
+			out.push('&');
+			out.push_str(&access);
+			rest = after;
+		} else if let Some(prefix) = before.strip_suffix('*') {
+			out.push_str(prefix);
+			out.push_str(&access);
+			rest = after;
+		} else {
+			out.push_str(before);
+			if !after.starts_with('.') {
+				out.push('&');
+			}
+			out.push_str(&access);
+			rest = after;
+		}
+	}
+	out.push_str(rest);
+	out
 }
 
 /// Plans the encoding of one argument.
@@ -2186,5 +2245,44 @@ mod tests {
 		let bounded_link = plan_with_capacity(&link_bytes, &mut types, Some(64), "test")
 			.expect("bounded link should plan");
 		assert_eq!(bounded_link.max_size, 66);
+	}
+
+	#[test]
+	fn rebind_field_expression_covers_all_placeholder_forms() {
+		assert_eq!(
+			rebind_field_expression("copy(&(*self_value).to_le_bytes())", "bps"),
+			"copy(&self.bps.to_le_bytes())"
+		);
+		assert_eq!(
+			rebind_field_expression("u8::from(*self_value)", "active"),
+			"u8::from(self.active)"
+		);
+		assert_eq!(
+			rebind_field_expression(
+				"self_value.encode_into(&mut data[..], &mut offset)?;",
+				"fee"
+			),
+			"self.fee.encode_into(&mut data[..], &mut offset)?;"
+		);
+		assert_eq!(
+			rebind_field_expression("let bytes: &[u8] = &self_value[..];", "sig"),
+			"let bytes: &[u8] = self.sig;"
+		);
+		assert_eq!(
+			rebind_field_expression("copy_from_slice(&self_value[..])", "digest"),
+			"copy_from_slice(&self.digest)"
+		);
+		assert_eq!(
+			rebind_field_expression("match self_value { None => {}, Some(v) => {} }", "opt"),
+			"match &self.opt { None => {}, Some(v) => {} }"
+		);
+		let encoded = Encoded {
+			rust_type: "bool".to_string(),
+			fixed_size: Some(1),
+			max_size: 1,
+			encode: "u8::from(*self_value)".to_string(),
+			borrows: false,
+		};
+		assert_eq!(encoded.with_field("flag").encode, "u8::from(self.flag)");
 	}
 }

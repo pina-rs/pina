@@ -1,0 +1,18 @@
+{
+	"paths": [
+		"README.md",
+		"package.json",
+		"src/bytes.ts",
+		"src/client.ts",
+		"src/commands/initialize_policy.ts",
+		"src/commands/initialize_tier_book.ts",
+		"src/commands/update_policy.ts",
+		"src/commands/update_tier_book.ts",
+		"src/context.ts",
+		"src/endpoint.ts",
+		"src/fetch.ts",
+		"src/main.ts",
+		"src/types.ts",
+		"tsconfig.json"
+	]
+}

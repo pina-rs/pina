@@ -81,6 +81,7 @@ const PROGRAM_E2E_UNIT_PACKAGES = [
 	"optional_accounts_program",
 	"heap_alloc_program",
 	"pina_bpf_program",
+	"pod_types_program",
 	"profile_program",
 	"validation_program",
 ] as const;
