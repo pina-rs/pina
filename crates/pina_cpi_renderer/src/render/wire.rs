@@ -264,18 +264,54 @@ impl Encoded {
 
 /// Rebinds the planner's `self_value` reference placeholder to `self.<field>`
 /// while preserving borrow semantics cleanly for `clippy` and `rustc`.
+#[inline(never)]
 pub(crate) fn rebind_field_expression(encode: &str, field: &str) -> String {
-	let access = format!("self.{field}");
-	encode
-		.replace("(*self_value).", &format!("{access}."))
-		.replace("*self_value", &access)
-		.replace("self_value.", &format!("{access}."))
-		.replace(
-			"let bytes: &[u8] = &self_value[..];",
-			&format!("let bytes: &[u8] = {access};"),
-		)
-		.replace("&self_value[..]", &format!("&{access}"))
-		.replace("self_value", &format!("&{access}"))
+	const PLACEHOLDER: &str = "self_value";
+
+	let mut access = String::from("self.");
+	access.push_str(field);
+	let mut out = String::new();
+	let mut rest = encode;
+	while let Some(pos) = rest.find(PLACEHOLDER) {
+		let (before, tail) = rest.split_at(pos);
+		let after = &tail[PLACEHOLDER.len()..];
+		if let Some(prefix) = before.strip_suffix("(*")
+			&& let Some(after) = after.strip_prefix(").")
+		{
+			out.push_str(prefix);
+			out.push_str(&access);
+			out.push('.');
+			rest = after;
+		} else if let Some(prefix) = before.strip_suffix("let bytes: &[u8] = &")
+			&& let Some(after) = after.strip_prefix("[..];")
+		{
+			out.push_str(prefix);
+			out.push_str("let bytes: &[u8] = ");
+			out.push_str(&access);
+			out.push(';');
+			rest = after;
+		} else if let Some(prefix) = before.strip_suffix('&')
+			&& let Some(after) = after.strip_prefix("[..]")
+		{
+			out.push_str(prefix);
+			out.push('&');
+			out.push_str(&access);
+			rest = after;
+		} else if let Some(prefix) = before.strip_suffix('*') {
+			out.push_str(prefix);
+			out.push_str(&access);
+			rest = after;
+		} else {
+			out.push_str(before);
+			if !after.starts_with('.') {
+				out.push('&');
+			}
+			out.push_str(&access);
+			rest = after;
+		}
+	}
+	out.push_str(rest);
+	out
 }
 
 /// Plans the encoding of one argument.
