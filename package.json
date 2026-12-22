@@ -23,19 +23,19 @@
 		"check:migration-docs": "node scripts/check-migration-docs.mjs"
 	},
 	"dependencies": {
-		"@codama/renderers-js": "^2.8.0",
+		"@codama/renderers-js": "^2.9.1",
 		"@pina-rs/codama-renderer-cli": "workspace:*",
-		"codama": "^1.11.0",
+		"codama": "^1.11.1",
 		"codama-renderers-dart": "0.5.8"
 	},
 	"devDependencies": {
-		"@codama/nodes-from-anchor": "1.5.6",
+		"@codama/nodes-from-anchor": "1.5.7",
 		"@solana/kit": "^8.6.0",
 		"@solana/program-client-core": "^8.6.0",
-		"@solana/surfpool": "^1.8.0",
-		"@types/node": "^26.6.6",
+		"@solana/surfpool": "^1.10.0",
+		"@types/node": "^26.6.12",
 		"commander": "^15.1.0",
-		"tsx": "^4.23.15",
+		"tsx": "^4.23.16",
 		"typescript": "^7.0.2"
 	},
 	"packageManager": "pnpm@12.26.0"
