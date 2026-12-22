@@ -305,9 +305,11 @@ paste = { default-features = false, version = "^1" }
 # 0.4.11 computes compact tail lengths without wrapping and names its
 # generated helpers so a schema field cannot collide with one, 0.4.12 adds
 # const-`MAX` SWAR UTF-8 validation and fuses compact patch commits into a
-# single pass, and 0.4.13 adds the opt-in `compact-descriptor` codec engine
-# and scopes host-only `clippy::large_stack_frames` allows on derived items.
-pinapod = { version = "0.4.13", default-features = false, features = ["solana-address", "solana-program-error"] }
+# single pass, 0.4.13 adds the opt-in `compact-descriptor` codec engine and
+# scopes host-only `clippy::large_stack_frames` allows on derived items, and
+# 0.4.14 tightens SBF UTF-8 validation, copy lowering, and compact patch
+# codegen for smaller SBF ELFs and lower compute units.
+pinapod = { version = "0.4.14", default-features = false, features = ["solana-address", "solana-program-error"] }
 pinocchio = { default-features = false, version = "^0.12", features = ["cpi"] }
 pinocchio-associated-token-account = { default-features = false, version = "^0.5" }
 pinocchio-memo = { default-features = false, version = "^0.5" }

@@ -4220,9 +4220,9 @@ dependencies = [
 
 [[package]]
 name = "pinapod"
-version = "0.4.13"
+version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fabe3b9403de5c8a9a5a8144b3bb915fe8f06edc2ec78908665049e7c42f8880"
+checksum = "a856d89e8ecbf7d0e4902176a315665bb26686882bc77ed968a4b0a4d8698c9e"
 dependencies = [
  "fixed",
  "pinapod-derive",
@@ -4232,9 +4232,9 @@ dependencies = [
 
 [[package]]
 name = "pinapod-derive"
-version = "0.4.13"
+version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7b990d4687bdf972bfb8a9db57afd5b27cd1b7ea1ec7619c2f8b2c048f2a3be"
+checksum = "6bcfc2b78837750d574994fb2583017de3e6b2e44643010051702e52c9547c48"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

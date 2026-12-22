@@ -3609,7 +3609,7 @@ mod __pinapod_compact_CompactState {
                 }
                 None => __old_encoded_values,
             };
-            updated_len = __pinapod_checked_add(updated_len, __field_len)?;
+            updated_len += __field_len;
             Ok((__tail_offset, updated_len))
         }
     }
@@ -3692,12 +3692,13 @@ mod __pinapod_compact_CompactState {
         }
         #[inline]
         fn initialized_len(&self) -> Result<usize, pina::pinapod::PinaPodError> {
+            let _ = <CompactState as pina::pinapod::PinaPodCompact>::MAX_SIZE;
             self.validate_inputs()?;
             let mut initialized_len = core::mem::size_of::<CompactStateHeader>();
             if let Some(value) = self.values {
                 let new_len = value.len()
                     * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
-                initialized_len = __pinapod_checked_add(initialized_len, new_len)?;
+                initialized_len += new_len;
             }
             Ok(initialized_len)
         }
@@ -3755,18 +3756,20 @@ mod __pinapod_compact_CompactState {
                 }
                 None => __old_encoded_values,
             };
-            expected_len = __pinapod_checked_add(expected_len, __new_len_values)?;
+            expected_len += __new_len_values;
             if expected_len > data.len() {
                 return Ok(Err(expected_len));
             }
             let __buf_ptr = data.as_mut_ptr();
             if let Some(value) = self.values {
-                if __new_len_values > 0 {
+                let __byte_len = value.len()
+                    * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
+                if __byte_len > 0 {
                     unsafe {
                         pina::pinapod::traits::copy_nonoverlapping_fast(
                             value.as_ptr() as *const u8,
                             __buf_ptr.add(__new_off_values),
-                            __new_len_values,
+                            __byte_len,
                         );
                     }
                 }
@@ -3822,9 +3825,6 @@ mod __pinapod_compact_CompactState {
             if expected_len > data.len() {
                 return Err(pina::pinapod::PinaPodError::BufferTooSmall);
             }
-            <CompactState as pina::pinapod::PinaPodCompact>::validate_storage_len(
-                expected_len,
-            )?;
             {
                 let __hdr = unsafe {
                     &mut *(data.as_mut_ptr() as *mut CompactStateHeader)
