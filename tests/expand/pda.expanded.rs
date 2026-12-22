@@ -195,6 +195,7 @@ where
     u8: pina::pinapod::ZcField,
     <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for CounterStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -208,6 +209,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for CounterStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -237,6 +239,7 @@ where
     <Address as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for CounterStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -255,6 +258,7 @@ where
         self.bump.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for CounterStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -276,6 +280,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl CounterStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -308,6 +313,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for CounterState
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -327,6 +333,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl CounterState
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -388,6 +395,7 @@ impl CounterStateZc {
         self.bump
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for CounterStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -897,6 +905,7 @@ where
     u8: pina::pinapod::ZcField,
     <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for AllSeedStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -920,6 +929,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for AllSeedStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -982,6 +992,7 @@ where
     <PodU32 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for AllSeedStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -1020,6 +1031,7 @@ where
         self.bump.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for AllSeedStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -1061,6 +1073,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl AllSeedStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -1113,6 +1126,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for AllSeedState
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -1147,6 +1161,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl AllSeedState
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -1258,6 +1273,7 @@ impl AllSeedStateZc {
         self.bump
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for AllSeedStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2163,6 +2179,7 @@ where
     u8: pina::pinapod::ZcField,
     <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for TodoStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2176,6 +2193,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for TodoStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2205,6 +2223,7 @@ where
     <Address as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for TodoStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2223,6 +2242,7 @@ where
         self.bump.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for TodoStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2244,6 +2264,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl TodoStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2276,6 +2297,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for TodoState
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2295,6 +2317,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl TodoState
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2356,6 +2379,7 @@ impl TodoStateZc {
         self.bump
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for TodoStateZc
 where
     [u8; PdaDisc::BYTES]: pina::pinapod::ZcField,
@@ -2817,6 +2841,7 @@ pub struct CompactState {
 }
 #[doc(hidden)]
 #[allow(dead_code, non_snake_case, unused_imports)]
+#[allow(clippy::large_stack_frames)]
 mod __pinapod_compact_CompactState {
     use super::*;
     use ::core::option::Option::{self, None, Some};
@@ -3584,7 +3609,7 @@ mod __pinapod_compact_CompactState {
                 }
                 None => __old_encoded_values,
             };
-            updated_len = __pinapod_checked_add(updated_len, __field_len)?;
+            updated_len += __field_len;
             Ok((__tail_offset, updated_len))
         }
     }
@@ -3667,12 +3692,13 @@ mod __pinapod_compact_CompactState {
         }
         #[inline]
         fn initialized_len(&self) -> Result<usize, pina::pinapod::PinaPodError> {
+            let _ = <CompactState as pina::pinapod::PinaPodCompact>::MAX_SIZE;
             self.validate_inputs()?;
             let mut initialized_len = core::mem::size_of::<CompactStateHeader>();
             if let Some(value) = self.values {
                 let new_len = value.len()
                     * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
-                initialized_len = __pinapod_checked_add(initialized_len, new_len)?;
+                initialized_len += new_len;
             }
             Ok(initialized_len)
         }
@@ -3680,30 +3706,97 @@ mod __pinapod_compact_CompactState {
         /// `Ok(Err(required_len))` without mutating `data` when `data` must
         /// grow first.
         #[inline]
+        #[allow(unused_mut, unused_variables)]
         pub fn try_update_or_len(
             &self,
             data: &mut [u8],
         ) -> Result<Result<usize, usize>, pina::pinapod::PinaPodError> {
-            let (old_total, expected_len) = <Self as __PinaPodPatchInternal>::preflight_lens(
-                self,
-                data,
+            self.validate_inputs()?;
+            <CompactState as pina::pinapod::PinaPodCompact>::validate_storage_len(
+                data.len(),
             )?;
+            let __hdr = unsafe { &*(data.as_ptr() as *const CompactStateHeader) };
+            <CompactStateHeader as pina::pinapod::ZcValidate>::validate_ref(__hdr)?;
+            let mut __tail_offset = core::mem::size_of::<CompactStateHeader>();
+            let __tail_start = __tail_offset;
+            let __values_len = u16::from_le_bytes(__hdr.__values_len) as usize;
+            if __values_len > 4 {
+                return Err(pina::pinapod::PinaPodError::InvalidLength);
+            }
+            let __elem_size = core::mem::size_of::<
+                <u64 as pina::pinapod::ZcField>::Pod,
+            >();
+            let __byte_len = __values_len
+                * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
+            let __tail_end = __tail_offset + __byte_len;
+            if __tail_end > data.len() {
+                return Err(pina::pinapod::PinaPodError::BufferTooSmall);
+            }
+            __tail_offset = __tail_end;
+            if !<<u64 as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::TRIVIALLY_VALID {
+                let __elems = unsafe {
+                    core::slice::from_raw_parts(
+                        data.as_ptr().add(__tail_start)
+                            as *const <u64 as pina::pinapod::ZcField>::Pod,
+                        __values_len,
+                    )
+                };
+                <<u64 as pina::pinapod::ZcField>::Pod as pina::pinapod::ZcValidate>::validate_slice(
+                    __elems,
+                )?;
+            }
+            let __old_encoded_values: usize = __byte_len;
+            let old_total = __tail_offset;
+            let mut expected_len = core::mem::size_of::<CompactStateHeader>();
+            let __new_off_values: usize = expected_len;
+            let __new_len_values: usize = match self.values {
+                Some(value) => {
+                    value.len()
+                        * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>()
+                }
+                None => __old_encoded_values,
+            };
+            expected_len += __new_len_values;
             if expected_len > data.len() {
                 return Ok(Err(expected_len));
             }
-            let mut writer = unsafe {
-                <CompactStateMut<'_>>::new_unchecked_with_len(data, old_total)
-            };
+            let __buf_ptr = data.as_mut_ptr();
             if let Some(value) = self.values {
-                writer.__values_edit = Some((value.as_ptr() as *const u8, value.len()));
+                let __byte_len = value.len()
+                    * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
+                if __byte_len > 0 {
+                    unsafe {
+                        pina::pinapod::traits::copy_nonoverlapping_fast(
+                            value.as_ptr() as *const u8,
+                            __buf_ptr.add(__new_off_values),
+                            __byte_len,
+                        );
+                    }
+                }
             }
-            let encoded_len = writer.commit()?;
-            if let Some(value) = self.authority {
-                *writer.authority_mut() = value;
+            if expected_len < old_total {
+                unsafe {
+                    core::ptr::write_bytes(
+                        __buf_ptr.add(expected_len),
+                        0,
+                        old_total - expected_len,
+                    );
+                }
             }
-            if let Some(value) = self.bump {
-                *writer.bump_mut() = value;
+            {
+                let __hdr = unsafe { &mut *(__buf_ptr as *mut CompactStateHeader) };
+                if let Some(value) = self.values {
+                    let __count = value.len();
+                    __hdr.__values_len = (__count as u16).to_le_bytes();
+                }
+                if let Some(value) = self.authority {
+                    __hdr.authority = value;
+                }
+                if let Some(value) = self.bump {
+                    __hdr.bump = value;
+                }
             }
+            let encoded_len = __new_off_values + __new_len_values;
             if encoded_len != expected_len {
                 return Err(pina::pinapod::PinaPodError::InvalidLength);
             }
@@ -3732,33 +3825,44 @@ mod __pinapod_compact_CompactState {
             if expected_len > data.len() {
                 return Err(pina::pinapod::PinaPodError::BufferTooSmall);
             }
-            let encoded_len = {
-                let mut writer = unsafe {
-                    <CompactStateMut<
-                        '_,
-                    >>::new_unchecked_with_len(
-                        data,
-                        core::mem::size_of::<CompactStateHeader>(),
-                    )
+            {
+                let __hdr = unsafe {
+                    &mut *(data.as_mut_ptr() as *mut CompactStateHeader)
                 };
-                if let Some(value) = self.values {
-                    writer.__values_edit = Some((
-                        value.as_ptr() as *const u8,
-                        value.len(),
-                    ));
-                }
                 if let Some(value) = self.authority {
-                    *writer.authority_mut() = value;
+                    __hdr.authority = value;
                 }
                 if let Some(value) = self.bump {
-                    *writer.bump_mut() = value;
+                    __hdr.bump = value;
                 }
-                let encoded_len = writer.commit()?;
-                encoded_len
+                <CompactStateHeader as pina::pinapod::ZcValidate>::validate_ref(__hdr)?;
+                let __count = match self.values {
+                    Some(value) => value.len(),
+                    None => 0,
+                };
+                __hdr.__values_len = (__count as u16).to_le_bytes();
+            }
+            let encoded_len = {
+                let mut __pinapod_write_offset = core::mem::size_of::<
+                    CompactStateHeader,
+                >();
+                let __buf_ptr = data.as_mut_ptr();
+                if let Some(value) = self.values {
+                    let __byte_len = value.len()
+                        * core::mem::size_of::<<u64 as pina::pinapod::ZcField>::Pod>();
+                    if __byte_len > 0 {
+                        unsafe {
+                            pina::pinapod::traits::copy_nonoverlapping_fast(
+                                value.as_ptr() as *const u8,
+                                __buf_ptr.add(__pinapod_write_offset),
+                                __byte_len,
+                            );
+                        }
+                        __pinapod_write_offset += __byte_len;
+                    }
+                }
+                __pinapod_write_offset
             };
-            <CompactState as pina::pinapod::PinaPodCompact>::validate(
-                &data[..encoded_len],
-            )?;
             if encoded_len != expected_len {
                 return Err(pina::pinapod::PinaPodError::InvalidLength);
             }

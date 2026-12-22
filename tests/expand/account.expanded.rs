@@ -225,6 +225,7 @@ where
     u8: pina::pinapod::ZcField,
     <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for ConfigStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -238,6 +239,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for ConfigStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -267,6 +269,7 @@ where
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for ConfigStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -285,6 +288,7 @@ where
         self.bump.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for ConfigStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -306,6 +310,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ConfigStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -338,6 +343,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for ConfigState
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -357,6 +363,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ConfigState
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -418,6 +425,7 @@ impl ConfigStateZc {
         self.bump
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for ConfigStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -717,6 +725,7 @@ where
     u8: pina::pinapod::ZcField,
     <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for GameStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -730,6 +739,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for GameStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -759,6 +769,7 @@ where
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for GameStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -777,6 +788,7 @@ where
         self.level.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for GameStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -798,6 +810,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl GameStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -830,6 +843,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for GameState
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -849,6 +863,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl GameState
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -910,6 +925,7 @@ impl GameStateZc {
         self.level
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for GameStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1199,6 +1215,7 @@ where
     [u8; 4]: pina::pinapod::ZcField,
     <[u8; 4] as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for DataAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1214,6 +1231,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for DataAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1250,6 +1268,7 @@ where
     <[u8; 64] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <[u8; 4] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for DataAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1272,6 +1291,7 @@ where
         self.flags.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for DataAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1297,6 +1317,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl DataAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1333,6 +1354,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for DataAccount
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1355,6 +1377,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl DataAccount
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1426,6 +1449,7 @@ impl DataAccountZc {
         &self.flags
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for DataAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1751,6 +1775,7 @@ where
     PodBool: pina::pinapod::ZcField,
     <PodBool as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for BalanceAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1768,6 +1793,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for BalanceAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1810,6 +1836,7 @@ where
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <PodBool as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for BalanceAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1836,6 +1863,7 @@ where
         self.is_frozen.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for BalanceAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1865,6 +1893,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl BalanceAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1905,6 +1934,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for BalanceAccount
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -1930,6 +1960,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl BalanceAccount
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2013,6 +2044,7 @@ impl BalanceAccountZc {
         &self.is_frozen
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for BalanceAccountZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2350,6 +2382,7 @@ where
     u8: pina::pinapod::ZcField,
     <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for MyStructZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2361,6 +2394,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for MyStructZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2383,6 +2417,7 @@ where
     <[u8; AccountDisc::BYTES] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for MyStructZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2397,6 +2432,7 @@ where
         self.value.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for MyStructZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2414,6 +2450,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl MyStructZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2442,6 +2479,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for MyStruct
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2458,6 +2496,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl MyStruct
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2509,6 +2548,7 @@ impl MyStructZc {
         self.value
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for MyStructZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2799,6 +2839,7 @@ where
     [u8; 32]: pina::pinapod::ZcField,
     <[u8; 32] as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for LargeStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2824,6 +2865,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for LargeStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2893,6 +2935,7 @@ where
     <PodU64 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <[u8; 32] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for LargeStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2935,6 +2978,7 @@ where
         self.name.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for LargeStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -2980,6 +3024,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl LargeStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -3038,6 +3083,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for LargeState
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -3075,6 +3121,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl LargeState
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,
@@ -3196,6 +3243,7 @@ impl LargeStateZc {
         &self.name
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for LargeStateZc
 where
     [u8; AccountDisc::BYTES]: pina::pinapod::ZcField,

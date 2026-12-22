@@ -199,6 +199,7 @@ where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
     <[u8; InstructionDisc::BYTES] as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for InitializeZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -208,6 +209,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for InitializeZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -224,6 +226,7 @@ where
     <[u8; InstructionDisc::BYTES] as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
     <[u8; InstructionDisc::BYTES] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for InitializeZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -234,6 +237,7 @@ where
         self.discriminator.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for InitializeZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -247,6 +251,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl InitializeZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -271,6 +276,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for Initialize
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -284,6 +290,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl Initialize
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -323,6 +330,7 @@ const _: () = if !(::core::mem::align_of::<InitializeZc>() == 1) {
         "assertion failed: ::core::mem::align_of::<InitializeZc>() == 1",
     )
 };
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for InitializeZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -483,6 +491,7 @@ where
     u8: pina::pinapod::ZcField,
     <u8 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for FlipBitZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -500,6 +509,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for FlipBitZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -543,6 +553,7 @@ where
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for FlipBitZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -569,6 +580,7 @@ where
         self.value.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for FlipBitZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -598,6 +610,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl FlipBitZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -638,6 +651,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for FlipBit
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -663,6 +677,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl FlipBit
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -744,6 +759,7 @@ impl FlipBitZc {
         self.value
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for FlipBitZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1004,6 +1020,7 @@ where
     PodU64: pina::pinapod::ZcField,
     <PodU64 as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for TransferZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1015,6 +1032,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for TransferZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1037,6 +1055,7 @@ where
     <[u8; InstructionDisc::BYTES] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <PodU64 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for TransferZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1051,6 +1070,7 @@ where
         self.amount.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for TransferZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1068,6 +1088,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl TransferZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1096,6 +1117,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for Transfer
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1112,6 +1134,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl Transfer
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1163,6 +1186,7 @@ impl TransferZc {
         &self.amount
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for TransferZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1341,6 +1365,7 @@ where
     [u8; 32]: pina::pinapod::ZcField,
     <[u8; 32] as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for CustomTransferDataZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1354,6 +1379,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for CustomTransferDataZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1383,6 +1409,7 @@ where
     <PodU64 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <[u8; 32] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for CustomTransferDataZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1401,6 +1428,7 @@ where
         self.destination.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for CustomTransferDataZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1422,6 +1450,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl CustomTransferDataZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1454,6 +1483,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for CustomTransferData
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1473,6 +1503,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl CustomTransferData
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1536,6 +1567,7 @@ impl CustomTransferDataZc {
         &self.destination
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for CustomTransferDataZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1755,6 +1787,7 @@ where
     [u8; 4]: pina::pinapod::ZcField,
     <[u8; 4] as pina::pinapod::ZcField>::Pod: pina::pinapod::ZcElem,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::clone::Clone for ComplexInstructionZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1772,6 +1805,7 @@ where
         *self
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::cmp::PartialEq for ComplexInstructionZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1814,6 +1848,7 @@ where
     <u8 as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
     <[u8; 4] as pina::pinapod::ZcField>::Pod: ::core::cmp::Eq,
 {}
+#[allow(clippy::large_stack_frames)]
 impl ::core::hash::Hash for ComplexInstructionZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1840,6 +1875,7 @@ where
         self.flags.hash(state);
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ::core::fmt::Debug for ComplexInstructionZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1869,6 +1905,7 @@ where
             .finish()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ComplexInstructionZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1909,6 +1946,7 @@ where
         })
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::FromZc for ComplexInstruction
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -1934,6 +1972,7 @@ where
         pod.to_native()
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl ComplexInstruction
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
@@ -2017,6 +2056,7 @@ impl ComplexInstructionZc {
         &self.flags
     }
 }
+#[allow(clippy::large_stack_frames)]
 impl pina::pinapod::ZcValidate for ComplexInstructionZc
 where
     [u8; InstructionDisc::BYTES]: pina::pinapod::ZcField,
