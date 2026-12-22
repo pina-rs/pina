@@ -1,0 +1,3414 @@
+{
+	"schema_version": "0.12",
+	"kind": "monochange.releaseRecord",
+	"created_at": "2026-12-22T11:06:49Z",
+	"command": "release",
+	"version": null,
+	"versions": {
+		"abi": "0.22.0",
+		"core": "0.27.0"
+	},
+	"release_targets": [
+		{
+			"id": "abi",
+			"kind": "group",
+			"version": "0.22.0",
+			"version_format": "namespaced",
+			"tag": true,
+			"release": true,
+			"tag_name": "abi/v0.22.0",
+			"rendered_title": "abi v0.22.0 (2026-12-22)",
+			"rendered_changelog_title": "[0.22.0](https://github.com/pina-rs/pina/releases/tag/abi/v0.22.0) (2026-12-22)",
+			"members": [
+				"pina_abi"
+			]
+		},
+		{
+			"id": "core",
+			"kind": "group",
+			"version": "0.27.0",
+			"version_format": "primary",
+			"tag": true,
+			"release": true,
+			"tag_name": "v0.27.0",
+			"rendered_title": "v0.27.0 (2026-12-22)",
+			"rendered_changelog_title": "[0.27.0](https://github.com/pina-rs/pina/releases/tag/v0.27.0) (2026-12-22)",
+			"members": [
+				"pina",
+				"pina_cli",
+				"pina_lints",
+				"pina_macros",
+				"pina_cli_renderer",
+				"pina_codama_renderer",
+				"pina_cpi_renderer",
+				"pina_profile",
+				"pina_sdk_ids",
+				"pina_test",
+				"pina_codama_nodes",
+				"pina_codama_renderer_cpi",
+				"pina_codama_renderer_cli",
+				"pina_cli_npm",
+				"pina_cli_darwin_arm64",
+				"pina_cli_darwin_x64",
+				"pina_cli_freebsd_x64",
+				"pina_cli_linux_arm64_gnu",
+				"pina_cli_linux_arm64_musl",
+				"pina_cli_linux_x64_gnu",
+				"pina_cli_linux_x64_musl",
+				"pina_cli_win32_arm64_msvc",
+				"pina_cli_win32_x64_msvc",
+				"pina_skill"
+			]
+		}
+	],
+	"released_packages": [
+		"@pina-rs/cli",
+		"@pina-rs/cli-darwin-arm64",
+		"@pina-rs/cli-darwin-x64",
+		"@pina-rs/cli-freebsd-x64",
+		"@pina-rs/cli-linux-arm64-gnu",
+		"@pina-rs/cli-linux-arm64-musl",
+		"@pina-rs/cli-linux-x64-gnu",
+		"@pina-rs/cli-linux-x64-musl",
+		"@pina-rs/cli-win32-arm64-msvc",
+		"@pina-rs/cli-win32-x64-msvc",
+		"@pina-rs/codama-nodes",
+		"@pina-rs/codama-renderer-cli",
+		"@pina-rs/codama-renderer-cpi",
+		"@pina-rs/skill",
+		"pina",
+		"pina_abi",
+		"pina_cli",
+		"pina_cli_renderer",
+		"pina_codama_renderer",
+		"pina_cpi_renderer",
+		"pina_lints",
+		"pina_macros",
+		"pina_profile",
+		"pina_sdk_ids",
+		"pina_test"
+	],
+	"changed_files": [
+		"Cargo.lock",
+		"Cargo.toml",
+		"changelog.md",
+		"crates/pina/Cargo.toml",
+		"crates/pina_abi/Cargo.toml",
+		"crates/pina_abi/changelog.md",
+		"crates/pina_cli/Cargo.toml",
+		"crates/pina_cli_renderer/Cargo.toml",
+		"crates/pina_codama_renderer/Cargo.toml",
+		"crates/pina_cpi_renderer/Cargo.toml",
+		"crates/pina_lints/Cargo.toml",
+		"crates/pina_macros/Cargo.toml",
+		"crates/pina_profile/Cargo.toml",
+		"crates/pina_sdk_ids/Cargo.toml",
+		"crates/pina_test/Cargo.toml",
+		"packages/codama-renderer-cli/package.json",
+		"packages/codama-renderer-cpi/package.json",
+		"packages/nodes-from-pina/package.json",
+		"packages/pina__cli/package.json",
+		"packages/pina__cli-darwin-arm64/package.json",
+		"packages/pina__cli-darwin-x64/package.json",
+		"packages/pina__cli-freebsd-x64/package.json",
+		"packages/pina__cli-linux-arm64-gnu/package.json",
+		"packages/pina__cli-linux-arm64-musl/package.json",
+		"packages/pina__cli-linux-x64-gnu/package.json",
+		"packages/pina__cli-linux-x64-musl/package.json",
+		"packages/pina__cli-win32-arm64-msvc/package.json",
+		"packages/pina__cli-win32-x64-msvc/package.json",
+		"packages/pina__skill/package.json",
+		"pnpm-lock.yaml"
+	],
+	"package_publications": [
+		{
+			"package": "pina",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_abi",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.22.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_darwin_arm64",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_darwin_x64",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_freebsd_x64",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_arm64_gnu",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_arm64_musl",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_x64_gnu",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_linux_x64_musl",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_npm",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_renderer",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_win32_arm64_msvc",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cli_win32_x64_msvc",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_nodes",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_renderer",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_renderer_cli",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_codama_renderer_cpi",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_cpi_renderer",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_lints",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_macros",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_profile",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_sdk_ids",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_skill",
+			"ecosystem": "npm",
+			"registry": "npm",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			}
+		},
+		{
+			"package": "pina_test",
+			"ecosystem": "cargo",
+			"registry": "crates_io",
+			"version": "0.27.0",
+			"mode": "builtin",
+			"trusted_publishing": {
+				"enabled": true,
+				"mode": "required",
+				"repository": "pina-rs/pina",
+				"workflow": "publish.yml",
+				"environment": "publisher"
+			},
+			"timeout": {
+				"timeout_seconds": 900,
+				"retries": 2
+			}
+		}
+	],
+	"updated_changelogs": [
+		"changelog.md",
+		"crates/pina_abi/changelog.md"
+	],
+	"deleted_changesets": [
+		".changeset/add-hybrid-table-dispatch.md",
+		".changeset/add-outlined-spines-feature.md",
+		".changeset/add-stack-overflow-guard-and-compact-profile.md",
+		".changeset/docs-pod-defined-types.md",
+		".changeset/docs-revamp-skills-and-init.md",
+		".changeset/feat-abi-022-unified-types-synthesized-auto.md",
+		".changeset/feat-abi-defined-structs.md",
+		".changeset/feat-capability-handles-and-type-safety.md",
+		".changeset/feat-chunkable-migrate-and-typed-transitions.md",
+		".changeset/feat-cli-codama-defined-structs.md",
+		".changeset/feat-cli-release-infrastructure.md",
+		".changeset/feat-cli-renderers-defined-types.md",
+		".changeset/feat-native-pmp-engine.md",
+		".changeset/feat-native-pmp-idl.md",
+		".changeset/feat-pod-macro.md",
+		".changeset/feat-pod-types-example-and-renderer-fixes.md",
+		".changeset/feat-project-environments.md",
+		".changeset/feat-unified-release-cli.md",
+		".changeset/fix-macro-large-stack-frames.md",
+		".changeset/fix-p0-abi-migrations-lints.md",
+		".changeset/pinapod-0.4.14.md",
+		".changeset/polymorphize-migrations-and-runtime-size.md",
+		".changeset/refactor-mir-lint-engine.md"
+	],
+	"changesets": [
+		{
+			"path": ".changeset/add-hybrid-table-dispatch.md",
+			"summary": "Add hybrid table-driven instruction dispatch",
+			"details": "- Add `dispatch = \"auto\" | \"inline\" | \"table\"` to `#[discriminator(entrypoint, ...)]` (default `\"auto\"`, switching from inline match arms to `.rodata` table-driven dispatch above 20 routes while keeping `<= 20`-route programs byte-identical), and accept `dispatch` in `pina_cli`'s discriminator parser for IDL generation and `pina build`.\n- Add per-variant `#[pina(hot)]` (up to 4 hot variants in table mode) to emit direct inline fast-path arms ahead of table lookup, with compile-time validation on duplicates, unknown options, non-entrypoint enums, and `> 4` hot variants.\n- Extend `__AliasLayout` with `signer_mask` for `SignerAccount` / `WritableSignerAccount` capability handles (including nested `#[derive(Accounts)]` shifting, excluding `#[pina(validate(signer))]` to preserve custom errors) and add `AccountsCursor::from_table_prechecked` to eliminate redundant writability and signer checks inside table thunks.\n- Share one 32-byte `.rodata` `DirectRouteDesc` table (contiguous/dense `O(1)`, sparse sorted `O(log N)`, and sparse unsorted `O(N)` across `u8`/`u16`/`u32`/`u64`) and sealed `TableDispatchContext` thunks across `dispatch_entrypoint!`, `dispatch_entrypoint_legacy!`, and `nostd_entrypoint!`.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "0ac386915ca848156798792e51c7d5c6bba9223e",
+						"short_sha": "0ac3869",
+						"url": "https://github.com/pina-rs/pina/commit/0ac386915ca848156798792e51c7d5c6bba9223e",
+						"authored_at": "2026-12-20T13:50:52Z",
+						"committed_at": "2026-12-20T13:50:52Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#823",
+						"title": "feat(entrypoint): add hybrid table-driven instruction dispatch with hot fast-paths",
+						"url": "https://github.com/pina-rs/pina/pull/823",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "0ac386915ca848156798792e51c7d5c6bba9223e",
+						"short_sha": "0ac3869",
+						"url": "https://github.com/pina-rs/pina/commit/0ac386915ca848156798792e51c7d5c6bba9223e",
+						"authored_at": "2026-12-20T13:50:52Z",
+						"committed_at": "2026-12-20T13:50:52Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#823",
+						"title": "feat(entrypoint): add hybrid table-driven instruction dispatch with hot fast-paths",
+						"url": "https://github.com/pina-rs/pina/pull/823",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/add-outlined-spines-feature.md",
+			"summary": "Add opt-in outlined-spines feature for SBF size",
+			"details": "- Add the opt-in `outlined-spines` Cargo feature on `pina` (disabled by default, with zero binary or CU impact when off) and add `build:pina:outlined-spines-only` to the `devenv.nix` feature matrix.\n- Erase const seed-capacity and generic `<P, T, F>` parameters in `cpi.rs` (`allocate_account_outlined`, `allocate_and_initialize_outlined`, `CompactInitOps`, `CompactUpdateOps`, `realloc_compact_account_outlined`, `invoke_cpi_handles_outlined`, and outlined system/realloc helpers).\n- Add non-generic `#[inline(never)]` account-loader, lamport-transfer, and account-closure spines in `impls.rs` (`borrow_account_bytes_outlined`, `borrow_account_bytes_mut_outlined`, `borrow_owned_bytes_outlined`, `update_compact_bytes_outlined`, `close_with_recipient_outlined`, `close_account_typed_outlined`, `send_owned_outlined`, and `invalid_fixed_account_size_outlined`).\n- Route SBF `is_derived_address` through one shared `is_derived_address_outlined` kernel and outline `sbf_derive_ata_raw` when `outlined-spines` is enabled.\n- Delegate `#[pda]`'s `load_checked_pda`, `load_checked_pda_mut`, `with_stored_bump_pda`, and `with_checked_pda` to `#[doc(hidden)]` helpers in `pina` without emitting consumer `#[cfg]` tokens.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "68d1a948dc26bb6d63d5b819ffae4633c4fad7b9",
+						"short_sha": "68d1a94",
+						"url": "https://github.com/pina-rs/pina/commit/68d1a948dc26bb6d63d5b819ffae4633c4fad7b9",
+						"authored_at": "2026-12-20T14:22:16Z",
+						"committed_at": "2026-12-20T14:22:16Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#824",
+						"title": "feat(pina): add opt-in outlined-spines feature for type-erased CPI, loader, and PDA cores",
+						"url": "https://github.com/pina-rs/pina/pull/824",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "68d1a948dc26bb6d63d5b819ffae4633c4fad7b9",
+						"short_sha": "68d1a94",
+						"url": "https://github.com/pina-rs/pina/commit/68d1a948dc26bb6d63d5b819ffae4633c4fad7b9",
+						"authored_at": "2026-12-20T14:22:16Z",
+						"committed_at": "2026-12-20T14:22:16Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#824",
+						"title": "feat(pina): add opt-in outlined-spines feature for type-erased CPI, loader, and PDA cores",
+						"url": "https://github.com/pina-rs/pina/pull/824",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/add-stack-overflow-guard-and-compact-profile.md",
+			"summary": "Add 4 KiB stack-overflow guard and compact build profile",
+			"details": "- Add a CFG-safe `SBPFv3`/`SBPFv0` static stack-frame analyzer to `pina_profile`, exposing `ElfInfo::sbpf_version`, `FunctionProfile::stack_bytes`, `ProgramProfile::max_stack_bytes`, `ProgramProfile::stack_overflow_functions`, `DEFAULT_SBF_STACK_LIMIT` (4096), `DEFAULT_SBF_STACK_WARN_THRESHOLD` (3072), and `check_stack_frames`, plus stack-column and threshold warnings in `pina profile` text output (with full backward compatibility for saved JSON baselines).\n- Add belt-and-suspenders 4 KiB stack-frame protection across `pina build`, `pina build --verify`, and `pina release prepare`: live LLVM `stderr` interception for silent exit-0 frame overflows plus post-build static ELF inspection (warning at >= 75%, failing hard above the limit unless `--allow-stack-overflow` or `--stack-limit <BYTES>` is passed).\n- Add `SizeProfile::Compact` (`pina build --profile compact` and `[build] profile = \"compact\"` in `pina.toml`) pairing `opt-level = 3`, fat LTO, `codegen-units = 1`, `panic = \"abort\"`, and SBF-proven LLVM outlining/ICF flags (`mergefunc`, `iroutliner`, `--inline-threshold=50`, `--inlinehint-threshold=50`, `--unroll-threshold=0`, `--icf=all`), plus `--outlined-spines` (`[build] outlined-spines = true`) and deterministic container forwarding under `--verify`.\n- Warn explicitly when `[profile.release]` declares `opt-level = \"s\"` or `\"z\"` (which regress SBF binary size on LLVM's SBF backend) and add `--stack-limit <BYTES>` and `--deny-stack-overflow` (exit code `2`) to `pina profile`.",
+			"targets": [
+				{
+					"id": "pina_profile",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "cef67f528aed4f7b8088aab1ec8fc0f75d17d0ee",
+						"short_sha": "cef67f5",
+						"url": "https://github.com/pina-rs/pina/commit/cef67f528aed4f7b8088aab1ec8fc0f75d17d0ee",
+						"authored_at": "2026-12-20T18:10:41Z",
+						"committed_at": "2026-12-20T18:10:41Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#825",
+						"title": "feat(profile,cli): add 4 KiB SBF stack-overflow guard and --profile compact",
+						"url": "https://github.com/pina-rs/pina/pull/825",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "cef67f528aed4f7b8088aab1ec8fc0f75d17d0ee",
+						"short_sha": "cef67f5",
+						"url": "https://github.com/pina-rs/pina/commit/cef67f528aed4f7b8088aab1ec8fc0f75d17d0ee",
+						"authored_at": "2026-12-20T18:10:41Z",
+						"committed_at": "2026-12-20T18:10:41Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#825",
+						"title": "feat(profile,cli): add 4 KiB SBF stack-overflow guard and --profile compact",
+						"url": "https://github.com/pina-rs/pina/pull/825",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/docs-pod-defined-types.md",
+			"summary": "Document `#[pod]` structs, unit enums, and migration rules",
+			"details": "- Document reusable `#[pod]` fixed structs and unit enums across the framework book (`core-concepts.md`, `pinapod-safety-boundary.md`, `security-model.md`, `migrations/flow.md`, `migrations/abi-versioning.md`, `cli/migrations.md`), `mdt` templates, crate readmes, and the bundled `pina` agent skill.\n- Cover fixed/compact view and `*Patch` usage (`&[TypeZc]` slices for compact `Vec<T, N>` tails), contiguous 0-based enum discriminants for Codama clients, generated CLI enum/JSON flags, published `#[pod]` immutability (`<Name>V2` evolution), and why compact tagged-union enums are intentionally omitted.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "50f4b59fb4aebbc10ce6946855215fff2e7af8df",
+						"short_sha": "50f4b59",
+						"url": "https://github.com/pina-rs/pina/commit/50f4b59fb4aebbc10ce6946855215fff2e7af8df",
+						"authored_at": "2026-12-21T03:56:29Z",
+						"committed_at": "2026-12-21T03:56:29Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#831",
+						"title": "docs: document #[pod] structs, unit enums, and migration rules",
+						"url": "https://github.com/pina-rs/pina/pull/831",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "50f4b59fb4aebbc10ce6946855215fff2e7af8df",
+						"short_sha": "50f4b59",
+						"url": "https://github.com/pina-rs/pina/commit/50f4b59fb4aebbc10ce6946855215fff2e7af8df",
+						"authored_at": "2026-12-21T03:56:29Z",
+						"committed_at": "2026-12-21T03:56:29Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#831",
+						"title": "docs: document #[pod] structs, unit enums, and migration rules",
+						"url": "https://github.com/pina-rs/pina/pull/831",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/docs-revamp-skills-and-init.md",
+			"summary": "Revamp docs, skills, CLI help, and pina init scaffold",
+			"details": "- Upgrade `pina init` to scaffold `#[discriminator(entrypoint)]`, `dispatch_entrypoint!`, `SignerAccount<'a>`, `solana = \"4.4.2\"`, and updated `clippy.toml` sysvar guidance.\n- Refresh all mdBook guides, tutorials, CLI docs, CLI help snapshots, `mdt` templates, landing page, READMEs, crate rustdocs, and bundled agent skills (`packages/pina__skill` / `crates/pina_cli/skill`) to teach capability handles, typestate Token-2022 extension policies, default-zeroing typed account close, top-level-by-default `InstructionsView`, 7 MIR/HIR compiler security lints + `clippy.toml` defaults, ABI `0.22` synthesized transitions, native Rust PMP `pina idl`, and the 4-stage `pina release` workflow as a clean v1 baseline.\n- Refresh `evals/pina-skill/` fixtures and scenarios for ABI `0.22` and current CLI behavior.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				},
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				},
+				{
+					"id": "pina_cli_npm",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				},
+				{
+					"id": "pina_lints",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "8c38f4df978fdf2f3c06b07e9964bc36b91e43c5",
+						"short_sha": "8c38f4d",
+						"url": "https://github.com/pina-rs/pina/commit/8c38f4df978fdf2f3c06b07e9964bc36b91e43c5",
+						"authored_at": "2026-12-20T15:18:25Z",
+						"committed_at": "2026-12-20T15:18:25Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#826",
+						"title": "docs(pina): revamp documentation, agent skills, CLI help, and pina init scaffold",
+						"url": "https://github.com/pina-rs/pina/pull/826",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "8c38f4df978fdf2f3c06b07e9964bc36b91e43c5",
+						"short_sha": "8c38f4d",
+						"url": "https://github.com/pina-rs/pina/commit/8c38f4df978fdf2f3c06b07e9964bc36b91e43c5",
+						"authored_at": "2026-12-20T15:18:25Z",
+						"committed_at": "2026-12-20T15:18:25Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#826",
+						"title": "docs(pina): revamp documentation, agent skills, CLI help, and pina init scaffold",
+						"url": "https://github.com/pina-rs/pina/pull/826",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-abi-022-unified-types-synthesized-auto.md",
+			"summary": "ABI 0.22: unified types and synthesized auto transitions",
+			"details": "- Advance `pina_abi::ABI_VERSION` to `0.22` (dropping legacy 0.20/0.21 converters and `--pin-legacy`) and introduce the unified `WireType` AST, `DefinedTypeSchema` (`manifest.definedTypes`), and deterministic automatic transition planner (`AutomaticMovePlan`, `plan_automatic_transition`, `collapse_automatic_chain`).\n- Canonicalize wire-equivalent surface spellings (`u64` / `PodU64`, `Address` / `Pubkey`, `Option<T>` / `PodOption<T>`) in schema hashes while keeping `Address` distinct from `[u8; 32]`, and hash only wire-semantic fields in `ProcessContract::wire_sha256`.\n- Deduplicate `PublicationLedger` into a top-level `frozen` pin table with `processSha256` pins and per-receipt `freezes` flags so devnet/localnet deploys do not permanently freeze versions.\n- Synthesize automatic fixed-layout transitions (including cycle-decomposed swaps, self-copy elimination, zero-fill coalescing, and collapsed multi-hop automatic jumps via `plan_migration_bounded`) directly inside `pina_macros` with zero checked-in automatic `.rs` transition files.\n- Replace generated per-program `build.rs` scripts and `tests/abi_layout.rs` files with direct `include_bytes!` manifest tracking in `pina_macros`, `ABI_VERSION` / `SCHEMA_SHA256` constants on migrated structs, and `pina abi layout`.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "908f7cf7c95b103fd01315d3ea492b9e29e00023",
+						"short_sha": "908f7cf",
+						"url": "https://github.com/pina-rs/pina/commit/908f7cf7c95b103fd01315d3ea492b9e29e00023",
+						"authored_at": "2026-12-18T10:05:48Z",
+						"committed_at": "2026-12-18T10:05:48Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#814",
+						"title": "feat(abi)!: unify wire types, synthesize automatic transitions, and bump ABI to 0.22",
+						"url": "https://github.com/pina-rs/pina/pull/814",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "908f7cf7c95b103fd01315d3ea492b9e29e00023",
+						"short_sha": "908f7cf",
+						"url": "https://github.com/pina-rs/pina/commit/908f7cf7c95b103fd01315d3ea492b9e29e00023",
+						"authored_at": "2026-12-18T10:05:48Z",
+						"committed_at": "2026-12-18T10:05:48Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#814",
+						"title": "feat(abi)!: unify wire types, synthesize automatic transitions, and bump ABI to 0.22",
+						"url": "https://github.com/pina-rs/pina/pull/814",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-abi-defined-structs.md",
+			"summary": "Support `DefinedTypeSchema::Struct` in ABI manifests",
+			"details": "- Add `DefinedTypeSchema::Struct` to `pina_abi` so reusable `#[pod]` structs are recorded in `manifest.definedTypes`, validated with cycle detection, nesting depth bounds, and memoized fixed-size calculation, and folded transitively into `DataSchema::sha256_with_defined` with canonical `wire_type` field normalization.\n- Guard automatic zero-fill migration planning (`plan_automatic_transition` and `collapse_automatic_chain`) with `WireType::allows_zero_bytes` so adding a non-zero-based `#[pod]` enum directly, inside a `#[pod]` struct, or inside a non-empty array fails closed to a manual transition instead of zero-filling invalid account bytes.\n- Regenerate Draft 2020-12 `manifest.schema.json` artifacts for `abiVersion` `\"0.22\"` and add migration macro expansion coverage for nested `#[pod]` structs and enums.",
+			"targets": [
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "8a7272e08153f1f7ef478e5584720ce958660de8",
+						"short_sha": "8a7272e",
+						"url": "https://github.com/pina-rs/pina/commit/8a7272e08153f1f7ef478e5584720ce958660de8",
+						"authored_at": "2026-12-20T20:55:37Z",
+						"committed_at": "2026-12-20T20:55:37Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#829",
+						"title": "feat(abi)!: add DefinedTypeSchema::Struct and zero-fill migration safety",
+						"url": "https://github.com/pina-rs/pina/pull/829",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "8a7272e08153f1f7ef478e5584720ce958660de8",
+						"short_sha": "8a7272e",
+						"url": "https://github.com/pina-rs/pina/commit/8a7272e08153f1f7ef478e5584720ce958660de8",
+						"authored_at": "2026-12-20T20:55:37Z",
+						"committed_at": "2026-12-20T20:55:37Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#829",
+						"title": "feat(abi)!: add DefinedTypeSchema::Struct and zero-fill migration safety",
+						"url": "https://github.com/pina-rs/pina/pull/829",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-capability-handles-and-type-safety.md",
+			"summary": "Capability handles, typestate token policies, and safety",
+			"details": "- Add zero-cost, `#[repr(transparent)]`, `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`) with full `#[derive(Accounts)]`, `AccountsCursor`, `AccountInfoValidation`, `AsTokenAccount`, and Codama IDL signer/writable inference support.\n- Make `CloseAccountWithRecipient::close_with_recipient` (and `CloseAccount`) zero account data bytes before closing by default, keeping an explicit raw `AccountView::close_without_zeroing` escape hatch, and add `ClosableAccount` / `NonClosableAccount` (`#[account(..., non_closable)]`) with compile-time-checked `close_account_typed<T: ClosableAccount>`.\n- Add `TokenProgramHandle` and typestate `UncheckedTokenMintRef`, `UncheckedTokenAccountRef`, `UncheckedToken2022MintRef`, and `UncheckedToken2022AccountRef` (with `ATA_DEFAULT_EXTENSIONS`), requiring every Token-2022 load to declare an explicit extension policy (`assert_no_extensions`, `assert_ata_default_extensions`, `assert_extensions_allowed`, or `allow_any_extensions`) before reading fields.\n- Seal `AccountsCursor::remaining_mut()` behind macro-only `__remaining_mut_unchecked()` / `__remaining_writable_unchecked()` and enforce the 5-word doc-comment rationale on `#[pina(remaining, distinct = false)]` directly inside `#[derive(Accounts)]`.\n- Enforce account discriminator uniqueness on stable Rust via coherence (`__UniqueAccountSlot<__DiscSlot<WIDTH, VALUE>>`) emitted by `#[account]`.\n- Add top-level-by-default `pina::introspection::InstructionsView` (`try_from_account` / `try_from_readonly` automatically enforce `assert_top_level_instruction()`, with explicit `*_allowing_cpi` opt-ins).",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_lints",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "efb15544bca44398c1121ebe9e987898272a8531",
+						"short_sha": "efb1554",
+						"url": "https://github.com/pina-rs/pina/commit/efb15544bca44398c1121ebe9e987898272a8531",
+						"authored_at": "2026-12-18T15:42:48Z",
+						"committed_at": "2026-12-18T15:42:48Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#815",
+						"title": "feat(security)!: add capability handles, typestate token policies, and compile-time safety",
+						"url": "https://github.com/pina-rs/pina/pull/815",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "efb15544bca44398c1121ebe9e987898272a8531",
+						"short_sha": "efb1554",
+						"url": "https://github.com/pina-rs/pina/commit/efb15544bca44398c1121ebe9e987898272a8531",
+						"authored_at": "2026-12-18T15:42:48Z",
+						"committed_at": "2026-12-18T15:42:48Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#815",
+						"title": "feat(security)!: add capability handles, typestate token policies, and compile-time safety",
+						"url": "https://github.com/pina-rs/pina/pull/815",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-chunkable-migrate-and-typed-transitions.md",
+			"summary": "Self-describing chunkable Migrate and typed transitions",
+			"details": "- Replace fixed positional `Migrate` slots with a self-describing, chunkable `Migrate` instruction (`[payer, systemProgram, ...accounts]` in any order with arbitrary repeated account instances and an optional trailing `max_steps: u8` byte `1..=255`).\n- Add `MigrateAccount::invoke_chunked` / `invoke_signed_chunked`, `AccountMigrationOutcome::PartiallyMigrated`, `parse_migrate_max_steps`, `MigrateContext::with_max_steps` / `for_each_account`, and `MigrateSlot::with_data` / `migrate`, removing `MigrateContext::run_optional`.\n- Route the reserved `Migrate` instruction from the cold fallback/error arm of generated entrypoints and move the stale migration ladder into a single cold out-of-line helper so normal business instructions pay zero `Migrate` check overhead.\n- Upgrade manual migration transitions (`<= MAX_MIGRATION_WORKSPACE` = 1,024 bytes) to typed `From` / `To` / `ToPatch<'_>` / `CompactMigrationWriter` (`Writer<'_>`) handles with automatic discriminator preservation, while keeping a raw `data: &mut [u8]` fallback for accounts above 1,024 bytes.\n- Update generated TypeScript (`getMigrateInstruction`), Dart (`getMigrateInstruction`), and Rust (`Migrate`) clients to accept `accounts` and optional `maxSteps` / `max_steps`.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_codama_renderer",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "e6ed30e745c4e8f88d88baa813e2179b0b4c5d8a",
+						"short_sha": "e6ed30e",
+						"url": "https://github.com/pina-rs/pina/commit/e6ed30e745c4e8f88d88baa813e2179b0b4c5d8a",
+						"authored_at": "2026-12-18T03:51:21Z",
+						"committed_at": "2026-12-18T03:51:21Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#813",
+						"title": "feat(migrations)!: self-describing chunkable Migrate and typed manual transitions",
+						"url": "https://github.com/pina-rs/pina/pull/813",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "e6ed30e745c4e8f88d88baa813e2179b0b4c5d8a",
+						"short_sha": "e6ed30e",
+						"url": "https://github.com/pina-rs/pina/commit/e6ed30e745c4e8f88d88baa813e2179b0b4c5d8a",
+						"authored_at": "2026-12-18T03:51:21Z",
+						"committed_at": "2026-12-18T03:51:21Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#813",
+						"title": "feat(migrations)!: self-describing chunkable Migrate and typed manual transitions",
+						"url": "https://github.com/pina-rs/pina/pull/813",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-cli-codama-defined-structs.md",
+			"summary": "Support `#[pod]` structs and enums in CLI and renderers",
+			"details": "- Extract `#[pod]` structs (`ProgramIr::pinapod_structs`) and `#[pod]` unit enums (defaulting `#[repr(u8)]` when omitted) across top-level and inline non-`#[cfg(test)]` modules, validating uniqueness, enum/struct name disjointness, and acyclic defined-type graphs.\n- Lower `#[pod]` structs to Codama `definedTypeNode` structs (`StructTypeNode`), fix compact inline header offset computation for `#[pod]` structs and unit enums via `pina_abi::fixed_type_size_with_defined`, and wrap `TypeNode::Link` items inside fixed arrays `[T; N]` with `FixedSizeTypeNode` so container sizing works across all renderers.\n- Derive `Clone, Copy, Debug, PartialEq, pina::PinaPod` on rendered defined structs in `pina_codama_renderer`, and fix `pina_cpi_renderer` `plan_fixed_size` to preserve `definedTypeLinkNode` Rust type names when a struct or enum link is wrapped in `FixedSizeTypeNode`.\n- Propagate `#[pod]` structs through `pina spec` layout offsets, `pina rehearse` account catalogs, and `pina migrations` transitive defined-type retention and fail-closed frozen defined-type mutation checks (guiding authors to introduce a new `#[pod]` type such as `<Name>V2` rather than mutating published types in place).\n- Extend Dart client hardening (`PinaPodStructLayout`, `PinaPodArrayLayout`, and `types/*.dart` hardening) and Dart event decoder generation (`../types/*.dart` imports and sizes) for `#[pod]` structs and enums while keeping existing generated clients without composite layouts unchanged.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_codama_renderer",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_cpi_renderer",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "eff2430b9b7993a8c634413cc8b8e2d524215330",
+						"short_sha": "eff2430",
+						"url": "https://github.com/pina-rs/pina/commit/eff2430b9b7993a8c634413cc8b8e2d524215330",
+						"authored_at": "2026-12-21T02:11:56Z",
+						"committed_at": "2026-12-21T02:11:56Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#830",
+						"title": "feat(cli): support #[pod] structs and enums in IDL, migrations, specs, and clients",
+						"url": "https://github.com/pina-rs/pina/pull/830",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "eff2430b9b7993a8c634413cc8b8e2d524215330",
+						"short_sha": "eff2430",
+						"url": "https://github.com/pina-rs/pina/commit/eff2430b9b7993a8c634413cc8b8e2d524215330",
+						"authored_at": "2026-12-21T02:11:56Z",
+						"committed_at": "2026-12-21T02:11:56Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#830",
+						"title": "feat(cli): support #[pod] structs and enums in IDL, migrations, specs, and clients",
+						"url": "https://github.com/pina-rs/pina/pull/830",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-cli-release-infrastructure.md",
+			"summary": "Add release verification primitives and slim CLI serde",
+			"details": "- Add `pina_cli::migrations::finalize_pending_publication_for_target` so callers can promote a pending publication only when its cluster, RPC label, and environment match the target being finalized, and allow attaching a real `buffer_address` onto a matching `buffer_address = None` pending reservation.\n- Add `pina_cli::deploy::buffer_authority_handoff_command` and an atomic finalized-commitment program loader helper for release verification.\n- Add `to_json_pretty` helpers on `BuildTimeAuditReport`, `RehearsalReport`, `TrustVerdict`, `DeploymentPlan`, and `RehearsedDeploymentPlan`, and eliminate duplicate `FlatMapSerializer`, `CompactFormatter`, and `SliceRead` monomorphizations across `pina_cli`.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "minor"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "36e02e4564f84382cd70734f41a935567d529a60",
+						"short_sha": "36e02e4",
+						"url": "https://github.com/pina-rs/pina/commit/36e02e4564f84382cd70734f41a935567d529a60",
+						"authored_at": "2026-12-19T09:54:35Z",
+						"committed_at": "2026-12-19T09:54:35Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#821",
+						"title": "feat(cli): add release verification primitives and deduplicate CLI serialization",
+						"url": "https://github.com/pina-rs/pina/pull/821",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "36e02e4564f84382cd70734f41a935567d529a60",
+						"short_sha": "36e02e4",
+						"url": "https://github.com/pina-rs/pina/commit/36e02e4564f84382cd70734f41a935567d529a60",
+						"authored_at": "2026-12-19T09:54:35Z",
+						"committed_at": "2026-12-19T09:54:35Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#821",
+						"title": "feat(cli): add release verification primitives and deduplicate CLI serialization",
+						"url": "https://github.com/pina-rs/pina/pull/821",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-cli-renderers-defined-types.md",
+			"summary": "Support defined types in generated CLIs",
+			"details": "Support `definedTypeLinkNode` (`#[pod]` unit enums and fixed structs), `Option<T>`, and typed fixed/prefixed arrays across Rust, TypeScript, and Dart generated CLIs, and implement `From<Struct> for StructZc` on generated Rust client defined structs.",
+			"targets": [
+				{
+					"id": "pina_cli_renderer",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_codama_renderer",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_codama_renderer_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "e13228ea097eedb95dcc07e1ad2903e7378545f4",
+						"short_sha": "e13228e",
+						"url": "https://github.com/pina-rs/pina/commit/e13228ea097eedb95dcc07e1ad2903e7378545f4",
+						"authored_at": "2026-12-21T03:10:32Z",
+						"committed_at": "2026-12-21T03:10:32Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#837",
+						"title": "feat(cli-renderer): support defined types in Rust, TypeScript, and Dart CLIs",
+						"url": "https://github.com/pina-rs/pina/pull/837",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "e13228ea097eedb95dcc07e1ad2903e7378545f4",
+						"short_sha": "e13228e",
+						"url": "https://github.com/pina-rs/pina/commit/e13228ea097eedb95dcc07e1ad2903e7378545f4",
+						"authored_at": "2026-12-21T03:10:32Z",
+						"committed_at": "2026-12-21T03:10:32Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#837",
+						"title": "feat(cli-renderer): support defined types in Rust, TypeScript, and Dart CLIs",
+						"url": "https://github.com/pina-rs/pina/pull/837",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-native-pmp-engine.md",
+			"summary": "Add native Rust chunked PMP engine and paid-RPC support",
+			"details": "- Add arbitrary-seed Program Metadata Program (PMP) PDA derivation, bounded zlib/raw metadata decoding, and chunked staging-PDA write planning (`Allocate`, chunked `Write`, `Extend`, `Close`) in `pina_cli::verify_anchor`.\n- Add internal unsigned verification transaction planning for multisig upgrade flows across PMP and OtterVerify backends.\n- Add `Cluster::from_rpc_target` supporting authenticated `https://` RPC endpoints with credential-redacting URL display.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "4083989a959b305c6226af1fd978e1f7e97e987a",
+						"short_sha": "4083989",
+						"url": "https://github.com/pina-rs/pina/commit/4083989a959b305c6226af1fd978e1f7e97e987a",
+						"authored_at": "2026-12-19T01:50:41Z",
+						"committed_at": "2026-12-19T01:50:41Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#817",
+						"title": "feat(cli): add native Rust chunked PMP metadata engine and paid-RPC support",
+						"url": "https://github.com/pina-rs/pina/pull/817",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "4083989a959b305c6226af1fd978e1f7e97e987a",
+						"short_sha": "4083989",
+						"url": "https://github.com/pina-rs/pina/commit/4083989a959b305c6226af1fd978e1f7e97e987a",
+						"authored_at": "2026-12-19T01:50:41Z",
+						"committed_at": "2026-12-19T01:50:41Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#817",
+						"title": "feat(cli): add native Rust chunked PMP metadata engine and paid-RPC support",
+						"url": "https://github.com/pina-rs/pina/pull/817",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-native-pmp-idl.md",
+			"summary": "Native Rust PMP IDL client and environment CLI flags",
+			"details": "- Replace the Node.js/`npx` `@solana-program/program-metadata` subprocess dependency in `pina idl fetch/diff/publish` (removing `--npx`) with Pina's native Rust Program Metadata Program client over JSON-RPC, supporting chunked staging-PDA writes, `--allow-mainnet`, and authenticated HTTPS RPC URLs.\n- Wire `--env <NAME>` across `pina deploy`, `pina rehearse`, `pina verify`, and `pina idl`, add `pina deploy --build --verify`, track `PendingPublication` on `pina deploy --buffer-only`, and normalize `--allow-mainnet`, `--authority`, `--project`, and `--cluster` flag aliases.\n- Switch client manifest TOML loading to direct `toml::Value` lookup and box large `Commands` variants to reduce CLI binary size.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "3f57db24e9b155e59a8cd0c15db0ab9a8ed01726",
+						"short_sha": "3f57db2",
+						"url": "https://github.com/pina-rs/pina/commit/3f57db24e9b155e59a8cd0c15db0ab9a8ed01726",
+						"authored_at": "2026-12-19T06:11:06Z",
+						"committed_at": "2026-12-19T06:11:06Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#819",
+						"title": "feat(cli)!: replace Node/npx IDL metadata with native Rust PMP client and wire --env flags",
+						"url": "https://github.com/pina-rs/pina/pull/819",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "3f57db24e9b155e59a8cd0c15db0ab9a8ed01726",
+						"short_sha": "3f57db2",
+						"url": "https://github.com/pina-rs/pina/commit/3f57db24e9b155e59a8cd0c15db0ab9a8ed01726",
+						"authored_at": "2026-12-19T06:11:06Z",
+						"committed_at": "2026-12-19T06:11:06Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#819",
+						"title": "feat(cli)!: replace Node/npx IDL metadata with native Rust PMP client and wire --env flags",
+						"url": "https://github.com/pina-rs/pina/pull/819",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-pod-macro.md",
+			"summary": "Add `#[pod]` for reusable nested structs and unit enums",
+			"details": "- Add the `#[pod]` attribute macro in `pina_macros` (re-exported by `pina`) for defining reusable alignment-1 fixed structs and explicit-discriminant unit enums (`#[repr(u8 | u16 | u32 | u64)]`, defaulting to `u8`) that embed directly inside `#[account]`, `#[instruction]`, `#[event]`, and other `#[pod]` structs.\n- Generate `From<T> for TZc` on `#[pod]` structs so native struct values compose ergonomics-first with `.into()`, `PodVec::try_push`, and compact `*Patch` builders (`Option<T>` and `[T; N]` included) under `#![forbid(unsafe_code)]`.\n- Enforce compile-time auditing via `#[doc(hidden)] pina::__PinaPodType` so raw `#[derive(PinaPod)]` items, manual `ZcField` implementations (including inside `Vec<T, N>`), and nested `#[account]` structs remain rejected with an actionable diagnostic pointing to `#[pod]`.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "31383c8c005f64f71659989c8e64fcd131af0f84",
+						"short_sha": "31383c8",
+						"url": "https://github.com/pina-rs/pina/commit/31383c8c005f64f71659989c8e64fcd131af0f84",
+						"authored_at": "2026-12-20T20:01:31Z",
+						"committed_at": "2026-12-20T20:01:31Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#828",
+						"title": "feat(macros): add #[pod] for reusable nested structs and unit enums",
+						"url": "https://github.com/pina-rs/pina/pull/828",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "31383c8c005f64f71659989c8e64fcd131af0f84",
+						"short_sha": "31383c8",
+						"url": "https://github.com/pina-rs/pina/commit/31383c8c005f64f71659989c8e64fcd131af0f84",
+						"authored_at": "2026-12-20T20:01:31Z",
+						"committed_at": "2026-12-20T20:01:31Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#828",
+						"title": "feat(macros): add #[pod] for reusable nested structs and unit enums",
+						"url": "https://github.com/pina-rs/pina/pull/828",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-pod-types-example-and-renderer-fixes.md",
+			"summary": "Add `pod_types_program` example and renderer Clippy fixes",
+			"details": "- Add the `examples/pod_types_program` workspace example demonstrating reusable `#[pod]` structs and unit enums across fixed PDAs (`Option<T>`, `[T; N]`, nested `#[pod]` structs), compact PDAs (`String<N>` and `Vec<T, N>` tails resized via `UpdateResizableAccount`), fixed and compact instructions, events, ABI migrations, deterministic Surfpool tests, and all 7 generated client/CLI families.\n- Fix `pina_codama_renderer` to emit `.map(::core::convert::Into::into)` instead of a redundant closure on direct fixed-array `From<T> for TZc` conversions.\n- Fix `pina_cpi_renderer` to gate `use pina::Address;` on actual usage in generated `types/` modules and rebind planned `self_value` placeholders cleanly without redundant parenthesized borrows, dereferences, or slicing.\n- Fix `pina_cli_renderer` to drop the duplicate `#![allow(dead_code)]` in `types.rs`, pass `crate::types::defined_*_json` function items directly to `.map(...)`, and bind `&str` flag labels cleanly without `&format!(...)` inside `format!`.\n- Reference `examples/pod_types_program` and clarify `#[pod]` / migration testing ergonomics in the framework docs and bundled Pina agent skill.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_cli_renderer",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_codama_renderer",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_cpi_renderer",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "ea770120f858a66a343b7d583b0ce0fb1ff0c33e",
+						"short_sha": "ea77012",
+						"url": "https://github.com/pina-rs/pina/commit/ea770120f858a66a343b7d583b0ce0fb1ff0c33e",
+						"authored_at": "2026-12-21T05:44:06Z",
+						"committed_at": "2026-12-21T05:44:06Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#838",
+						"title": "feat(examples): add pod_types_program example and fix generated Clippy lints",
+						"url": "https://github.com/pina-rs/pina/pull/838",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "ea770120f858a66a343b7d583b0ce0fb1ff0c33e",
+						"short_sha": "ea77012",
+						"url": "https://github.com/pina-rs/pina/commit/ea770120f858a66a343b7d583b0ce0fb1ff0c33e",
+						"authored_at": "2026-12-21T05:44:06Z",
+						"committed_at": "2026-12-21T05:44:06Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#838",
+						"title": "feat(examples): add pod_types_program example and fix generated Clippy lints",
+						"url": "https://github.com/pina-rs/pina/pull/838",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-project-environments.md",
+			"summary": "Add project environments and buffer publication tracking",
+			"details": "- Add `[environments.<name>]` (`cluster`, `rpc_url_env`, `program_id`, `upgrade_authority`, `payer`, `deploy_mode`, `freeze_migrations`, `verifiable`, `publish_idl`, `anchor_verify`) and `[release]` sections to `pina.toml`.\n- Add optional `environment` and `bufferAddress` fields to `pina_abi::PublicationReceipt` and `PendingPublication`, along with updated Draft 2020-12 JSON Schema fixtures.\n- Extend `pina_cli::migrations` publication ledgers to support non-freezing environment publications and staged buffer finalization.\n- Switch `pina.toml` and fast `Cargo.toml` manifest parsing to direct `toml::Value` traversal for smaller CLI binary size.",
+			"targets": [
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "fa417e8f4357c4d864e4049aff04917614ae8ad2",
+						"short_sha": "fa417e8",
+						"url": "https://github.com/pina-rs/pina/commit/fa417e8f4357c4d864e4049aff04917614ae8ad2",
+						"authored_at": "2026-12-19T03:38:48Z",
+						"committed_at": "2026-12-19T03:38:48Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#818",
+						"title": "feat(cli): add project environments, release config, and buffer publication tracking",
+						"url": "https://github.com/pina-rs/pina/pull/818",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "fa417e8f4357c4d864e4049aff04917614ae8ad2",
+						"short_sha": "fa417e8",
+						"url": "https://github.com/pina-rs/pina/commit/fa417e8f4357c4d864e4049aff04917614ae8ad2",
+						"authored_at": "2026-12-19T03:38:48Z",
+						"committed_at": "2026-12-19T03:38:48Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#818",
+						"title": "feat(cli): add project environments, release config, and buffer publication tracking",
+						"url": "https://github.com/pina-rs/pina/pull/818",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/feat-unified-release-cli.md",
+			"summary": "Add content-addressed 4-stage pina release CLI workflow",
+			"details": "- Add the 4-stage content-addressed `pina release` lifecycle (`prepare`, `rehearse`, `ship`, `finalize`) pinning `<library>-<elf-sha256>.so`, `<library>-<elf-sha256>.json`, `idl.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256, with fail-closed tamper detection, `squads-bundle.json` multisig export, and on-chain `ProgramData` hash verification before committing frozen receipts.\n- Deduplicate `syn::visit::Visit` AST traversal (`SharedAstVisitor`) and JSON value parsers for verified build records, build-time audits, and explained transactions to keep CLI binary size down.\n- Document `[environments.<name>]`, `[release]`, `pina release`, and updated `pina deploy` options across the mdBook guide, CLI help snapshots, and bundled Pina agent skills.",
+			"targets": [
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "c98b3539c086f5fcba713b7708b6728be8db7214",
+						"short_sha": "c98b353",
+						"url": "https://github.com/pina-rs/pina/commit/c98b3539c086f5fcba713b7708b6728be8db7214",
+						"authored_at": "2026-12-19T13:47:31Z",
+						"committed_at": "2026-12-19T13:47:31Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#820",
+						"title": "feat(cli): add 4-stage content-addressed pina release workflow",
+						"url": "https://github.com/pina-rs/pina/pull/820",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "c98b3539c086f5fcba713b7708b6728be8db7214",
+						"short_sha": "c98b353",
+						"url": "https://github.com/pina-rs/pina/commit/c98b3539c086f5fcba713b7708b6728be8db7214",
+						"authored_at": "2026-12-19T13:47:31Z",
+						"committed_at": "2026-12-19T13:47:31Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#820",
+						"title": "feat(cli): add 4-stage content-addressed pina release workflow",
+						"url": "https://github.com/pina-rs/pina/pull/820",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/fix-macro-large-stack-frames.md",
+			"summary": "Allow host `large_stack_frames` on macro impls",
+			"details": "Emit `#[cfg_attr(not(target_arch = \"bpf\"), allow(clippy::large_stack_frames))]` on sibling `impl` blocks generated by `pina_macros` (`#[discriminator(entrypoint)]`, `#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, `#[derive(Accounts)]`, validation, and migration impls). Programs using `pina init`'s `clippy.toml` (`stack-size-threshold = 768`) and `large_stack_frames = \"deny\"` no longer fail Clippy on macro-generated routers, account parsers, or migration helpers, while user-written instruction handlers remain strictly checked and BPF builds are unaffected.",
+			"targets": [
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "dc2ad434247dd418daeb762836e43236696a7b37",
+						"short_sha": "dc2ad43",
+						"url": "https://github.com/pina-rs/pina/commit/dc2ad434247dd418daeb762836e43236696a7b37",
+						"authored_at": "2026-12-20T14:08:54Z",
+						"committed_at": "2026-12-20T14:08:54Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#827",
+						"title": "fix(macros): allow host clippy::large_stack_frames on generated impls",
+						"url": "https://github.com/pina-rs/pina/pull/827",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "dc2ad434247dd418daeb762836e43236696a7b37",
+						"short_sha": "dc2ad43",
+						"url": "https://github.com/pina-rs/pina/commit/dc2ad434247dd418daeb762836e43236696a7b37",
+						"authored_at": "2026-12-20T14:08:54Z",
+						"committed_at": "2026-12-20T14:08:54Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#827",
+						"title": "fix(macros): allow host clippy::large_stack_frames on generated impls",
+						"url": "https://github.com/pina-rs/pina/pull/827",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/fix-p0-abi-migrations-lints.md",
+			"summary": "Fix P0 ABI, migration, CLI, and lint bugs",
+			"details": "- Zero-fill newly grown bytes in `apply_first_effect` when pre-funded accounts resize on step 1, eliminating potential realloc residue.\n- Move the stale instruction migration workspace array into a `#[cold] #[inline(never)]` helper so current-version instructions allocate zero stack workspace on the hot path.\n- Eliminate redundant destination validation passes per migration step by committing the version byte before running a single validation pass.\n- Report `PinaProgramError::MigrationRequired` (instead of `InvalidAccountSize` or `InvalidAccountData`) when loading stale resized fixed or compact migrated accounts, with zero overhead for non-migrated accounts.\n- Gate `InstructionEnvelopeGate` strictly on `#[discriminator(entrypoint)]` enums, reject trailing garbage bytes on current zero-field instructions, and eliminate $O(R \\times E)$ `process_versioned` monomorphization in `#[discriminator(entrypoint)]`.\n- Share CRLF-normalized transition source hashing (`pina_abi::sha256_normalized_source`) between `pina_cli` and `pina_macros`, preserve module-qualified user types in historical ABI rendering, and remove redundant `manifest.validate()` calls.\n- Make `SchemaConsts` track file-based module paths, ignore `#[cfg(test)]` items/modules, keep qualified lookups resolvable on bare-name collisions, and replace the immortal `OnceLock` proc-macro cache with an mtime-checked `Mutex` cache.\n- Detect mixed-width byte-prefix discriminator collisions in both `pina_cli` and `pina_lints`.\n- Compare canonical wire types on `--rename`, include presence bytes in optional compact tail offset comments, accept legacy `pina migrations make` automatic headers, verify on-chain account `owner` in `pina migrations inspect`, resolve instruction account slots via `ProgramIr` in `pina migrations status` cost previews, align `build_reproduce_instructions` to `VerifyDriver`, fix `pina lint` `--features bpf-entrypoint` / `--locked` handling and concurrent staging filenames, and match exact path segments in `pina_lints::shared::should_skip_def_path`.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_abi",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_lints",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "d28c7f995af7cccb9cf847a226f169c691b32116",
+						"short_sha": "d28c7f9",
+						"url": "https://github.com/pina-rs/pina/commit/d28c7f995af7cccb9cf847a226f169c691b32116",
+						"authored_at": "2026-12-17T22:02:40Z",
+						"committed_at": "2026-12-17T22:02:40Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#811",
+						"title": "fix(migrations,abi,cli,lints): fix P0 correctness, security, and performance bugs",
+						"url": "https://github.com/pina-rs/pina/pull/811",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "d28c7f995af7cccb9cf847a226f169c691b32116",
+						"short_sha": "d28c7f9",
+						"url": "https://github.com/pina-rs/pina/commit/d28c7f995af7cccb9cf847a226f169c691b32116",
+						"authored_at": "2026-12-17T22:02:40Z",
+						"committed_at": "2026-12-17T22:02:40Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#811",
+						"title": "fix(migrations,abi,cli,lints): fix P0 correctness, security, and performance bugs",
+						"url": "https://github.com/pina-rs/pina/pull/811",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/pinapod-0.4.14.md",
+			"summary": "Upgrade pinapod to 0.4.14",
+			"details": "Bump the workspace `pinapod` dependency from `0.4.11` to `0.4.14` and refresh the root, `pina_fuzz`, `pina_fuzz/fuzz`, and framework-comparison lock files.\n\n- **0.4.12** adds const-`MAX`-specialized SWAR ASCII UTF-8 validation, fuses compact `Patch::try_update_or_len` into a single pass, adds inline short-copy fast paths, and replaces checked prefix/offset chains with exact width-bounded arithmetic for `PFX <= 2`.\n- **0.4.13** adds the opt-in `compact-descriptor` codec engine and compact RFC 3629 UTF-8 validator, and emits `#[cfg_attr(not(target_arch = \"bpf\"), allow(clippy::large_stack_frames))]` on `#[derive(PinaPod)]` generated items so host `cargo clippy` under `stack-size-threshold = 768` stays clean without crate-wide overrides.\n- **0.4.14** tightens SBF UTF-8 validation (`validate_utf8_rfc3629` zero-`.rodata` 8-byte SWAR + 12-bit nibble-mask state machine), delegates `copy_nonoverlapping_fast` directly to `sol_memcpy_` on Solana SBF/BPF targets, and trims redundant checked additions and register spills in compact patch codegen.\n- Update the CLI docs and agent skill references to reflect that both Pina's proc macros and `pinapod`'s `#[derive(PinaPod)]` scope host-only `clippy::large_stack_frames` allows automatically.",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "fix"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "none",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "docs"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "2de61dd4f19ed115c5abc98d77c993c593f85478",
+						"short_sha": "2de61dd",
+						"url": "https://github.com/pina-rs/pina/commit/2de61dd4f19ed115c5abc98d77c993c593f85478",
+						"authored_at": "2026-12-22T11:05:10Z",
+						"committed_at": "2026-12-22T11:05:10Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#839",
+						"title": "chore(pina): bump pinapod to 0.4.14",
+						"url": "https://github.com/pina-rs/pina/pull/839",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "2de61dd4f19ed115c5abc98d77c993c593f85478",
+						"short_sha": "2de61dd",
+						"url": "https://github.com/pina-rs/pina/commit/2de61dd4f19ed115c5abc98d77c993c593f85478",
+						"authored_at": "2026-12-22T11:05:10Z",
+						"committed_at": "2026-12-22T11:05:10Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#839",
+						"title": "chore(pina): bump pinapod to 0.4.14",
+						"url": "https://github.com/pina-rs/pina/pull/839",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/polymorphize-migrations-and-runtime-size.md",
+			"summary": "Polymorphize migrations and lift v0-only out of resize",
+			"details": "- Replace per-account generic migration executor instantiations with a zero-`unsafe`, callback-inverted `MigrateVtable` shared across both the reserved `Migrate` instruction (`process_migrate`) and inline `MigrateAccount::invoke*` calls.\n- Emit a zero-resize v0-only migration verifier (`__validate_migrate_request_v0`) when every migratable account is at version `0`, preserving the `Migrate` wire and client contract while dead-code-eliminating `Rent::get`, `SystemTransfer`, `AccountView::resize`, and the multi-step executor, and lifting v0-only programs out of the `account-resize` feature requirement.\n- Deduplicate the SBF ATA derivation kernel (`sbf_derive_ata_raw`) and extract a non-generic Token-2022 extension allowlist check (`extensions_in_allowlist`).",
+			"targets": [
+				{
+					"id": "pina",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_macros",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "a456a1197c32b3d088cd1f958fe0c34aa6d02a55",
+						"short_sha": "a456a11",
+						"url": "https://github.com/pina-rs/pina/commit/a456a1197c32b3d088cd1f958fe0c34aa6d02a55",
+						"authored_at": "2026-12-20T12:33:01Z",
+						"committed_at": "2026-12-20T12:33:01Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#822",
+						"title": "feat(migration): polymorphize migration executor and lift v0-only migrations out of account-resize",
+						"url": "https://github.com/pina-rs/pina/pull/822",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "a456a1197c32b3d088cd1f958fe0c34aa6d02a55",
+						"short_sha": "a456a11",
+						"url": "https://github.com/pina-rs/pina/commit/a456a1197c32b3d088cd1f958fe0c34aa6d02a55",
+						"authored_at": "2026-12-20T12:33:01Z",
+						"committed_at": "2026-12-20T12:33:01Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#822",
+						"title": "feat(migration): polymorphize migration executor and lift v0-only migrations out of account-resize",
+						"url": "https://github.com/pina-rs/pina/pull/822",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		},
+		{
+			"path": ".changeset/refactor-mir-lint-engine.md",
+			"summary": "Shared MIR lint engine and stable Clippy security defaults",
+			"details": "- Rebuild `pina_lints` on one shared `rustc_middle::mir` forward-dataflow engine (`lints::mir_analysis`) powering all 6 CFG/dataflow security lints (`deny_account_borrows_across_cpi`, `require_bounded_remaining_accounts`, `require_canonical_bump_before_pda_write`, `require_post_cpi_balance_reload`, `require_program_check_before_cpi`, and `require_sysvar_assert_before_sysvar_use`), alongside the HIR autofix lint `deny_unused_account_borrow_guards`.\n- Fix systemic lint engine blind spots and bugs: remove function-name filtering (`process`/`instruction`) so helper functions are linted everywhere, narrow `should_skip_def_path` strictly to exact `tests` module segments (never skipping `snapshots`, `fuzz`, or `benchmarks`), cover `invoke_*_with_unverified_program` and free-function `pinocchio::cpi::invoke*` under live `RefMut` guards, eliminate `if`/`else` dual-drop false positives, enforce canonical-bump dominance across branches and reassignments, and delete dead Dylint `#[unsafe(no_mangle)]` FFI exports.\n- Retire the 20 nightly lints now superseded by Pina's stable-Rust capability handles and macros, standard Clippy + `clippy.toml` defaults, and `pina_cli` structural IDL checks, cutting `pina_lints` from 27 lints to 7 focused compiler-grade rules.\n- Scaffold `clippy.toml` (`stack-size-threshold = 768` and `disallowed-methods` for raw `bytemuck::*`, `is_on_curve`, and unchecked sysvar constructors), `[lints.clippy]` (`arithmetic_side_effects`, `large_stack_arrays`, `large_stack_frames`, `disallowed_methods` = `\"deny\"`), and `overflow-checks = true` in `pina init`.",
+			"targets": [
+				{
+					"id": "pina_lints",
+					"kind": "package",
+					"bump": "major",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "breaking"
+				},
+				{
+					"id": "pina_cli",
+					"kind": "package",
+					"bump": "minor",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "feat"
+				},
+				{
+					"id": "pina_skill",
+					"kind": "package",
+					"bump": "patch",
+					"origin": "direct-change",
+					"evidence_refs": [],
+					"change_type": "patch"
+				}
+			],
+			"context": {
+				"provider": "github",
+				"host": "github.com",
+				"capabilities": {
+					"commit_web_urls": true,
+					"actor_profiles": true,
+					"review_request_lookup": true,
+					"related_issues": true,
+					"issue_comments": true
+				},
+				"introduced": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "7f26b9d6111620bdac78cd0ec4ee83697c543381",
+						"short_sha": "7f26b9d",
+						"url": "https://github.com/pina-rs/pina/commit/7f26b9d6111620bdac78cd0ec4ee83697c543381",
+						"authored_at": "2026-12-18T18:33:16Z",
+						"committed_at": "2026-12-18T18:33:16Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#816",
+						"title": "refactor(lints)!: rebuild security lints on shared MIR engine and stable Clippy defaults",
+						"url": "https://github.com/pina-rs/pina/pull/816",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"last_updated": {
+					"actor": {
+						"provider": "github",
+						"host": "github.com",
+						"id": null,
+						"login": "ifiokjr",
+						"display_name": "ifiokjr",
+						"url": "https://github.com/ifiokjr",
+						"source": "review_request_author"
+					},
+					"commit": {
+						"provider": "github",
+						"host": "github.com",
+						"sha": "7f26b9d6111620bdac78cd0ec4ee83697c543381",
+						"short_sha": "7f26b9d",
+						"url": "https://github.com/pina-rs/pina/commit/7f26b9d6111620bdac78cd0ec4ee83697c543381",
+						"authored_at": "2026-12-18T18:33:16Z",
+						"committed_at": "2026-12-18T18:33:16Z",
+						"author_name": "Ifiok Jr.",
+						"author_email": "1160934+ifiokjr@users.noreply.github.com"
+					},
+					"review_request": {
+						"provider": "github",
+						"host": "github.com",
+						"kind": "pull_request",
+						"id": "#816",
+						"title": "refactor(lints)!: rebuild security lints on shared MIR engine and stable Clippy defaults",
+						"url": "https://github.com/pina-rs/pina/pull/816",
+						"author": {
+							"provider": "github",
+							"host": "github.com",
+							"id": null,
+							"login": "ifiokjr",
+							"display_name": "ifiokjr",
+							"url": "https://github.com/ifiokjr",
+							"source": "review_request_author"
+						}
+					}
+				},
+				"related_issues": []
+			}
+		}
+	],
+	"changelogs": [
+		{
+			"owner_id": "core",
+			"owner_kind": "group",
+			"output": "default",
+			"stream": "default",
+			"path": "changelog.md",
+			"format": "keep_a_changelog",
+			"notes": {
+				"title": "[0.27.0](https://github.com/pina-rs/pina/releases/tag/v0.27.0) (2026-12-22)",
+				"summary": [
+					"Grouped release for `core`."
+				],
+				"sections": [
+					{
+						"title": "Breaking Changes",
+						"collapsed": false,
+						"entries": [
+							"#### ABI 0.22: unified types and synthesized auto transitions\n\n_Packages:_ 🔴 _pina_, 🔴 _pina_cli_, 🔴 _pina_macros_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #814](https://github.com/pina-rs/pina/pull/814)\n\n- Advance `pina_abi::ABI_VERSION` to `0.22` (dropping legacy 0.20/0.21 converters and `--pin-legacy`) and introduce the unified `WireType` AST, `DefinedTypeSchema` (`manifest.definedTypes`), and deterministic automatic transition planner (`AutomaticMovePlan`, `plan_automatic_transition`, `collapse_automatic_chain`).\n- Canonicalize wire-equivalent surface spellings (`u64` / `PodU64`, `Address` / `Pubkey`, `Option<T>` / `PodOption<T>`) in schema hashes while keeping `Address` distinct from `[u8; 32]`, and hash only wire-semantic fields in `ProcessContract::wire_sha256`.\n- Deduplicate `PublicationLedger` into a top-level `frozen` pin table with `processSha256` pins and per-receipt `freezes` flags so devnet/localnet deploys do not permanently freeze versions.\n- Synthesize automatic fixed-layout transitions (including cycle-decomposed swaps, self-copy elimination, zero-fill coalescing, and collapsed multi-hop automatic jumps via `plan_migration_bounded`) directly inside `pina_macros` with zero checked-in automatic `.rs` transition files.\n- Replace generated per-program `build.rs` scripts and `tests/abi_layout.rs` files with direct `include_bytes!` manifest tracking in `pina_macros`, `ABI_VERSION` / `SCHEMA_SHA256` constants on migrated structs, and `pina abi layout`.",
+							"#### Capability handles, typestate token policies, and safety\n\n_Packages:_ 🔴 _pina_, 🔴 _pina_macros_, 🟠 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #815](https://github.com/pina-rs/pina/pull/815)\n\n- Add zero-cost, `#[repr(transparent)]`, `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`) with full `#[derive(Accounts)]`, `AccountsCursor`, `AccountInfoValidation`, `AsTokenAccount`, and Codama IDL signer/writable inference support.\n- Make `CloseAccountWithRecipient::close_with_recipient` (and `CloseAccount`) zero account data bytes before closing by default, keeping an explicit raw `AccountView::close_without_zeroing` escape hatch, and add `ClosableAccount` / `NonClosableAccount` (`#[account(..., non_closable)]`) with compile-time-checked `close_account_typed<T: ClosableAccount>`.\n- Add `TokenProgramHandle` and typestate `UncheckedTokenMintRef`, `UncheckedTokenAccountRef`, `UncheckedToken2022MintRef`, and `UncheckedToken2022AccountRef` (with `ATA_DEFAULT_EXTENSIONS`), requiring every Token-2022 load to declare an explicit extension policy (`assert_no_extensions`, `assert_ata_default_extensions`, `assert_extensions_allowed`, or `allow_any_extensions`) before reading fields.\n- Seal `AccountsCursor::remaining_mut()` behind macro-only `__remaining_mut_unchecked()` / `__remaining_writable_unchecked()` and enforce the 5-word doc-comment rationale on `#[pina(remaining, distinct = false)]` directly inside `#[derive(Accounts)]`.\n- Enforce account discriminator uniqueness on stable Rust via coherence (`__UniqueAccountSlot<__DiscSlot<WIDTH, VALUE>>`) emitted by `#[account]`.\n- Add top-level-by-default `pina::introspection::InstructionsView` (`try_from_account` / `try_from_readonly` automatically enforce `assert_top_level_instruction()`, with explicit `*_allowing_cpi` opt-ins).",
+							"#### Self-describing chunkable Migrate and typed transitions\n\n_Packages:_ 🔴 _pina_, 🔴 _pina_cli_, 🔴 _pina_macros_, 🔴 _pina_codama_renderer_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #813](https://github.com/pina-rs/pina/pull/813)\n\n- Replace fixed positional `Migrate` slots with a self-describing, chunkable `Migrate` instruction (`[payer, systemProgram, ...accounts]` in any order with arbitrary repeated account instances and an optional trailing `max_steps: u8` byte `1..=255`).\n- Add `MigrateAccount::invoke_chunked` / `invoke_signed_chunked`, `AccountMigrationOutcome::PartiallyMigrated`, `parse_migrate_max_steps`, `MigrateContext::with_max_steps` / `for_each_account`, and `MigrateSlot::with_data` / `migrate`, removing `MigrateContext::run_optional`.\n- Route the reserved `Migrate` instruction from the cold fallback/error arm of generated entrypoints and move the stale migration ladder into a single cold out-of-line helper so normal business instructions pay zero `Migrate` check overhead.\n- Upgrade manual migration transitions (`<= MAX_MIGRATION_WORKSPACE` = 1,024 bytes) to typed `From` / `To` / `ToPatch<'_>` / `CompactMigrationWriter` (`Writer<'_>`) handles with automatic discriminator preservation, while keeping a raw `data: &mut [u8]` fallback for accounts above 1,024 bytes.\n- Update generated TypeScript (`getMigrateInstruction`), Dart (`getMigrateInstruction`), and Rust (`Migrate`) clients to accept `accounts` and optional `maxSteps` / `max_steps`.",
+							"#### Support `#[pod]` structs and enums in CLI and renderers\n\n_Packages:_ 🔴 _pina_cli_, 🟠 _pina_codama_renderer_, 🟢 _pina_cpi_renderer_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #830](https://github.com/pina-rs/pina/pull/830)\n\n- Extract `#[pod]` structs (`ProgramIr::pinapod_structs`) and `#[pod]` unit enums (defaulting `#[repr(u8)]` when omitted) across top-level and inline non-`#[cfg(test)]` modules, validating uniqueness, enum/struct name disjointness, and acyclic defined-type graphs.\n- Lower `#[pod]` structs to Codama `definedTypeNode` structs (`StructTypeNode`), fix compact inline header offset computation for `#[pod]` structs and unit enums via `pina_abi::fixed_type_size_with_defined`, and wrap `TypeNode::Link` items inside fixed arrays `[T; N]` with `FixedSizeTypeNode` so container sizing works across all renderers.\n- Derive `Clone, Copy, Debug, PartialEq, pina::PinaPod` on rendered defined structs in `pina_codama_renderer`, and fix `pina_cpi_renderer` `plan_fixed_size` to preserve `definedTypeLinkNode` Rust type names when a struct or enum link is wrapped in `FixedSizeTypeNode`.\n- Propagate `#[pod]` structs through `pina spec` layout offsets, `pina rehearse` account catalogs, and `pina migrations` transitive defined-type retention and fail-closed frozen defined-type mutation checks (guiding authors to introduce a new `#[pod]` type such as `<Name>V2` rather than mutating published types in place).\n- Extend Dart client hardening (`PinaPodStructLayout`, `PinaPodArrayLayout`, and `types/*.dart` hardening) and Dart event decoder generation (`../types/*.dart` imports and sizes) for `#[pod]` structs and enums while keeping existing generated clients without composite layouts unchanged.",
+							"#### Native Rust PMP IDL client and environment CLI flags\n\n_Packages:_ 🔴 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #819](https://github.com/pina-rs/pina/pull/819)\n\n- Replace the Node.js/`npx` `@solana-program/program-metadata` subprocess dependency in `pina idl fetch/diff/publish` (removing `--npx`) with Pina's native Rust Program Metadata Program client over JSON-RPC, supporting chunked staging-PDA writes, `--allow-mainnet`, and authenticated HTTPS RPC URLs.\n- Wire `--env <NAME>` across `pina deploy`, `pina rehearse`, `pina verify`, and `pina idl`, add `pina deploy --build --verify`, track `PendingPublication` on `pina deploy --buffer-only`, and normalize `--allow-mainnet`, `--authority`, `--project`, and `--cluster` flag aliases.\n- Switch client manifest TOML loading to direct `toml::Value` lookup and box large `Commands` variants to reduce CLI binary size.",
+							"#### Shared MIR lint engine and stable Clippy security defaults\n\n_Packages:_ 🟠 _pina_cli_, 🔴 _pina_lints_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #816](https://github.com/pina-rs/pina/pull/816)\n\n- Rebuild `pina_lints` on one shared `rustc_middle::mir` forward-dataflow engine (`lints::mir_analysis`) powering all 6 CFG/dataflow security lints (`deny_account_borrows_across_cpi`, `require_bounded_remaining_accounts`, `require_canonical_bump_before_pda_write`, `require_post_cpi_balance_reload`, `require_program_check_before_cpi`, and `require_sysvar_assert_before_sysvar_use`), alongside the HIR autofix lint `deny_unused_account_borrow_guards`.\n- Fix systemic lint engine blind spots and bugs: remove function-name filtering (`process`/`instruction`) so helper functions are linted everywhere, narrow `should_skip_def_path` strictly to exact `tests` module segments (never skipping `snapshots`, `fuzz`, or `benchmarks`), cover `invoke_*_with_unverified_program` and free-function `pinocchio::cpi::invoke*` under live `RefMut` guards, eliminate `if`/`else` dual-drop false positives, enforce canonical-bump dominance across branches and reassignments, and delete dead Dylint `#[unsafe(no_mangle)]` FFI exports.\n- Retire the 20 nightly lints now superseded by Pina's stable-Rust capability handles and macros, standard Clippy + `clippy.toml` defaults, and `pina_cli` structural IDL checks, cutting `pina_lints` from 27 lints to 7 focused compiler-grade rules.\n- Scaffold `clippy.toml` (`stack-size-threshold = 768` and `disallowed-methods` for raw `bytemuck::*`, `is_on_curve`, and unchecked sysvar constructors), `[lints.clippy]` (`arithmetic_side_effects`, `large_stack_arrays`, `large_stack_frames`, `disallowed_methods` = `\"deny\"`), and `overflow-checks = true` in `pina init`."
+						]
+					},
+					{
+						"title": "Features",
+						"collapsed": false,
+						"entries": [
+							"#### Add hybrid table-driven instruction dispatch\n\n_Packages:_ 🟠 _pina_, 🟠 _pina_macros_, 🟢 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #823](https://github.com/pina-rs/pina/pull/823)\n\n- Add `dispatch = \"auto\" | \"inline\" | \"table\"` to `#[discriminator(entrypoint, ...)]` (default `\"auto\"`, switching from inline match arms to `.rodata` table-driven dispatch above 20 routes while keeping `<= 20`-route programs byte-identical), and accept `dispatch` in `pina_cli`'s discriminator parser for IDL generation and `pina build`.\n- Add per-variant `#[pina(hot)]` (up to 4 hot variants in table mode) to emit direct inline fast-path arms ahead of table lookup, with compile-time validation on duplicates, unknown options, non-entrypoint enums, and `> 4` hot variants.\n- Extend `__AliasLayout` with `signer_mask` for `SignerAccount` / `WritableSignerAccount` capability handles (including nested `#[derive(Accounts)]` shifting, excluding `#[pina(validate(signer))]` to preserve custom errors) and add `AccountsCursor::from_table_prechecked` to eliminate redundant writability and signer checks inside table thunks.\n- Share one 32-byte `.rodata` `DirectRouteDesc` table (contiguous/dense `O(1)`, sparse sorted `O(log N)`, and sparse unsorted `O(N)` across `u8`/`u16`/`u32`/`u64`) and sealed `TableDispatchContext` thunks across `dispatch_entrypoint!`, `dispatch_entrypoint_legacy!`, and `nostd_entrypoint!`.",
+							"#### Add opt-in outlined-spines feature for SBF size\n\n_Packages:_ 🟠 _pina_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #824](https://github.com/pina-rs/pina/pull/824)\n\n- Add the opt-in `outlined-spines` Cargo feature on `pina` (disabled by default, with zero binary or CU impact when off) and add `build:pina:outlined-spines-only` to the `devenv.nix` feature matrix.\n- Erase const seed-capacity and generic `<P, T, F>` parameters in `cpi.rs` (`allocate_account_outlined`, `allocate_and_initialize_outlined`, `CompactInitOps`, `CompactUpdateOps`, `realloc_compact_account_outlined`, `invoke_cpi_handles_outlined`, and outlined system/realloc helpers).\n- Add non-generic `#[inline(never)]` account-loader, lamport-transfer, and account-closure spines in `impls.rs` (`borrow_account_bytes_outlined`, `borrow_account_bytes_mut_outlined`, `borrow_owned_bytes_outlined`, `update_compact_bytes_outlined`, `close_with_recipient_outlined`, `close_account_typed_outlined`, `send_owned_outlined`, and `invalid_fixed_account_size_outlined`).\n- Route SBF `is_derived_address` through one shared `is_derived_address_outlined` kernel and outline `sbf_derive_ata_raw` when `outlined-spines` is enabled.\n- Delegate `#[pda]`'s `load_checked_pda`, `load_checked_pda_mut`, `with_stored_bump_pda`, and `with_checked_pda` to `#[doc(hidden)]` helpers in `pina` without emitting consumer `#[cfg]` tokens.",
+							"#### Add `#[pod]` for reusable nested structs and unit enums\n\n_Packages:_ 🟠 _pina_, 🟠 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #828](https://github.com/pina-rs/pina/pull/828)\n\n- Add the `#[pod]` attribute macro in `pina_macros` (re-exported by `pina`) for defining reusable alignment-1 fixed structs and explicit-discriminant unit enums (`#[repr(u8 | u16 | u32 | u64)]`, defaulting to `u8`) that embed directly inside `#[account]`, `#[instruction]`, `#[event]`, and other `#[pod]` structs.\n- Generate `From<T> for TZc` on `#[pod]` structs so native struct values compose ergonomics-first with `.into()`, `PodVec::try_push`, and compact `*Patch` builders (`Option<T>` and `[T; N]` included) under `#![forbid(unsafe_code)]`.\n- Enforce compile-time auditing via `#[doc(hidden)] pina::__PinaPodType` so raw `#[derive(PinaPod)]` items, manual `ZcField` implementations (including inside `Vec<T, N>`), and nested `#[account]` structs remain rejected with an actionable diagnostic pointing to `#[pod]`.",
+							"#### Polymorphize migrations and lift v0-only out of resize\n\n_Packages:_ 🟠 _pina_, 🟠 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #822](https://github.com/pina-rs/pina/pull/822)\n\n- Replace per-account generic migration executor instantiations with a zero-`unsafe`, callback-inverted `MigrateVtable` shared across both the reserved `Migrate` instruction (`process_migrate`) and inline `MigrateAccount::invoke*` calls.\n- Emit a zero-resize v0-only migration verifier (`__validate_migrate_request_v0`) when every migratable account is at version `0`, preserving the `Migrate` wire and client contract while dead-code-eliminating `Rent::get`, `SystemTransfer`, `AccountView::resize`, and the multi-step executor, and lifting v0-only programs out of the `account-resize` feature requirement.\n- Deduplicate the SBF ATA derivation kernel (`sbf_derive_ata_raw`) and extract a non-generic Token-2022 extension allowlist check (`extensions_in_allowlist`).",
+							"#### Add 4 KiB stack-overflow guard and compact build profile\n\n_Packages:_ 🟠 _pina_cli_, 🟠 _pina_profile_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #825](https://github.com/pina-rs/pina/pull/825)\n\n- Add a CFG-safe `SBPFv3`/`SBPFv0` static stack-frame analyzer to `pina_profile`, exposing `ElfInfo::sbpf_version`, `FunctionProfile::stack_bytes`, `ProgramProfile::max_stack_bytes`, `ProgramProfile::stack_overflow_functions`, `DEFAULT_SBF_STACK_LIMIT` (4096), `DEFAULT_SBF_STACK_WARN_THRESHOLD` (3072), and `check_stack_frames`, plus stack-column and threshold warnings in `pina profile` text output (with full backward compatibility for saved JSON baselines).\n- Add belt-and-suspenders 4 KiB stack-frame protection across `pina build`, `pina build --verify`, and `pina release prepare`: live LLVM `stderr` interception for silent exit-0 frame overflows plus post-build static ELF inspection (warning at >= 75%, failing hard above the limit unless `--allow-stack-overflow` or `--stack-limit <BYTES>` is passed).\n- Add `SizeProfile::Compact` (`pina build --profile compact` and `[build] profile = \"compact\"` in `pina.toml`) pairing `opt-level = 3`, fat LTO, `codegen-units = 1`, `panic = \"abort\"`, and SBF-proven LLVM outlining/ICF flags (`mergefunc`, `iroutliner`, `--inline-threshold=50`, `--inlinehint-threshold=50`, `--unroll-threshold=0`, `--icf=all`), plus `--outlined-spines` (`[build] outlined-spines = true`) and deterministic container forwarding under `--verify`.\n- Warn explicitly when `[profile.release]` declares `opt-level = \"s\"` or `\"z\"` (which regress SBF binary size on LLVM's SBF backend) and add `--stack-limit <BYTES>` and `--deny-stack-overflow` (exit code `2`) to `pina profile`.",
+							"#### Add release verification primitives and slim CLI serde\n\n_Packages:_ 🟠 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #821](https://github.com/pina-rs/pina/pull/821)\n\n- Add `pina_cli::migrations::finalize_pending_publication_for_target` so callers can promote a pending publication only when its cluster, RPC label, and environment match the target being finalized, and allow attaching a real `buffer_address` onto a matching `buffer_address = None` pending reservation.\n- Add `pina_cli::deploy::buffer_authority_handoff_command` and an atomic finalized-commitment program loader helper for release verification.\n- Add `to_json_pretty` helpers on `BuildTimeAuditReport`, `RehearsalReport`, `TrustVerdict`, `DeploymentPlan`, and `RehearsedDeploymentPlan`, and eliminate duplicate `FlatMapSerializer`, `CompactFormatter`, and `SliceRead` monomorphizations across `pina_cli`.",
+							"#### Add native Rust chunked PMP engine and paid-RPC support\n\n_Packages:_ 🟠 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #817](https://github.com/pina-rs/pina/pull/817)\n\n- Add arbitrary-seed Program Metadata Program (PMP) PDA derivation, bounded zlib/raw metadata decoding, and chunked staging-PDA write planning (`Allocate`, chunked `Write`, `Extend`, `Close`) in `pina_cli::verify_anchor`.\n- Add internal unsigned verification transaction planning for multisig upgrade flows across PMP and OtterVerify backends.\n- Add `Cluster::from_rpc_target` supporting authenticated `https://` RPC endpoints with credential-redacting URL display.",
+							"#### Add project environments and buffer publication tracking\n\n_Packages:_ 🟠 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #818](https://github.com/pina-rs/pina/pull/818)\n\n- Add `[environments.<name>]` (`cluster`, `rpc_url_env`, `program_id`, `upgrade_authority`, `payer`, `deploy_mode`, `freeze_migrations`, `verifiable`, `publish_idl`, `anchor_verify`) and `[release]` sections to `pina.toml`.\n- Add optional `environment` and `bufferAddress` fields to `pina_abi::PublicationReceipt` and `PendingPublication`, along with updated Draft 2020-12 JSON Schema fixtures.\n- Extend `pina_cli::migrations` publication ledgers to support non-freezing environment publications and staged buffer finalization.\n- Switch `pina.toml` and fast `Cargo.toml` manifest parsing to direct `toml::Value` traversal for smaller CLI binary size.",
+							"#### Add content-addressed 4-stage pina release CLI workflow\n\n_Packages:_ 🟠 _pina_cli_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #820](https://github.com/pina-rs/pina/pull/820)\n\n- Add the 4-stage content-addressed `pina release` lifecycle (`prepare`, `rehearse`, `ship`, `finalize`) pinning `<library>-<elf-sha256>.so`, `<library>-<elf-sha256>.json`, `idl.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256, with fail-closed tamper detection, `squads-bundle.json` multisig export, and on-chain `ProgramData` hash verification before committing frozen receipts.\n- Deduplicate `syn::visit::Visit` AST traversal (`SharedAstVisitor`) and JSON value parsers for verified build records, build-time audits, and explained transactions to keep CLI binary size down.\n- Document `[environments.<name>]`, `[release]`, `pina release`, and updated `pina deploy` options across the mdBook guide, CLI help snapshots, and bundled Pina agent skills.",
+							"#### Support `DefinedTypeSchema::Struct` in ABI manifests\n\n_Packages:_ 🟠 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #829](https://github.com/pina-rs/pina/pull/829)\n\n- Add `DefinedTypeSchema::Struct` to `pina_abi` so reusable `#[pod]` structs are recorded in `manifest.definedTypes`, validated with cycle detection, nesting depth bounds, and memoized fixed-size calculation, and folded transitively into `DataSchema::sha256_with_defined` with canonical `wire_type` field normalization.\n- Guard automatic zero-fill migration planning (`plan_automatic_transition` and `collapse_automatic_chain`) with `WireType::allows_zero_bytes` so adding a non-zero-based `#[pod]` enum directly, inside a `#[pod]` struct, or inside a non-empty array fails closed to a manual transition instead of zero-filling invalid account bytes.\n- Regenerate Draft 2020-12 `manifest.schema.json` artifacts for `abiVersion` `\"0.22\"` and add migration macro expansion coverage for nested `#[pod]` structs and enums.",
+							"- **Support defined types in generated CLIs.** Support `definedTypeLinkNode` (`#[pod]` unit enums and fixed structs), `Option<T>`, and typed fixed/prefixed arrays across Rust, TypeScript, and Dart generated CLIs, and implement `From<Struct> for StructZc` on generated Rust client defined structs.\n  _Packages:_ 🟠 _pina_cli_renderer_, 🟠 _pina_codama_renderer_, 🟠 _pina_codama_renderer_cli_\n  _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #837](https://github.com/pina-rs/pina/pull/837)"
+						]
+					},
+					{
+						"title": "Fixes",
+						"collapsed": false,
+						"entries": [
+							"#### Revamp docs, skills, CLI help, and pina init scaffold\n\n_Packages:_ 🟢 _pina_, 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_macros_, 🟢 _pina_cli_npm_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #826](https://github.com/pina-rs/pina/pull/826)\n\n- Upgrade `pina init` to scaffold `#[discriminator(entrypoint)]`, `dispatch_entrypoint!`, `SignerAccount<'a>`, `solana = \"4.4.2\"`, and updated `clippy.toml` sysvar guidance.\n- Refresh all mdBook guides, tutorials, CLI docs, CLI help snapshots, `mdt` templates, landing page, READMEs, crate rustdocs, and bundled agent skills (`packages/pina__skill` / `crates/pina_cli/skill`) to teach capability handles, typestate Token-2022 extension policies, default-zeroing typed account close, top-level-by-default `InstructionsView`, 7 MIR/HIR compiler security lints + `clippy.toml` defaults, ABI `0.22` synthesized transitions, native Rust PMP `pina idl`, and the 4-stage `pina release` workflow as a clean v1 baseline.\n- Refresh `evals/pina-skill/` fixtures and scenarios for ABI `0.22` and current CLI behavior.",
+							"#### Fix P0 ABI, migration, CLI, and lint bugs\n\n_Packages:_ 🟢 _pina_, 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #811](https://github.com/pina-rs/pina/pull/811)\n\n- Zero-fill newly grown bytes in `apply_first_effect` when pre-funded accounts resize on step 1, eliminating potential realloc residue.\n- Move the stale instruction migration workspace array into a `#[cold] #[inline(never)]` helper so current-version instructions allocate zero stack workspace on the hot path.\n- Eliminate redundant destination validation passes per migration step by committing the version byte before running a single validation pass.\n- Report `PinaProgramError::MigrationRequired` (instead of `InvalidAccountSize` or `InvalidAccountData`) when loading stale resized fixed or compact migrated accounts, with zero overhead for non-migrated accounts.\n- Gate `InstructionEnvelopeGate` strictly on `#[discriminator(entrypoint)]` enums, reject trailing garbage bytes on current zero-field instructions, and eliminate $O(R \\times E)$ `process_versioned` monomorphization in `#[discriminator(entrypoint)]`.\n- Share CRLF-normalized transition source hashing (`pina_abi::sha256_normalized_source`) between `pina_cli` and `pina_macros`, preserve module-qualified user types in historical ABI rendering, and remove redundant `manifest.validate()` calls.\n- Make `SchemaConsts` track file-based module paths, ignore `#[cfg(test)]` items/modules, keep qualified lookups resolvable on bare-name collisions, and replace the immortal `OnceLock` proc-macro cache with an mtime-checked `Mutex` cache.\n- Detect mixed-width byte-prefix discriminator collisions in both `pina_cli` and `pina_lints`.\n- Compare canonical wire types on `--rename`, include presence bytes in optional compact tail offset comments, accept legacy `pina migrations make` automatic headers, verify on-chain account `owner` in `pina migrations inspect`, resolve instruction account slots via `ProgramIr` in `pina migrations status` cost previews, align `build_reproduce_instructions` to `VerifyDriver`, fix `pina lint` `--features bpf-entrypoint` / `--locked` handling and concurrent staging filenames, and match exact path segments in `pina_lints::shared::should_skip_def_path`.",
+							"#### Upgrade pinapod to 0.4.14\n\n_Packages:_ 🟢 _pina_, ⚪ _pina_cli_, ⚪ _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #839](https://github.com/pina-rs/pina/pull/839)\n\nBump the workspace `pinapod` dependency from `0.4.11` to `0.4.14` and refresh the root, `pina_fuzz`, `pina_fuzz/fuzz`, and framework-comparison lock files.\n\n- **0.4.12** adds const-`MAX`-specialized SWAR ASCII UTF-8 validation, fuses compact `Patch::try_update_or_len` into a single pass, adds inline short-copy fast paths, and replaces checked prefix/offset chains with exact width-bounded arithmetic for `PFX <= 2`.\n- **0.4.13** adds the opt-in `compact-descriptor` codec engine and compact RFC 3629 UTF-8 validator, and emits `#[cfg_attr(not(target_arch = \"bpf\"), allow(clippy::large_stack_frames))]` on `#[derive(PinaPod)]` generated items so host `cargo clippy` under `stack-size-threshold = 768` stays clean without crate-wide overrides.\n- **0.4.14** tightens SBF UTF-8 validation (`validate_utf8_rfc3629` zero-`.rodata` 8-byte SWAR + 12-bit nibble-mask state machine), delegates `copy_nonoverlapping_fast` directly to `sol_memcpy_` on Solana SBF/BPF targets, and trims redundant checked additions and register spills in compact patch codegen.\n- Update the CLI docs and agent skill references to reflect that both Pina's proc macros and `pinapod`'s `#[derive(PinaPod)]` scope host-only `clippy::large_stack_frames` allows automatically.",
+							"#### Add `pod_types_program` example and renderer Clippy fixes\n\n_Packages:_ ⚪ _pina_cli_, ⚪ _pina_skill_, 🟢 _pina_cli_renderer_, 🟢 _pina_codama_renderer_, 🟢 _pina_cpi_renderer_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #838](https://github.com/pina-rs/pina/pull/838)\n\n- Add the `examples/pod_types_program` workspace example demonstrating reusable `#[pod]` structs and unit enums across fixed PDAs (`Option<T>`, `[T; N]`, nested `#[pod]` structs), compact PDAs (`String<N>` and `Vec<T, N>` tails resized via `UpdateResizableAccount`), fixed and compact instructions, events, ABI migrations, deterministic Surfpool tests, and all 7 generated client/CLI families.\n- Fix `pina_codama_renderer` to emit `.map(::core::convert::Into::into)` instead of a redundant closure on direct fixed-array `From<T> for TZc` conversions.\n- Fix `pina_cpi_renderer` to gate `use pina::Address;` on actual usage in generated `types/` modules and rebind planned `self_value` placeholders cleanly without redundant parenthesized borrows, dereferences, or slicing.\n- Fix `pina_cli_renderer` to drop the duplicate `#![allow(dead_code)]` in `types.rs`, pass `crate::types::defined_*_json` function items directly to `.map(...)`, and bind `&str` flag labels cleanly without `&format!(...)` inside `format!`.\n- Reference `examples/pod_types_program` and clarify `#[pod]` / migration testing ergonomics in the framework docs and bundled Pina agent skill.",
+							"#### Allow host `large_stack_frames` on macro impls\n\n_Packages:_ 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #827](https://github.com/pina-rs/pina/pull/827)\n\nEmit `#[cfg_attr(not(target_arch = \"bpf\"), allow(clippy::large_stack_frames))]` on sibling `impl` blocks generated by `pina_macros` (`#[discriminator(entrypoint)]`, `#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, `#[derive(Accounts)]`, validation, and migration impls). Programs using `pina init`'s `clippy.toml` (`stack-size-threshold = 768`) and `large_stack_frames = \"deny\"` no longer fail Clippy on macro-generated routers, account parsers, or migration helpers, while user-written instruction handlers remain strictly checked and BPF builds are unaffected."
+						]
+					},
+					{
+						"title": "Documentation",
+						"collapsed": false,
+						"entries": [
+							"#### Document `#[pod]` structs, unit enums, and migration rules\n\n_Packages:_ ⚪ _pina_, ⚪ _pina_cli_, ⚪ _pina_macros_, ⚪ _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #831](https://github.com/pina-rs/pina/pull/831)\n\n- Document reusable `#[pod]` fixed structs and unit enums across the framework book (`core-concepts.md`, `pinapod-safety-boundary.md`, `security-model.md`, `migrations/flow.md`, `migrations/abi-versioning.md`, `cli/migrations.md`), `mdt` templates, crate readmes, and the bundled `pina` agent skill.\n- Cover fixed/compact view and `*Patch` usage (`&[TypeZc]` slices for compact `Vec<T, N>` tails), contiguous 0-based enum discriminants for Codama clients, generated CLI enum/JSON flags, published `#[pod]` immutability (`<Name>V2` evolution), and why compact tagged-union enums are intentionally omitted."
+						]
+					}
+				]
+			},
+			"rendered": "## [0.27.0](https://github.com/pina-rs/pina/releases/tag/v0.27.0) (2026-12-22)\n\nGrouped release for `core`.\n\n### Breaking Changes\n\n#### ABI 0.22: unified types and synthesized auto transitions\n\n_Packages:_ 🔴 _pina_, 🔴 _pina_cli_, 🔴 _pina_macros_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #814](https://github.com/pina-rs/pina/pull/814)\n\n- Advance `pina_abi::ABI_VERSION` to `0.22` (dropping legacy 0.20/0.21 converters and `--pin-legacy`) and introduce the unified `WireType` AST, `DefinedTypeSchema` (`manifest.definedTypes`), and deterministic automatic transition planner (`AutomaticMovePlan`, `plan_automatic_transition`, `collapse_automatic_chain`).\n- Canonicalize wire-equivalent surface spellings (`u64` / `PodU64`, `Address` / `Pubkey`, `Option<T>` / `PodOption<T>`) in schema hashes while keeping `Address` distinct from `[u8; 32]`, and hash only wire-semantic fields in `ProcessContract::wire_sha256`.\n- Deduplicate `PublicationLedger` into a top-level `frozen` pin table with `processSha256` pins and per-receipt `freezes` flags so devnet/localnet deploys do not permanently freeze versions.\n- Synthesize automatic fixed-layout transitions (including cycle-decomposed swaps, self-copy elimination, zero-fill coalescing, and collapsed multi-hop automatic jumps via `plan_migration_bounded`) directly inside `pina_macros` with zero checked-in automatic `.rs` transition files.\n- Replace generated per-program `build.rs` scripts and `tests/abi_layout.rs` files with direct `include_bytes!` manifest tracking in `pina_macros`, `ABI_VERSION` / `SCHEMA_SHA256` constants on migrated structs, and `pina abi layout`.\n\n#### Capability handles, typestate token policies, and safety\n\n_Packages:_ 🔴 _pina_, 🔴 _pina_macros_, 🟠 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #815](https://github.com/pina-rs/pina/pull/815)\n\n- Add zero-cost, `#[repr(transparent)]`, `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`) with full `#[derive(Accounts)]`, `AccountsCursor`, `AccountInfoValidation`, `AsTokenAccount`, and Codama IDL signer/writable inference support.\n- Make `CloseAccountWithRecipient::close_with_recipient` (and `CloseAccount`) zero account data bytes before closing by default, keeping an explicit raw `AccountView::close_without_zeroing` escape hatch, and add `ClosableAccount` / `NonClosableAccount` (`#[account(..., non_closable)]`) with compile-time-checked `close_account_typed<T: ClosableAccount>`.\n- Add `TokenProgramHandle` and typestate `UncheckedTokenMintRef`, `UncheckedTokenAccountRef`, `UncheckedToken2022MintRef`, and `UncheckedToken2022AccountRef` (with `ATA_DEFAULT_EXTENSIONS`), requiring every Token-2022 load to declare an explicit extension policy (`assert_no_extensions`, `assert_ata_default_extensions`, `assert_extensions_allowed`, or `allow_any_extensions`) before reading fields.\n- Seal `AccountsCursor::remaining_mut()` behind macro-only `__remaining_mut_unchecked()` / `__remaining_writable_unchecked()` and enforce the 5-word doc-comment rationale on `#[pina(remaining, distinct = false)]` directly inside `#[derive(Accounts)]`.\n- Enforce account discriminator uniqueness on stable Rust via coherence (`__UniqueAccountSlot<__DiscSlot<WIDTH, VALUE>>`) emitted by `#[account]`.\n- Add top-level-by-default `pina::introspection::InstructionsView` (`try_from_account` / `try_from_readonly` automatically enforce `assert_top_level_instruction()`, with explicit `*_allowing_cpi` opt-ins).\n\n#### Self-describing chunkable Migrate and typed transitions\n\n_Packages:_ 🔴 _pina_, 🔴 _pina_cli_, 🔴 _pina_macros_, 🔴 _pina_codama_renderer_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #813](https://github.com/pina-rs/pina/pull/813)\n\n- Replace fixed positional `Migrate` slots with a self-describing, chunkable `Migrate` instruction (`[payer, systemProgram, ...accounts]` in any order with arbitrary repeated account instances and an optional trailing `max_steps: u8` byte `1..=255`).\n- Add `MigrateAccount::invoke_chunked` / `invoke_signed_chunked`, `AccountMigrationOutcome::PartiallyMigrated`, `parse_migrate_max_steps`, `MigrateContext::with_max_steps` / `for_each_account`, and `MigrateSlot::with_data` / `migrate`, removing `MigrateContext::run_optional`.\n- Route the reserved `Migrate` instruction from the cold fallback/error arm of generated entrypoints and move the stale migration ladder into a single cold out-of-line helper so normal business instructions pay zero `Migrate` check overhead.\n- Upgrade manual migration transitions (`<= MAX_MIGRATION_WORKSPACE` = 1,024 bytes) to typed `From` / `To` / `ToPatch<'_>` / `CompactMigrationWriter` (`Writer<'_>`) handles with automatic discriminator preservation, while keeping a raw `data: &mut [u8]` fallback for accounts above 1,024 bytes.\n- Update generated TypeScript (`getMigrateInstruction`), Dart (`getMigrateInstruction`), and Rust (`Migrate`) clients to accept `accounts` and optional `maxSteps` / `max_steps`.\n\n#### Support `#[pod]` structs and enums in CLI and renderers\n\n_Packages:_ 🔴 _pina_cli_, 🟠 _pina_codama_renderer_, 🟢 _pina_cpi_renderer_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #830](https://github.com/pina-rs/pina/pull/830)\n\n- Extract `#[pod]` structs (`ProgramIr::pinapod_structs`) and `#[pod]` unit enums (defaulting `#[repr(u8)]` when omitted) across top-level and inline non-`#[cfg(test)]` modules, validating uniqueness, enum/struct name disjointness, and acyclic defined-type graphs.\n- Lower `#[pod]` structs to Codama `definedTypeNode` structs (`StructTypeNode`), fix compact inline header offset computation for `#[pod]` structs and unit enums via `pina_abi::fixed_type_size_with_defined`, and wrap `TypeNode::Link` items inside fixed arrays `[T; N]` with `FixedSizeTypeNode` so container sizing works across all renderers.\n- Derive `Clone, Copy, Debug, PartialEq, pina::PinaPod` on rendered defined structs in `pina_codama_renderer`, and fix `pina_cpi_renderer` `plan_fixed_size` to preserve `definedTypeLinkNode` Rust type names when a struct or enum link is wrapped in `FixedSizeTypeNode`.\n- Propagate `#[pod]` structs through `pina spec` layout offsets, `pina rehearse` account catalogs, and `pina migrations` transitive defined-type retention and fail-closed frozen defined-type mutation checks (guiding authors to introduce a new `#[pod]` type such as `<Name>V2` rather than mutating published types in place).\n- Extend Dart client hardening (`PinaPodStructLayout`, `PinaPodArrayLayout`, and `types/*.dart` hardening) and Dart event decoder generation (`../types/*.dart` imports and sizes) for `#[pod]` structs and enums while keeping existing generated clients without composite layouts unchanged.\n\n#### Native Rust PMP IDL client and environment CLI flags\n\n_Packages:_ 🔴 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #819](https://github.com/pina-rs/pina/pull/819)\n\n- Replace the Node.js/`npx` `@solana-program/program-metadata` subprocess dependency in `pina idl fetch/diff/publish` (removing `--npx`) with Pina's native Rust Program Metadata Program client over JSON-RPC, supporting chunked staging-PDA writes, `--allow-mainnet`, and authenticated HTTPS RPC URLs.\n- Wire `--env <NAME>` across `pina deploy`, `pina rehearse`, `pina verify`, and `pina idl`, add `pina deploy --build --verify`, track `PendingPublication` on `pina deploy --buffer-only`, and normalize `--allow-mainnet`, `--authority`, `--project`, and `--cluster` flag aliases.\n- Switch client manifest TOML loading to direct `toml::Value` lookup and box large `Commands` variants to reduce CLI binary size.\n\n#### Shared MIR lint engine and stable Clippy security defaults\n\n_Packages:_ 🟠 _pina_cli_, 🔴 _pina_lints_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #816](https://github.com/pina-rs/pina/pull/816)\n\n- Rebuild `pina_lints` on one shared `rustc_middle::mir` forward-dataflow engine (`lints::mir_analysis`) powering all 6 CFG/dataflow security lints (`deny_account_borrows_across_cpi`, `require_bounded_remaining_accounts`, `require_canonical_bump_before_pda_write`, `require_post_cpi_balance_reload`, `require_program_check_before_cpi`, and `require_sysvar_assert_before_sysvar_use`), alongside the HIR autofix lint `deny_unused_account_borrow_guards`.\n- Fix systemic lint engine blind spots and bugs: remove function-name filtering (`process`/`instruction`) so helper functions are linted everywhere, narrow `should_skip_def_path` strictly to exact `tests` module segments (never skipping `snapshots`, `fuzz`, or `benchmarks`), cover `invoke_*_with_unverified_program` and free-function `pinocchio::cpi::invoke*` under live `RefMut` guards, eliminate `if`/`else` dual-drop false positives, enforce canonical-bump dominance across branches and reassignments, and delete dead Dylint `#[unsafe(no_mangle)]` FFI exports.\n- Retire the 20 nightly lints now superseded by Pina's stable-Rust capability handles and macros, standard Clippy + `clippy.toml` defaults, and `pina_cli` structural IDL checks, cutting `pina_lints` from 27 lints to 7 focused compiler-grade rules.\n- Scaffold `clippy.toml` (`stack-size-threshold = 768` and `disallowed-methods` for raw `bytemuck::*`, `is_on_curve`, and unchecked sysvar constructors), `[lints.clippy]` (`arithmetic_side_effects`, `large_stack_arrays`, `large_stack_frames`, `disallowed_methods` = `\"deny\"`), and `overflow-checks = true` in `pina init`.\n\n### Features\n\n#### Add hybrid table-driven instruction dispatch\n\n_Packages:_ 🟠 _pina_, 🟠 _pina_macros_, 🟢 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #823](https://github.com/pina-rs/pina/pull/823)\n\n- Add `dispatch = \"auto\" | \"inline\" | \"table\"` to `#[discriminator(entrypoint, ...)]` (default `\"auto\"`, switching from inline match arms to `.rodata` table-driven dispatch above 20 routes while keeping `<= 20`-route programs byte-identical), and accept `dispatch` in `pina_cli`'s discriminator parser for IDL generation and `pina build`.\n- Add per-variant `#[pina(hot)]` (up to 4 hot variants in table mode) to emit direct inline fast-path arms ahead of table lookup, with compile-time validation on duplicates, unknown options, non-entrypoint enums, and `> 4` hot variants.\n- Extend `__AliasLayout` with `signer_mask` for `SignerAccount` / `WritableSignerAccount` capability handles (including nested `#[derive(Accounts)]` shifting, excluding `#[pina(validate(signer))]` to preserve custom errors) and add `AccountsCursor::from_table_prechecked` to eliminate redundant writability and signer checks inside table thunks.\n- Share one 32-byte `.rodata` `DirectRouteDesc` table (contiguous/dense `O(1)`, sparse sorted `O(log N)`, and sparse unsorted `O(N)` across `u8`/`u16`/`u32`/`u64`) and sealed `TableDispatchContext` thunks across `dispatch_entrypoint!`, `dispatch_entrypoint_legacy!`, and `nostd_entrypoint!`.\n\n#### Add opt-in outlined-spines feature for SBF size\n\n_Packages:_ 🟠 _pina_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #824](https://github.com/pina-rs/pina/pull/824)\n\n- Add the opt-in `outlined-spines` Cargo feature on `pina` (disabled by default, with zero binary or CU impact when off) and add `build:pina:outlined-spines-only` to the `devenv.nix` feature matrix.\n- Erase const seed-capacity and generic `<P, T, F>` parameters in `cpi.rs` (`allocate_account_outlined`, `allocate_and_initialize_outlined`, `CompactInitOps`, `CompactUpdateOps`, `realloc_compact_account_outlined`, `invoke_cpi_handles_outlined`, and outlined system/realloc helpers).\n- Add non-generic `#[inline(never)]` account-loader, lamport-transfer, and account-closure spines in `impls.rs` (`borrow_account_bytes_outlined`, `borrow_account_bytes_mut_outlined`, `borrow_owned_bytes_outlined`, `update_compact_bytes_outlined`, `close_with_recipient_outlined`, `close_account_typed_outlined`, `send_owned_outlined`, and `invalid_fixed_account_size_outlined`).\n- Route SBF `is_derived_address` through one shared `is_derived_address_outlined` kernel and outline `sbf_derive_ata_raw` when `outlined-spines` is enabled.\n- Delegate `#[pda]`'s `load_checked_pda`, `load_checked_pda_mut`, `with_stored_bump_pda`, and `with_checked_pda` to `#[doc(hidden)]` helpers in `pina` without emitting consumer `#[cfg]` tokens.\n\n#### Add `#[pod]` for reusable nested structs and unit enums\n\n_Packages:_ 🟠 _pina_, 🟠 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #828](https://github.com/pina-rs/pina/pull/828)\n\n- Add the `#[pod]` attribute macro in `pina_macros` (re-exported by `pina`) for defining reusable alignment-1 fixed structs and explicit-discriminant unit enums (`#[repr(u8 | u16 | u32 | u64)]`, defaulting to `u8`) that embed directly inside `#[account]`, `#[instruction]`, `#[event]`, and other `#[pod]` structs.\n- Generate `From<T> for TZc` on `#[pod]` structs so native struct values compose ergonomics-first with `.into()`, `PodVec::try_push`, and compact `*Patch` builders (`Option<T>` and `[T; N]` included) under `#![forbid(unsafe_code)]`.\n- Enforce compile-time auditing via `#[doc(hidden)] pina::__PinaPodType` so raw `#[derive(PinaPod)]` items, manual `ZcField` implementations (including inside `Vec<T, N>`), and nested `#[account]` structs remain rejected with an actionable diagnostic pointing to `#[pod]`.\n\n#### Polymorphize migrations and lift v0-only out of resize\n\n_Packages:_ 🟠 _pina_, 🟠 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #822](https://github.com/pina-rs/pina/pull/822)\n\n- Replace per-account generic migration executor instantiations with a zero-`unsafe`, callback-inverted `MigrateVtable` shared across both the reserved `Migrate` instruction (`process_migrate`) and inline `MigrateAccount::invoke*` calls.\n- Emit a zero-resize v0-only migration verifier (`__validate_migrate_request_v0`) when every migratable account is at version `0`, preserving the `Migrate` wire and client contract while dead-code-eliminating `Rent::get`, `SystemTransfer`, `AccountView::resize`, and the multi-step executor, and lifting v0-only programs out of the `account-resize` feature requirement.\n- Deduplicate the SBF ATA derivation kernel (`sbf_derive_ata_raw`) and extract a non-generic Token-2022 extension allowlist check (`extensions_in_allowlist`).\n\n#### Add 4 KiB stack-overflow guard and compact build profile\n\n_Packages:_ 🟠 _pina_cli_, 🟠 _pina_profile_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #825](https://github.com/pina-rs/pina/pull/825)\n\n- Add a CFG-safe `SBPFv3`/`SBPFv0` static stack-frame analyzer to `pina_profile`, exposing `ElfInfo::sbpf_version`, `FunctionProfile::stack_bytes`, `ProgramProfile::max_stack_bytes`, `ProgramProfile::stack_overflow_functions`, `DEFAULT_SBF_STACK_LIMIT` (4096), `DEFAULT_SBF_STACK_WARN_THRESHOLD` (3072), and `check_stack_frames`, plus stack-column and threshold warnings in `pina profile` text output (with full backward compatibility for saved JSON baselines).\n- Add belt-and-suspenders 4 KiB stack-frame protection across `pina build`, `pina build --verify`, and `pina release prepare`: live LLVM `stderr` interception for silent exit-0 frame overflows plus post-build static ELF inspection (warning at >= 75%, failing hard above the limit unless `--allow-stack-overflow` or `--stack-limit <BYTES>` is passed).\n- Add `SizeProfile::Compact` (`pina build --profile compact` and `[build] profile = \"compact\"` in `pina.toml`) pairing `opt-level = 3`, fat LTO, `codegen-units = 1`, `panic = \"abort\"`, and SBF-proven LLVM outlining/ICF flags (`mergefunc`, `iroutliner`, `--inline-threshold=50`, `--inlinehint-threshold=50`, `--unroll-threshold=0`, `--icf=all`), plus `--outlined-spines` (`[build] outlined-spines = true`) and deterministic container forwarding under `--verify`.\n- Warn explicitly when `[profile.release]` declares `opt-level = \"s\"` or `\"z\"` (which regress SBF binary size on LLVM's SBF backend) and add `--stack-limit <BYTES>` and `--deny-stack-overflow` (exit code `2`) to `pina profile`.\n\n#### Add release verification primitives and slim CLI serde\n\n_Packages:_ 🟠 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #821](https://github.com/pina-rs/pina/pull/821)\n\n- Add `pina_cli::migrations::finalize_pending_publication_for_target` so callers can promote a pending publication only when its cluster, RPC label, and environment match the target being finalized, and allow attaching a real `buffer_address` onto a matching `buffer_address = None` pending reservation.\n- Add `pina_cli::deploy::buffer_authority_handoff_command` and an atomic finalized-commitment program loader helper for release verification.\n- Add `to_json_pretty` helpers on `BuildTimeAuditReport`, `RehearsalReport`, `TrustVerdict`, `DeploymentPlan`, and `RehearsedDeploymentPlan`, and eliminate duplicate `FlatMapSerializer`, `CompactFormatter`, and `SliceRead` monomorphizations across `pina_cli`.\n\n#### Add native Rust chunked PMP engine and paid-RPC support\n\n_Packages:_ 🟠 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #817](https://github.com/pina-rs/pina/pull/817)\n\n- Add arbitrary-seed Program Metadata Program (PMP) PDA derivation, bounded zlib/raw metadata decoding, and chunked staging-PDA write planning (`Allocate`, chunked `Write`, `Extend`, `Close`) in `pina_cli::verify_anchor`.\n- Add internal unsigned verification transaction planning for multisig upgrade flows across PMP and OtterVerify backends.\n- Add `Cluster::from_rpc_target` supporting authenticated `https://` RPC endpoints with credential-redacting URL display.\n\n#### Add project environments and buffer publication tracking\n\n_Packages:_ 🟠 _pina_cli_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #818](https://github.com/pina-rs/pina/pull/818)\n\n- Add `[environments.<name>]` (`cluster`, `rpc_url_env`, `program_id`, `upgrade_authority`, `payer`, `deploy_mode`, `freeze_migrations`, `verifiable`, `publish_idl`, `anchor_verify`) and `[release]` sections to `pina.toml`.\n- Add optional `environment` and `bufferAddress` fields to `pina_abi::PublicationReceipt` and `PendingPublication`, along with updated Draft 2020-12 JSON Schema fixtures.\n- Extend `pina_cli::migrations` publication ledgers to support non-freezing environment publications and staged buffer finalization.\n- Switch `pina.toml` and fast `Cargo.toml` manifest parsing to direct `toml::Value` traversal for smaller CLI binary size.\n\n#### Add content-addressed 4-stage pina release CLI workflow\n\n_Packages:_ 🟠 _pina_cli_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #820](https://github.com/pina-rs/pina/pull/820)\n\n- Add the 4-stage content-addressed `pina release` lifecycle (`prepare`, `rehearse`, `ship`, `finalize`) pinning `<library>-<elf-sha256>.so`, `<library>-<elf-sha256>.json`, `idl.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256, with fail-closed tamper detection, `squads-bundle.json` multisig export, and on-chain `ProgramData` hash verification before committing frozen receipts.\n- Deduplicate `syn::visit::Visit` AST traversal (`SharedAstVisitor`) and JSON value parsers for verified build records, build-time audits, and explained transactions to keep CLI binary size down.\n- Document `[environments.<name>]`, `[release]`, `pina release`, and updated `pina deploy` options across the mdBook guide, CLI help snapshots, and bundled Pina agent skills.\n\n#### Support `DefinedTypeSchema::Struct` in ABI manifests\n\n_Packages:_ 🟠 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #829](https://github.com/pina-rs/pina/pull/829)\n\n- Add `DefinedTypeSchema::Struct` to `pina_abi` so reusable `#[pod]` structs are recorded in `manifest.definedTypes`, validated with cycle detection, nesting depth bounds, and memoized fixed-size calculation, and folded transitively into `DataSchema::sha256_with_defined` with canonical `wire_type` field normalization.\n- Guard automatic zero-fill migration planning (`plan_automatic_transition` and `collapse_automatic_chain`) with `WireType::allows_zero_bytes` so adding a non-zero-based `#[pod]` enum directly, inside a `#[pod]` struct, or inside a non-empty array fails closed to a manual transition instead of zero-filling invalid account bytes.\n- Regenerate Draft 2020-12 `manifest.schema.json` artifacts for `abiVersion` `\"0.22\"` and add migration macro expansion coverage for nested `#[pod]` structs and enums.\n\n- **Support defined types in generated CLIs.** Support `definedTypeLinkNode` (`#[pod]` unit enums and fixed structs), `Option<T>`, and typed fixed/prefixed arrays across Rust, TypeScript, and Dart generated CLIs, and implement `From<Struct> for StructZc` on generated Rust client defined structs.\n  _Packages:_ 🟠 _pina_cli_renderer_, 🟠 _pina_codama_renderer_, 🟠 _pina_codama_renderer_cli_\n  _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #837](https://github.com/pina-rs/pina/pull/837)\n\n### Fixes\n\n#### Revamp docs, skills, CLI help, and pina init scaffold\n\n_Packages:_ 🟢 _pina_, 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_macros_, 🟢 _pina_cli_npm_, 🟢 _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #826](https://github.com/pina-rs/pina/pull/826)\n\n- Upgrade `pina init` to scaffold `#[discriminator(entrypoint)]`, `dispatch_entrypoint!`, `SignerAccount<'a>`, `solana = \"4.4.2\"`, and updated `clippy.toml` sysvar guidance.\n- Refresh all mdBook guides, tutorials, CLI docs, CLI help snapshots, `mdt` templates, landing page, READMEs, crate rustdocs, and bundled agent skills (`packages/pina__skill` / `crates/pina_cli/skill`) to teach capability handles, typestate Token-2022 extension policies, default-zeroing typed account close, top-level-by-default `InstructionsView`, 7 MIR/HIR compiler security lints + `clippy.toml` defaults, ABI `0.22` synthesized transitions, native Rust PMP `pina idl`, and the 4-stage `pina release` workflow as a clean v1 baseline.\n- Refresh `evals/pina-skill/` fixtures and scenarios for ABI `0.22` and current CLI behavior.\n\n#### Fix P0 ABI, migration, CLI, and lint bugs\n\n_Packages:_ 🟢 _pina_, 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #811](https://github.com/pina-rs/pina/pull/811)\n\n- Zero-fill newly grown bytes in `apply_first_effect` when pre-funded accounts resize on step 1, eliminating potential realloc residue.\n- Move the stale instruction migration workspace array into a `#[cold] #[inline(never)]` helper so current-version instructions allocate zero stack workspace on the hot path.\n- Eliminate redundant destination validation passes per migration step by committing the version byte before running a single validation pass.\n- Report `PinaProgramError::MigrationRequired` (instead of `InvalidAccountSize` or `InvalidAccountData`) when loading stale resized fixed or compact migrated accounts, with zero overhead for non-migrated accounts.\n- Gate `InstructionEnvelopeGate` strictly on `#[discriminator(entrypoint)]` enums, reject trailing garbage bytes on current zero-field instructions, and eliminate $O(R \\times E)$ `process_versioned` monomorphization in `#[discriminator(entrypoint)]`.\n- Share CRLF-normalized transition source hashing (`pina_abi::sha256_normalized_source`) between `pina_cli` and `pina_macros`, preserve module-qualified user types in historical ABI rendering, and remove redundant `manifest.validate()` calls.\n- Make `SchemaConsts` track file-based module paths, ignore `#[cfg(test)]` items/modules, keep qualified lookups resolvable on bare-name collisions, and replace the immortal `OnceLock` proc-macro cache with an mtime-checked `Mutex` cache.\n- Detect mixed-width byte-prefix discriminator collisions in both `pina_cli` and `pina_lints`.\n- Compare canonical wire types on `--rename`, include presence bytes in optional compact tail offset comments, accept legacy `pina migrations make` automatic headers, verify on-chain account `owner` in `pina migrations inspect`, resolve instruction account slots via `ProgramIr` in `pina migrations status` cost previews, align `build_reproduce_instructions` to `VerifyDriver`, fix `pina lint` `--features bpf-entrypoint` / `--locked` handling and concurrent staging filenames, and match exact path segments in `pina_lints::shared::should_skip_def_path`.\n\n#### Upgrade pinapod to 0.4.14\n\n_Packages:_ 🟢 _pina_, ⚪ _pina_cli_, ⚪ _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #839](https://github.com/pina-rs/pina/pull/839)\n\nBump the workspace `pinapod` dependency from `0.4.11` to `0.4.14` and refresh the root, `pina_fuzz`, `pina_fuzz/fuzz`, and framework-comparison lock files.\n\n- **0.4.12** adds const-`MAX`-specialized SWAR ASCII UTF-8 validation, fuses compact `Patch::try_update_or_len` into a single pass, adds inline short-copy fast paths, and replaces checked prefix/offset chains with exact width-bounded arithmetic for `PFX <= 2`.\n- **0.4.13** adds the opt-in `compact-descriptor` codec engine and compact RFC 3629 UTF-8 validator, and emits `#[cfg_attr(not(target_arch = \"bpf\"), allow(clippy::large_stack_frames))]` on `#[derive(PinaPod)]` generated items so host `cargo clippy` under `stack-size-threshold = 768` stays clean without crate-wide overrides.\n- **0.4.14** tightens SBF UTF-8 validation (`validate_utf8_rfc3629` zero-`.rodata` 8-byte SWAR + 12-bit nibble-mask state machine), delegates `copy_nonoverlapping_fast` directly to `sol_memcpy_` on Solana SBF/BPF targets, and trims redundant checked additions and register spills in compact patch codegen.\n- Update the CLI docs and agent skill references to reflect that both Pina's proc macros and `pinapod`'s `#[derive(PinaPod)]` scope host-only `clippy::large_stack_frames` allows automatically.\n\n#### Add `pod_types_program` example and renderer Clippy fixes\n\n_Packages:_ ⚪ _pina_cli_, ⚪ _pina_skill_, 🟢 _pina_cli_renderer_, 🟢 _pina_codama_renderer_, 🟢 _pina_cpi_renderer_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #838](https://github.com/pina-rs/pina/pull/838)\n\n- Add the `examples/pod_types_program` workspace example demonstrating reusable `#[pod]` structs and unit enums across fixed PDAs (`Option<T>`, `[T; N]`, nested `#[pod]` structs), compact PDAs (`String<N>` and `Vec<T, N>` tails resized via `UpdateResizableAccount`), fixed and compact instructions, events, ABI migrations, deterministic Surfpool tests, and all 7 generated client/CLI families.\n- Fix `pina_codama_renderer` to emit `.map(::core::convert::Into::into)` instead of a redundant closure on direct fixed-array `From<T> for TZc` conversions.\n- Fix `pina_cpi_renderer` to gate `use pina::Address;` on actual usage in generated `types/` modules and rebind planned `self_value` placeholders cleanly without redundant parenthesized borrows, dereferences, or slicing.\n- Fix `pina_cli_renderer` to drop the duplicate `#![allow(dead_code)]` in `types.rs`, pass `crate::types::defined_*_json` function items directly to `.map(...)`, and bind `&str` flag labels cleanly without `&format!(...)` inside `format!`.\n- Reference `examples/pod_types_program` and clarify `#[pod]` / migration testing ergonomics in the framework docs and bundled Pina agent skill.\n\n#### Allow host `large_stack_frames` on macro impls\n\n_Packages:_ 🟢 _pina_macros_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #827](https://github.com/pina-rs/pina/pull/827)\n\nEmit `#[cfg_attr(not(target_arch = \"bpf\"), allow(clippy::large_stack_frames))]` on sibling `impl` blocks generated by `pina_macros` (`#[discriminator(entrypoint)]`, `#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, `#[derive(Accounts)]`, validation, and migration impls). Programs using `pina init`'s `clippy.toml` (`stack-size-threshold = 768`) and `large_stack_frames = \"deny\"` no longer fail Clippy on macro-generated routers, account parsers, or migration helpers, while user-written instruction handlers remain strictly checked and BPF builds are unaffected.\n\n### Documentation\n\n#### Document `#[pod]` structs, unit enums, and migration rules\n\n_Packages:_ ⚪ _pina_, ⚪ _pina_cli_, ⚪ _pina_macros_, ⚪ _pina_skill_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #831](https://github.com/pina-rs/pina/pull/831)\n\n- Document reusable `#[pod]` fixed structs and unit enums across the framework book (`core-concepts.md`, `pinapod-safety-boundary.md`, `security-model.md`, `migrations/flow.md`, `migrations/abi-versioning.md`, `cli/migrations.md`), `mdt` templates, crate readmes, and the bundled `pina` agent skill.\n- Cover fixed/compact view and `*Patch` usage (`&[TypeZc]` slices for compact `Vec<T, N>` tails), contiguous 0-based enum discriminants for Codama clients, generated CLI enum/JSON flags, published `#[pod]` immutability (`<Name>V2` evolution), and why compact tagged-union enums are intentionally omitted."
+		},
+		{
+			"owner_id": "abi",
+			"owner_kind": "group",
+			"output": "default",
+			"stream": "default",
+			"path": "crates/pina_abi/changelog.md",
+			"format": "keep_a_changelog",
+			"notes": {
+				"title": "[0.22.0](https://github.com/pina-rs/pina/releases/tag/abi/v0.22.0) (2026-12-22)",
+				"summary": [
+					"Grouped release for `abi`."
+				],
+				"sections": [
+					{
+						"title": "Breaking Changes",
+						"collapsed": false,
+						"entries": [
+							"#### ABI 0.22: unified types and synthesized auto transitions\n\n_Packages:_ 🔴 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #814](https://github.com/pina-rs/pina/pull/814)\n\n- Advance `pina_abi::ABI_VERSION` to `0.22` (dropping legacy 0.20/0.21 converters and `--pin-legacy`) and introduce the unified `WireType` AST, `DefinedTypeSchema` (`manifest.definedTypes`), and deterministic automatic transition planner (`AutomaticMovePlan`, `plan_automatic_transition`, `collapse_automatic_chain`).\n- Canonicalize wire-equivalent surface spellings (`u64` / `PodU64`, `Address` / `Pubkey`, `Option<T>` / `PodOption<T>`) in schema hashes while keeping `Address` distinct from `[u8; 32]`, and hash only wire-semantic fields in `ProcessContract::wire_sha256`.\n- Deduplicate `PublicationLedger` into a top-level `frozen` pin table with `processSha256` pins and per-receipt `freezes` flags so devnet/localnet deploys do not permanently freeze versions.\n- Synthesize automatic fixed-layout transitions (including cycle-decomposed swaps, self-copy elimination, zero-fill coalescing, and collapsed multi-hop automatic jumps via `plan_migration_bounded`) directly inside `pina_macros` with zero checked-in automatic `.rs` transition files.\n- Replace generated per-program `build.rs` scripts and `tests/abi_layout.rs` files with direct `include_bytes!` manifest tracking in `pina_macros`, `ABI_VERSION` / `SCHEMA_SHA256` constants on migrated structs, and `pina abi layout`.",
+							"#### Support `DefinedTypeSchema::Struct` in ABI manifests\n\n_Packages:_ 🔴 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #829](https://github.com/pina-rs/pina/pull/829)\n\n- Add `DefinedTypeSchema::Struct` to `pina_abi` so reusable `#[pod]` structs are recorded in `manifest.definedTypes`, validated with cycle detection, nesting depth bounds, and memoized fixed-size calculation, and folded transitively into `DataSchema::sha256_with_defined` with canonical `wire_type` field normalization.\n- Guard automatic zero-fill migration planning (`plan_automatic_transition` and `collapse_automatic_chain`) with `WireType::allows_zero_bytes` so adding a non-zero-based `#[pod]` enum directly, inside a `#[pod]` struct, or inside a non-empty array fails closed to a manual transition instead of zero-filling invalid account bytes.\n- Regenerate Draft 2020-12 `manifest.schema.json` artifacts for `abiVersion` `\"0.22\"` and add migration macro expansion coverage for nested `#[pod]` structs and enums.",
+							"#### Self-describing chunkable Migrate and typed transitions\n\n_Packages:_ 🔴 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #813](https://github.com/pina-rs/pina/pull/813)\n\n- Replace fixed positional `Migrate` slots with a self-describing, chunkable `Migrate` instruction (`[payer, systemProgram, ...accounts]` in any order with arbitrary repeated account instances and an optional trailing `max_steps: u8` byte `1..=255`).\n- Add `MigrateAccount::invoke_chunked` / `invoke_signed_chunked`, `AccountMigrationOutcome::PartiallyMigrated`, `parse_migrate_max_steps`, `MigrateContext::with_max_steps` / `for_each_account`, and `MigrateSlot::with_data` / `migrate`, removing `MigrateContext::run_optional`.\n- Route the reserved `Migrate` instruction from the cold fallback/error arm of generated entrypoints and move the stale migration ladder into a single cold out-of-line helper so normal business instructions pay zero `Migrate` check overhead.\n- Upgrade manual migration transitions (`<= MAX_MIGRATION_WORKSPACE` = 1,024 bytes) to typed `From` / `To` / `ToPatch<'_>` / `CompactMigrationWriter` (`Writer<'_>`) handles with automatic discriminator preservation, while keeping a raw `data: &mut [u8]` fallback for accounts above 1,024 bytes.\n- Update generated TypeScript (`getMigrateInstruction`), Dart (`getMigrateInstruction`), and Rust (`Migrate`) clients to accept `accounts` and optional `maxSteps` / `max_steps`."
+						]
+					},
+					{
+						"title": "Features",
+						"collapsed": false,
+						"entries": [
+							"#### Add project environments and buffer publication tracking\n\n_Packages:_ 🟠 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #818](https://github.com/pina-rs/pina/pull/818)\n\n- Add `[environments.<name>]` (`cluster`, `rpc_url_env`, `program_id`, `upgrade_authority`, `payer`, `deploy_mode`, `freeze_migrations`, `verifiable`, `publish_idl`, `anchor_verify`) and `[release]` sections to `pina.toml`.\n- Add optional `environment` and `bufferAddress` fields to `pina_abi::PublicationReceipt` and `PendingPublication`, along with updated Draft 2020-12 JSON Schema fixtures.\n- Extend `pina_cli::migrations` publication ledgers to support non-freezing environment publications and staged buffer finalization.\n- Switch `pina.toml` and fast `Cargo.toml` manifest parsing to direct `toml::Value` traversal for smaller CLI binary size."
+						]
+					},
+					{
+						"title": "Fixes",
+						"collapsed": false,
+						"entries": [
+							"#### Revamp docs, skills, CLI help, and pina init scaffold\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #826](https://github.com/pina-rs/pina/pull/826)\n\n- Upgrade `pina init` to scaffold `#[discriminator(entrypoint)]`, `dispatch_entrypoint!`, `SignerAccount<'a>`, `solana = \"4.4.2\"`, and updated `clippy.toml` sysvar guidance.\n- Refresh all mdBook guides, tutorials, CLI docs, CLI help snapshots, `mdt` templates, landing page, READMEs, crate rustdocs, and bundled agent skills (`packages/pina__skill` / `crates/pina_cli/skill`) to teach capability handles, typestate Token-2022 extension policies, default-zeroing typed account close, top-level-by-default `InstructionsView`, 7 MIR/HIR compiler security lints + `clippy.toml` defaults, ABI `0.22` synthesized transitions, native Rust PMP `pina idl`, and the 4-stage `pina release` workflow as a clean v1 baseline.\n- Refresh `evals/pina-skill/` fixtures and scenarios for ABI `0.22` and current CLI behavior.",
+							"#### Fix P0 ABI, migration, CLI, and lint bugs\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #811](https://github.com/pina-rs/pina/pull/811)\n\n- Zero-fill newly grown bytes in `apply_first_effect` when pre-funded accounts resize on step 1, eliminating potential realloc residue.\n- Move the stale instruction migration workspace array into a `#[cold] #[inline(never)]` helper so current-version instructions allocate zero stack workspace on the hot path.\n- Eliminate redundant destination validation passes per migration step by committing the version byte before running a single validation pass.\n- Report `PinaProgramError::MigrationRequired` (instead of `InvalidAccountSize` or `InvalidAccountData`) when loading stale resized fixed or compact migrated accounts, with zero overhead for non-migrated accounts.\n- Gate `InstructionEnvelopeGate` strictly on `#[discriminator(entrypoint)]` enums, reject trailing garbage bytes on current zero-field instructions, and eliminate $O(R \\times E)$ `process_versioned` monomorphization in `#[discriminator(entrypoint)]`.\n- Share CRLF-normalized transition source hashing (`pina_abi::sha256_normalized_source`) between `pina_cli` and `pina_macros`, preserve module-qualified user types in historical ABI rendering, and remove redundant `manifest.validate()` calls.\n- Make `SchemaConsts` track file-based module paths, ignore `#[cfg(test)]` items/modules, keep qualified lookups resolvable on bare-name collisions, and replace the immortal `OnceLock` proc-macro cache with an mtime-checked `Mutex` cache.\n- Detect mixed-width byte-prefix discriminator collisions in both `pina_cli` and `pina_lints`.\n- Compare canonical wire types on `--rename`, include presence bytes in optional compact tail offset comments, accept legacy `pina migrations make` automatic headers, verify on-chain account `owner` in `pina migrations inspect`, resolve instruction account slots via `ProgramIr` in `pina migrations status` cost previews, align `build_reproduce_instructions` to `VerifyDriver`, fix `pina lint` `--features bpf-entrypoint` / `--locked` handling and concurrent staging filenames, and match exact path segments in `pina_lints::shared::should_skip_def_path`."
+						]
+					}
+				]
+			},
+			"rendered": "## [0.22.0](https://github.com/pina-rs/pina/releases/tag/abi/v0.22.0) (2026-12-22)\n\nGrouped release for `abi`.\n\n### Breaking Changes\n\n#### ABI 0.22: unified types and synthesized auto transitions\n\n_Packages:_ 🔴 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #814](https://github.com/pina-rs/pina/pull/814)\n\n- Advance `pina_abi::ABI_VERSION` to `0.22` (dropping legacy 0.20/0.21 converters and `--pin-legacy`) and introduce the unified `WireType` AST, `DefinedTypeSchema` (`manifest.definedTypes`), and deterministic automatic transition planner (`AutomaticMovePlan`, `plan_automatic_transition`, `collapse_automatic_chain`).\n- Canonicalize wire-equivalent surface spellings (`u64` / `PodU64`, `Address` / `Pubkey`, `Option<T>` / `PodOption<T>`) in schema hashes while keeping `Address` distinct from `[u8; 32]`, and hash only wire-semantic fields in `ProcessContract::wire_sha256`.\n- Deduplicate `PublicationLedger` into a top-level `frozen` pin table with `processSha256` pins and per-receipt `freezes` flags so devnet/localnet deploys do not permanently freeze versions.\n- Synthesize automatic fixed-layout transitions (including cycle-decomposed swaps, self-copy elimination, zero-fill coalescing, and collapsed multi-hop automatic jumps via `plan_migration_bounded`) directly inside `pina_macros` with zero checked-in automatic `.rs` transition files.\n- Replace generated per-program `build.rs` scripts and `tests/abi_layout.rs` files with direct `include_bytes!` manifest tracking in `pina_macros`, `ABI_VERSION` / `SCHEMA_SHA256` constants on migrated structs, and `pina abi layout`.\n\n#### Support `DefinedTypeSchema::Struct` in ABI manifests\n\n_Packages:_ 🔴 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #829](https://github.com/pina-rs/pina/pull/829)\n\n- Add `DefinedTypeSchema::Struct` to `pina_abi` so reusable `#[pod]` structs are recorded in `manifest.definedTypes`, validated with cycle detection, nesting depth bounds, and memoized fixed-size calculation, and folded transitively into `DataSchema::sha256_with_defined` with canonical `wire_type` field normalization.\n- Guard automatic zero-fill migration planning (`plan_automatic_transition` and `collapse_automatic_chain`) with `WireType::allows_zero_bytes` so adding a non-zero-based `#[pod]` enum directly, inside a `#[pod]` struct, or inside a non-empty array fails closed to a manual transition instead of zero-filling invalid account bytes.\n- Regenerate Draft 2020-12 `manifest.schema.json` artifacts for `abiVersion` `\"0.22\"` and add migration macro expansion coverage for nested `#[pod]` structs and enums.\n\n#### Self-describing chunkable Migrate and typed transitions\n\n_Packages:_ 🔴 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #813](https://github.com/pina-rs/pina/pull/813)\n\n- Replace fixed positional `Migrate` slots with a self-describing, chunkable `Migrate` instruction (`[payer, systemProgram, ...accounts]` in any order with arbitrary repeated account instances and an optional trailing `max_steps: u8` byte `1..=255`).\n- Add `MigrateAccount::invoke_chunked` / `invoke_signed_chunked`, `AccountMigrationOutcome::PartiallyMigrated`, `parse_migrate_max_steps`, `MigrateContext::with_max_steps` / `for_each_account`, and `MigrateSlot::with_data` / `migrate`, removing `MigrateContext::run_optional`.\n- Route the reserved `Migrate` instruction from the cold fallback/error arm of generated entrypoints and move the stale migration ladder into a single cold out-of-line helper so normal business instructions pay zero `Migrate` check overhead.\n- Upgrade manual migration transitions (`<= MAX_MIGRATION_WORKSPACE` = 1,024 bytes) to typed `From` / `To` / `ToPatch<'_>` / `CompactMigrationWriter` (`Writer<'_>`) handles with automatic discriminator preservation, while keeping a raw `data: &mut [u8]` fallback for accounts above 1,024 bytes.\n- Update generated TypeScript (`getMigrateInstruction`), Dart (`getMigrateInstruction`), and Rust (`Migrate`) clients to accept `accounts` and optional `maxSteps` / `max_steps`.\n\n### Features\n\n#### Add project environments and buffer publication tracking\n\n_Packages:_ 🟠 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #818](https://github.com/pina-rs/pina/pull/818)\n\n- Add `[environments.<name>]` (`cluster`, `rpc_url_env`, `program_id`, `upgrade_authority`, `payer`, `deploy_mode`, `freeze_migrations`, `verifiable`, `publish_idl`, `anchor_verify`) and `[release]` sections to `pina.toml`.\n- Add optional `environment` and `bufferAddress` fields to `pina_abi::PublicationReceipt` and `PendingPublication`, along with updated Draft 2020-12 JSON Schema fixtures.\n- Extend `pina_cli::migrations` publication ledgers to support non-freezing environment publications and staged buffer finalization.\n- Switch `pina.toml` and fast `Cargo.toml` manifest parsing to direct `toml::Value` traversal for smaller CLI binary size.\n\n### Fixes\n\n#### Revamp docs, skills, CLI help, and pina init scaffold\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #826](https://github.com/pina-rs/pina/pull/826)\n\n- Upgrade `pina init` to scaffold `#[discriminator(entrypoint)]`, `dispatch_entrypoint!`, `SignerAccount<'a>`, `solana = \"4.4.2\"`, and updated `clippy.toml` sysvar guidance.\n- Refresh all mdBook guides, tutorials, CLI docs, CLI help snapshots, `mdt` templates, landing page, READMEs, crate rustdocs, and bundled agent skills (`packages/pina__skill` / `crates/pina_cli/skill`) to teach capability handles, typestate Token-2022 extension policies, default-zeroing typed account close, top-level-by-default `InstructionsView`, 7 MIR/HIR compiler security lints + `clippy.toml` defaults, ABI `0.22` synthesized transitions, native Rust PMP `pina idl`, and the 4-stage `pina release` workflow as a clean v1 baseline.\n- Refresh `evals/pina-skill/` fixtures and scenarios for ABI `0.22` and current CLI behavior.\n\n#### Fix P0 ABI, migration, CLI, and lint bugs\n\n_Packages:_ 🟢 _pina_abi_\n\n_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #811](https://github.com/pina-rs/pina/pull/811)\n\n- Zero-fill newly grown bytes in `apply_first_effect` when pre-funded accounts resize on step 1, eliminating potential realloc residue.\n- Move the stale instruction migration workspace array into a `#[cold] #[inline(never)]` helper so current-version instructions allocate zero stack workspace on the hot path.\n- Eliminate redundant destination validation passes per migration step by committing the version byte before running a single validation pass.\n- Report `PinaProgramError::MigrationRequired` (instead of `InvalidAccountSize` or `InvalidAccountData`) when loading stale resized fixed or compact migrated accounts, with zero overhead for non-migrated accounts.\n- Gate `InstructionEnvelopeGate` strictly on `#[discriminator(entrypoint)]` enums, reject trailing garbage bytes on current zero-field instructions, and eliminate $O(R \\times E)$ `process_versioned` monomorphization in `#[discriminator(entrypoint)]`.\n- Share CRLF-normalized transition source hashing (`pina_abi::sha256_normalized_source`) between `pina_cli` and `pina_macros`, preserve module-qualified user types in historical ABI rendering, and remove redundant `manifest.validate()` calls.\n- Make `SchemaConsts` track file-based module paths, ignore `#[cfg(test)]` items/modules, keep qualified lookups resolvable on bare-name collisions, and replace the immortal `OnceLock` proc-macro cache with an mtime-checked `Mutex` cache.\n- Detect mixed-width byte-prefix discriminator collisions in both `pina_cli` and `pina_lints`.\n- Compare canonical wire types on `--rename`, include presence bytes in optional compact tail offset comments, accept legacy `pina migrations make` automatic headers, verify on-chain account `owner` in `pina migrations inspect`, resolve instruction account slots via `ProgramIr` in `pina migrations status` cost previews, align `build_reproduce_instructions` to `VerifyDriver`, fix `pina lint` `--features bpf-entrypoint` / `--locked` handling and concurrent staging filenames, and match exact path segments in `pina_lints::shared::should_skip_def_path`."
+		}
+	],
+	"provider": {
+		"kind": "github",
+		"owner": "pina-rs",
+		"repo": "pina",
+		"host": null
+	}
+}

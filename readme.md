@@ -126,7 +126,7 @@ pub mod entrypoint {
 
 | Capability                          | Pina                                                                                          | Anchor v1                        | Anchor v2 (`lang-v2`)      | Quasar                    |
 | ----------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------- | ------------------------- |
-| **Version compared**                | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.26.1<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.4                 | rev `5d6adbb`             |
+| **Version compared**                | v<!-- {~pinaVersion:"{{ cargo.workspace.package.version }}"} -->0.27.0<!-- {/pinaVersion} --> | 1.2.2                            | 2.0.0-rc.4                 | rev `5d6adbb`             |
 | IDL generated from source           | ✅                                                                                            | ✅                               | ✅                         | ✅                        |
 | Declarative account validation      | ✅ `!Copy` capability handles · `#[pina(validate(...))]`                                      | ✅                               | ✅                         | ✅                        |
 | Token-2022 extension policies       | ✅ typestate guards · `TokenProgramHandle`                                                    | ❌                               | ❌                         | ❌                        |

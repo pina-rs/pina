@@ -4,6 +4,263 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## [0.27.0](https://github.com/pina-rs/pina/releases/tag/v0.27.0) (2026-12-22)
+
+Grouped release for `core`.
+
+### Breaking Changes
+
+#### ABI 0.22: unified types and synthesized auto transitions
+
+_Packages:_ 🔴 _pina_, 🔴 _pina_cli_, 🔴 _pina_macros_, 🟢 _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #814](https://github.com/pina-rs/pina/pull/814)
+
+- Advance `pina_abi::ABI_VERSION` to `0.22` (dropping legacy 0.20/0.21 converters and `--pin-legacy`) and introduce the unified `WireType` AST, `DefinedTypeSchema` (`manifest.definedTypes`), and deterministic automatic transition planner (`AutomaticMovePlan`, `plan_automatic_transition`, `collapse_automatic_chain`).
+- Canonicalize wire-equivalent surface spellings (`u64` / `PodU64`, `Address` / `Pubkey`, `Option<T>` / `PodOption<T>`) in schema hashes while keeping `Address` distinct from `[u8; 32]`, and hash only wire-semantic fields in `ProcessContract::wire_sha256`.
+- Deduplicate `PublicationLedger` into a top-level `frozen` pin table with `processSha256` pins and per-receipt `freezes` flags so devnet/localnet deploys do not permanently freeze versions.
+- Synthesize automatic fixed-layout transitions (including cycle-decomposed swaps, self-copy elimination, zero-fill coalescing, and collapsed multi-hop automatic jumps via `plan_migration_bounded`) directly inside `pina_macros` with zero checked-in automatic `.rs` transition files.
+- Replace generated per-program `build.rs` scripts and `tests/abi_layout.rs` files with direct `include_bytes!` manifest tracking in `pina_macros`, `ABI_VERSION` / `SCHEMA_SHA256` constants on migrated structs, and `pina abi layout`.
+
+#### Capability handles, typestate token policies, and safety
+
+_Packages:_ 🔴 _pina_, 🔴 _pina_macros_, 🟠 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #815](https://github.com/pina-rs/pina/pull/815)
+
+- Add zero-cost, `#[repr(transparent)]`, `!Copy` capability handles (`ReadonlyAccount`, `WritableAccount`, `SignerAccount`, `WritableSignerAccount`, `ReadonlyAccounts`, `WritableAccounts`) with full `#[derive(Accounts)]`, `AccountsCursor`, `AccountInfoValidation`, `AsTokenAccount`, and Codama IDL signer/writable inference support.
+- Make `CloseAccountWithRecipient::close_with_recipient` (and `CloseAccount`) zero account data bytes before closing by default, keeping an explicit raw `AccountView::close_without_zeroing` escape hatch, and add `ClosableAccount` / `NonClosableAccount` (`#[account(..., non_closable)]`) with compile-time-checked `close_account_typed<T: ClosableAccount>`.
+- Add `TokenProgramHandle` and typestate `UncheckedTokenMintRef`, `UncheckedTokenAccountRef`, `UncheckedToken2022MintRef`, and `UncheckedToken2022AccountRef` (with `ATA_DEFAULT_EXTENSIONS`), requiring every Token-2022 load to declare an explicit extension policy (`assert_no_extensions`, `assert_ata_default_extensions`, `assert_extensions_allowed`, or `allow_any_extensions`) before reading fields.
+- Seal `AccountsCursor::remaining_mut()` behind macro-only `__remaining_mut_unchecked()` / `__remaining_writable_unchecked()` and enforce the 5-word doc-comment rationale on `#[pina(remaining, distinct = false)]` directly inside `#[derive(Accounts)]`.
+- Enforce account discriminator uniqueness on stable Rust via coherence (`__UniqueAccountSlot<__DiscSlot<WIDTH, VALUE>>`) emitted by `#[account]`.
+- Add top-level-by-default `pina::introspection::InstructionsView` (`try_from_account` / `try_from_readonly` automatically enforce `assert_top_level_instruction()`, with explicit `*_allowing_cpi` opt-ins).
+
+#### Self-describing chunkable Migrate and typed transitions
+
+_Packages:_ 🔴 _pina_, 🔴 _pina_cli_, 🔴 _pina_macros_, 🔴 _pina_codama_renderer_, 🟢 _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #813](https://github.com/pina-rs/pina/pull/813)
+
+- Replace fixed positional `Migrate` slots with a self-describing, chunkable `Migrate` instruction (`[payer, systemProgram, ...accounts]` in any order with arbitrary repeated account instances and an optional trailing `max_steps: u8` byte `1..=255`).
+- Add `MigrateAccount::invoke_chunked` / `invoke_signed_chunked`, `AccountMigrationOutcome::PartiallyMigrated`, `parse_migrate_max_steps`, `MigrateContext::with_max_steps` / `for_each_account`, and `MigrateSlot::with_data` / `migrate`, removing `MigrateContext::run_optional`.
+- Route the reserved `Migrate` instruction from the cold fallback/error arm of generated entrypoints and move the stale migration ladder into a single cold out-of-line helper so normal business instructions pay zero `Migrate` check overhead.
+- Upgrade manual migration transitions (`<= MAX_MIGRATION_WORKSPACE` = 1,024 bytes) to typed `From` / `To` / `ToPatch<'_>` / `CompactMigrationWriter` (`Writer<'_>`) handles with automatic discriminator preservation, while keeping a raw `data: &mut [u8]` fallback for accounts above 1,024 bytes.
+- Update generated TypeScript (`getMigrateInstruction`), Dart (`getMigrateInstruction`), and Rust (`Migrate`) clients to accept `accounts` and optional `maxSteps` / `max_steps`.
+
+#### Support `#[pod]` structs and enums in CLI and renderers
+
+_Packages:_ 🔴 _pina_cli_, 🟠 _pina_codama_renderer_, 🟢 _pina_cpi_renderer_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #830](https://github.com/pina-rs/pina/pull/830)
+
+- Extract `#[pod]` structs (`ProgramIr::pinapod_structs`) and `#[pod]` unit enums (defaulting `#[repr(u8)]` when omitted) across top-level and inline non-`#[cfg(test)]` modules, validating uniqueness, enum/struct name disjointness, and acyclic defined-type graphs.
+- Lower `#[pod]` structs to Codama `definedTypeNode` structs (`StructTypeNode`), fix compact inline header offset computation for `#[pod]` structs and unit enums via `pina_abi::fixed_type_size_with_defined`, and wrap `TypeNode::Link` items inside fixed arrays `[T; N]` with `FixedSizeTypeNode` so container sizing works across all renderers.
+- Derive `Clone, Copy, Debug, PartialEq, pina::PinaPod` on rendered defined structs in `pina_codama_renderer`, and fix `pina_cpi_renderer` `plan_fixed_size` to preserve `definedTypeLinkNode` Rust type names when a struct or enum link is wrapped in `FixedSizeTypeNode`.
+- Propagate `#[pod]` structs through `pina spec` layout offsets, `pina rehearse` account catalogs, and `pina migrations` transitive defined-type retention and fail-closed frozen defined-type mutation checks (guiding authors to introduce a new `#[pod]` type such as `<Name>V2` rather than mutating published types in place).
+- Extend Dart client hardening (`PinaPodStructLayout`, `PinaPodArrayLayout`, and `types/*.dart` hardening) and Dart event decoder generation (`../types/*.dart` imports and sizes) for `#[pod]` structs and enums while keeping existing generated clients without composite layouts unchanged.
+
+#### Native Rust PMP IDL client and environment CLI flags
+
+_Packages:_ 🔴 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #819](https://github.com/pina-rs/pina/pull/819)
+
+- Replace the Node.js/`npx` `@solana-program/program-metadata` subprocess dependency in `pina idl fetch/diff/publish` (removing `--npx`) with Pina's native Rust Program Metadata Program client over JSON-RPC, supporting chunked staging-PDA writes, `--allow-mainnet`, and authenticated HTTPS RPC URLs.
+- Wire `--env <NAME>` across `pina deploy`, `pina rehearse`, `pina verify`, and `pina idl`, add `pina deploy --build --verify`, track `PendingPublication` on `pina deploy --buffer-only`, and normalize `--allow-mainnet`, `--authority`, `--project`, and `--cluster` flag aliases.
+- Switch client manifest TOML loading to direct `toml::Value` lookup and box large `Commands` variants to reduce CLI binary size.
+
+#### Shared MIR lint engine and stable Clippy security defaults
+
+_Packages:_ 🟠 _pina_cli_, 🔴 _pina_lints_, 🟢 _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #816](https://github.com/pina-rs/pina/pull/816)
+
+- Rebuild `pina_lints` on one shared `rustc_middle::mir` forward-dataflow engine (`lints::mir_analysis`) powering all 6 CFG/dataflow security lints (`deny_account_borrows_across_cpi`, `require_bounded_remaining_accounts`, `require_canonical_bump_before_pda_write`, `require_post_cpi_balance_reload`, `require_program_check_before_cpi`, and `require_sysvar_assert_before_sysvar_use`), alongside the HIR autofix lint `deny_unused_account_borrow_guards`.
+- Fix systemic lint engine blind spots and bugs: remove function-name filtering (`process`/`instruction`) so helper functions are linted everywhere, narrow `should_skip_def_path` strictly to exact `tests` module segments (never skipping `snapshots`, `fuzz`, or `benchmarks`), cover `invoke_*_with_unverified_program` and free-function `pinocchio::cpi::invoke*` under live `RefMut` guards, eliminate `if`/`else` dual-drop false positives, enforce canonical-bump dominance across branches and reassignments, and delete dead Dylint `#[unsafe(no_mangle)]` FFI exports.
+- Retire the 20 nightly lints now superseded by Pina's stable-Rust capability handles and macros, standard Clippy + `clippy.toml` defaults, and `pina_cli` structural IDL checks, cutting `pina_lints` from 27 lints to 7 focused compiler-grade rules.
+- Scaffold `clippy.toml` (`stack-size-threshold = 768` and `disallowed-methods` for raw `bytemuck::*`, `is_on_curve`, and unchecked sysvar constructors), `[lints.clippy]` (`arithmetic_side_effects`, `large_stack_arrays`, `large_stack_frames`, `disallowed_methods` = `"deny"`), and `overflow-checks = true` in `pina init`.
+
+### Features
+
+#### Add hybrid table-driven instruction dispatch
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_macros_, 🟢 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #823](https://github.com/pina-rs/pina/pull/823)
+
+- Add `dispatch = "auto" | "inline" | "table"` to `#[discriminator(entrypoint, ...)]` (default `"auto"`, switching from inline match arms to `.rodata` table-driven dispatch above 20 routes while keeping `<= 20`-route programs byte-identical), and accept `dispatch` in `pina_cli`'s discriminator parser for IDL generation and `pina build`.
+- Add per-variant `#[pina(hot)]` (up to 4 hot variants in table mode) to emit direct inline fast-path arms ahead of table lookup, with compile-time validation on duplicates, unknown options, non-entrypoint enums, and `> 4` hot variants.
+- Extend `__AliasLayout` with `signer_mask` for `SignerAccount` / `WritableSignerAccount` capability handles (including nested `#[derive(Accounts)]` shifting, excluding `#[pina(validate(signer))]` to preserve custom errors) and add `AccountsCursor::from_table_prechecked` to eliminate redundant writability and signer checks inside table thunks.
+- Share one 32-byte `.rodata` `DirectRouteDesc` table (contiguous/dense `O(1)`, sparse sorted `O(log N)`, and sparse unsorted `O(N)` across `u8`/`u16`/`u32`/`u64`) and sealed `TableDispatchContext` thunks across `dispatch_entrypoint!`, `dispatch_entrypoint_legacy!`, and `nostd_entrypoint!`.
+
+#### Add opt-in outlined-spines feature for SBF size
+
+_Packages:_ 🟠 _pina_, 🟢 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #824](https://github.com/pina-rs/pina/pull/824)
+
+- Add the opt-in `outlined-spines` Cargo feature on `pina` (disabled by default, with zero binary or CU impact when off) and add `build:pina:outlined-spines-only` to the `devenv.nix` feature matrix.
+- Erase const seed-capacity and generic `<P, T, F>` parameters in `cpi.rs` (`allocate_account_outlined`, `allocate_and_initialize_outlined`, `CompactInitOps`, `CompactUpdateOps`, `realloc_compact_account_outlined`, `invoke_cpi_handles_outlined`, and outlined system/realloc helpers).
+- Add non-generic `#[inline(never)]` account-loader, lamport-transfer, and account-closure spines in `impls.rs` (`borrow_account_bytes_outlined`, `borrow_account_bytes_mut_outlined`, `borrow_owned_bytes_outlined`, `update_compact_bytes_outlined`, `close_with_recipient_outlined`, `close_account_typed_outlined`, `send_owned_outlined`, and `invalid_fixed_account_size_outlined`).
+- Route SBF `is_derived_address` through one shared `is_derived_address_outlined` kernel and outline `sbf_derive_ata_raw` when `outlined-spines` is enabled.
+- Delegate `#[pda]`'s `load_checked_pda`, `load_checked_pda_mut`, `with_stored_bump_pda`, and `with_checked_pda` to `#[doc(hidden)]` helpers in `pina` without emitting consumer `#[cfg]` tokens.
+
+#### Add `#[pod]` for reusable nested structs and unit enums
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #828](https://github.com/pina-rs/pina/pull/828)
+
+- Add the `#[pod]` attribute macro in `pina_macros` (re-exported by `pina`) for defining reusable alignment-1 fixed structs and explicit-discriminant unit enums (`#[repr(u8 | u16 | u32 | u64)]`, defaulting to `u8`) that embed directly inside `#[account]`, `#[instruction]`, `#[event]`, and other `#[pod]` structs.
+- Generate `From<T> for TZc` on `#[pod]` structs so native struct values compose ergonomics-first with `.into()`, `PodVec::try_push`, and compact `*Patch` builders (`Option<T>` and `[T; N]` included) under `#![forbid(unsafe_code)]`.
+- Enforce compile-time auditing via `#[doc(hidden)] pina::__PinaPodType` so raw `#[derive(PinaPod)]` items, manual `ZcField` implementations (including inside `Vec<T, N>`), and nested `#[account]` structs remain rejected with an actionable diagnostic pointing to `#[pod]`.
+
+#### Polymorphize migrations and lift v0-only out of resize
+
+_Packages:_ 🟠 _pina_, 🟠 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #822](https://github.com/pina-rs/pina/pull/822)
+
+- Replace per-account generic migration executor instantiations with a zero-`unsafe`, callback-inverted `MigrateVtable` shared across both the reserved `Migrate` instruction (`process_migrate`) and inline `MigrateAccount::invoke*` calls.
+- Emit a zero-resize v0-only migration verifier (`__validate_migrate_request_v0`) when every migratable account is at version `0`, preserving the `Migrate` wire and client contract while dead-code-eliminating `Rent::get`, `SystemTransfer`, `AccountView::resize`, and the multi-step executor, and lifting v0-only programs out of the `account-resize` feature requirement.
+- Deduplicate the SBF ATA derivation kernel (`sbf_derive_ata_raw`) and extract a non-generic Token-2022 extension allowlist check (`extensions_in_allowlist`).
+
+#### Add 4 KiB stack-overflow guard and compact build profile
+
+_Packages:_ 🟠 _pina_cli_, 🟠 _pina_profile_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #825](https://github.com/pina-rs/pina/pull/825)
+
+- Add a CFG-safe `SBPFv3`/`SBPFv0` static stack-frame analyzer to `pina_profile`, exposing `ElfInfo::sbpf_version`, `FunctionProfile::stack_bytes`, `ProgramProfile::max_stack_bytes`, `ProgramProfile::stack_overflow_functions`, `DEFAULT_SBF_STACK_LIMIT` (4096), `DEFAULT_SBF_STACK_WARN_THRESHOLD` (3072), and `check_stack_frames`, plus stack-column and threshold warnings in `pina profile` text output (with full backward compatibility for saved JSON baselines).
+- Add belt-and-suspenders 4 KiB stack-frame protection across `pina build`, `pina build --verify`, and `pina release prepare`: live LLVM `stderr` interception for silent exit-0 frame overflows plus post-build static ELF inspection (warning at >= 75%, failing hard above the limit unless `--allow-stack-overflow` or `--stack-limit <BYTES>` is passed).
+- Add `SizeProfile::Compact` (`pina build --profile compact` and `[build] profile = "compact"` in `pina.toml`) pairing `opt-level = 3`, fat LTO, `codegen-units = 1`, `panic = "abort"`, and SBF-proven LLVM outlining/ICF flags (`mergefunc`, `iroutliner`, `--inline-threshold=50`, `--inlinehint-threshold=50`, `--unroll-threshold=0`, `--icf=all`), plus `--outlined-spines` (`[build] outlined-spines = true`) and deterministic container forwarding under `--verify`.
+- Warn explicitly when `[profile.release]` declares `opt-level = "s"` or `"z"` (which regress SBF binary size on LLVM's SBF backend) and add `--stack-limit <BYTES>` and `--deny-stack-overflow` (exit code `2`) to `pina profile`.
+
+#### Add release verification primitives and slim CLI serde
+
+_Packages:_ 🟠 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #821](https://github.com/pina-rs/pina/pull/821)
+
+- Add `pina_cli::migrations::finalize_pending_publication_for_target` so callers can promote a pending publication only when its cluster, RPC label, and environment match the target being finalized, and allow attaching a real `buffer_address` onto a matching `buffer_address = None` pending reservation.
+- Add `pina_cli::deploy::buffer_authority_handoff_command` and an atomic finalized-commitment program loader helper for release verification.
+- Add `to_json_pretty` helpers on `BuildTimeAuditReport`, `RehearsalReport`, `TrustVerdict`, `DeploymentPlan`, and `RehearsedDeploymentPlan`, and eliminate duplicate `FlatMapSerializer`, `CompactFormatter`, and `SliceRead` monomorphizations across `pina_cli`.
+
+#### Add native Rust chunked PMP engine and paid-RPC support
+
+_Packages:_ 🟠 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #817](https://github.com/pina-rs/pina/pull/817)
+
+- Add arbitrary-seed Program Metadata Program (PMP) PDA derivation, bounded zlib/raw metadata decoding, and chunked staging-PDA write planning (`Allocate`, chunked `Write`, `Extend`, `Close`) in `pina_cli::verify_anchor`.
+- Add internal unsigned verification transaction planning for multisig upgrade flows across PMP and OtterVerify backends.
+- Add `Cluster::from_rpc_target` supporting authenticated `https://` RPC endpoints with credential-redacting URL display.
+
+#### Add project environments and buffer publication tracking
+
+_Packages:_ 🟠 _pina_cli_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #818](https://github.com/pina-rs/pina/pull/818)
+
+- Add `[environments.<name>]` (`cluster`, `rpc_url_env`, `program_id`, `upgrade_authority`, `payer`, `deploy_mode`, `freeze_migrations`, `verifiable`, `publish_idl`, `anchor_verify`) and `[release]` sections to `pina.toml`.
+- Add optional `environment` and `bufferAddress` fields to `pina_abi::PublicationReceipt` and `PendingPublication`, along with updated Draft 2020-12 JSON Schema fixtures.
+- Extend `pina_cli::migrations` publication ledgers to support non-freezing environment publications and staged buffer finalization.
+- Switch `pina.toml` and fast `Cargo.toml` manifest parsing to direct `toml::Value` traversal for smaller CLI binary size.
+
+#### Add content-addressed 4-stage pina release CLI workflow
+
+_Packages:_ 🟠 _pina_cli_, 🟢 _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #820](https://github.com/pina-rs/pina/pull/820)
+
+- Add the 4-stage content-addressed `pina release` lifecycle (`prepare`, `rehearse`, `ship`, `finalize`) pinning `<library>-<elf-sha256>.so`, `<library>-<elf-sha256>.json`, `idl.json`, `manifest.snapshot.json`, and `compute-units.json` by SHA-256, with fail-closed tamper detection, `squads-bundle.json` multisig export, and on-chain `ProgramData` hash verification before committing frozen receipts.
+- Deduplicate `syn::visit::Visit` AST traversal (`SharedAstVisitor`) and JSON value parsers for verified build records, build-time audits, and explained transactions to keep CLI binary size down.
+- Document `[environments.<name>]`, `[release]`, `pina release`, and updated `pina deploy` options across the mdBook guide, CLI help snapshots, and bundled Pina agent skills.
+
+#### Support `DefinedTypeSchema::Struct` in ABI manifests
+
+_Packages:_ 🟠 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #829](https://github.com/pina-rs/pina/pull/829)
+
+- Add `DefinedTypeSchema::Struct` to `pina_abi` so reusable `#[pod]` structs are recorded in `manifest.definedTypes`, validated with cycle detection, nesting depth bounds, and memoized fixed-size calculation, and folded transitively into `DataSchema::sha256_with_defined` with canonical `wire_type` field normalization.
+- Guard automatic zero-fill migration planning (`plan_automatic_transition` and `collapse_automatic_chain`) with `WireType::allows_zero_bytes` so adding a non-zero-based `#[pod]` enum directly, inside a `#[pod]` struct, or inside a non-empty array fails closed to a manual transition instead of zero-filling invalid account bytes.
+- Regenerate Draft 2020-12 `manifest.schema.json` artifacts for `abiVersion` `"0.22"` and add migration macro expansion coverage for nested `#[pod]` structs and enums.
+
+- **Support defined types in generated CLIs.** Support `definedTypeLinkNode` (`#[pod]` unit enums and fixed structs), `Option<T>`, and typed fixed/prefixed arrays across Rust, TypeScript, and Dart generated CLIs, and implement `From<Struct> for StructZc` on generated Rust client defined structs. _Packages:_ 🟠 _pina_cli_renderer_, 🟠 _pina_codama_renderer_, 🟠 _pina_codama_renderer_cli_ _Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #837](https://github.com/pina-rs/pina/pull/837)
+
+### Fixes
+
+#### Revamp docs, skills, CLI help, and pina init scaffold
+
+_Packages:_ 🟢 _pina_, 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_macros_, 🟢 _pina_cli_npm_, 🟢 _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #826](https://github.com/pina-rs/pina/pull/826)
+
+- Upgrade `pina init` to scaffold `#[discriminator(entrypoint)]`, `dispatch_entrypoint!`, `SignerAccount<'a>`, `solana = "4.4.2"`, and updated `clippy.toml` sysvar guidance.
+- Refresh all mdBook guides, tutorials, CLI docs, CLI help snapshots, `mdt` templates, landing page, READMEs, crate rustdocs, and bundled agent skills (`packages/pina__skill` / `crates/pina_cli/skill`) to teach capability handles, typestate Token-2022 extension policies, default-zeroing typed account close, top-level-by-default `InstructionsView`, 7 MIR/HIR compiler security lints + `clippy.toml` defaults, ABI `0.22` synthesized transitions, native Rust PMP `pina idl`, and the 4-stage `pina release` workflow as a clean v1 baseline.
+- Refresh `evals/pina-skill/` fixtures and scenarios for ABI `0.22` and current CLI behavior.
+
+#### Fix P0 ABI, migration, CLI, and lint bugs
+
+_Packages:_ 🟢 _pina_, 🟢 _pina_cli_, 🟢 _pina_lints_, 🟢 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #811](https://github.com/pina-rs/pina/pull/811)
+
+- Zero-fill newly grown bytes in `apply_first_effect` when pre-funded accounts resize on step 1, eliminating potential realloc residue.
+- Move the stale instruction migration workspace array into a `#[cold] #[inline(never)]` helper so current-version instructions allocate zero stack workspace on the hot path.
+- Eliminate redundant destination validation passes per migration step by committing the version byte before running a single validation pass.
+- Report `PinaProgramError::MigrationRequired` (instead of `InvalidAccountSize` or `InvalidAccountData`) when loading stale resized fixed or compact migrated accounts, with zero overhead for non-migrated accounts.
+- Gate `InstructionEnvelopeGate` strictly on `#[discriminator(entrypoint)]` enums, reject trailing garbage bytes on current zero-field instructions, and eliminate $O(R \times E)$ `process_versioned` monomorphization in `#[discriminator(entrypoint)]`.
+- Share CRLF-normalized transition source hashing (`pina_abi::sha256_normalized_source`) between `pina_cli` and `pina_macros`, preserve module-qualified user types in historical ABI rendering, and remove redundant `manifest.validate()` calls.
+- Make `SchemaConsts` track file-based module paths, ignore `#[cfg(test)]` items/modules, keep qualified lookups resolvable on bare-name collisions, and replace the immortal `OnceLock` proc-macro cache with an mtime-checked `Mutex` cache.
+- Detect mixed-width byte-prefix discriminator collisions in both `pina_cli` and `pina_lints`.
+- Compare canonical wire types on `--rename`, include presence bytes in optional compact tail offset comments, accept legacy `pina migrations make` automatic headers, verify on-chain account `owner` in `pina migrations inspect`, resolve instruction account slots via `ProgramIr` in `pina migrations status` cost previews, align `build_reproduce_instructions` to `VerifyDriver`, fix `pina lint` `--features bpf-entrypoint` / `--locked` handling and concurrent staging filenames, and match exact path segments in `pina_lints::shared::should_skip_def_path`.
+
+#### Upgrade pinapod to 0.4.14
+
+_Packages:_ 🟢 _pina_, ⚪ _pina_cli_, ⚪ _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #839](https://github.com/pina-rs/pina/pull/839)
+
+Bump the workspace `pinapod` dependency from `0.4.11` to `0.4.14` and refresh the root, `pina_fuzz`, `pina_fuzz/fuzz`, and framework-comparison lock files.
+
+- **0.4.12** adds const-`MAX`-specialized SWAR ASCII UTF-8 validation, fuses compact `Patch::try_update_or_len` into a single pass, adds inline short-copy fast paths, and replaces checked prefix/offset chains with exact width-bounded arithmetic for `PFX <= 2`.
+- **0.4.13** adds the opt-in `compact-descriptor` codec engine and compact RFC 3629 UTF-8 validator, and emits `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` on `#[derive(PinaPod)]` generated items so host `cargo clippy` under `stack-size-threshold = 768` stays clean without crate-wide overrides.
+- **0.4.14** tightens SBF UTF-8 validation (`validate_utf8_rfc3629` zero-`.rodata` 8-byte SWAR + 12-bit nibble-mask state machine), delegates `copy_nonoverlapping_fast` directly to `sol_memcpy_` on Solana SBF/BPF targets, and trims redundant checked additions and register spills in compact patch codegen.
+- Update the CLI docs and agent skill references to reflect that both Pina's proc macros and `pinapod`'s `#[derive(PinaPod)]` scope host-only `clippy::large_stack_frames` allows automatically.
+
+#### Add `pod_types_program` example and renderer Clippy fixes
+
+_Packages:_ ⚪ _pina_cli_, ⚪ _pina_skill_, 🟢 _pina_cli_renderer_, 🟢 _pina_codama_renderer_, 🟢 _pina_cpi_renderer_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #838](https://github.com/pina-rs/pina/pull/838)
+
+- Add the `examples/pod_types_program` workspace example demonstrating reusable `#[pod]` structs and unit enums across fixed PDAs (`Option<T>`, `[T; N]`, nested `#[pod]` structs), compact PDAs (`String<N>` and `Vec<T, N>` tails resized via `UpdateResizableAccount`), fixed and compact instructions, events, ABI migrations, deterministic Surfpool tests, and all 7 generated client/CLI families.
+- Fix `pina_codama_renderer` to emit `.map(::core::convert::Into::into)` instead of a redundant closure on direct fixed-array `From<T> for TZc` conversions.
+- Fix `pina_cpi_renderer` to gate `use pina::Address;` on actual usage in generated `types/` modules and rebind planned `self_value` placeholders cleanly without redundant parenthesized borrows, dereferences, or slicing.
+- Fix `pina_cli_renderer` to drop the duplicate `#![allow(dead_code)]` in `types.rs`, pass `crate::types::defined_*_json` function items directly to `.map(...)`, and bind `&str` flag labels cleanly without `&format!(...)` inside `format!`.
+- Reference `examples/pod_types_program` and clarify `#[pod]` / migration testing ergonomics in the framework docs and bundled Pina agent skill.
+
+#### Allow host `large_stack_frames` on macro impls
+
+_Packages:_ 🟢 _pina_macros_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #827](https://github.com/pina-rs/pina/pull/827)
+
+Emit `#[cfg_attr(not(target_arch = "bpf"), allow(clippy::large_stack_frames))]` on sibling `impl` blocks generated by `pina_macros` (`#[discriminator(entrypoint)]`, `#[account]`, `#[instruction]`, `#[event]`, `#[pda]`, `#[derive(Accounts)]`, validation, and migration impls). Programs using `pina init`'s `clippy.toml` (`stack-size-threshold = 768`) and `large_stack_frames = "deny"` no longer fail Clippy on macro-generated routers, account parsers, or migration helpers, while user-written instruction handlers remain strictly checked and BPF builds are unaffected.
+
+### Documentation
+
+#### Document `#[pod]` structs, unit enums, and migration rules
+
+_Packages:_ ⚪ _pina_, ⚪ _pina_cli_, ⚪ _pina_macros_, ⚪ _pina_skill_
+
+_Owner:_ [@ifiokjr](https://github.com/ifiokjr) · _Review:_ [PR #831](https://github.com/pina-rs/pina/pull/831)
+
+- Document reusable `#[pod]` fixed structs and unit enums across the framework book (`core-concepts.md`, `pinapod-safety-boundary.md`, `security-model.md`, `migrations/flow.md`, `migrations/abi-versioning.md`, `cli/migrations.md`), `mdt` templates, crate readmes, and the bundled `pina` agent skill.
+- Cover fixed/compact view and `*Patch` usage (`&[TypeZc]` slices for compact `Vec<T, N>` tails), contiguous 0-based enum discriminants for Codama clients, generated CLI enum/JSON flags, published `#[pod]` immutability (`<Name>V2` evolution), and why compact tagged-union enums are intentionally omitted.
+
 ## [0.26.1](https://github.com/pina-rs/pina/releases/tag/v0.26.1) (2026-12-15)
 
 Grouped release for `core`.
