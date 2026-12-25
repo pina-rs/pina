@@ -1,30 +1,34 @@
-name: "mutants-nightly"
+name: "mutants-scheduled"
 permissions:
   contents: read
 
-# Nightly mutation testing across the core workspace crates listed by the
-# `mutants:packages` devenv task. The inventory is about 7,500 mutants at
-# roughly 35 seconds each, far more than one job allows, so it is split into
-# `MUTANTS_SHARDS` shards of about 190 mutants. Each night the matrix jobs test
-# the next shards in turn, so every mutant is tested once every
-# `MUTANTS_SHARDS / <matrix size>` nights.
+# Twice-weekly mutation testing across the core workspace crates listed by the
+# `mutants:packages` devenv task. The inventory is about 12,800 mutants at tens
+# of seconds each, far more than one job allows, so it is split into
+# `MUTANTS_SHARDS` shards of about 80 mutants. Each Monday and Thursday the
+# matrix jobs test the next four shards in turn. The rotation has no stored
+# state: it numbers scheduled runs from the Monday/Thursday pair in the first
+# week of the Unix epoch, and each run advances the starting shard by the matrix
+# width. Every shard is tested once every `MUTANTS_SHARDS / (2 * LANES)` weeks:
+# with 160 shards and four lanes that is every 20 weeks, versus the old
+# 40-shard nightly target of every 10 nights.
 on:
   schedule:
-    # Run every day at 02:00 UTC.
-    - cron: "0 2 * * *"
+    # Run every Monday and Thursday at 02:00 UTC.
+    - cron: "0 2 * * 1,4"
   workflow_dispatch:
     inputs:
       first_shard:
-        description: "First shard to test, from 0 to MUTANTS_SHARDS - 1; each matrix job takes the next one. Defaults to tonight's shards."
+        description: "First shard to test, from 0 to MUTANTS_SHARDS - 1; each matrix job takes the next one. Defaults to the date's scheduled shards."
         required: false
         type: string
 
 concurrency:
-  group: mutants-nightly-${{ github.ref }}
+  group: mutants-scheduled-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  MUTANTS_SHARDS: "40"
+  MUTANTS_SHARDS: "160"
 
 jobs:
   mutants:
@@ -75,10 +79,26 @@ jobs:
           LANES: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
+          # Scheduled runs are Monday and Thursday. 1970-01-05 (day 4) was the
+          # first Monday in the Unix epoch, so (week, weekday slot) numbers
+          # every Monday/Thursday pair consecutively without stored state.
+          # Monday-Wednesday map to Monday's slot and Thursday-Sunday to
+          # Thursday's slot, so a run delayed past midnight keeps its place.
           day=$(( $(date -u +%s) / 86400 ))
-          first="${REQUESTED_FIRST_SHARD:-$(( day * LANES % MUTANTS_SHARDS ))}"
+          week=$(( (day - 4) / 7 ))
+          dow=$(( (day + 4) % 7 )) # 0 = Sunday, 1 = Monday, 4 = Thursday
+          slot=0
+          if [ "$dow" -eq 0 ] || [ "$dow" -ge 4 ]; then
+            slot=1
+          fi
+          run=$(( week * 2 + slot ))
+          first="${REQUESTED_FIRST_SHARD:-$(( (run * LANES) % MUTANTS_SHARDS ))}"
           if ! [[ "$first" =~ ^(0|[1-9][0-9]*)$ ]] || [ "$first" -ge "$MUTANTS_SHARDS" ]; then
             echo "::error::The first shard must be a whole number from 0 to $((MUTANTS_SHARDS - 1)); got '$first'."
+            exit 1
+          fi
+          if [ $((MUTANTS_SHARDS % LANES)) -ne 0 ]; then
+            echo "::error::MUTANTS_SHARDS ($MUTANTS_SHARDS) must be a multiple of the matrix size ($LANES) for the rotation to cover every shard once per cycle."
             exit 1
           fi
           shard=$(( (first + LANE) % MUTANTS_SHARDS ))
@@ -115,7 +135,7 @@ jobs:
           path: target/mutants
 
   # Surviving mutants and timeouts are findings: they open the tracking issue,
-  # or add the night's shards to it when it is already open. A shard that
+  # or add the run's shards to it when it is already open. A shard that
   # could not test anything fails its job without claiming mutants escaped.
   report:
     needs: mutants
@@ -165,8 +185,8 @@ jobs:
             --description "Surviving mutants found by nightly mutation testing" \
             --force
 
-          # Keep one issue open. Each night tests different shards, so a night
-          # that finds more survivors adds them to the open issue as a comment.
+          # Keep one issue open. Each run tests different shards, so a run that
+          # finds more survivors adds them to the open issue as a comment.
           existing=$(gh issue list --label "mutants" --state open --json number --jq '.[0].number')
           if [ -z "$existing" ]; then
             gh issue create \

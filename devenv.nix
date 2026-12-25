@@ -972,7 +972,7 @@ in
       exec = ''
         node "$DEVENV_ROOT/scripts/ci-tasks.ts" mutants:packages
       '';
-      description = "Print the crates covered by nightly mutation testing, one per line.";
+      description = "Print the crates covered by scheduled mutation testing, one per line.";
       binary = "bash";
     };
     "mutants:all" = {
