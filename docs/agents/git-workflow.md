@@ -27,6 +27,7 @@
 
 ## Pushing over SSH
 
-- `git push` opens the SSH connection and reads the remote's ref advertisement before it runs the pre-push hook, so the connection is idle for the whole `lint:push` gate. GitHub closes a connection that has been idle for six minutes; the gate runs longer, so the push dies with exit 141 (SIGPIPE) after the gate has already passed and pushes nothing. `fix:format` and `devenv shell` do not repair it.
-- `devenv:git-hooks:install` sets `core.sshCommand` to `ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=30` for the checkout, which holds the connection open. If a checkout sets its own `core.sshCommand`, the task prints a note instead of overwriting it — add the same options there.
-- Treat a push that exits 141 as "the gate passed and the ref did not move", never as a failed gate. Check the ref with `git ls-remote origin refs/heads/<branch>` and re-run the push. Do not reach for `--no-verify`: it skips the gate rather than working around the transport.
+- The pre-push hook runs `lint:pre-push`: it scans commits not reachable from a remote-tracking ref with gitleaks and runs `lint:format` (`dprint check`). It finishes in seconds, so the heavy checks (`lint:clippy`, `verify:docs`, `security:pina-lint`, `lint:monochange`, `test:all`, `test:idl`, and full-history gitleaks) run in CI on pull requests instead.
+- Run `lint:push` by hand when you want the full local CI suite. It is no longer wired to the pre-push hook.
+- The pre-push hook used to outlive GitHub's six-minute SSH idle timeout, so older `devenv:git-hooks:install` runs set a local `core.sshCommand` keepalive workaround. The hook is now short enough that the workaround is no longer needed or installed; a checkout that still has the setting is harmless.
+- If a push exits 141 (SIGPIPE), treat it as "the hook passed and the ref did not move", never as a failed gate. Check the ref with `git ls-remote origin refs/heads/<branch>` and re-run the push. Do not reach for `--no-verify`: it skips the hook rather than working around the transport.

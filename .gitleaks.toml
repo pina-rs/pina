@@ -1,0 +1,10 @@
+title = "Pina gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public Solana devnet fixture address is not a secret."
+regexes = [
+	'''^Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS$''',
+]

@@ -72,6 +72,7 @@ jobs:
             rust:
               - crates/**
               - examples/**
+              - security/**
               # The root package (`pina_root`) is the workspace root itself, so
               # its sources sit here rather than under a `pina_root/` directory.
               - src/**
@@ -79,6 +80,9 @@ jobs:
               - Cargo.toml
               - Cargo.lock
               - rust-toolchain.toml
+              - .cargo/**
+              - clippy.toml
+              - deny.toml
             js:
               - codama/**
               - scripts/**
@@ -89,19 +93,29 @@ jobs:
               - tsconfig.scripts.json
             docs:
               - docs/**
-              - template.t.md
+              - templates/**
               - api-docs.t.md
               - readme.md
+              - dprint.json
+              - mdt.toml
+              - packages/pina__skill/**
+              - scripts/docs/**
+              - scripts/check-migration-docs.mjs
             idl:
               - codama/**
+              - crates/**
               - examples/**
-              - crates/pina_macros/**
-              - crates/pina_codama_renderer/**
-              - crates/pina_cpi_renderer/**
-              - crates/pina_cli_renderer/**
-              - scripts/generate-pina-clients.sh
-              - scripts/verify-pina-clients.sh
+              - packages/**
+              - scripts/**
+              - Cargo.toml
+              - Cargo.lock
+              - dprint.json
+              - package.json
               - pnpm-lock.yaml
+              - pnpm-workspace.yaml
+              - tsconfig.json
+              - tsconfig.scripts.json
+              - .cargo/**
             pina_test:
               - crates/pina_test/**
             fuzz:
@@ -115,6 +129,9 @@ jobs:
               - devenv.yaml
               - .github/actions/**
               - scripts/ci-tasks.ts
+              - scripts/cargo-target-dir.ts
+              - scripts/find-executable.ts
+              - scripts/sbpf-elf.ts
             workflows:
               - .github/**
 
@@ -314,6 +331,25 @@ jobs:
 
       - name: test privileged workflow provenance
         run: node --test .github/tests/workflow-provenance.test.ts
+        shell: bash
+
+  gitleaks:
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: install gitleaks
+        uses: $/.github/actions/install-tools
+        with:
+          gitleaks: "true"
+
+      - name: scan repository history for secrets
+        run: gitleaks git --verbose --redact
         shell: bash
 
   test:

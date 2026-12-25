@@ -220,7 +220,7 @@ in
   # produces cannot initialise their unwinder, so every `panic!` aborts the
   # whole test binary with `fatal runtime error: failed to initiate panic,
   # error 5` — a failed assertion becomes indistinguishable from a crash, and
-  # the `lint:push` hook (which re-enters devenv) can never pass.
+  # the `lint:push` task (which re-enters devenv) can never pass.
   #
   # `CARGO_TARGET_<TARGET>_LINKER` redirects the host target only, leaving the
   # `bpfel-unknown-none` cross builds and Kani untouched. `/usr/bin/cc` is
@@ -269,13 +269,13 @@ in
         entry = "${pkgs.dprint}/bin/dprint fmt --allow-no-files";
         stages = [ "pre-commit" ];
       };
-      "lint:test" = {
+      "lint:pre-push" = {
         enable = true;
         verbose = true;
         pass_filenames = false;
-        name = "lint:push";
-        description = "Run the local CI lint rules and test suite before push.";
-        entry = "${config.env.DEVENV_PROFILE}/bin/lint:push";
+        name = "lint:pre-push";
+        description = "Scan outgoing commits for secrets and check formatting before push.";
+        entry = "${config.env.DEVENV_PROFILE}/bin/lint:pre-push";
         stages = [ "pre-push" ];
       };
     };
@@ -288,21 +288,6 @@ in
     fi
 
     ${pkgs.git}/bin/git config --local --unset-all core.hooksPath 2>/dev/null || true
-
-    # `git push` opens the SSH connection and completes the ref advertisement
-    # before it runs the pre-push hook, so the connection sits idle for the
-    # whole gate. GitHub closes a connection idle for six minutes, and the
-    # lint:push gate runs longer than that: the push then dies with exit 141
-    # (SIGPIPE) after the gate has already passed, and nothing is pushed.
-    # Keepalives hold the connection open across the gate. Only set this when
-    # the checkout has no ssh command of its own, so a custom identity or
-    # ProxyCommand is never replaced.
-    if [ -z "$(${pkgs.git}/bin/git config --local --get core.sshCommand)" ]; then
-      ${pkgs.git}/bin/git config --local core.sshCommand \
-        "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=30"
-    else
-      echo 1>&2 "NOTE: core.sshCommand is set locally; add -o ServerAliveInterval=15 -o ServerAliveCountMax=30 so the pre-push gate cannot outlive the connection."
-    fi
 
     GIT_CONFIG_GLOBAL=/dev/null ${pkgs.prek}/bin/prek install -f -c .pre-commit-config.yaml -t pre-commit
     GIT_CONFIG_GLOBAL=/dev/null ${pkgs.prek}/bin/prek install -f -c .pre-commit-config.yaml -t pre-push
@@ -1139,6 +1124,52 @@ in
       description = "Run all custom and dependency security checks.";
       binary = "bash";
     };
+    "lint:pre-push" = {
+      exec = ''
+        set -euo pipefail
+
+        profile_bin=${lib.escapeShellArg "${currentDir}/.devenv/profile/bin"}
+        export PATH="$profile_bin''${PATH:+:$PATH}"
+
+        # Git invokes hooks outside `devenv shell`; the profile paths above
+        # provide the pinned formatter and secret scanner without re-entering
+        # Nix just to check a push.
+
+        run_step() {
+          local name="$1"
+          shift
+          echo "Currently running: $name"
+          "$@"
+        }
+
+        # Scan only commits not reachable from a remote-tracking ref: those
+        # are the commits this push can send. Full-history scanning stays in
+        # the CI gitleaks job.
+        if [ "$(git rev-list --count --all --not --remotes)" -gt 0 ]; then
+          run_step "gitleaks (outgoing commits)" \
+            ${pkgs.gitleaks}/bin/gitleaks git --log-opts="--all --not --remotes" --verbose --redact
+        fi
+
+        # Check formatting only for files changed since the branch's upstream
+        # (or origin/main before the first push). Formatting an entire large
+        # repository at pre-push speed is not feasible; CI still runs the full
+        # `lint:format` check on every pull request.
+        if git rev-parse --verify --quiet '@{upstream}' >/dev/null; then
+          format_base="$(git merge-base HEAD '@{upstream}')"
+        elif git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+          format_base="$(git merge-base HEAD refs/remotes/origin/main)"
+        else
+          format_base="$(git hash-object -t tree /dev/null)"
+        fi
+        mapfile -t changed_files < <(git diff --name-only --diff-filter=ACMR "$format_base" -- .)
+        if [ "''${#changed_files[@]}" -gt 0 ]; then
+          run_step "lint:format (changed files)" \
+            ${pkgs.dprint}/bin/dprint check --allow-no-files "''${changed_files[@]}"
+        fi
+      '';
+      description = "Scan outgoing commits for secrets and check formatting before push.";
+      binary = "bash";
+    };
     "lint:push" = {
       exec = ''
         set -euo pipefail
@@ -1146,8 +1177,8 @@ in
         profile_bin=${lib.escapeShellArg "${currentDir}/.devenv/profile/bin"}
         export PATH="$profile_bin''${PATH:+:$PATH}"
 
-        # Git invokes hooks outside `devenv shell`. Re-enter the pinned shell
-        # once so the compiler, SDK, and library paths are complete.
+        # Re-enter the pinned shell so the compiler, SDK, and library paths are
+        # complete when this full local CI suite is run by hand.
         if [ -z "''${DEVENV_ROOT:-}" ]; then
           exec ${pkgs.devenv}/bin/devenv shell -- "$profile_bin/lint:push"
         fi
@@ -1177,7 +1208,7 @@ in
         run_step "test:all" "$profile_bin/test:all"
         run_step "test:idl" "$profile_bin/test:idl"
       '';
-      description = "Run the full local CI suite before push, independent of the active shell environment.";
+      description = "Run the full local CI suite by hand, independent of the active shell environment.";
       binary = "bash";
     };
     "lint:all" = {

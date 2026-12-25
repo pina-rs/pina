@@ -67,7 +67,7 @@ cargo semver-checks
 GitHub Actions workflows do **not** run Nix or `devenv` on runners. Instead, jobs compose lightweight, pinned setup actions and delegate shared build/test/coverage orchestration to `scripts/ci-tasks.ts` (which `devenv.nix` also delegates to so local `devenv shell` tasks stay in sync with CI):
 
 - `.github/actions/setup-rust` — installs the minimal pinned Rust toolchain, configures `mold` and `CARGO_PROFILE_DEV_DEBUG=0`, enables S3-compatible `sccache` when configured, and falls back to `Swatinem/rust-cache` with shared keys and `main`-only writes.
-- `.github/actions/install-tools` — installs only the pinned prebuilt CLI binaries a job needs (`dprint`, `shfmt`, `mdbook`, `zizmor`, `cargo-deny`, `cargo-audit`, `cargo-llvm-cov`, `monochange`, `mdt`, `nixfmt`, `cargo-fuzz`, `surfpool`, `sbpf-linker`, cached `cargo-expand`).
+- `.github/actions/install-tools` — installs only the pinned prebuilt CLI binaries a job needs (`dprint`, `shfmt`, `mdbook`, `zizmor`, `cargo-deny`, `cargo-audit`, `cargo-llvm-cov`, `monochange`, `mdt`, `nixfmt`, `cargo-fuzz`, `surfpool`, `sbpf-linker`, `gitleaks`, cached `cargo-expand`).
 - `.github/actions/setup-sbf` — caches pinned Agave SBF binaries and preinstalled `platform-tools` (`v1.54`) so SBF jobs skip `--force-tools-install`.
 
 To offload Rust compilation caching from GitHub's 10 GB cache limit to an S3-compatible bucket (Backblaze B2, Cloudflare R2, or AWS S3), configure the repository variables `SCCACHE_BUCKET`, `SCCACHE_ENDPOINT`, and `SCCACHE_REGION` alongside the repository secrets `SCCACHE_ACCESS_KEY_ID` and `SCCACHE_SECRET_ACCESS_KEY`. When present, `setup-rust` automatically activates `sccache` and shrinks `Swatinem/rust-cache` to crates.io registry downloads only.

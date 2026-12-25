@@ -7,6 +7,7 @@ The GitHub CI workflow verifies:
 - `lint:clippy`
 - `lint:format`
 - `verify:docs`
+- `gitleaks git` full-history secret scan in a dedicated `gitleaks` job
 - `security:pina-lint`, `security:audit`, and `security:npm-audit`
 - `security:deny` in a dedicated `cargo-deny` job
 - `security:zizmor` in a dedicated `zizmor` job
