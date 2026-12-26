@@ -1165,12 +1165,15 @@ in
 
         # Parse Git's pre-push hook input. Each stdin line names a ref update:
         # <local ref> <local oid> <remote ref> <remote oid>. Only commits
-        # reachable from those local oids can be sent to the destination, and
-        # commits already known to that destination (its old ref oid and its
-        # tracking refs) do not need to be rescanned.
+        # reachable from those local oids can be sent to the destination.
+        # Updates carry the destination's old ref oid directly; new refs need
+        # a bounded ls-remote of the actual push URL to find advertised
+        # commits. Never use remote-tracking refs, which may come from a
+        # different fetch URL or be stale.
         scan_all=false
         scan_positives=()
         scan_exclusions=()
+        need_new_ref_baseline=false
         hook_lines=()
         if [ ! -t 0 ]; then
           mapfile -t hook_lines
@@ -1204,31 +1207,43 @@ in
             resolved_local="$(git rev-parse --verify --quiet "''${local_oid}^{commit}")" ||
               fail_closed "cannot resolve pushed commit $local_oid"
             scan_positives+=("$resolved_local")
-            if ! is_zero_oid "$remote_oid"; then
-              if resolved_remote="$(git rev-parse --verify --quiet "''${remote_oid}^{commit}")"; then
-                scan_exclusions+=("$resolved_remote")
-              fi
+            if is_zero_oid "$remote_oid"; then
+              need_new_ref_baseline=true
+            elif resolved_remote="$(git rev-parse --verify --quiet "''${remote_oid}^{commit}")"; then
+              scan_exclusions+=("$resolved_remote")
             fi
           done
         fi
 
-        # Commits reachable from the destination remote's own tracking refs
-        # are already known to that destination. Never subtract refs from
-        # other remotes: a commit fetched from one remote can still be new to
-        # another. If the destination baseline is unavailable, scanning more
-        # commits is conservative; malformed input and resolver failures fail
-        # closed below.
-        remote_name="''${1:-}"
-        if [ -n "$remote_name" ] && git remote | grep -Fxq -- "$remote_name"; then
-          tracking_refs="$(git for-each-ref --format='%(objectname)' "refs/remotes/$remote_name/")" ||
-            fail_closed "could not read destination refs for $remote_name"
-          while IFS= read -r tracking_oid; do
-            [ -n "$tracking_oid" ] || continue
-            if resolved_tracking="$(git rev-parse --verify --quiet "''${tracking_oid}^{commit}")"; then
-              scan_exclusions+=("$resolved_tracking")
+        if [ "$need_new_ref_baseline" = true ]; then
+          timeout_cmd=""
+          if command -v timeout >/dev/null 2>&1; then
+            timeout_cmd="timeout"
+          elif command -v gtimeout >/dev/null 2>&1; then
+            timeout_cmd="gtimeout"
+          fi
+          advertised_refs=""
+          if [ -n "''${2:-}" ] && [ -n "$timeout_cmd" ]; then
+            # Query only the actual push URL, suppress errors so credentials
+            # in the URL are never logged, and bound both time and output.
+            advertised_refs="$(
+              GIT_TERMINAL_PROMPT=0 "$timeout_cmd" 10 git ls-remote --refs -- "''${2}" 2>/dev/null |
+                head -n 1024
+            )" || true
+          fi
+          while IFS=$'\t' read -r advertised_oid advertised_ref; do
+            if [[ ! "$advertised_oid" =~ ^[0-9a-fA-F]{40}$ && ! "$advertised_oid" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              continue
             fi
-          done <<<"$tracking_refs"
+            if resolved_advertised="$(git rev-parse --verify --quiet "''${advertised_oid}^{commit}")"; then
+              scan_exclusions+=("$resolved_advertised")
+            fi
+          done <<<"$advertised_refs"
         fi
+
+        # Missing baselines deliberately scan more commits rather than risk
+        # skipping an outgoing commit. Malformed input and resolver failures
+        # fail closed above.
 
         outgoing_tip=""
         if [ "$scan_all" = true ] || [ "''${#scan_positives[@]}" -gt 0 ]; then

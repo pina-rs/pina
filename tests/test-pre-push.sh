@@ -29,8 +29,7 @@ if [ ! -x "$HOOK_SOURCE" ] || ! grep -q "lint:pre-push" "$HOOK_SOURCE"; then
 	exit 2
 fi
 
-export GIT_CONFIG_GLOBAL=/dev/null
-export GIT_CONFIG_NOSYSTEM=1
+export GIT_ALLOW_PROTOCOL=file
 export GIT_TERMINAL_PROMPT=0
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
 
@@ -51,14 +50,6 @@ LAST_LOG=""
 LAST_MS=0
 CLEAN_PUSH_MS=0
 SECRET_PUSH_MS=0
-
-configure_repo() {
-	local repo="$1"
-	git -C "$repo" config user.name "Pre-push regression test"
-	git -C "$repo" config user.email "pre-push@example.invalid"
-	git -C "$repo" config commit.gpgsign false
-	git -C "$repo" config advice.detachedHead false
-}
 
 now_ms() {
 	if [[ "${EPOCHREALTIME:-}" =~ ^([0-9]+)[,.]([0-9]+)$ ]]; then
@@ -83,7 +74,6 @@ new_fixture() {
 	git init --bare -q --initial-branch=main "$ORIGIN"
 	git init --bare -q --initial-branch=main "$OTHER"
 	git init -q --initial-branch=main "$WORK"
-	configure_repo "$WORK"
 	git -C "$WORK" remote add origin "$ORIGIN"
 	git -C "$WORK" remote add other "$OTHER"
 	cp "$REPO_ROOT/dprint.json" "$WORK/dprint.json"
@@ -272,7 +262,6 @@ assert_remote_ref_equals multi-clean "$multi_clean_commit"
 new_fixture other-remote
 SCRATCH="$FIXTURE_DIR/scratch"
 git clone -q "$OTHER" "$SCRATCH"
-configure_repo "$SCRATCH"
 git -C "$SCRATCH" switch -q -c leak main
 write_secret_marker "$SCRATCH/other-marker.txt"
 git -C "$SCRATCH" add other-marker.txt
@@ -289,7 +278,49 @@ run_push failure "commit known on other remote" "$WORK" origin from-other
 assert_log_contains "github-pat"
 assert_remote_ref_absent from-other
 
-# 7. NUL-delimited changed paths survive Café/space filenames for clean pushes.
+# 7. A named remote's fetch side says nothing about its separate push
+# destination: commits only on the fetch side are still scanned.
+new_fixture split-remote
+SPLIT_PUSH="$FIXTURE_DIR/push.git"
+git init --bare -q --initial-branch=main "$SPLIT_PUSH"
+git -C "$WORK" remote add split "$ORIGIN"
+git -C "$WORK" remote set-url --push split "$SPLIT_PUSH"
+
+SCRATCH="$FIXTURE_DIR/split-fetch-seed"
+git clone -q "$ORIGIN" "$SCRATCH"
+git -C "$SCRATCH" switch -q -c split-leak main
+write_secret_marker "$SCRATCH/split-marker.txt"
+git -C "$SCRATCH" add split-marker.txt
+git -C "$SCRATCH" commit -qm "secret only on split fetch side"
+split_leak_expected="$(git -C "$SCRATCH" rev-parse split-leak)"
+git -C "$SCRATCH" push -q origin split-leak
+
+git -C "$WORK" fetch -q split
+split_leak_commit="$(git -C "$WORK" rev-parse refs/remotes/split/split-leak)"
+if [ "$split_leak_commit" != "$split_leak_expected" ]; then
+	echo "FAIL: split fetch tracking ref was not updated" >&2
+	exit 1
+fi
+git -C "$WORK" switch -q -c split-leak "$split_leak_commit"
+run_push failure "split remote secret push" "$WORK" split split-leak
+assert_log_contains "github-pat"
+if git -C "$SPLIT_PUSH" rev-parse --verify --quiet refs/heads/split-leak >/dev/null; then
+	echo "FAIL: rejected push created ref on split push destination" >&2
+	exit 1
+fi
+
+git -C "$WORK" switch -q -c split-clean main
+printf '# Split\n\nLegitimate push.\n' >"$WORK/split-clean.md"
+git -C "$WORK" add split-clean.md
+git -C "$WORK" commit -qm "clean split push"
+split_clean_commit="$(git -C "$WORK" rev-parse split-clean)"
+run_push success "split remote clean push" "$WORK" split split-clean
+if [ "$(git -C "$SPLIT_PUSH" rev-parse --verify refs/heads/split-clean)" != "$split_clean_commit" ]; then
+	echo "FAIL: split clean push did not update push destination" >&2
+	exit 1
+fi
+
+# 8. NUL-delimited changed paths survive Café/space filenames for clean pushes.
 new_fixture format-nul-clean
 git -C "$WORK" switch -q -c unicode-clean main
 printf '# Café\n\nClean markdown.\n' >"$WORK/café.md"
@@ -300,7 +331,7 @@ unicode_commit="$(git -C "$WORK" rev-parse unicode-clean)"
 run_push success "NUL-delimited clean filenames" "$WORK" origin unicode-clean
 assert_remote_ref_equals unicode-clean "$unicode_commit"
 
-# 8. The formatter receives the actual Unicode/space paths and rejects bad
+# 9. The formatter receives the actual Unicode/space paths and rejects bad
 # formatting on them.
 new_fixture format-nul-reject
 git -C "$WORK" switch -q -c unicode-bad main
@@ -314,7 +345,7 @@ assert_log_contains "space name.md"
 assert_log_contains "not formatted"
 assert_remote_ref_absent unicode-bad
 
-# 9. Malformed hook input fails closed, while a manual run with no hook input
+# 10. Malformed hook input fails closed, while a manual run with no hook input
 # scans all local commits conservatively.
 new_fixture uncertain-input
 git -C "$WORK" switch -q -c local-only-secret main
