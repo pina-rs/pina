@@ -329,8 +329,8 @@ jobs:
         run: zizmor --no-online-audits --no-progress .github
         shell: bash
 
-      - name: test privileged workflow provenance
-        run: node --test .github/tests/workflow-provenance.test.ts
+      - name: test workflow provenance and mutation schedule
+        run: node --test .github/tests/*.test.ts
         shell: bash
 
   gitleaks:

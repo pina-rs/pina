@@ -6,10 +6,12 @@ permissions:
 # `mutants:packages` devenv task. The inventory is about 12,800 mutants at tens
 # of seconds each, far more than one job allows, so it is split into
 # `MUTANTS_SHARDS` shards of about 80 mutants. Each Monday and Thursday the
-# matrix jobs test the next four shards in turn. The rotation has no stored
-# state: it numbers scheduled runs from the Monday/Thursday pair in the first
-# week of the Unix epoch, and each run advances the starting shard by the matrix
-# width. Every shard is tested once every `MUTANTS_SHARDS / (2 * LANES)` weeks:
+# matrix jobs test the next four shards in turn. Selection reads the workflow
+# run's original created_at UTC from the Actions API (keyed by GITHUB_RUN_ID)
+# rather than the attempt clock, numbers scheduled runs from the Monday/Thursday
+# pair in the first week of the Unix epoch, and advances the starting shard by
+# the matrix width. Every lane and re-run of a run therefore selects the same
+# shards. Every shard is tested once every `MUTANTS_SHARDS / (2 * LANES)` weeks:
 # with 160 shards and four lanes that is every 20 weeks, versus the old
 # 40-shard nightly target of every 10 nights.
 on:
@@ -19,12 +21,14 @@ on:
   workflow_dispatch:
     inputs:
       first_shard:
-        description: "First shard to test, from 0 to MUTANTS_SHARDS - 1; each matrix job takes the next one. Defaults to the date's scheduled shards."
+        description: "First shard to test, from 0 to MUTANTS_SHARDS - 1; each matrix job takes the next one. Defaults to the shards for the run's original creation date."
         required: false
         type: string
 
+# Keep the pre-rename key so in-flight nightly and scheduled runs on the same
+# ref serialize during rollout or rollback.
 concurrency:
-  group: mutants-scheduled-${{ github.ref }}
+  group: mutants-nightly-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -34,6 +38,9 @@ jobs:
   mutants:
     timeout-minutes: 180
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -74,25 +81,38 @@ jobs:
       - name: choose the shard
         id: shard
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REQUESTED_FIRST_SHARD: ${{ inputs.first_shard }}
           LANE: ${{ matrix.lane }}
           LANES: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
-          # Scheduled runs are Monday and Thursday. 1970-01-05 (day 4) was the
-          # first Monday in the Unix epoch, so (week, weekday slot) numbers
-          # every Monday/Thursday pair consecutively without stored state.
-          # Monday-Wednesday map to Monday's slot and Thursday-Sunday to
-          # Thursday's slot, so a run delayed past midnight keeps its place.
-          day=$(( $(date -u +%s) / 86400 ))
-          week=$(( (day - 4) / 7 ))
-          dow=$(( (day + 4) % 7 )) # 0 = Sunday, 1 = Monday, 4 = Thursday
-          slot=0
-          if [ "$dow" -eq 0 ] || [ "$dow" -ge 4 ]; then
-            slot=1
+          if [ -n "$REQUESTED_FIRST_SHARD" ]; then
+            first="$REQUESTED_FIRST_SHARD"
+          else
+            # Pin the default to the run's original created_at so every lane
+            # and re-run selects the same shards. No wall-clock fallback.
+            created_at="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq '.created_at')"
+            if ! [[ "$created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+              echo "::error::Could not read created_at for workflow run ${GITHUB_RUN_ID}; got '$created_at'."
+              exit 1
+            fi
+            created_epoch="$(date -u -d "$created_at" +%s)"
+            day=$(( created_epoch / 86400 ))
+            # Scheduled runs are Monday and Thursday. 1970-01-05 (day 4) was
+            # the first Monday in the Unix epoch, so (week, weekday slot)
+            # numbers every Monday/Thursday pair consecutively.
+            # Monday-Wednesday map to Monday's slot and Thursday-Sunday to
+            # Thursday's slot, so a run created late keeps its place.
+            week=$(( (day - 4) / 7 ))
+            dow=$(( (day + 4) % 7 )) # 0 = Sunday, 1 = Monday, 4 = Thursday
+            slot=0
+            if [ "$dow" -eq 0 ] || [ "$dow" -ge 4 ]; then
+              slot=1
+            fi
+            run=$(( week * 2 + slot ))
+            first=$(( (run * LANES) % MUTANTS_SHARDS ))
           fi
-          run=$(( week * 2 + slot ))
-          first="${REQUESTED_FIRST_SHARD:-$(( (run * LANES) % MUTANTS_SHARDS ))}"
           if ! [[ "$first" =~ ^(0|[1-9][0-9]*)$ ]] || [ "$first" -ge "$MUTANTS_SHARDS" ]; then
             echo "::error::The first shard must be a whole number from 0 to $((MUTANTS_SHARDS - 1)); got '$first'."
             exit 1
