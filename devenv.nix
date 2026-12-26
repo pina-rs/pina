@@ -271,6 +271,7 @@ in
       };
       "lint:pre-push" = {
         enable = true;
+        always_run = true;
         verbose = true;
         pass_filenames = false;
         name = "lint:pre-push";
@@ -290,7 +291,18 @@ in
     ${pkgs.git}/bin/git config --local --unset-all core.hooksPath 2>/dev/null || true
 
     GIT_CONFIG_GLOBAL=/dev/null ${pkgs.prek}/bin/prek install -f -c .pre-commit-config.yaml -t pre-commit
-    GIT_CONFIG_GLOBAL=/dev/null ${pkgs.prek}/bin/prek install -f -c .pre-commit-config.yaml -t pre-push
+
+    # prek does not forward Git's pre-push arguments or stdin ref updates to
+    # hook entries, so install the pre-push hook directly to preserve the push
+    # destination and every updated ref.
+    hook_path="$(${pkgs.git}/bin/git rev-parse --path-format=absolute --git-path hooks/pre-push)"
+    mkdir -p "$(dirname "$hook_path")"
+    printf '%s\n' \
+      '#!/bin/sh' \
+      '# Installed by devenv:git-hooks:install. prek drops pre-push stdin/args.' \
+      'exec "${config.env.DEVENV_PROFILE}/bin/lint:pre-push" "$@"' \
+      > "$hook_path"
+    chmod +x "$hook_path"
   '';
 
   # Use the stdenv conditionally.
@@ -1142,18 +1154,116 @@ in
           "$@"
         }
 
-        # Scan only commits not reachable from a remote-tracking ref: those
-        # are the commits this push can send. Full-history scanning stays in
-        # the CI gitleaks job.
-        if [ "$(git rev-list --count --all --not --remotes)" -gt 0 ]; then
+        fail_closed() {
+          echo "lint:pre-push: $1; refusing to push" >&2
+          exit 1
+        }
+
+        is_zero_oid() {
+          [[ "$1" =~ ^0+$ ]]
+        }
+
+        # Parse Git's pre-push hook input. Each stdin line names a ref update:
+        # <local ref> <local oid> <remote ref> <remote oid>. Only commits
+        # reachable from those local oids can be sent to the destination, and
+        # commits already known to that destination (its old ref oid and its
+        # tracking refs) do not need to be rescanned.
+        scan_all=false
+        scan_positives=()
+        scan_exclusions=()
+        hook_lines=()
+        if [ ! -t 0 ]; then
+          mapfile -t hook_lines
+        fi
+
+        if [ "''${#hook_lines[@]}" -eq 0 ]; then
+          # Manual invocation without hook input: scan every local commit.
+          scan_all=true
+        else
+          for line in "''${hook_lines[@]}"; do
+            local_ref=""
+            local_oid=""
+            remote_ref=""
+            remote_oid=""
+            extra=""
+            if ! IFS=' ' read -r local_ref local_oid remote_ref remote_oid extra <<<"$line"; then
+              fail_closed "could not parse pre-push input line: $line"
+            fi
+            if [ -z "$local_ref" ] || [ -z "$local_oid" ] || [ -z "$remote_ref" ] || [ -z "$remote_oid" ] || [ -n "$extra" ]; then
+              fail_closed "unexpected pre-push input line: $line"
+            fi
+            if [[ ! "$local_oid" =~ ^[0-9a-fA-F]{40}$ && ! "$local_oid" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              fail_closed "invalid local object id in pre-push input: $local_oid"
+            fi
+            if [[ ! "$remote_oid" =~ ^[0-9a-fA-F]{40}$ && ! "$remote_oid" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              fail_closed "invalid remote object id in pre-push input: $remote_oid"
+            fi
+            if [ "$local_ref" = "(delete)" ] || is_zero_oid "$local_oid"; then
+              continue
+            fi
+            resolved_local="$(git rev-parse --verify --quiet "''${local_oid}^{commit}")" ||
+              fail_closed "cannot resolve pushed commit $local_oid"
+            scan_positives+=("$resolved_local")
+            if ! is_zero_oid "$remote_oid"; then
+              if resolved_remote="$(git rev-parse --verify --quiet "''${remote_oid}^{commit}")"; then
+                scan_exclusions+=("$resolved_remote")
+              fi
+            fi
+          done
+        fi
+
+        # Commits reachable from the destination remote's own tracking refs
+        # are already known to that destination. Never subtract refs from
+        # other remotes: a commit fetched from one remote can still be new to
+        # another. If the destination baseline is unavailable, scanning more
+        # commits is conservative; malformed input and resolver failures fail
+        # closed below.
+        remote_name="''${1:-}"
+        if [ -n "$remote_name" ] && git remote | grep -Fxq -- "$remote_name"; then
+          tracking_refs="$(git for-each-ref --format='%(objectname)' "refs/remotes/$remote_name/")" ||
+            fail_closed "could not read destination refs for $remote_name"
+          while IFS= read -r tracking_oid; do
+            [ -n "$tracking_oid" ] || continue
+            if resolved_tracking="$(git rev-parse --verify --quiet "''${tracking_oid}^{commit}")"; then
+              scan_exclusions+=("$resolved_tracking")
+            fi
+          done <<<"$tracking_refs"
+        fi
+
+        outgoing_tip=""
+        if [ "$scan_all" = true ] || [ "''${#scan_positives[@]}" -gt 0 ]; then
+          rev_args=()
+          if [ "$scan_all" = true ]; then
+            rev_args+=(--all)
+          else
+            rev_args+=("''${scan_positives[@]}")
+          fi
+          if [ "''${#scan_exclusions[@]}" -gt 0 ]; then
+            rev_args+=(--not "''${scan_exclusions[@]}")
+          fi
+          outgoing_tip="$(git rev-list --max-count=1 "''${rev_args[@]}")"
+        fi
+
+        if [ -n "$outgoing_tip" ]; then
+          log_opts=""
+          if [ "$scan_all" = true ]; then
+            log_opts="--all"
+          else
+            log_opts="''${scan_positives[*]}"
+          fi
+          if [ "''${#scan_exclusions[@]}" -gt 0 ]; then
+            log_opts+=" --not ''${scan_exclusions[*]}"
+          fi
           run_step "gitleaks (outgoing commits)" \
-            ${pkgs.gitleaks}/bin/gitleaks git --log-opts="--all --not --remotes" --verbose --redact
+            ${pkgs.gitleaks}/bin/gitleaks git --log-opts="$log_opts" --verbose --redact
         fi
 
         # Check formatting only for files changed since the branch's upstream
         # (or origin/main before the first push). Formatting an entire large
         # repository at pre-push speed is not feasible; CI still runs the full
-        # `lint:format` check on every pull request.
+        # `lint:format` check on every pull request. Read paths with NUL
+        # delimiters so spaces and non-ASCII names (e.g. café.md) survive
+        # Git's default quoting.
         if git rev-parse --verify --quiet '@{upstream}' >/dev/null; then
           format_base="$(git merge-base HEAD '@{upstream}')"
         elif git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
@@ -1161,7 +1271,14 @@ in
         else
           format_base="$(git hash-object -t tree /dev/null)"
         fi
-        mapfile -t changed_files < <(git diff --name-only --diff-filter=ACMR "$format_base" -- .)
+        diff_list="$(mktemp "''${TMPDIR:-/tmp}/pina-pre-push-files.XXXXXX")"
+        if ! git diff -z --name-only --diff-filter=ACMR "$format_base" -- . >"$diff_list"; then
+          rm -f "$diff_list"
+          fail_closed "could not list changed files"
+        fi
+        changed_files=()
+        mapfile -d $'\0' -t changed_files <"$diff_list"
+        rm -f "$diff_list"
         if [ "''${#changed_files[@]}" -gt 0 ]; then
           run_step "lint:format (changed files)" \
             ${pkgs.dprint}/bin/dprint check --allow-no-files "''${changed_files[@]}"
