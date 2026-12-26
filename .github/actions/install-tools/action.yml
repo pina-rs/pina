@@ -29,6 +29,10 @@ inputs:
     description: "Install pinned sbpf-linker v0.2.3 binary"
     required: false
     default: "false"
+  gitleaks:
+    description: "Install pinned gitleaks v8.30.1 binary"
+    required: false
+    default: "false"
   cargo-expand:
     description: "Install and cache pinned cargo-expand v1.0.111 binary"
     required: false
@@ -50,7 +54,8 @@ runs:
         inputs.nixfmt == 'true' ||
         inputs.cargo-fuzz == 'true' ||
         inputs.surfpool == 'true' ||
-        inputs.sbpf-linker == 'true'
+        inputs.sbpf-linker == 'true' ||
+        inputs.gitleaks == 'true'
       shell: bash
       env:
         INSTALL_MONOCHANGE: ${{ inputs.monochange }}
@@ -59,6 +64,7 @@ runs:
         INSTALL_CARGO_FUZZ: ${{ inputs.cargo-fuzz }}
         INSTALL_SURFPOOL: ${{ inputs.surfpool }}
         INSTALL_SBPF_LINKER: ${{ inputs.sbpf-linker }}
+        INSTALL_GITLEAKS: ${{ inputs.gitleaks }}
       run: |
         set -euo pipefail
 
@@ -161,6 +167,13 @@ runs:
             "https://github.com/blueshift-gg/sbpf-linker/releases/download/v0.2.3/sbpf-linker-x86_64-unknown-linux-musl.tar.gz" \
             "a8945054e60086b01f9914bae4a22569b7cced8748e25b43c71385e44edadb61" \
             "sbpf-linker"
+        fi
+
+        if [[ "$INSTALL_GITLEAKS" == "true" ]]; then
+          install_tar_bin \
+            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
+            "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" \
+            "gitleaks"
         fi
 
     - name: cache cargo-expand binary

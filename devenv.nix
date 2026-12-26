@@ -220,7 +220,7 @@ in
   # produces cannot initialise their unwinder, so every `panic!` aborts the
   # whole test binary with `fatal runtime error: failed to initiate panic,
   # error 5` — a failed assertion becomes indistinguishable from a crash, and
-  # the `lint:push` hook (which re-enters devenv) can never pass.
+  # the `lint:push` task (which re-enters devenv) can never pass.
   #
   # `CARGO_TARGET_<TARGET>_LINKER` redirects the host target only, leaving the
   # `bpfel-unknown-none` cross builds and Kani untouched. `/usr/bin/cc` is
@@ -269,13 +269,14 @@ in
         entry = "${pkgs.dprint}/bin/dprint fmt --allow-no-files";
         stages = [ "pre-commit" ];
       };
-      "lint:test" = {
+      "lint:pre-push" = {
         enable = true;
+        always_run = true;
         verbose = true;
         pass_filenames = false;
-        name = "lint:push";
-        description = "Run the local CI lint rules and test suite before push.";
-        entry = "${config.env.DEVENV_PROFILE}/bin/lint:push";
+        name = "lint:pre-push";
+        description = "Scan outgoing commits for secrets and check formatting before push.";
+        entry = "${config.env.DEVENV_PROFILE}/bin/lint:pre-push";
         stages = [ "pre-push" ];
       };
     };
@@ -289,23 +290,19 @@ in
 
     ${pkgs.git}/bin/git config --local --unset-all core.hooksPath 2>/dev/null || true
 
-    # `git push` opens the SSH connection and completes the ref advertisement
-    # before it runs the pre-push hook, so the connection sits idle for the
-    # whole gate. GitHub closes a connection idle for six minutes, and the
-    # lint:push gate runs longer than that: the push then dies with exit 141
-    # (SIGPIPE) after the gate has already passed, and nothing is pushed.
-    # Keepalives hold the connection open across the gate. Only set this when
-    # the checkout has no ssh command of its own, so a custom identity or
-    # ProxyCommand is never replaced.
-    if [ -z "$(${pkgs.git}/bin/git config --local --get core.sshCommand)" ]; then
-      ${pkgs.git}/bin/git config --local core.sshCommand \
-        "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=30"
-    else
-      echo 1>&2 "NOTE: core.sshCommand is set locally; add -o ServerAliveInterval=15 -o ServerAliveCountMax=30 so the pre-push gate cannot outlive the connection."
-    fi
-
     GIT_CONFIG_GLOBAL=/dev/null ${pkgs.prek}/bin/prek install -f -c .pre-commit-config.yaml -t pre-commit
-    GIT_CONFIG_GLOBAL=/dev/null ${pkgs.prek}/bin/prek install -f -c .pre-commit-config.yaml -t pre-push
+
+    # prek does not forward Git's pre-push arguments or stdin ref updates to
+    # hook entries, so install the pre-push hook directly to preserve the push
+    # destination and every updated ref.
+    hook_path="$(${pkgs.git}/bin/git rev-parse --path-format=absolute --git-path hooks/pre-push)"
+    mkdir -p "$(dirname "$hook_path")"
+    printf '%s\n' \
+      '#!/bin/sh' \
+      '# Installed by devenv:git-hooks:install. prek drops pre-push stdin/args.' \
+      'exec "${config.env.DEVENV_PROFILE}/bin/lint:pre-push" "$@"' \
+      > "$hook_path"
+    chmod +x "$hook_path"
   '';
 
   # Use the stdenv conditionally.
@@ -1139,6 +1136,172 @@ in
       description = "Run all custom and dependency security checks.";
       binary = "bash";
     };
+    "lint:pre-push" = {
+      exec = ''
+        set -euo pipefail
+
+        profile_bin=${lib.escapeShellArg "${currentDir}/.devenv/profile/bin"}
+        export PATH="$profile_bin''${PATH:+:$PATH}"
+
+        # Git invokes hooks outside `devenv shell`; the profile paths above
+        # provide the pinned formatter and secret scanner without re-entering
+        # Nix just to check a push.
+
+        run_step() {
+          local name="$1"
+          shift
+          echo "Currently running: $name"
+          "$@"
+        }
+
+        fail_closed() {
+          echo "lint:pre-push: $1; refusing to push" >&2
+          exit 1
+        }
+
+        is_zero_oid() {
+          [[ "$1" =~ ^0+$ ]]
+        }
+
+        # Parse Git's pre-push hook input. Each stdin line names a ref update:
+        # <local ref> <local oid> <remote ref> <remote oid>. Only commits
+        # reachable from those local oids can be sent to the destination.
+        # Updates carry the destination's old ref oid directly; new refs need
+        # a bounded ls-remote of the actual push URL to find advertised
+        # commits. Never use remote-tracking refs, which may come from a
+        # different fetch URL or be stale.
+        scan_all=false
+        scan_positives=()
+        scan_exclusions=()
+        need_new_ref_baseline=false
+        hook_lines=()
+        if [ ! -t 0 ]; then
+          mapfile -t hook_lines
+        fi
+
+        if [ "''${#hook_lines[@]}" -eq 0 ]; then
+          # Manual invocation without hook input: scan every local commit.
+          scan_all=true
+        else
+          for line in "''${hook_lines[@]}"; do
+            local_ref=""
+            local_oid=""
+            remote_ref=""
+            remote_oid=""
+            extra=""
+            if ! IFS=' ' read -r local_ref local_oid remote_ref remote_oid extra <<<"$line"; then
+              fail_closed "could not parse pre-push input line: $line"
+            fi
+            if [ -z "$local_ref" ] || [ -z "$local_oid" ] || [ -z "$remote_ref" ] || [ -z "$remote_oid" ] || [ -n "$extra" ]; then
+              fail_closed "unexpected pre-push input line: $line"
+            fi
+            if [[ ! "$local_oid" =~ ^[0-9a-fA-F]{40}$ && ! "$local_oid" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              fail_closed "invalid local object id in pre-push input: $local_oid"
+            fi
+            if [[ ! "$remote_oid" =~ ^[0-9a-fA-F]{40}$ && ! "$remote_oid" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              fail_closed "invalid remote object id in pre-push input: $remote_oid"
+            fi
+            if [ "$local_ref" = "(delete)" ] || is_zero_oid "$local_oid"; then
+              continue
+            fi
+            resolved_local="$(git rev-parse --verify --quiet "''${local_oid}^{commit}")" ||
+              fail_closed "cannot resolve pushed commit $local_oid"
+            scan_positives+=("$resolved_local")
+            if is_zero_oid "$remote_oid"; then
+              need_new_ref_baseline=true
+            elif resolved_remote="$(git rev-parse --verify --quiet "''${remote_oid}^{commit}")"; then
+              scan_exclusions+=("$resolved_remote")
+            fi
+          done
+        fi
+
+        if [ "$need_new_ref_baseline" = true ]; then
+          timeout_cmd=""
+          if command -v timeout >/dev/null 2>&1; then
+            timeout_cmd="timeout"
+          elif command -v gtimeout >/dev/null 2>&1; then
+            timeout_cmd="gtimeout"
+          fi
+          advertised_refs=""
+          if [ -n "''${2:-}" ] && [ -n "$timeout_cmd" ]; then
+            # Query only the actual push URL, suppress errors so credentials
+            # in the URL are never logged, and bound both time and output.
+            advertised_refs="$(
+              GIT_TERMINAL_PROMPT=0 "$timeout_cmd" 10 git ls-remote --refs -- "''${2}" 2>/dev/null |
+                head -n 1024
+            )" || true
+          fi
+          while IFS=$'\t' read -r advertised_oid advertised_ref; do
+            if [[ ! "$advertised_oid" =~ ^[0-9a-fA-F]{40}$ && ! "$advertised_oid" =~ ^[0-9a-fA-F]{64}$ ]]; then
+              continue
+            fi
+            if resolved_advertised="$(git rev-parse --verify --quiet "''${advertised_oid}^{commit}")"; then
+              scan_exclusions+=("$resolved_advertised")
+            fi
+          done <<<"$advertised_refs"
+        fi
+
+        # Missing baselines deliberately scan more commits rather than risk
+        # skipping an outgoing commit. Malformed input and resolver failures
+        # fail closed above.
+
+        outgoing_tip=""
+        if [ "$scan_all" = true ] || [ "''${#scan_positives[@]}" -gt 0 ]; then
+          rev_args=()
+          if [ "$scan_all" = true ]; then
+            rev_args+=(--all)
+          else
+            rev_args+=("''${scan_positives[@]}")
+          fi
+          if [ "''${#scan_exclusions[@]}" -gt 0 ]; then
+            rev_args+=(--not "''${scan_exclusions[@]}")
+          fi
+          outgoing_tip="$(git rev-list --max-count=1 "''${rev_args[@]}")"
+        fi
+
+        if [ -n "$outgoing_tip" ]; then
+          log_opts=""
+          if [ "$scan_all" = true ]; then
+            log_opts="--all"
+          else
+            log_opts="''${scan_positives[*]}"
+          fi
+          if [ "''${#scan_exclusions[@]}" -gt 0 ]; then
+            log_opts+=" --not ''${scan_exclusions[*]}"
+          fi
+          run_step "gitleaks (outgoing commits)" \
+            ${pkgs.gitleaks}/bin/gitleaks git --log-opts="$log_opts" --verbose --redact
+        fi
+
+        # Check formatting only for files changed since the branch's upstream
+        # (or origin/main before the first push). Formatting an entire large
+        # repository at pre-push speed is not feasible; CI still runs the full
+        # `lint:format` check on every pull request. Read paths with NUL
+        # delimiters so spaces and non-ASCII names (e.g. café.md) survive
+        # Git's default quoting.
+        if git rev-parse --verify --quiet '@{upstream}' >/dev/null; then
+          format_base="$(git merge-base HEAD '@{upstream}')"
+        elif git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+          format_base="$(git merge-base HEAD refs/remotes/origin/main)"
+        else
+          format_base="$(git hash-object -t tree /dev/null)"
+        fi
+        diff_list="$(mktemp "''${TMPDIR:-/tmp}/pina-pre-push-files.XXXXXX")"
+        if ! git diff -z --name-only --diff-filter=ACMR "$format_base" -- . >"$diff_list"; then
+          rm -f "$diff_list"
+          fail_closed "could not list changed files"
+        fi
+        changed_files=()
+        mapfile -d $'\0' -t changed_files <"$diff_list"
+        rm -f "$diff_list"
+        if [ "''${#changed_files[@]}" -gt 0 ]; then
+          run_step "lint:format (changed files)" \
+            ${pkgs.dprint}/bin/dprint check --allow-no-files "''${changed_files[@]}"
+        fi
+      '';
+      description = "Scan outgoing commits for secrets and check formatting before push.";
+      binary = "bash";
+    };
     "lint:push" = {
       exec = ''
         set -euo pipefail
@@ -1146,8 +1309,8 @@ in
         profile_bin=${lib.escapeShellArg "${currentDir}/.devenv/profile/bin"}
         export PATH="$profile_bin''${PATH:+:$PATH}"
 
-        # Git invokes hooks outside `devenv shell`. Re-enter the pinned shell
-        # once so the compiler, SDK, and library paths are complete.
+        # Re-enter the pinned shell so the compiler, SDK, and library paths are
+        # complete when this full local CI suite is run by hand.
         if [ -z "''${DEVENV_ROOT:-}" ]; then
           exec ${pkgs.devenv}/bin/devenv shell -- "$profile_bin/lint:push"
         fi
@@ -1177,7 +1340,7 @@ in
         run_step "test:all" "$profile_bin/test:all"
         run_step "test:idl" "$profile_bin/test:idl"
       '';
-      description = "Run the full local CI suite before push, independent of the active shell environment.";
+      description = "Run the full local CI suite by hand, independent of the active shell environment.";
       binary = "bash";
     };
     "lint:all" = {

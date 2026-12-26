@@ -49,8 +49,11 @@ jobs:
             covered:
               - crates/**
               - examples/**
+              - security/**
               - scripts/**
               - codama/**
+              - docs/**
+              - packages/**
               # The root package (`pina_root`) is the workspace root itself, so
               # its sources sit here rather than under a `pina_root/` directory.
               - src/**
@@ -58,6 +61,8 @@ jobs:
               - Cargo.toml
               - Cargo.lock
               - rust-toolchain.toml
+              - .cargo/**
+              - deny.toml
               - package.json
               - pnpm-lock.yaml
               - pnpm-workspace.yaml
@@ -68,6 +73,8 @@ jobs:
               - devenv.yaml
               - .github/actions/**
               - .github/workflows/coverage.yml
+              - .github/workflows/build-release.yml
+              - .github/workflows/publish.yml
 
   coverage:
     timeout-minutes: 45
