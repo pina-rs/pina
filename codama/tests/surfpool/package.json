@@ -10,9 +10,9 @@
 		"test:types": "tsc --noEmit -p tsconfig.json"
 	},
 	"devDependencies": {
-		"@solana/kit": "^8.6.0",
-		"@solana/surfpool": "^1.8.0",
-		"@types/node": "^26.6.6",
-		"typescript": "^7.0.2"
+		"@solana/kit": "^8.7.0",
+		"@solana/surfpool": "^1.11.0",
+		"@types/node": "^26.6.12",
+		"typescript": "^7.1.2"
 	}
 }
