@@ -9,6 +9,7 @@ let
   currentDir = dirOf __curPos.file;
   llvm = pkgs.llvmPackages_21;
   custom = inputs.ifiokjr-nixpkgs.packages.${pkgs.stdenv.hostPlatform.system};
+  customMonochange = inputs.ifiokjr-nixpkgs-monochange.packages.${pkgs.stdenv.hostPlatform.system};
   # Must match the toolchain the Kani release bundle was built against: the
   # nixpkgs package fetches kani's prebuilt binaries, and `kani-compiler` links
   # `librustc_driver` from `$out/toolchain` at runtime. Kani 0.68.0 requires
@@ -154,7 +155,7 @@ in
       jq
       libiconv
       mdbook
-      custom.monochange
+      customMonochange.monochange
       nodejs_24
       # The 12.26.0 derivation from the `let` above. `let` outranks `with`.
       pnpm
@@ -1363,7 +1364,7 @@ in
     "lint:monochange" = {
       exec = ''
         set -euo pipefail
-        ${custom.monochange}/bin/monochange check
+        ${customMonochange.monochange}/bin/monochange check
       '';
       description = "Validate monochange release metadata.";
       binary = "bash";

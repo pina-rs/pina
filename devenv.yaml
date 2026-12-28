@@ -9,6 +9,10 @@ inputs:
     url: github:NixOS/nixpkgs/nixpkgs-unstable
   ifiokjr-nixpkgs:
     url: github:ifiokjr/nixpkgs
+  # Separate monochange input so its updates do not move the other tools taken
+  # from ifiokjr-nixpkgs (agave, mdt, surfpool, kani, wait-for-them).
+  ifiokjr-nixpkgs-monochange:
+    url: github:ifiokjr/nixpkgs
   rust-overlay:
     url: github:oxalica/rust-overlay
     overlays:

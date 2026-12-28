@@ -6,7 +6,7 @@ inputs:
     required: false
     default: ""
   monochange:
-    description: "Install pinned monochange v0.26.0 binary"
+    description: "Install pinned monochange v0.27.1 binary"
     required: false
     default: "false"
   mdt:
@@ -125,8 +125,8 @@ runs:
 
         if [[ "$INSTALL_MONOCHANGE" == "true" ]]; then
           install_tar_bin \
-            "https://github.com/monochange/monochange/releases/download/v0.26.0/monochange-x86_64-unknown-linux-musl-v0.26.0.tar.gz" \
-            "c58ffc059d3a3b2fd2dae306b25263098df0be134f12f3d18511dde04823a56c" \
+            "https://github.com/monochange/monochange/releases/download/v0.27.1/monochange-x86_64-unknown-linux-musl-v0.27.1.tar.gz" \
+            "1dfc32825e1217edb1ff8b860bf1f63e9e0f6009980dabf4dc6c9d8b422e4fcc" \
             "monochange"
           ln -sf "$bin_dir/monochange" "$bin_dir/mc"
         fi
